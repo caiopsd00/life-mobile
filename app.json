@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Life",
+    "slug": "life-mobile",
+    "version": "1.0.0",
+    "scheme": "life-mobile",
+    "orientation": "portrait",
+    "platforms": ["android"],
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "app.lifemobile.android",
+      "versionCode": 1,
+      "allowBackup": false
+    },
+    "plugins": ["expo-secure-store", "expo-sqlite"]
+  }
+}

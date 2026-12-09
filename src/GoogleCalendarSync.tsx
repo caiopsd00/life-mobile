@@ -1,0 +1,76 @@
+import { DateTime } from 'luxon';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, ScrollView } from 'react-native';
+import { Button, ErrorLabel, Section, Txt, s } from './ui';
+import { connectGoogle, disconnectGoogle, googleCalendarAvailable, googleCreationAvailable, googlePeopleAvailable, setGoogleCreationPermission, setGooglePeopleAccess, syncGoogleCalendars, type GoogleSyncResult } from './googleCalendar/sync';
+import { isWorkspaceAccount } from './googleCalendar/create';
+import { listGoogleAccounts, type GoogleConnection } from './storage';
+
+export function GoogleCalendarSync({ revision, updated }: { revision: number; updated: () => void }) {
+  const [accounts, setAccounts] = useState<GoogleConnection[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [feedback, setFeedback] = useState<string>();
+  const pending = useRef(false);
+
+  useEffect(() => {
+    let disposed = false;
+    void listGoogleAccounts().then(accounts => { if (!disposed) setAccounts(accounts); }).catch(() => {
+      if (!disposed) setError('Não foi possível abrir as conexões do Google Agenda.');
+    });
+    return () => { disposed = true; };
+  }, [revision]);
+
+  const run = async (job: () => Promise<GoogleSyncResult | null>, disconnected = false, success?: string) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true); setError(undefined); setFeedback(undefined);
+    try {
+      const result = await job();
+      if (result?.changed || disconnected) updated();
+      setAccounts(await listGoogleAccounts());
+      if (disconnected) setFeedback('Conta desconectada. A última cópia continua no aparelho.');
+      else if (result) setFeedback(success ?? (result.problems ? 'Confira o estado das contas abaixo.' : 'Google Agenda atualizado.'));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Não foi possível atualizar o Google Agenda.');
+    } finally { pending.current = false; setBusy(false); }
+  };
+  const disconnect = (email: string) => Alert.alert('Desconectar conta?', 'O Life para de atualizar esta conta e mantém a última cópia no aparelho.', [
+    { text: 'Cancelar', style: 'cancel' },
+    { text: 'Desconectar', style: 'destructive', onPress: () => void run(async () => { await disconnectGoogle(email); return null; }, true) },
+  ], { cancelable: true });
+
+  return <ScrollView contentContainerStyle={s.body}>
+    <Txt muted>O Life abre com a cópia salva no aparelho e tenta atualizar as contas conectadas em segundo plano enquanto o app está em uso.</Txt>
+    {!googleCalendarAvailable ? <Section title="Conexão no Android">
+      <Txt muted>Para autorizar o Google, abra o Life em um build de desenvolvimento com o módulo Android.</Txt>
+    </Section> : <>
+      <Button title="Conectar conta Google" icon="add" busy={busy} onPress={() => void run(() => connectGoogle())} />
+      {accounts.length > 0 && <Button title="Sincronizar agora" variant="secondary" icon="sync-outline" busy={busy} onPress={() => void run(syncGoogleCalendars)} />}
+      {accounts.map(account => <Section title={account.email} key={account.email}>
+        {account.syncedAt && <Txt muted size={13}>Última atualização {DateTime.fromMillis(account.syncedAt).setLocale('pt-BR').toLocaleString(DateTime.DATETIME_SHORT)}</Txt>}
+        <ErrorLabel message={account.problem ?? undefined} />
+        {!googleCreationAvailable && <Txt muted size={13}>Atualize o build Android do Life para habilitar o envio de eventos.</Txt>}
+        {googleCreationAvailable && <><Txt muted size={13}>{account.canCreate ? 'Envio de novos eventos ativado.' : 'A leitura da agenda está ativada. Autorize o envio para criar eventos no Google pelo Life.'}</Txt>
+        <Button title={account.canCreate ? 'Pausar envios' : 'Permitir criar eventos'} variant="secondary" busy={busy}
+          onPress={() => void run(() => setGoogleCreationPermission(account.email, !account.canCreate))} />
+        {account.canCreate === 1 && account.problem && <Button title="Autorizar envio novamente" variant="secondary" busy={busy}
+          onPress={() => void run(() => setGoogleCreationPermission(account.email, true))} />}</>}
+        {googlePeopleAvailable && <>
+          <Button title={account.contactsEnabled ? 'Desativar busca nos contatos' : 'Autorizar Contatos do Google'}
+            icon="people-outline" variant="secondary" busy={busy}
+            onPress={() => void run(() => setGooglePeopleAccess(account.email, 'contacts', !account.contactsEnabled), false,
+              account.contactsEnabled ? 'Busca nos contatos desativada.' : 'Busca nos contatos ativada.')} />
+          {isWorkspaceAccount(account.email) && <Button title={account.directoryEnabled ? 'Desativar busca no diretório' : 'Autorizar diretório da organização'}
+            icon="business-outline" variant="secondary" busy={busy}
+            onPress={() => void run(() => setGooglePeopleAccess(account.email, 'directory', !account.directoryEnabled), false,
+              account.directoryEnabled ? 'Busca no diretório desativada.' : 'Busca no diretório ativada.')} />}
+        </>}
+        {account.problem && <Button title="Autorizar novamente" variant="secondary" busy={busy} onPress={() => void run(() => connectGoogle(account.email))} />}
+        <Button title="Desconectar" variant="secondary" busy={busy} onPress={() => disconnect(account.email)} />
+      </Section>)}
+    </>}
+    <ErrorLabel message={error} />
+    {feedback && <Txt>{feedback}</Txt>}
+  </ScrollView>;
+}

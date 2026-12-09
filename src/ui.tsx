@@ -1,0 +1,283 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { DateTime } from 'luxon';
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
+import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, type TextInputProps, useColorScheme, View, type ViewStyle } from 'react-native';
+import { dayKey, weekdayLabels } from './model';
+
+// Palette adapted from BR LIFT; the local app owns its branding and navigation.
+const dark = { background: '#151719', surface: '#202327', alt: '#2b3036', text: '#f2f2f3', muted: '#aeb6bf', border: '#363d44', primary: '#cae211', onPrimary: '#11120d', accent: '#cae211', tint: '#30371b', danger: '#fb7185', input: '#181b1e' };
+const light: typeof dark = { background: '#f3f5f2', surface: '#ffffff', alt: '#e8ece5', text: '#17181a', muted: '#5c5e62', border: '#d9ded6', primary: '#cae211', onPrimary: '#11120d', accent: '#566308', tint: '#f2f6d4', danger: '#b42318', input: '#ffffff' };
+export const useTheme = () => useColorScheme() === 'light' ? light : dark;
+export type IconName = ComponentProps<typeof Ionicons>['name'];
+export const Icon = ({ name, size = 20, color }: { name: IconName; size?: number; color?: string }) => {
+  const t = useTheme(); return <Ionicons name={name} size={size} color={color ?? t.text} />;
+};
+export function Txt({ children, size = 15, bold = false, muted = false, color, lines }: { children: ReactNode; size?: number; bold?: boolean; muted?: boolean; color?: string; lines?: number }) {
+  const t = useTheme();
+  return <Text numberOfLines={lines} style={{ color: color ?? (muted ? t.muted : t.text), fontSize: size, fontWeight: bold ? '700' : '400' }}>{children}</Text>;
+}
+export function Card({ children, style }: { children: ReactNode; style?: ViewStyle }) {
+  const t = useTheme();
+  return <View style={[s.card, { borderColor: t.border, backgroundColor: t.surface }, style]}>{children}</View>;
+}
+export function Button({ title, onPress, variant = 'primary', icon, busy, disabled, style }: { title: string; onPress: () => void; variant?: 'primary' | 'secondary' | 'danger'; icon?: IconName; busy?: boolean; disabled?: boolean; style?: ViewStyle }) {
+  const t = useTheme();
+  const color = variant === 'primary' ? t.onPrimary : variant === 'danger' ? t.danger : t.text;
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!busy || !!disabled, busy }} disabled={busy || disabled} onPress={onPress}
+    style={({ pressed }) => [s.button, { backgroundColor: variant === 'primary' ? t.primary : t.alt, opacity: disabled ? 0.45 : pressed || busy ? 0.7 : 1 }, style]}>
+    {busy ? <ActivityIndicator color={color} /> : <>{icon && <Icon name={icon} color={color} size={19} />}<Txt color={color} bold>{title}</Txt></>}
+  </Pressable>;
+}
+export function IconButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={4} onPress={onPress} style={s.iconButton}><Icon name={icon} /></Pressable>;
+}
+export function Chip({ text, selected, onPress }: { text: string; selected?: boolean; onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityState={{ selected: !!selected }} onPress={onPress}
+    style={[s.chip, { backgroundColor: selected ? t.primary : t.alt, borderColor: selected ? t.primary : t.border }]}><Txt size={12} bold color={selected ? t.onPrimary : t.text}>{text}</Txt></Pressable>;
+}
+export function Field({ label, ...rest }: TextInputProps & { label: string }) {
+  const t = useTheme();
+  return <View style={{ gap: 7 }}><Txt size={13} bold>{label}</Txt><TextInput accessibilityLabel={label} placeholderTextColor={t.muted} {...rest}
+    style={[s.field, { color: t.text, borderColor: t.border, backgroundColor: t.input }, rest.multiline && { minHeight: 86, textAlignVertical: 'top' }, rest.style]} /></View>;
+}
+export function Toggle({ label, hint, value, onChange }: { label: string; hint?: string; value: boolean; onChange: (value: boolean) => void }) {
+  const t = useTheme();
+  return <View style={s.between}><View style={{ flex: 1 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
+    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }} thumbColor={value ? t.accent === t.primary ? '#f2f2f3' : t.onPrimary : undefined} /></View>;
+}
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <Card><Txt bold size={17}>{title}</Txt>{children}</Card>;
+}
+export function ModalCard({ close, children }: { close: () => void; children: ReactNode }) {
+  return <Modal animationType="fade" transparent onRequestClose={close}>
+    <View style={s.scrim}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={close} accessible={false} />
+      <Card style={{ width: '100%', maxWidth: 480 }}>{children}</Card>
+    </View>
+  </Modal>;
+}
+export function RadioRow({ label, selected, choose, leading }: {
+  label: string; selected: boolean; choose: () => void; leading?: ReactNode;
+}) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected }} onPress={choose}
+    style={[s.row, { minHeight: 48, gap: 12, paddingHorizontal: 8, borderBottomColor: t.border, borderBottomWidth: 1 }]}>
+    {leading}
+    <View style={s.screen}><Txt>{label}</Txt></View>
+    <Icon name={selected ? 'radio-button-on' : 'radio-button-off'} size={20} color={selected ? t.accent : t.muted} />
+  </Pressable>;
+}
+
+export function ChoiceField<T extends string>({ label, value, options, change, icon, leading }: {
+  label: string; value: T; options: { id: T; label: string; leading?: ReactNode }[];
+  change: (value: T) => void; icon?: IconName; leading?: ReactNode;
+}) {
+  const t = useTheme();
+  const [open, setOpen] = useState(false);
+  const current = options.find(option => option.id === value);
+  const summary = current?.label ?? label;
+  const close = () => setOpen(false);
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}. ${summary}`} accessibilityState={{ expanded: open }}
+      onPress={() => { Keyboard.dismiss(); setOpen(true); }} style={[s.row, { minHeight: 44 }]}>
+      {leading ?? (icon && <Icon name={icon} size={18} color={t.muted} />)}
+      <View style={s.screen}><Txt lines={2}>{summary}</Txt></View>
+      <Icon name="chevron-down" size={18} color={t.muted} />
+    </Pressable>
+    {open && <ModalCard close={close}>
+      <View style={s.between}><Txt bold size={18}>{label}</Txt><IconButton icon="close" label={`Fechar ${label.toLowerCase()}`} onPress={close} /></View>
+      <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
+        {options.map(option => <RadioRow key={option.id} label={option.label} selected={option.id === value}
+          leading={option.leading} choose={() => { close(); change(option.id); }} />)}
+      </ScrollView>
+    </ModalCard>}
+  </>;
+}
+
+export function ErrorLabel({ message }: { message?: string }) {
+  const t = useTheme();
+  return message ? <Text accessibilityRole="alert" style={{ color: t.danger, fontSize: 14 }}>{message}</Text> : null;
+}
+export function FormActions({ children, error }: { children: ReactNode; error?: string }) {
+  const t = useTheme();
+  return <View style={{ gap: 8, padding: 12, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+    <ErrorLabel message={error} />
+    {children}
+  </View>;
+}
+export function CalendarGrid({ month, changeMonth, select, startDay, endDay, compact, counts, todayDay }: {
+  month: DateTime; changeMonth: (month: DateTime) => void; select: (day: string) => void; startDay?: string; endDay?: string;
+  compact?: boolean; counts?: ReadonlyMap<string, number>; todayDay?: string;
+}) {
+  const t = useTheme();
+  const first = month.startOf('month').startOf('week');
+  return <View style={{ gap: compact ? 2 : 4 }}>
+    {!compact && <View style={s.between}>
+      <IconButton icon="chevron-back" label="Mês anterior" onPress={() => changeMonth(month.minus({ months: 1 }))} />
+      <Txt bold>{month.setLocale('pt-BR').toFormat('LLLL yyyy')}</Txt>
+      <IconButton icon="chevron-forward" label="Próximo mês" onPress={() => changeMonth(month.plus({ months: 1 }))} />
+    </View>}
+    <View style={{ flexDirection: 'row' }}>{weekdayLabels.map(w => <View key={w} style={{ flex: 1, alignItems: 'center' }}>
+      <Txt size={11} muted>{w}</Txt>
+    </View>)}</View>
+    {Array.from({ length: 6 }, (_, row) => <View key={row} style={{ flexDirection: 'row' }}>
+      {Array.from({ length: 7 }, (_, col) => {
+        const date = first.plus({ days: row * 7 + col });
+        const day = dayKey(date);
+        const boundary = day === startDay || day === endDay;
+        const inRange = !!(startDay && endDay && day > startDay && day < endDay);
+        const count = counts?.get(day) ?? 0;
+        const current = day === todayDay;
+        const label = date.toFormat('dd/MM/yyyy');
+        const details = count === 1 ? '1 compromisso' : `${count} compromissos`;
+        return <Pressable key={day} accessibilityRole="button" accessibilityLabel={compact && counts && date.month === month.month ? `${label}, ${details}` : label}
+          accessibilityState={{ selected: boundary || inRange }} onPress={() => select(day)}
+          style={{ flex: 1, height: compact ? 32 : 41, alignItems: 'center', justifyContent: 'center',
+            borderRadius: compact ? 8 : boundary ? 22 : 0, backgroundColor: boundary ? t.primary : inRange || current ? t.tint : 'transparent' }}>
+          <Txt bold={boundary || current} size={compact ? 13 : 15} muted={date.month !== month.month && !inRange}
+            color={boundary ? t.onPrimary : inRange || current ? t.accent : undefined}>{date.day}</Txt>
+          {compact && <View style={{ height: 11 }}>
+            {count > 0 && <Txt size={9} color={boundary ? t.onPrimary : t.muted}>{count > 99 ? '99+' : count}</Txt>}
+          </View>}
+        </Pressable>;
+      })}
+    </View>)}
+  </View>;
+}
+export function DateField({ label, value, change, clear }: { label: string; value: string; change: (v: string) => void; clear?: boolean }) {
+  const [month, setMonth] = useState<DateTime>();
+  const t = useTheme();
+  const open = () => setMonth((value ? DateTime.fromISO(value) : DateTime.local()).startOf('month'));
+  return <View style={{ gap: 7, flex: 1 }}><Txt size={13} bold>{label}</Txt>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
+      <Txt bold>{value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar'}</Txt><Icon name="calendar-outline" size={17} />
+    </Pressable>
+    {month && <ModalCard close={() => setMonth(undefined)}>
+      <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />
+      <View style={s.row}>{clear && <Button style={{ flex: 1 }} variant="secondary" title="Limpar" onPress={() => { change(''); setMonth(undefined); }} />}
+        <Button style={{ flex: 1 }} variant="secondary" title="Fechar" onPress={() => setMonth(undefined)} /></View>
+    </ModalCard>}
+  </View>;
+}
+
+const wheelRow = 48;
+function Wheel({ max, value, onChange, label, jump = 0, step }: {
+  max: number; value: number; onChange: (n: number) => void; label: string; jump?: number;
+  step?: { label: string; change: (direction: -1 | 1) => void };
+}) {
+  const t = useTheme();
+  const ref = useRef<ComponentRef<typeof ScrollView>>(null);
+  const rowFor = (n: number) => step ? max - n : n;
+  const offset = rowFor(value) * wheelRow;
+  const initial = useRef({ x: 0, y: offset });
+  const lastJump = useRef(jump);
+  const target = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (jump === lastJump.current) return;
+    lastJump.current = jump;
+    target.current = value;
+    ref.current?.scrollTo({ y: offset, animated: false });
+  }, [jump, offset, value]);
+  return <View style={{ flex: 1, gap: 7, alignItems: 'stretch' }}><View style={{ alignItems: 'center' }}><Txt size={12} muted>{label}</Txt>
+    {step && <IconButton icon="add-circle-outline" label={`Aumentar ${step.label}`} onPress={() => step.change(1)} />}
+  </View>
+    <View style={{ height: wheelRow * 3 }}><View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: wheelRow, height: wheelRow, backgroundColor: t.tint, borderRadius: 10 }} />
+      <ScrollView ref={ref} accessible accessibilityRole="adjustable" accessibilityLabel={label} accessibilityValue={{ now: value, min: 0, max }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={e => {
+          const n = Math.max(0, Math.min(max, value + (e.nativeEvent.actionName === 'increment' ? 1 : -1)));
+          target.current = n;
+          onChange(n); ref.current?.scrollTo({ y: rowFor(n) * wheelRow, animated: false });
+        }}
+        showsVerticalScrollIndicator={false} contentOffset={initial.current} contentContainerStyle={{ paddingVertical: wheelRow }}
+        snapToInterval={wheelRow} decelerationRate="fast" scrollEventThrottle={32} onScrollBeginDrag={() => { target.current = null; }} onScroll={e => {
+          const row = Math.max(0, Math.min(max, Math.round(e.nativeEvent.contentOffset.y / wheelRow)));
+          const n = step ? max - row : row;
+          if (target.current !== null && target.current !== n) return;
+          target.current = null;
+          onChange(n);
+        }}>
+        {Array.from({ length: max + 1 }, (_, row) => {
+          const n = step ? max - row : row;
+          return <Pressable key={n} onPress={() => {
+            target.current = n;
+            ref.current?.scrollTo({ y: row * wheelRow, animated: false });
+            onChange(n);
+          }} style={{ height: wheelRow, alignItems: 'center', justifyContent: 'center' }}>
+            <Txt size={26} bold={n === value} muted={n !== value}>{String(n).padStart(2, '0')}</Txt>
+          </Pressable>;
+        })}
+      </ScrollView>
+    </View>
+    {step && <View style={{ alignItems: 'center' }}><IconButton icon="remove-circle-outline" label={`Diminuir ${step.label}`} onPress={() => step.change(-1)} /></View>}
+  </View>;
+}
+export function TimeField({ label, value, change, large }: { label: string; value: string; change: (v: string) => void; large?: boolean }) {
+  const [editing, setEditing] = useState<number[]>(); const t = useTheme();
+  return <View style={{ gap: 7, flex: 1 }}><Txt size={13} bold>{label}</Txt>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(value.split(':').map(Number))} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
+      <Txt bold size={large ? 42 : 17}>{value}</Txt><Icon name="time-outline" size={large ? 28 : 17} />
+    </Pressable>
+    {editing && <ModalCard close={() => setEditing(undefined)}><Txt size={18} bold>{label}</Txt>
+      <View style={s.row}><Wheel label="Hora" max={23} value={editing[0]} onChange={n => setEditing(v => v && [n, v[1]])} />
+        <Wheel label="Minuto" max={59} value={editing[1]} onChange={n => setEditing(v => v && [v[0], n])} /></View>
+      <Button title="Confirmar" onPress={() => { change(editing.map(n => String(n).padStart(2, '0')).join(':')); setEditing(undefined); }} />
+    </ModalCard>}
+  </View>;
+}
+export function DurationField({ label, value, change, min = 0, max, preview, withDays, displayText, clear }: {
+  label: string; value: number; change: (minutes: number) => void; min?: number; max: number; preview?: (minutes: number, openedAt: number) => string;
+  withDays?: boolean; displayText?: string; clear?: () => void;
+}) {
+  const t = useTheme();
+  const [editing, setEditing] = useState<{ minutes: number; jump: number; openedAt: number }>();
+  const clamp = (minutes: number) => Math.max(min, Math.min(max, minutes));
+  const adjust = (getValue: (minutes: number) => number, jump = false) => setEditing(current => {
+    if (!current) return current;
+    const selected = getValue(current.minutes);
+    const minutes = clamp(selected);
+    if (!jump && minutes === selected && minutes === current.minutes) return current;
+    return { ...current, minutes, jump: current.jump + (jump || minutes !== selected ? 1 : 0) };
+  });
+  const fullHours = Math.floor(value / 60);
+  const display = displayText ?? `${withDays ? `${Math.floor(fullHours / 24)} d ` : ''}${String(withDays ? fullHours % 24 : fullHours).padStart(2, '0')} h ${String(value % 60).padStart(2, '0')} min`;
+  return <View style={{ gap: 7 }}>
+    <Txt size={13} bold>{label}</Txt>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}. ${display}`}
+      onPress={() => { Keyboard.dismiss(); setEditing({ minutes: clamp(value), jump: 0, openedAt: Date.now() }); }}
+      style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
+      <Txt bold size={17}>{display}</Txt><Icon name="time-outline" size={17} />
+    </Pressable>
+    {editing && <ModalCard close={() => setEditing(undefined)}>
+      <View style={{ gap: 4 }}>
+        <Txt size={18} bold>{label}</Txt>
+        {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}
+      </View>
+      <View style={s.row}>
+        {withDays && <Wheel label="Dias" max={Math.floor(max / 1440)} value={Math.floor(editing.minutes / 1440)} jump={editing.jump}
+          step={{ label: 'um dia', change: direction => adjust(v => v + direction * 1440, true) }}
+          onChange={days => adjust(minutes => days * 1440 + minutes % 1440)} />}
+        <Wheel label="Horas" max={withDays ? 23 : Math.floor(max / 60)} value={Math.floor((withDays ? editing.minutes % 1440 : editing.minutes) / 60)} jump={editing.jump}
+          step={{ label: 'uma hora', change: direction => adjust(v => v + direction * 60, true) }}
+          onChange={hours => adjust(minutes => (withDays ? Math.floor(minutes / 1440) * 1440 : 0) + hours * 60 + minutes % 60)} />
+        <Wheel label="Minutos" max={59} value={editing.minutes % 60} jump={editing.jump}
+          step={{ label: 'cinco minutos', change: direction => adjust(v => v + direction * 5, true) }}
+          onChange={part => adjust(minutes => Math.floor(minutes / 60) * 60 + part)} />
+      </View>
+      <Button title="Confirmar" style={{ marginTop: 20 }} onPress={() => { change(editing.minutes); setEditing(undefined); }} />
+      {clear && <Button title="Desativar aviso" variant="secondary" onPress={() => { clear(); setEditing(undefined); }} />}
+    </ModalCard>}
+  </View>;
+}
+export const s = StyleSheet.create({
+  screen: { flex: 1 }, row: { flexDirection: 'row', alignItems: 'center', gap: 8 }, wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  card: { borderWidth: 1, borderRadius: 20, padding: 16, gap: 13 },
+  button: { minHeight: 48, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 13 },
+  iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  chip: { minHeight: 38, justifyContent: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 11 },
+  field: { borderRadius: 12, borderWidth: 1, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  scrim: { flex: 1, backgroundColor: '#0009', alignItems: 'center', justifyContent: 'center', padding: 16 },
+  body: { padding: 16, gap: 14, paddingBottom: 32 },
+});

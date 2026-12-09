@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { freshEntry } from '../src/model';
+import { googleCreateBody } from '../src/googleCalendar/create';
+import { syncGoogleCalendars } from '../src/googleCalendar/sync';
+
+const mocks = vi.hoisted(() => ({
+  authorize: vi.fn(), listGoogleAccounts: vi.fn(), listGoogleSources: vi.fn(),
+  listGoogleCalendars: vi.fn(), listGoogleChanges: vi.fn(),
+  readGoogleEvents: vi.fn(), saveGoogleSource: vi.fn(), retireGoogleSource: vi.fn(),
+  advanceGoogleSource: vi.fn(), noteGoogleSync: vi.fn(), listGoogleCreationLinks: vi.fn(),
+  setGoogleWriteDestination: vi.fn(), listGoogleCreateJobs: vi.fn(),
+  authorizeCreate: vi.fn(), createGoogleEvent: vi.fn(), startGoogleCreation: vi.fn(), completeGoogleCreation: vi.fn(), noteGoogleCreationProblem: vi.fn(),
+}));
+
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
+vi.mock('../src/storage', () => ({
+  listGoogleAccounts: mocks.listGoogleAccounts, listGoogleSources: mocks.listGoogleSources,
+  readGoogleEvents: mocks.readGoogleEvents, saveGoogleSource: mocks.saveGoogleSource,
+  retireGoogleSource: mocks.retireGoogleSource, advanceGoogleSource: mocks.advanceGoogleSource, noteGoogleSync: mocks.noteGoogleSync,
+  listGoogleCreationLinks: mocks.listGoogleCreationLinks, setGoogleWriteDestination: mocks.setGoogleWriteDestination,
+  listGoogleCreateJobs: mocks.listGoogleCreateJobs,
+  startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
+}));
+vi.mock('../src/googleCalendar/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
+  listGoogleCalendars: mocks.listGoogleCalendars, listGoogleChanges: mocks.listGoogleChanges,
+  createGoogleEvent: mocks.createGoogleEvent,
+}));
+
+const first = 'first@example.com';
+const second = 'second@example.com';
+const source = { id: 'shared@example.com', email: first, rank: 1, token: 'first-cursor' };
+
+afterEach(() => vi.unstubAllEnvs());
+beforeEach(() => {
+  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', 'corp.example.com');
+  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_LABEL', 'Empresa de teste');
+  vi.resetAllMocks();
+  mocks.authorize.mockImplementation(async (email: string) => ({ email, accessToken: `fixture:${email}` }));
+  mocks.listGoogleSources.mockResolvedValue([source]);
+  mocks.listGoogleCreationLinks.mockResolvedValue([]);
+  mocks.listGoogleCreateJobs.mockResolvedValue([]);
+  mocks.listGoogleChanges.mockResolvedValue({ items: [], full: true, nextSyncToken: 'second-cursor' });
+});
+
+it('syncs a shared calendar once using the account with the strongest permission and a fresh cursor', async () => {
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first }, { email: second }]);
+  mocks.listGoogleCalendars.mockResolvedValueOnce({ items: [{ id: source.id, accessRole: 'reader' }] })
+    .mockResolvedValueOnce({ items: [{ id: source.id, accessRole: 'owner' }] });
+
+  await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 2, changed: true, problems: 0 });
+  expect(mocks.authorize.mock.calls).toEqual([[first, false], [second, false]]);
+  expect(mocks.listGoogleChanges.mock.calls).toEqual([[`fixture:${second}`, source.id, undefined]]);
+  expect(mocks.saveGoogleSource).toHaveBeenCalledWith({ id: source.id, email: second, rank: 4, token: 'second-cursor', defaults: [] },
+    expect.objectContaining({ googleSource: source.id }), { entries: [], events: [], removedEvents: undefined });
+});
+
+const workAccount = 'work@corp.example.com';
+const away = googleCreateBody({ ...freshEntry('away', 'local', '2028-04-05'), title: 'Fora', kind: 'away', allDay: true });
+const job = { entryId: 'away', sourceId: workAccount, remoteId: away.id, body: away, attempted: 0 };
+
+it('identifica a agenda principal mesmo sem eventos novos e grava usando a conta Empresa de teste autorizada', async () => {
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first, canCreate: 1 }, { email: workAccount, canCreate: 1 }]);
+  mocks.listGoogleSources.mockResolvedValue([{ id: workAccount, email: first, rank: 4, token: 'cursor', writeEmail: first }]);
+  mocks.listGoogleCalendars.mockResolvedValueOnce({ items: [{ id: workAccount, accessRole: 'owner' }] })
+    .mockResolvedValueOnce({ items: [{ id: workAccount, accessRole: 'owner', primary: true }] });
+  mocks.listGoogleChanges.mockResolvedValue({ items: [], full: false, nextSyncToken: 'next' });
+  mocks.listGoogleCreateJobs.mockResolvedValue([job]);
+  mocks.authorizeCreate.mockResolvedValue({ email: workAccount, accessToken: 'workAccount-token' });
+  mocks.startGoogleCreation.mockResolvedValue(true);
+  mocks.createGoogleEvent.mockResolvedValue(away);
+
+  await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 2, changed: true, problems: 0 });
+  expect(mocks.advanceGoogleSource).toHaveBeenCalledWith({ id: workAccount, email: first, rank: 4, token: 'next', primaryEmail: workAccount, defaults: [] });
+  expect(mocks.setGoogleWriteDestination).toHaveBeenCalledWith(workAccount, workAccount, false);
+  expect(mocks.createGoogleEvent).toHaveBeenCalledWith('workAccount-token', workAccount, away);
+  expect(mocks.completeGoogleCreation).toHaveBeenCalledWith(job, away, expect.objectContaining({ kind: 'away' }));
+});
+
+it('mantém o bloqueio pendente se a única credencial for de alguém com acesso delegado', async () => {
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first, canCreate: 1 }]);
+  mocks.listGoogleCalendars.mockResolvedValue({ items: [{ id: workAccount, accessRole: 'writer' }] });
+  mocks.listGoogleCreateJobs.mockResolvedValue([job]);
+  mocks.authorizeCreate.mockResolvedValue({ email: first, accessToken: 'delegated-token' });
+  await syncGoogleCalendars();
+  expect(mocks.noteGoogleCreationProblem).toHaveBeenCalledWith('away', expect.stringContaining('agenda principal'), false);
+  expect(mocks.startGoogleCreation).not.toHaveBeenCalled();
+  expect(mocks.createGoogleEvent).not.toHaveBeenCalled();
+});
+
+it('keeps an offline calendar if the account list cannot be fetched', async () => {
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first }]);
+  mocks.listGoogleCalendars.mockRejectedValue(new Error('Sem internet'));
+
+  await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 1, changed: false, problems: 1 });
+  expect(mocks.retireGoogleSource).not.toHaveBeenCalled();
+  expect(mocks.saveGoogleSource).not.toHaveBeenCalled();
+  expect(mocks.noteGoogleSync).toHaveBeenCalledWith(first, 'Sem internet');
+});
+
+it('reprojeta os avisos quando mudam os padrões da agenda sem eventos novos', async () => {
+  const defaults = [{ method: 'popup', minutes: 1440 }];
+  const event = { id: 'unchanged', start: { date: '2027-01-08' }, end: { date: '2027-01-09' } };
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first }]);
+  mocks.listGoogleCalendars.mockResolvedValue({ items: [{ id: source.id, accessRole: 'reader', defaultReminders: defaults }] });
+  mocks.listGoogleChanges.mockResolvedValue({ items: [], full: false, nextSyncToken: 'after-default' });
+  mocks.readGoogleEvents.mockResolvedValue([event]);
+  await expect(syncGoogleCalendars()).resolves.toMatchObject({ changed: true, problems: 0 });
+  expect(mocks.saveGoogleSource).toHaveBeenCalledWith(expect.objectContaining({ defaults }), expect.anything(), {
+    entries: [expect.objectContaining({ mode: 'notification', offsets: [1440] })], events: [], removedEvents: [],
+  });
+});
+
+it('preserva a conta confirmada quando muda o acesso de escrita de uma agenda compartilhada', async () => {
+  const body = googleCreateBody({ ...freshEntry('with-guest', 'local', '2028-04-05'), title: 'Teste',
+    allDay: true, guests: 'guest@example.com' }, false, true);
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: second, canCreate: 1 }]);
+  mocks.listGoogleCalendars.mockResolvedValue({ items: [{ id: source.id, accessRole: 'writer' }] });
+  mocks.listGoogleCreateJobs.mockResolvedValue([{ entryId: 'with-guest', sourceId: source.id, remoteId: body.id, body, inviteEmail: first }]);
+  mocks.authorizeCreate.mockResolvedValue({ email: second, accessToken: 'other-token' });
+  await syncGoogleCalendars();
+  expect(mocks.noteGoogleCreationProblem).toHaveBeenCalledWith('with-guest', expect.stringContaining('conta de envio'), false);
+  expect(mocks.createGoogleEvent).not.toHaveBeenCalled();
+});

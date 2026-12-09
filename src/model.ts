@@ -1,0 +1,523 @@
+import { DateTime, IANAZone, type Zone } from 'luxon';
+import type { ContactSuggestion } from './googleCalendar/people';
+import type { GoogleEventDetails } from './googleCalendar/projection';
+import { findImportedOccurrences, importedOccurrences, nextImportedOccurrence } from './icalSchedule';
+
+export type Mode = 'silent' | 'notification' | 'alarm';
+export type Kind = 'event' | 'task' | 'away' | 'birthday' | 'alarm';
+export type Attendance = 'inPerson' | 'online';
+export const eventStatuses = { pending: 'Pendente', inProgress: 'Em andamento', done: 'Finalizado' } as const;
+export type EventStatus = keyof typeof eventStatuses;
+export type Frequency = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type AlarmPause = { startDay?: string; endDay?: string };
+export type AlarmPauseWindow = { startAt?: number; endBefore?: number };
+export const maxAlarmAdvance = 7 * 24 * 60;
+export const maxNotificationAdvance = 28 * 24 * 60;
+export const maxSnooze = 24 * 60 - 1;
+export const defaultAlarmAdvance = 30;
+export const defaultAlarmNotice = 120;
+export const defaultRingMinutes = 5;
+export const maxRingMinutes = 24 * 60 - 1;
+export type Calendar = {
+  id: string; name: string; color: string; mode: Mode; visible: boolean; googleSource?: string; googleWritable?: boolean;
+  googleReadAccount?: string; googleWriteAccount?: string;
+  googlePrimaryAccount?: string; googlePrimaryWritable?: boolean; googleMeetSupported?: boolean;
+};
+export type AlarmSettings = {
+  alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean; alarmSkipDay?: string;
+  alarmPause?: AlarmPause | null; alarmTone?: { uri: string; title: string } | null;
+  sound: 'default' | 'gentle' | 'silent' | 'custom'; vibrate: boolean; snooze: number; ringMinutes?: number;
+};
+export type EventAlarm = AlarmSettings & { id: string; text?: string };
+export type RecurrencePoint = number | string;
+export type RecurrenceDates = {
+  startDay: string; endDay: string; startTime: string; endTime: string; allDay: boolean; zone: string;
+};
+export type Entry = AlarmSettings & {
+  id: string; calendarId: string | null; title: string; kind: Kind;
+  startDay: string; endDay: string; startTime: string; endTime: string; zone: string; allDay: boolean;
+  frequency: Frequency; interval: number; weekdays: number[]; until: string;
+  mode: Mode | 'inherit'; offsets: number[]; enabled: boolean;
+  status?: EventStatus; occurrenceStatuses?: Record<string, EventStatus>;
+  attendance?: Attendance; includeInTimeline?: boolean; awayDeclineNew?: boolean;
+  notifyWithAlarm?: boolean; notificationTime?: string; alarms?: EventAlarm[]; skipDay: string;
+  guests: string; guestContacts?: ContactSuggestion[]; meeting: string; location: string; description: string; attachment: string;
+  color: string; visibility: 'default' | 'private' | 'public'; busy: boolean;
+  completed: string[];
+  icalSchedule?: string; icalSeries?: boolean; icalParentId?: string; googleSource?: string;
+  recurrenceRange?: { from?: RecurrencePoint; before?: RecurrencePoint; excluded?: RecurrencePoint[] };
+  recurrenceShift?: { dates: RecurrenceDates; until: string; start: number; end: number };
+  recurrenceId?: RecurrencePoint;
+  googleDetails?: GoogleEventDetails; googleAlertOverride?: boolean;
+  googleEventId?: string; googleMeetStatus?: 'pending' | 'failure';
+  googlePending?: { attempted: boolean; problem: string | null }; googleCreated?: boolean;
+  googleLocalDetails?: { guests: string; meeting: string; attachment: string };
+};
+export type Occurrence = { entry: Entry; day: string; start: DateTime; end: DateTime; key: string; recurrencePoint?: RecurrencePoint };
+export type AlertJob = { id: string; source: string; at: number; title: string; mode: 'alarm' | 'notification'; vibrate: boolean; snooze: number; sound: Entry['sound'];
+  toneUri?: string; alarmAt?: number; ringMinutes?: number };
+
+export const colors = ['#cae211', '#60a5fa', '#f28e82', '#c4a1ff', '#4ade80', '#fbbf24', '#67e8f9', '#f49dc2'];
+export const labels: Record<Kind, string> = { event: 'Evento', task: 'Tarefa', away: 'Fora do escritório', birthday: 'Aniversário', alarm: 'Despertador' };
+export const modes: Record<Mode, string> = { silent: 'Só visível', notification: 'Notificar', alarm: 'Despertar' };
+export const frequencies: Record<Frequency, string> = { none: 'Não se repete', daily: 'Diariamente', weekly: 'Semanalmente', monthly: 'Mensalmente', yearly: 'Anualmente' };
+export const weekdayLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+export const dayKey = (d: DateTime) => d.toISODate() ?? '';
+export const today = () => dayKey(DateTime.local());
+const civil = (day: string) => DateTime.fromISO(day, { zone: 'UTC' }).startOf('day');
+const zoned = (day: string, time: string, zone: string) => DateTime.fromISO(`${day}T${time}`, { zone });
+const dayDiff = (a: DateTime, b: DateTime) => Math.round(a.diff(b, 'days').days);
+export const isDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && civil(day).isValid;
+const isTime = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+export function effectiveMode(entry: Entry, calendar?: Calendar): Mode {
+  if (entry.kind === 'alarm') return 'alarm';
+  return entry.mode === 'inherit' ? calendar?.mode ?? 'silent' : entry.mode;
+}
+
+export const hasAlarm = (entry: Entry, calendar?: Calendar) => effectiveMode(entry, calendar) === 'alarm';
+
+export function alarmPauseFor(entry: AlarmSettings & { kind?: Kind; skipDay?: string }): AlarmPause | undefined {
+  if (entry.alarmPause) return entry.alarmPause;
+  if (entry.alarmEnabled === false) return {};
+  const skipped = entry.kind === 'alarm' ? entry.skipDay : entry.alarmSkipDay;
+  return skipped ? { startDay: skipped, endDay: skipped } : undefined;
+}
+
+export function validateAlarmPause(pause: AlarmPause | null | undefined) {
+  if (pause?.startDay && !isDay(pause.startDay) || pause?.endDay && !isDay(pause.endDay)) return 'Informe datas válidas para a pausa.';
+  if (pause?.startDay && pause.endDay && pause.endDay < pause.startDay) return 'A data de fim deve ser igual ou posterior ao início.';
+}
+
+export function selectAlarmPauseDay(pause: AlarmPause, day: string): AlarmPause {
+  if (!pause.startDay || pause.endDay || day < pause.startDay) return { startDay: day };
+  return { startDay: pause.startDay, endDay: day };
+}
+
+export function alarmPauseWindow(entry: AlarmSettings, zone: string): AlarmPauseWindow | undefined {
+  const pause = entry.alarmPause;
+  if (!pause) return;
+  return {
+    ...(pause.startDay ? { startAt: +zoned(pause.startDay, '00:00', zone) } : {}),
+    ...(pause.endDay ? { endBefore: +zoned(pause.endDay, '00:00', zone).plus({ days: 1 }) } : {}),
+  };
+}
+
+export const isAlarmPaused = (pause: AlarmPauseWindow | undefined, at: number) =>
+  !!pause && at >= (pause.startAt ?? -Infinity) && at < (pause.endBefore ?? Infinity);
+
+export const alarmAdvance = (entry: Entry) => entry.alarmOffset ?? (entry.kind === 'alarm' || entry.notifyWithAlarm ? 0 : entry.offsets[0] ?? 0);
+
+const primaryAlarm = 'primary';
+
+export function newEventAlarm(id: string): EventAlarm {
+  return { id, alarmTime: '09:00', alarmOffset: defaultAlarmAdvance, alarmNoticeOffset: defaultAlarmNotice,
+    sound: 'default', vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes };
+}
+
+export function eventAlarms(entry: Entry): EventAlarm[] {
+  if (entry.kind !== 'alarm' && entry.alarms?.length) return entry.alarms;
+  const offsets = entry.alarmOffset !== undefined || entry.kind === 'alarm' || entry.notifyWithAlarm || !entry.offsets.length
+    ? [alarmAdvance(entry)] : [...new Set(entry.offsets)];
+  return offsets.map((alarmOffset, index) => ({
+    id: index === 0 ? primaryAlarm : `previous-${alarmOffset}`,
+    alarmOffset, alarmTime: entry.alarmTime, alarmNoticeOffset: entry.alarmNoticeOffset, alarmPause: entry.alarmPause,
+    alarmSkipDay: entry.alarmSkipDay, alarmEnabled: entry.alarmEnabled, sound: entry.sound, alarmTone: entry.alarmTone,
+    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes,
+  }));
+}
+
+export const alarmSource = (entry: Entry, alarm: EventAlarm) => alarm.id === primaryAlarm ? entry.id : `${entry.id}:alarm:${alarm.id}`;
+export const alarmTitle = (entry: Entry, alarm: EventAlarm) => alarm.text?.trim() || entry.title;
+
+export function entryAlerts(entry: Entry, calendar?: Calendar) {
+  const mode = effectiveMode(entry, calendar);
+  return { alarm: mode === 'alarm', notification: mode === 'notification' || (mode === 'alarm' && entry.kind !== 'alarm' && !!entry.notifyWithAlarm) };
+}
+
+export function changeEntryAlert(entry: Entry, calendar: Calendar | undefined, alert: 'alarm' | 'notification', value: boolean): Entry {
+  if (entry.kind === 'alarm') return alert === 'alarm' ? { ...entry, enabled: value } : entry;
+  const current = entryAlerts(entry, calendar);
+  const alarm = alert === 'alarm' ? value : current.alarm;
+  const notification = alert === 'notification' ? value : current.notification;
+  const mode = alarm ? 'alarm' : notification ? 'notification' : 'silent';
+  const alarmOffset = alarm && !current.alarm ? entry.alarmOffset ?? defaultAlarmAdvance
+    : alarm && notification && !current.notification ? entry.alarmOffset ?? entry.offsets[0] ?? 0 : entry.alarmOffset;
+  return { ...entry, mode, notifyWithAlarm: alarm && notification, alarmOffset,
+    ...(alarm && !current.alarm ? { alarmEnabled: true, alarmNoticeOffset: entry.alarmNoticeOffset === undefined ? defaultAlarmNotice : entry.alarmNoticeOffset } : {}) };
+}
+
+export function attendanceFor(entry: Entry): Attendance {
+  if (entry.attendance) return entry.attendance;
+  const online = /(?:meet\.google\.com|zoom\.us|teams\.microsoft\.com|webex\.com|whereby\.com)/i;
+  return entry.meeting.trim() || /^(?:online|remoto|virtual)$/i.test(entry.location.trim()) || online.test(`${entry.location} ${entry.description}`) ? 'online' : 'inPerson';
+}
+
+export function legacyEntry(entry: Entry): Entry {
+  return entry.kind === 'task' || entry.kind === 'birthday' ? { ...entry, kind: 'event' } : entry;
+}
+
+export const eventStatus = (entry: Entry, occurrence?: string): EventStatus =>
+  (occurrence ? entry.occurrenceStatuses?.[occurrence] : undefined) ?? entry.status ?? 'pending';
+
+export const repeats = (entry: Entry) => !!entry.icalSeries || entry.frequency !== 'none';
+export const recurrencePointFor = (item: Occurrence): RecurrencePoint =>
+  item.recurrencePoint ?? (item.entry.allDay ? item.day : +item.start);
+
+export const occurrenceStatusKey = (item: Occurrence) =>
+  item.entry.frequency !== 'none' || item.entry.icalSeries
+    ? (item.entry.icalSchedule && !item.entry.allDay ? String(+item.start) : item.day)
+    : undefined;
+
+export const appearsInTimeline = (entry: Entry, series?: Entry) =>
+  entry.kind !== 'alarm' && (entry.includeInTimeline ?? series?.includeInTimeline) === true && attendanceFor(entry) === 'inPerson';
+
+export function freshEntry(id: string, calendarId: string | null, day: string, kind: Kind = 'event'): Entry {
+  const now = DateTime.local().plus({ hours: 1 }).startOf('hour');
+  const initial = kind === 'alarm' ? '07:00' : now.toFormat('HH:mm');
+  const sameDay = kind !== 'alarm' && day === today() && dayKey(now) !== day ? dayKey(now) : day;
+  const start = DateTime.fromISO(`${sameDay}T${initial}`);
+  const end = start.plus({ hours: 1 });
+  return {
+    id, calendarId, kind, title: '', startDay: sameDay, endDay: kind === 'alarm' ? sameDay : dayKey(end),
+    startTime: initial, endTime: end.toFormat('HH:mm'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo',
+    allDay: false, frequency: 'none', interval: 1, weekdays: [], until: '',
+    mode: kind === 'alarm' ? 'alarm' : 'inherit', offsets: [0], alarmTime: '09:00', enabled: true,
+    sound: 'default', vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes, skipDay: '', guests: '', meeting: '', location: '', description: '', attachment: '',
+    color: '', visibility: 'default', busy: true, completed: [],
+  };
+}
+
+export function standaloneWeekdays(entry: Entry) {
+  if (entry.frequency === 'daily') return [1, 2, 3, 4, 5, 6, 7];
+  if (entry.frequency === 'weekly') return entry.weekdays.length ? entry.weekdays : [civil(entry.startDay).weekday];
+  return [];
+}
+
+export function scheduleStandaloneAlarm(entry: Entry, now: DateTime = DateTime.local()): Entry {
+  const here = now.setZone(entry.zone);
+  let day = here.startOf('day');
+  const weekdays = standaloneWeekdays(entry);
+  if (+zoned(dayKey(day), entry.startTime, entry.zone) <= +here) day = day.plus({ days: 1 });
+  if (weekdays.length) {
+    const waiting = Math.min(...weekdays.map(weekday => (weekday - day.weekday + 7) % 7));
+    day = day.plus({ days: waiting });
+  }
+  const startDay = dayKey(day);
+  return { ...entry, startDay, endDay: startDay, weekdays, frequency: weekdays.length ? 'weekly' : 'none', interval: 1, until: '', alarmOffset: 0 };
+}
+
+export function validateEntry(e: Entry): string | undefined {
+  if (!e.title.trim()) return 'Informe um título.';
+  if (!isDay(e.startDay) || !isDay(e.endDay)) return 'Informe datas válidas.';
+  if (!IANAZone.isValidZone(e.zone)) return 'Informe um fuso válido, como America/Sao_Paulo.';
+  if (e.endDay < e.startDay) return 'O término deve ser posterior ao início.';
+  if (!isTime(e.startTime) || !isTime(e.endTime) || !isTime(e.alarmTime)) return 'Informe um horário válido.';
+  if (e.notificationTime !== undefined && !isTime(e.notificationTime)) return 'Informe um horário válido para a notificação.';
+  if (!e.allDay && e.kind !== 'alarm' && +zoned(e.endDay, e.endTime, e.zone) <= +zoned(e.startDay, e.startTime, e.zone)) return 'O término deve ser posterior ao início.';
+  if (e.until && (!isDay(e.until) || e.until < e.startDay)) return 'A repetição precisa terminar na data inicial ou depois dela.';
+  if (!Number.isInteger(e.interval) || e.interval < 1 || e.interval > 365) return 'Use um intervalo de repetição entre 1 e 365.';
+  if (e.offsets.some(n => !Number.isInteger(n) || n < 0 || n > maxNotificationAdvance)) return 'Use notificações com até 28 dias de antecedência.';
+  return validateAlarmSettings(e) ?? e.alarms?.map(validateAlarmSettings).find(Boolean);
+}
+
+function validateAlarmSettings(alarm: AlarmSettings): string | undefined {
+  if (!isTime(alarm.alarmTime)) return 'Informe um horário válido para o despertador.';
+  if (alarm.alarmOffset !== undefined && (!Number.isInteger(alarm.alarmOffset) || alarm.alarmOffset < 0 || alarm.alarmOffset > maxAlarmAdvance)) return 'Use uma antecedência de até 7 dias para o despertador.';
+  if (alarm.alarmNoticeOffset != null && (!Number.isInteger(alarm.alarmNoticeOffset) || alarm.alarmNoticeOffset < 0 || alarm.alarmNoticeOffset > maxAlarmAdvance)) return 'Use uma antecedência de até 7 dias para o aviso do despertador.';
+  if (!Number.isInteger(alarm.snooze) || alarm.snooze < 1 || alarm.snooze > maxSnooze) return 'Use uma soneca entre 1 minuto e 23 horas e 59 minutos.';
+  if (alarm.ringMinutes !== undefined && (!Number.isInteger(alarm.ringMinutes) || alarm.ringMinutes < 1 || alarm.ringMinutes > maxRingMinutes)) return 'Use um tempo de toque entre 1 minuto e 23 horas e 59 minutos.';
+  return validateAlarmPause(alarm.alarmPause);
+}
+
+function nextMatchingDay(e: Entry, anchor: DateTime, from: DateTime, last: DateTime): DateTime | undefined {
+  if (+from <= +anchor) return anchor;
+  const step = Math.max(1, e.interval);
+  switch (e.frequency) {
+    case 'none': return;
+    case 'daily': return anchor.plus({ days: Math.ceil(dayDiff(from, anchor) / step) * step });
+    case 'weekly': {
+      const days = e.weekdays.length ? e.weekdays.filter(n => Number.isInteger(n) && n >= 1 && n <= 7).sort((a, b) => a - b) : [anchor.weekday];
+      if (!days.length) return;
+      const firstWeek = anchor.startOf('week');
+      const weeks = dayDiff(from.startOf('week'), firstWeek) / 7;
+      const activeWeek = firstWeek.plus({ weeks: Math.ceil(weeks / step) * step });
+      const weekday = days.find(day => +activeWeek > +from || day >= from.weekday);
+      return weekday === undefined ? activeWeek.plus({ weeks: step, days: days[0] - 1 }) : activeWeek.plus({ days: weekday - 1 });
+    }
+    case 'monthly':
+    case 'yearly': {
+      const monthly = e.frequency === 'monthly';
+      const unit = monthly ? 'months' : 'years';
+      const periods = (date: DateTime) => monthly ? (date.year - anchor.year) * 12 + date.month - anchor.month : date.year - anchor.year;
+      // Gregorian dates repeat every 400 years. After a full cycle, a date
+      // that cannot occur at this interval won't become valid later.
+      const cycle = monthly ? 4800 : 400;
+      const first = Math.ceil(periods(from) / step) * step;
+      const stop = Math.min(periods(last), first + cycle * step);
+      for (let elapsed = first; elapsed <= stop; elapsed += step) {
+        const date = anchor.plus({ [unit]: elapsed });
+        if (+date >= +from && date.day === anchor.day) return date;
+      }
+    }
+  }
+}
+
+const occurrenceWindows = new WeakMap<Entry, Map<string, Occurrence[]>>();
+
+export function occurrences(e: Entry, from: DateTime, to: DateTime): Occurrence[] {
+  let windows = occurrenceWindows.get(e);
+  if (!windows) {
+    windows = new Map();
+    occurrenceWindows.set(e, windows);
+  }
+  const key = `${+from}:${from.zoneName}:${+to}:${to.zoneName}`;
+  const cached = windows.get(key);
+  if (cached) return cached;
+  const items = e.recurrenceRange || e.recurrenceShift ? [...entryOccurrences(e, from, to)] :
+    e.icalSchedule ? importedOccurrences(e, from, to) : [...localOccurrences(e, from, to)];
+  if (items.length <= 512) {
+    if (windows.size === 4) {
+      const oldest = windows.keys().next().value;
+      if (oldest !== undefined) windows.delete(oldest);
+    }
+    windows.set(key, items);
+  }
+  return items;
+}
+
+export function nextOccurrence(e: Entry, from: DateTime, accept?: (item: Occurrence) => boolean): Occurrence | undefined {
+  if (e.recurrenceRange || e.recurrenceShift) return entryOccurrences(e, from, undefined, accept, 1).next().value;
+  if (e.icalSchedule) return nextImportedOccurrence(e, from, accept);
+  for (const item of localOccurrences(e, from)) {
+    if (!accept || accept(item)) return item;
+  }
+}
+
+export function shiftWallTime(date: DateTime, milliseconds: number, zone: string | Zone = date.zone) {
+  return date.toUTC(0, { keepLocalTime: true }).plus({ milliseconds }).setZone(zone, { keepLocalTime: true });
+}
+
+export function recurrenceInstant(point: RecurrencePoint, zone: string) {
+  return typeof point === 'number' ? DateTime.fromMillis(point, { zone }) : DateTime.fromISO(point, { zone });
+}
+
+const sourceSchedules = new WeakMap<Entry, Entry>();
+
+function* entryOccurrences(entry: Entry, from: DateTime, to?: DateTime, accept?: (item: Occurrence) => boolean, limit = Infinity): Generator<Occurrence, undefined> {
+  const { recurrenceRange: range, recurrenceShift: shift } = entry;
+  let source = entry;
+  if (shift) {
+    source = sourceSchedules.get(entry) ?? { ...entry, ...shift.dates, until: shift.until };
+    sourceSchedules.set(entry, source);
+  }
+  const excluded = range?.excluded;
+  const zone = source.allDay ? from.zoneName ?? source.zone : source.zone;
+  const outputZone = entry.allDay ? from.zone : entry.zone;
+  const lower = range?.from === undefined ? undefined : recurrenceInstant(range.from, zone);
+  const upper = range?.before === undefined ? undefined : recurrenceInstant(range.before, zone);
+  let first = from;
+  let last = to;
+  if (shift) {
+    // Search in the original calendar so a timing edit preserves the recurrence rule,
+    // including BYDAY, COUNT and RDATE. Check the visible interval after shifting.
+    const margin = Math.abs(shift.start - shift.end) + 86_400_000;
+    first = shiftWallTime(from.setZone(outputZone), -shift.start - margin, zone);
+    last = to && shiftWallTime(to.setZone(outputZone), -shift.start + 86_400_000, zone);
+  }
+  if (lower && +lower > +first) first = lower;
+  if (last && +last <= +first) return;
+
+  const project = (item: Occurrence) => {
+    const point = recurrencePointFor(item);
+    if ((lower && +item.start < +lower) || excluded?.includes(point)) return;
+    if (shift) {
+      const start = shiftWallTime(item.start.setZone(zone), shift.start, outputZone);
+      const end = shiftWallTime(item.end.setZone(zone), shift.end, outputZone);
+      if (+end <= +from || (to && +start >= +to)) return;
+      const day = dayKey(start);
+      item = { ...item, start, end: +end <= +start ? start.plus({ minutes: 1 }) : end, day, recurrencePoint: point,
+        entry, key: `${entry.id}:${point}` };
+    }
+    return !accept || accept(item) ? item : undefined;
+  };
+  if (source.icalSchedule && accept) {
+    for (const item of findImportedOccurrences(source, first, last, candidate => !!project(candidate), limit, upper)) {
+      yield project(item)!;
+    }
+    return;
+  }
+  const candidates = source.icalSchedule ? importedOccurrences(source, first, last!, upper) : localOccurrences(source, first, last, upper);
+  for (const item of candidates) {
+    const projected = project(item);
+    if (projected) {
+      yield projected;
+      if (--limit === 0) return;
+    }
+  }
+}
+
+function* localOccurrences(e: Entry, from: DateTime, to?: DateTime, before?: DateTime): Generator<Occurrence, undefined> {
+  const anchor = civil(e.startDay);
+  if (!anchor.isValid || !e.enabled || (to && +to <= +from)) return;
+  if (!e.allDay && (!isTime(e.startTime) || (e.kind !== 'alarm' && !isTime(e.endTime)))) return;
+  // Use calendar days for recurrence, then rebuild local times in the event's zone (DST safe).
+  const span = e.kind === 'alarm' ? 0 : Math.max(0, dayDiff(civil(e.endDay), anchor));
+  const zone = e.allDay ? from.zoneName ?? e.zone : e.zone;
+  let search: DateTime = civil(dayKey(from.setZone(zone))).minus({ days: span });
+  let last = to ? civil(dayKey(to.setZone(zone))) : civil('9999-12-31');
+  if (e.until && e.until >= e.startDay && e.until < dayKey(last)) last = civil(e.until);
+  if (before) {
+    const limit = civil(dayKey(before.setZone(zone)));
+    if (+limit < +last) last = limit;
+  }
+  while (+search <= +last) {
+    const dayAt = nextMatchingDay(e, anchor, search, last);
+    if (!dayAt || +dayAt > +last) return;
+    const day = dayKey(dayAt);
+    if (e.skipDay !== day) {
+      const start = zoned(day, e.allDay ? '00:00' : e.startTime, zone);
+      const end = e.kind === 'alarm' ? start.plus({ minutes: 10 }) : zoned(dayKey(dayAt.plus({ days: span + (e.allDay ? 1 : 0) })), e.allDay ? '00:00' : e.endTime, zone);
+      if (start.isValid && end.isValid && (!before || +start < +before) && (!to || +start < +to) && +end > +from) yield { entry: e, day, start, end, key: `${e.id}:${day}` };
+    }
+    search = dayAt.plus({ days: 1 });
+  }
+}
+
+const alertReserve = 32;
+
+function* upcomingOccurrences(entry: Entry, from: DateTime, to: DateTime | undefined,
+  accept: (item: Occurrence) => boolean, limit: number) {
+  if (entry.recurrenceRange || entry.recurrenceShift) {
+    yield* entryOccurrences(entry, from, to, accept, limit);
+    return;
+  }
+  if (entry.icalSchedule) {
+    yield* findImportedOccurrences(entry, from, to, accept, limit);
+    return;
+  }
+  for (const occurrence of localOccurrences(entry, from, to)) {
+    if (!accept(occurrence)) continue;
+    yield occurrence;
+    if (--limit === 0) return;
+  }
+}
+
+function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: number,
+  limit: number, pause?: AlarmPauseWindow, extraLead = 0, skipDay?: string) {
+  const advance = (offset + extraLead) * 60_000;
+  const lead = extraLead * 60_000;
+  const after = isAlarmPaused(pause, +now) ? (pause?.endBefore ?? Infinity) - 1 : +now;
+  // With no end date there is no valid time after the pause starts. Bound the
+  // recurrence search itself so it never scans a series indefinitely.
+  const before = pause && pause.endBefore === undefined ? (pause.startAt ?? -Infinity) - lead : Infinity;
+  if (after >= before) return;
+  const from = DateTime.fromMillis(after + advance, { zone: entry.zone });
+  const until = Number.isFinite(before) ? DateTime.fromMillis(before + advance, { zone: entry.zone }) : undefined;
+  const timeOf = (item: Occurrence) => +(entry.allDay ? zoned(item.day, clock, entry.zone) : item.start) - advance;
+  const accept = (item: Occurrence) => {
+    const at = timeOf(item);
+    return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
+      && !entry.completed.includes(item.day) && item.day !== skipDay;
+  };
+  for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
+    entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {
+    yield { at: timeOf(item), key: item.key };
+  }
+}
+
+function alarmFirings(entry: Entry, alarm: EventAlarm, now: DateTime, offset: number, limit: number, lead = 0) {
+  return upcomingFirings(entry, now, alarm.alarmTime, offset, limit, alarmPauseWindow(alarm, entry.zone), lead, alarm.alarmSkipDay);
+}
+
+export function nextAlarmTime(entry: Entry, now: DateTime, minutes?: number, alarm = eventAlarms(entry)[0]) {
+  if (!entry.enabled || alarm.alarmEnabled === false) return;
+  return alarmFirings(entry, alarm, now, minutes ?? alarm.alarmOffset ?? 0, 1).next().value?.at;
+}
+
+export function planAlerts(entries: Entry[], calendars: Calendar[], now: DateTime = DateTime.local()) {
+  const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
+  let replenishAt: number | undefined;
+  function reserve<T extends { at: number }>(firings: Iterable<T>) {
+    const slots = [...firings];
+    if (slots.length > alertReserve) {
+      const extra = slots.pop()!;
+      // Wake several slots before the end of the reserve, with a periodic
+      // Android job as a fallback. A long gap still needs only one future slot.
+      const early = slots[alertReserve * 3 / 4 - 1].at;
+      replenishAt = Math.min(replenishAt ?? Infinity, early, extra.at - 60_000);
+    }
+    return slots;
+  }
+  const jobs = entries.flatMap(e => {
+    const calendar = e.calendarId === null ? undefined : calendarById.get(e.calendarId);
+    if (!e.enabled || (e.calendarId !== null && !calendar)) return [];
+    const mode = effectiveMode(e, calendar);
+    if (mode === 'silent') return [];
+    const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
+    const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
+    const limit = alertReserve + 1;
+    const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset => {
+      const time = e.notificationTime ?? (e.googleDetails && !e.googleAlertOverride ? '00:00' : e.alarmTime);
+      return reserve(upcomingFirings(e, now, time, offset, limit)).map(({ at, key }) => ({
+        ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
+      }));
+    });
+    const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
+      if (alarm.alarmEnabled === false) return [];
+      const source = alarmSource(e, alarm);
+      const title = alarmTitle(e, alarm);
+      const offset = alarm.alarmOffset ?? 0;
+      const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
+      const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
+        id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
+        sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
+        toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes,
+      }));
+      const lead = alarm.alarmNoticeOffset;
+      if (lead != null) {
+        for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
+          scheduled.push({ ...settings, source, title, at, alarmAt: at + lead * 60_000, mode: 'notification', id: `${idFor(key)}:notice` });
+        }
+      }
+      return scheduled;
+    });
+    return [...notifications, ...alarms];
+  }).sort((a, b) => a.at - b.at);
+  return { jobs, replenishAt };
+}
+
+export function alertJobs(entries: Entry[], calendars: Calendar[], now: DateTime = DateTime.local()) {
+  return planAlerts(entries, calendars, now).jobs;
+}
+
+export function layoutOverlap<T extends { start: number; end: number }>(input: T[]) {
+  type Cell = T & { column: number; columns: number; span: number; group: number };
+  const cells: Cell[] = [];
+  let lanes: Cell[][] = [], ends: number[] = [], groupEnd = -Infinity, group = -1;
+  const flush = () => {
+    for (const lane of lanes) {
+      for (const cell of lane) {
+        cell.columns = lanes.length;
+        for (let i = cell.column + 1; i < lanes.length; i++) {
+          if (lanes[i].some(other => other.start < cell.end && cell.start < other.end)) break;
+          cell.span++;
+        }
+      }
+    }
+    lanes = [];
+    ends = [];
+    group++;
+  };
+  for (const x of [...input].sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (x.start >= groupEnd) { flush(); groupEnd = -Infinity; }
+    let column = ends.findIndex(end => end <= x.start);
+    if (column < 0) column = ends.length;
+    ends[column] = x.end;
+    groupEnd = Math.max(groupEnd, x.end);
+    const cell = { ...x, column, columns: 1, span: 1, group };
+    (lanes[column] ??= []).push(cell);
+    cells.push(cell);
+  }
+  flush();
+  return cells;
+}

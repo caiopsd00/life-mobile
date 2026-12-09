@@ -1,0 +1,192 @@
+import ICAL from 'ical.js';
+import { DateTime } from 'luxon';
+import { calendarEventId, readCalendarComponents } from '../calendarImport';
+import { isLifeCreation, type GoogleCreationLink } from './create';
+import { isIcalZone } from '../icalSchedule';
+import { maxNotificationAdvance, type Entry } from '../model';
+import { googleMeetStatus, googleVideoLink, type GoogleCalendar, type GoogleDate, type GoogleEvent, type GoogleReminder } from './api';
+
+export function mergeGoogleEvents(previous: GoogleEvent[], changes: GoogleEvent[]) {
+  const events = new Map(previous.map(event => [event.id, event]));
+  const deleted = new Set<string>();
+  for (const event of changes) {
+    if (!event.id) throw new Error('O Google Agenda retornou um evento sem identificador.');
+    if (event.status === 'cancelled' && !event.recurringEventId) {
+      const old = events.get(event.id);
+      if (old?.recurringEventId && old.originalStartTime) {
+        events.set(event.id, { ...event, recurringEventId: old.recurringEventId, originalStartTime: old.originalStartTime });
+      } else {
+        deleted.add(event.id);
+        events.delete(event.id);
+      }
+    } else {
+      events.set(event.id, event);
+    }
+  }
+  return [...events.values()].filter(event => !event.recurringEventId || !deleted.has(event.recurringEventId));
+}
+
+function addDate(component: ICAL.Component, name: string, value: GoogleDate, defaultZone: string, mode: 'instant' | 'rule' | 'identity' = 'instant') {
+  const property = new ICAL.Property(name);
+  if (value.date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value.date) || !DateTime.fromISO(value.date).isValid) throw new Error('Dia inválido.');
+    property.setValue(ICAL.Time.fromDateString(value.date));
+  } else {
+    const declared = value.timeZone || defaultZone;
+    const date = DateTime.fromISO(value.dateTime ?? '', { setZone: true, zone: isIcalZone(declared) ? declared : 'UTC' });
+    if (!date.isValid) throw new Error('Horário inválido.');
+    const zone = mode !== 'identity' && isIcalZone(declared) ? declared : 'UTC';
+    const inZone = date.setZone(zone);
+    const local = inZone.toFormat("yyyy-MM-dd'T'HH:mm:ss");
+    if (zone === 'UTC' || (mode === 'instant' && inZone.getPossibleOffsets().length > 1)) {
+      property.setValue(ICAL.Time.fromDateTimeString(date.toUTC().toFormat("yyyy-MM-dd'T'HH:mm:ss'Z'")));
+    } else {
+      property.setParameter('tzid', zone);
+      property.setValue(ICAL.Time.fromDateTimeString(local));
+    }
+  }
+  component.addProperty(property);
+}
+
+const addText = (component: ICAL.Component, name: string, value?: string) => {
+  if (value !== undefined && value !== '') component.addPropertyWithValue(name, value);
+};
+
+function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, calendarZone: string) {
+  const master = event.recurringEventId ? byId.get(event.recurringEventId) : undefined;
+  const component = new ICAL.Component('vevent');
+  addText(component, 'uid', master?.iCalUID || event.iCalUID || event.recurringEventId || event.id);
+  if (event.originalStartTime) addDate(component, 'recurrence-id', event.originalStartTime, master?.start?.timeZone || calendarZone, 'identity');
+  if (event.status === 'cancelled') {
+    addText(component, 'status', 'CANCELLED');
+    return component;
+  }
+  if (!event.start) throw new Error('Evento do Google sem horário.');
+  const eventZone = event.start.timeZone || (event.recurrence?.length ? calendarZone : 'UTC');
+  const mode = event.recurrence?.length ? 'rule' : 'instant';
+  addDate(component, 'dtstart', event.start, eventZone, mode);
+  if (event.end) addDate(component, 'dtend', event.end, eventZone, mode);
+  addText(component, 'summary', event.summary);
+  addText(component, 'description', event.description);
+  addText(component, 'location', event.location);
+  addText(component, 'x-google-conference', googleVideoLink(event));
+  addText(component, 'attach', event.attachments?.[0]?.fileUrl);
+  addText(component, 'class', event.visibility === 'confidential' ? 'PRIVATE' : event.visibility?.toUpperCase());
+  addText(component, 'transp', event.transparency?.toUpperCase());
+  if (event.eventType === 'outOfOffice') addText(component, 'x-life-kind', 'away');
+  if (event.eventType === 'birthday') addText(component, 'x-life-kind', 'birthday');
+  for (const attendee of event.attendees ?? []) {
+    if (attendee.email) addText(component, 'attendee', `mailto:${attendee.email}`);
+  }
+  for (const recurrence of event.recurrence ?? []) {
+    const rule = ICAL.Property.fromString(recurrence);
+    if (['rrule', 'rdate', 'exdate'].includes(rule.name)) component.addProperty(rule);
+  }
+  // Round-trip to materialize timezone parameters the same way as for a ZIP import.
+  return new ICAL.Component(ICAL.parse(component.toString()));
+}
+
+export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'organizer' | 'creator' | 'attachments' | 'htmlLink' | 'eventType' | 'outOfOfficeProperties'> & {
+  reminders: GoogleReminder[];
+  usesDefaultReminders: boolean;
+  color?: string;
+  colorId?: string;
+  conference?: NonNullable<GoogleEvent['conferenceData']>['entryPoints'];
+};
+
+function eventDetails(event: GoogleEvent, calendar: GoogleCalendar, master: GoogleEvent | undefined, colors: Record<string, { background?: string }>): GoogleEventDetails {
+  const ownReminders = event.reminders ?? master?.reminders;
+  const usesDefaultReminders = ownReminders?.useDefault !== false;
+  const reminders = (usesDefaultReminders ? calendar.defaultReminders : ownReminders?.overrides) ?? [];
+  const colorId = event.colorId ?? master?.colorId;
+  const color = colorId ? colors[colorId]?.background : undefined;
+  return {
+    reminders: reminders.filter(item => Number.isInteger(item?.minutes) && item.minutes! >= 0 && item.minutes! <= maxNotificationAdvance &&
+      (item.method === 'popup' || item.method === 'email')),
+    usesDefaultReminders,
+    attendees: event.attendees ?? master?.attendees,
+    attendeesOmitted: event.attendeesOmitted ?? master?.attendeesOmitted,
+    organizer: event.organizer ?? master?.organizer, creator: event.creator ?? master?.creator,
+    attachments: event.attachments ?? master?.attachments, htmlLink: event.htmlLink,
+    eventType: event.eventType ?? master?.eventType, outOfOfficeProperties: event.outOfOfficeProperties ?? master?.outOfOfficeProperties,
+    colorId, ...(color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}),
+    conference: event.conferenceData?.entryPoints ?? master?.conferenceData?.entryPoints,
+  };
+}
+
+export function googleNotificationSettings(details?: GoogleEventDetails): Pick<Entry, 'mode' | 'offsets' | 'notifyWithAlarm' | 'notificationTime'> {
+  const offsets = [...new Set((details?.reminders ?? []).flatMap(item => item.method === 'popup' ? [item.minutes!] : []))].sort((a, b) => a - b);
+  return { mode: offsets.length ? 'notification' : 'silent', offsets, notifyWithAlarm: false, notificationTime: '00:00' };
+}
+
+export function applyGoogleReminders(entry: Entry, details?: GoogleEventDetails): Entry {
+  const settings = googleNotificationSettings(details);
+  return { ...entry, ...settings, ...(entry.mode === 'alarm' ? {
+    mode: 'alarm', notifyWithAlarm: settings.mode === 'notification',
+  } : {}) };
+}
+
+export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEvent[], links: GoogleCreationLink[] = [], colors: Record<string, { background?: string }> = {}) {
+  const parent = new ICAL.Component('vcalendar');
+  addText(parent, 'version', '2.0');
+  addText(parent, 'x-wr-calname', source.summaryOverride || source.summary || 'Google Agenda');
+  const zone = source.timeZone && isIcalZone(source.timeZone) ? source.timeZone : 'UTC';
+  addText(parent, 'x-wr-timezone', zone);
+  const byId = new Map(events.map(event => [event.id, event]));
+  const byComponent = new Map<ICAL.Component, GoogleEvent>();
+  let ignored = 0;
+  for (const event of events) {
+    try {
+      const component = eventComponent(event, byId, zone);
+      parent.addSubcomponent(component);
+      byComponent.set(component, event);
+    } catch { ignored++; }
+  }
+  const color = source.backgroundColor && /^#[0-9a-f]{6}$/i.test(source.backgroundColor) ? source.backgroundColor : '#60a5fa';
+  const imported = readCalendarComponents(parent, source.id, color, (entry, component) => {
+    const remote = byComponent.get(component);
+    if (!remote) return entry;
+    const master = remote.recurringEventId ? byId.get(remote.recurringEventId) : undefined;
+    const googleDetails = eventDetails(remote, source, master, colors);
+    return { ...entry, ...googleNotificationSettings(googleDetails), googleDetails, googleEventId: remote.id, googleMeetStatus: googleMeetStatus(remote) };
+  });
+  const localIds = new Map<string, string>();
+  for (const link of links) {
+    const event = byId.get(link.remoteId);
+    if (event && !event.recurringEventId && (link.confirmed || isLifeCreation(event, link.remoteId))) {
+      localIds.set(calendarEventId(imported.calendar.id, event.iCalUID || event.id), link.entryId);
+    }
+  }
+  const entries = imported.groups.flat().map(entry => {
+    const localId = localIds.get(entry.id);
+    return {
+      ...entry, googleSource: source.id,
+      ...(localId ? { id: localId, googleCreated: true } : {}),
+      ...(entry.icalParentId ? { icalParentId: localIds.get(entry.icalParentId) ?? entry.icalParentId } : {}),
+    };
+  });
+  return { calendar: { ...imported.calendar, googleSource: source.id }, entries, ignored: imported.ignored + ignored };
+}
+
+export function localGoogleEventSettings(entry: Entry) {
+  return {
+    mode: entry.mode, offsets: entry.offsets, googleAlertOverride: entry.googleAlertOverride, alarmTime: entry.alarmTime,
+    sound: entry.sound, alarmTone: entry.alarmTone, alarmPause: entry.alarmPause, alarms: entry.alarms, alarmNoticeOffset: entry.alarmNoticeOffset,
+    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, color: entry.color,
+    status: entry.status, occurrenceStatuses: entry.occurrenceStatuses,
+    attendance: entry.attendance, includeInTimeline: entry.includeInTimeline, notificationTime: entry.notificationTime,
+    alarmOffset: entry.alarmOffset, notifyWithAlarm: entry.notifyWithAlarm, alarmEnabled: entry.alarmEnabled, alarmSkipDay: entry.alarmSkipDay, skipDay: entry.skipDay,
+  };
+}
+
+export function keepLocalGooglePreferences(entry: Entry, prior: Entry): Entry {
+  const preferences = localGoogleEventSettings(prior);
+  const hadLegacyAlert = prior.mode !== 'silent' || !!prior.offsets.length || !!prior.notificationTime || !!prior.notifyWithAlarm;
+  const override = prior.googleAlertOverride ?? (prior.googleCreated || entry.googleCreated || (!prior.googleDetails && hadLegacyAlert));
+  const details = entry.googleDetails;
+  const savedDetails = prior.googleDetails;
+  const googleDetails = details?.colorId && !details.color && savedDetails?.colorId === details.colorId
+    ? { ...details, color: savedDetails.color } : details;
+  const merged = { ...entry, ...preferences, googleDetails, googleAlertOverride: override };
+  return !override && entry.googleDetails ? applyGoogleReminders(merged, entry.googleDetails) : merged;
+}
