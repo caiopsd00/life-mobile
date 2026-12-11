@@ -6,10 +6,11 @@ import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings
 import { alarmGroupName } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
-import { alarmPauseFor, alarmTitle, attendanceFor, changeEntryAlert, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
+import { alarmPauseFor, alarmTitle, attendanceFor, canCreateIn, changeEntryAlert, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
   modes, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry,
   type Attendance, type Calendar, type Entry, type EventAlarm, type EventStatus, type Mode } from './model';
 import { reviewedProposal, type ProposalEdit } from './chatgpt/actions';
+import { calendarOrigin } from './CalendarList';
 import { editImportedTiming } from './icalSchedule';
 import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from './googleCalendar/create';
 import { occurrenceDraft, recurringOccurrence, recurringScopes, type RecurringAction, type RecurringScope } from './recurringEvents';
@@ -18,7 +19,7 @@ import { applyGoogleReminders, localGoogleEventSettings } from './googleCalendar
 import { loadGuestSuggestions } from './storage';
 import { useLocalQuery } from './useLocalQuery';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
-import { Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, TimeField, Toggle, Txt, s, useTheme } from './ui';
+import { Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, SettingsGroup, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
 const noGuests: ContactSuggestion[] = [];
 export const modeOptions = Object.keys(modes) as Mode[];
@@ -94,6 +95,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     ? applyGoogleReminders(managedDraft, managedDraft.googleDetails) : managedDraft :
     newOutOfOffice && edited.calendarId === null ? { ...edited, calendarId: nexCalendar?.id ?? null } : edited;
   const isAlarm = draft.kind === 'alarm'; const calendar = calendars.find(c => c.id === draft.calendarId);
+  // Holidays, read-only Google agendas and imported copies do not receive commitments; an existing one keeps its own agenda.
+  const pickerCalendars = calendars.filter(c => canCreateIn(c) || c.id === original.calendarId);
+  const outOfOfficeFixed = draft.kind === 'away' && !!calendars.find(c => c.outOfOffice) && draft.calendarId === calendars.find(c => c.outOfOffice)?.id;
   const guestCalendar = advanced && !managed && draft.kind === 'event' ? draft.calendarId ?? undefined : undefined;
   const { value: localGuestSuggestions } = useLocalQuery(guestCalendar, revision,
     () => loadGuestSuggestions(guestCalendar!));
@@ -258,8 +262,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       onPress={() => changeKind(kind)} />)}</View>}
     {!isAlarm && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!managed} onChangeText={v => update('title', v)} maxLength={140} />}
     {!isAlarm && <Section title="Agenda">
-      <CalendarPicker calendars={calendars} selected={draft.calendarId} allowUnassigned={existing && original.calendarId === null}
-        readOnly={managed} change={id => update('calendarId', id)} />
+      <CalendarPicker calendars={pickerCalendars} selected={draft.calendarId} allowUnassigned={existing && original.calendarId === null}
+        readOnly={managed || outOfOfficeFixed} change={id => update('calendarId', id)} />
+      {outOfOfficeFixed && <Txt size={12} muted>Agenda escolhida para o Fora do escritório em Agendas.</Txt>}
+      {!managed && !pickerCalendars.length && <Txt size={12} muted>Nenhuma agenda recebe compromissos. Autorize o envio em Agendas → Google Agenda ou crie uma agenda local.</Txt>}
+      {canPublish && <View style={[s.row, { gap: 6 }]}><Icon name="cloud-upload-outline" size={15} color={t.muted} />
+        <View style={{ flex: 1 }}><Txt size={12} muted>Ao salvar, o compromisso vai direto para o Google Agenda.</Txt></View></View>}
       {newOutOfOffice && <Toggle label="Recusar apenas novos convites em conflito" value={draft.awayDeclineNew !== false}
         hint={canPublish ? 'Vale após o envio ao Google. As reuniões já marcadas são preservadas.'
           : 'Conecte a conta de trabalho e autorize o envio pela agenda principal.'}
@@ -406,12 +414,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       </View>
       {secondaryAction}
     </> : <>
-      {canPublish && <Button title="Salvar e enviar ao Google" icon="cloud-upload-outline" busy={busy} onPress={() => void submit(draft, true)} />}
       <View style={s.wrap}>
         {secondaryAction}
-        <Button title={managed ? 'Salvar preferências' : canPublish ? 'Salvar só no Life' : 'Salvar'}
-          variant={canPublish ? 'secondary' : 'primary'} icon="checkmark" busy={busy && !canPublish} disabled={busy && canPublish}
-          style={{ flexGrow: 1 }} onPress={() => void submit()} />
+        <Button title={managed ? 'Salvar preferências' : 'Salvar'} icon={canPublish ? 'cloud-upload-outline' : 'checkmark'} busy={busy}
+          style={{ flexGrow: 1 }} onPress={() => void submit(draft, canPublish)} />
       </View>
     </>}
   </FormActions>
@@ -463,10 +469,14 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   </View>;
 }
 
-export function CalendarEditor({ original, useCount, existing, save, remove, close }: {
-  original: Calendar; useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
+export function CalendarEditor({ original, calendars, useCount, existing, save, remove, close }: {
+  original: Calendar; calendars: Calendar[]; useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
 }) {
-  const [draft, set] = useState(original); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
+  const t = useTheme();
+  const [draft, set] = useState(original);
+  const creatable = canCreateIn(draft);
+  const otherOutOfOffice = calendars.find(calendar => calendar.outOfOffice && calendar.id !== draft.id);
+  const otherPreferred = calendars.find(calendar => calendar.preferred && calendar.id !== draft.id && canCreateIn(calendar)); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const action = async (run: () => Promise<void>) => {
     setBusy(true); setError(undefined);
@@ -476,10 +486,20 @@ export function CalendarEditor({ original, useCount, existing, save, remove, clo
     <Section title="Dados da agenda"><Field label="Nome" value={draft.name} onChangeText={name => set(d => ({ ...d, name }))} maxLength={60} />
       <Colors value={draft.color} change={color => set(d => ({ ...d, color }))} />
     </Section>
-    <Section title="Comportamento padrão"><View style={s.wrap}>{modeOptions.map(mode => <Chip key={mode} text={modes[mode]} selected={draft.mode === mode} onPress={() => set(d => ({ ...d, mode }))} />)}</View>
-      <Txt size={13} muted>Eventos podem substituir este padrão. Ocultar uma agenda nas visões não silencia seus alertas.</Txt>
-      <Toggle label="Mostrar na agenda e no cronograma" value={draft.visible} onChange={visible => set(d => ({ ...d, visible }))} />
-    </Section>
+    <View style={[s.row, { gap: 10, paddingHorizontal: 4 }]}>
+      <Icon name={draft.googleSource ? 'logo-google' : draft.imported ? 'document-text-outline' : 'phone-portrait-outline'} size={18} color={t.muted} />
+      <View style={{ flex: 1 }}><Txt size={13} muted>{calendarOrigin(draft)}{creatable ? '' : '. Mostra os eventos, mas não recebe compromissos novos.'}</Txt></View>
+    </View>
+    <SettingsGroup title="Uso da agenda">
+      <Toggle icon="eye-outline" label="Mostrar na agenda e no cronograma" value={draft.visible} onChange={visible => set(d => ({ ...d, visible }))}
+        hint="Ocultar não silencia os alertas dos compromissos." />
+      {creatable && <Toggle icon="star-outline" label="Agenda preferencial" value={!!draft.preferred} onChange={preferred => set(d => ({ ...d, preferred }))}
+        hint={draft.preferred || !otherPreferred ? 'Compromissos novos começam nesta agenda.' : `Hoje é ${otherPreferred.name}. Ativar aqui troca a preferencial.`} />}
+      <Toggle icon="briefcase-outline" label="Afetada pelo Fora do escritório" value={!!draft.outOfOffice}
+        onChange={outOfOffice => set(d => ({ ...d, outOfOffice }))}
+        hint={draft.outOfOffice || !otherOutOfOffice ? 'O Fora do escritório é registrado nesta agenda. Só uma agenda pode ter esta opção.'
+          : `Hoje é ${otherOutOfOffice.name}. Só uma agenda pode ter esta opção: ativar aqui troca a agenda.`} />
+    </SettingsGroup>
   </ScrollView>
   <FormActions error={error}>
     <View style={s.wrap}>

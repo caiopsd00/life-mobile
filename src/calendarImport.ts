@@ -102,7 +102,7 @@ export function readCalendarComponents(parent: ICAL.Component, sourceId: string,
   decorate: (entry: Entry, component: ICAL.Component) => Entry = entry => entry): ImportedCalendar {
   const filenameKey = sourceId.normalize('NFC');
   const calendarId = stableId('ics', filenameKey);
-  const calendar: Calendar = { id: calendarId, name: text(parent, 'x-wr-calname').trim() || filenameKey || 'Agenda importada', color, mode: 'silent', visible: true };
+  const calendar: Calendar = { id: calendarId, name: text(parent, 'x-wr-calname').trim() || filenameKey || 'Agenda importada', color, mode: 'silent', visible: true, imported: true };
   const calendarZone = text(parent, 'x-wr-timezone');
   const defaultZone = isIcalZone(calendarZone) ? calendarZone : DateTime.local().zoneName ?? 'UTC';
   const sources = new Map<string, { master?: ICAL.Component; overrides: Map<string, ICAL.Component> }>();

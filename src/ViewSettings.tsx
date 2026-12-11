@@ -88,11 +88,12 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         <SettingsGroup title="Padrões para novos compromissos">
           <DurationField row={{ icon: 'time-outline' }} label="Duração" value={defaults.event.duration} min={5} max={24 * 60}
             displayText={alarmDuration(defaults.event.duration)} change={duration => setEventDefault({ duration })} />
-          <DurationField row={{ icon: 'notifications-outline' }} label="Notificar antes" value={defaults.event.offsets[0] ?? 0}
+          <Toggle icon="notifications-outline" label="Notificar" value={defaults.event.notify} onChange={notify => setEventDefault({ notify })} />
+          {defaults.event.notify && <DurationField row={{ icon: 'time-outline' }} label="Notificar antes" value={defaults.event.offsets[0] ?? 0}
             max={maxNotificationAdvance} withDays displayText={defaults.event.offsets[0] ? `${alarmDuration(defaults.event.offsets[0])} antes` : 'No horário'}
-            hint="Vale nas agendas que notificam."
-            change={offset => setEventDefault({ offsets: [offset, ...defaults.event.offsets.slice(1).filter(item => item !== offset)] })} />
-          {alarmLead}
+            change={offset => setEventDefault({ offsets: [offset, ...defaults.event.offsets.slice(1).filter(item => item !== offset)] })} />}
+          <Toggle icon="alarm-outline" label="Tocar como despertador" value={defaults.event.wake} onChange={wake => setEventDefault({ wake })} />
+          {defaults.event.wake && alarmLead}
         </SettingsGroup>
         <Txt muted size={12}>O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </>}

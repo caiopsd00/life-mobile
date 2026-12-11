@@ -5,6 +5,7 @@ export const dictation = requireOptionalNativeModule<{
   dictate(): Promise<string | null>;
   finishDictation(): Promise<void>;
   cancelDictation(): Promise<void>;
+  addListener(event: 'onDictation', listener: (update: { text?: string; level?: number }) => void): { remove(): void };
 }>('LifeChatGPT');
 
 export function canDictate() {

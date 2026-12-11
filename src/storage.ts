@@ -196,6 +196,20 @@ async function migrate(db: SQLite.SQLiteDatabase) {
         PRAGMA user_version = 14;`);
     });
   }
+  if (!version || version < 15) {
+    await db.withTransactionAsync(async () => {
+      // Agendas no longer carry an alert behavior. Commitments that followed it keep it as their own.
+      await db.runAsync(`UPDATE entries SET body = json_set(body, '$.mode', (SELECT json_extract(c.body, '$.mode') FROM calendars c WHERE c.id = entries.calendar_id))
+        WHERE json_extract(body, '$.mode') = 'inherit' AND calendar_id IS NOT NULL
+          AND (SELECT json_extract(c.body, '$.mode') FROM calendars c WHERE c.id = entries.calendar_id) IN ('notification', 'alarm')`);
+      await db.runAsync(`UPDATE calendars SET body = json_set(body, '$.mode', 'silent') WHERE json_extract(body, '$.mode') <> 'silent'`);
+      // Calendars read from .ics files are copies: new commitments go to Google or to agendas created in the Life.
+      await db.runAsync(`UPDATE calendars SET body = json_set(body, '$.imported', json('true'))
+        WHERE json_extract(body, '$.googleSource') IS NULL AND EXISTS (SELECT 1 FROM entries e
+          WHERE e.calendar_id = calendars.id AND json_extract(e.body, '$.icalSchedule') IS NOT NULL)`);
+      await db.execAsync('PRAGMA user_version = 15;');
+    });
+  }
 }
 
 let writer: ReturnType<typeof openWriter> | undefined;
@@ -263,7 +277,8 @@ export async function loadOverview(): Promise<Overview> {
     g.primary_account_email AS primaryEmail, a.email AS writeEmail, r.email AS readEmail FROM calendars c
     LEFT JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
     LEFT JOIN google_accounts a ON a.email = g.write_email
-    LEFT JOIN google_accounts r ON r.email = g.account_email ORDER BY c.rowid`);
+    LEFT JOIN google_accounts r ON r.email = g.account_email
+    ORDER BY coalesce(json_extract(c.body, '$.order'), 1e9), c.rowid`);
   const calendars = lastCalendars && calendarRows.length === lastCalendarRows.length && calendarRows.every(
     (row, index) => row.body === lastCalendarRows[index].body && row.writable === lastCalendarRows[index].writable
       && row.meetSupported === lastCalendarRows[index].meetSupported && row.primaryEmail === lastCalendarRows[index].primaryEmail && row.writeEmail === lastCalendarRows[index].writeEmail
@@ -440,9 +455,32 @@ export async function* reviewEntryPages(earliest: string) {
 export async function saveCalendar(c: Calendar) {
   const { googleWritable: _writable, googlePrimaryAccount: _primary, googlePrimaryWritable: _primaryWritable, googleMeetSupported: _meetSupported,
     googleReadAccount: _readAccount, googleWriteAccount: _writeAccount, ...calendar } = c;
-  await runWrite(`INSERT INTO calendars VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body =
-    CASE WHEN json_extract(calendars.body, '$.googleSource') IS NULL THEN excluded.body
-    ELSE json_set(excluded.body, '$.googleSource', json_extract(calendars.body, '$.googleSource')) END`, c.id, JSON.stringify(calendar));
+  await writeTransaction(async transaction => {
+    // Only one agenda receives new commitments first, and only one receives Fora do escritório.
+    for (const flag of ['preferred', 'outOfOffice'] as const) {
+      if (calendar[flag]) await transaction.runAsync(`UPDATE calendars SET body = json_remove(body, '$.${flag}') WHERE id <> ?`, c.id);
+    }
+    await transaction.runAsync(`INSERT INTO calendars VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body =
+      CASE WHEN json_extract(calendars.body, '$.googleSource') IS NULL THEN excluded.body
+      ELSE json_set(excluded.body, '$.googleSource', json_extract(calendars.body, '$.googleSource')) END`, c.id, JSON.stringify(calendar));
+  });
+}
+
+/** Saves the order of the agendas, first to last. */
+export async function saveCalendarOrder(ids: string[]) {
+  await writeTransaction(async transaction => {
+    for (const [order, id] of ids.entries()) {
+      await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.order', ?) WHERE id = ?", order, id);
+    }
+  });
+}
+
+/** Chooses the agenda new commitments start in, or none. */
+export async function savePreferredCalendar(id: string | null) {
+  await writeTransaction(async transaction => {
+    await transaction.runAsync("UPDATE calendars SET body = json_remove(body, '$.preferred') WHERE id IS NOT ?", id);
+    if (id) await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.preferred', json('true')) WHERE id = ?", id);
+  });
 }
 export async function saveEntry(e: Entry, original?: Entry) {
   if (original?.icalSeries && !e.googleSource && !e.googlePending && (!e.icalSeries || importedTimingChanged(original, e) || original.calendarId !== e.calendarId)) {
@@ -645,7 +683,14 @@ async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpe
     const trigger = DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone });
     if (kind === 'alarm' && +trigger <= +now) throw new Error('O horário desta proposta já passou. Edite a proposta para escolher outro horário.');
     validateActionEntry(entry);
+    // A Google agenda the Life can write to receives the commitment directly, as in the editor.
+    const google = kind === 'event' && await db.getFirstAsync(`SELECT 1 FROM calendars c JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
+      JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE c.id = ?`, entry.calendarId);
     // A create can never update an existing record, even if a proposal is replayed.
+    if (google) {
+      await queueCreation(db, entry);
+      return { message: `${label} salvo e enviado ao Google Agenda.`, entries: [entry] };
+    }
     await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
     return { message: `${label} salvo no Life.`, entries: [entry] };
   }
@@ -988,8 +1033,12 @@ export async function setGoogleWriteDestination(sourceId: string, email: string 
 }
 
 export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string) {
+  await writeTransaction(transaction => queueCreation(transaction, entry, addMeet, sendInvites, inviteEmail));
+}
+
+async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string) {
   const body = googleCreateBody(entry, addMeet, sendInvites);
-  await writeTransaction(async transaction => {
+  {
     const source = await transaction.getFirstAsync<{ id: string; primaryEmail: string | null; writeEmail: string; meetSupported: number }>(
       `SELECT g.id, g.primary_account_email AS primaryEmail, a.email AS writeEmail, g.meet_supported AS meetSupported FROM calendars c
       JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
@@ -1007,7 +1056,7 @@ export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInv
     await transaction.runAsync('INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)', source.id, body.id, entry.id);
     await transaction.runAsync('INSERT INTO google_outbox (entry_id, body, invite_email) VALUES (?, ?, ?)',
       entry.id, JSON.stringify(body), body.attendees?.length ? source.writeEmail : null);
-  });
+  }
 }
 
 export async function googleMeetTarget(entryId: string) {

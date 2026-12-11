@@ -6,7 +6,7 @@ import { alarmDuration } from './AlarmSettings';
 import { EntryEditor, editorBack } from './Editor';
 import { categoryLabel, operationLabel, preferredCalendar, presentSelection, previewEdit,
   type Approval, type AssistantAction, type ProposalEdit, type Target } from './chatgpt/actions';
-import { attendanceFor, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels, type Calendar, type Entry } from './model';
+import { attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels, type Calendar, type Entry } from './model';
 import { recurringScopes, type RecurringScope } from './recurringEvents';
 import { loadAssistantParent, loadAssistantTargets } from './storage';
 import { useLocalQuery } from './useLocalQuery';
@@ -80,7 +80,8 @@ export function AssistantActionCard({ action, calendars, disabled, confirm, deny
   const canScopeOccurrence = !!target?.occurrenceDay || !!parent;
   const scope = selectedScope ?? action.scope ?? '';
   const managed = !!(target?.entry.googleSource || target?.entry.googlePending || parent?.googleSource || parent?.googlePending);
-  const eligible = calendars.filter(calendar => calendar.id !== 'alarms');
+  // New commitments go only to agendas that receive them: writable Google agendas or agendas created in the Life.
+  const eligible = calendars.filter(calendar => calendar.id !== 'alarms' && (canCreateIn(calendar) || calendar.id === target?.entry.calendarId));
   const needsCalendar = action.kind === 'event' && (action.operation === 'create' || action.operation === 'edit' && !!action.changes?.calendar);
   const selected = needsCalendar ? preferredCalendar(eligible, action.changes?.calendar) : undefined;
   const approval: Approval = { calendarId: selected?.id, targetId: target?.entry.id, targetRevision: target?.revision,

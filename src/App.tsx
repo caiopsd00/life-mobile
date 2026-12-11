@@ -19,7 +19,8 @@ import { PasswordWorker } from './PasswordWorker';
 import type { DerivePassword } from './passwordCrypto';
 import { alarms, configureAlerts } from './alarms';
 import * as auth from './auth';
-import { colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, modes, nextAlarmFiring, today, type Calendar, type Entry, type EventAlarm } from './model';
+import { changeEntryAlert, colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm } from './model';
+import { CalendarList } from './CalendarList';
 import { reviewFromPages, moveReview, updateReviewQueue, type ReviewItem, type ReviewPosition } from './review';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
@@ -55,11 +56,11 @@ type EditorState = { type: 'entry'; value: Entry; occurrence?: string; occurrenc
 type ReviewSession = ReviewPosition & { key: symbol; items: ReviewItem[] | null };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
 
-function Brand({ large = false }: { large?: boolean }) {
-  const size = large ? 54 : 34;
-  return <View style={s.row}>
-    <Image source={require('../assets/life-icon.png')} style={{ width: size, height: size }} accessible={false} />
-    <Txt bold size={large ? 36 : 20}>Life</Txt>
+function Brand({ large = false, title = 'Life' }: { large?: boolean; title?: string }) {
+  const size = large ? 54 : 32;
+  return <View style={[s.row, { gap: large ? 10 : 9 }]}>
+    <Image source={require('../assets/life-icon.png')} style={{ width: size, height: size, borderRadius: size * 0.24 }} accessible={false} />
+    <View style={{ flexShrink: 1 }}><Txt bold size={large ? 36 : 20} lines={1} header>{title}</Txt></View>
   </View>;
 }
 
@@ -386,17 +387,21 @@ function Workspace({ account, accountChanged, leave }: {
   const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
     if (!data) return;
     if (page === 'calendars') {
-      setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[data.calendars.length % colors.length], mode: 'silent', visible: true } }); return;
+      setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[data.calendars.length % colors.length], mode: 'silent', visible: true,
+        order: data.calendars.length } }); return;
     }
     if (page === 'alarms') {
       setQuickError(undefined);
       setQuickTime(quickAlarmTime());
       return;
     }
-    if (!data.calendars.length) return;
-    const calendar = data.calendars.find(c => c.visible) || data.calendars[0];
+    const calendar = preferredCreationCalendar(data.calendars);
+    // Commitments go to Google agendas the Life writes to, or to agendas created in the Life.
+    if (!calendar) { navigate('calendars'); return; }
     const fresh = freshEntry(randomUUID(), calendar.id, day);
-    const record = { ...fresh, ...defaults.alarm, offsets: defaults.event.offsets, alarmOffset: defaults.event.alarmOffset };
+    let record: Entry = { ...fresh, ...defaults.alarm, offsets: defaults.event.offsets, alarmOffset: defaults.event.alarmOffset, mode: 'silent' };
+    if (defaults.event.notify) record = changeEntryAlert(record, calendar, 'notification', true);
+    if (defaults.event.wake) record = changeEntryAlert(record, calendar, 'alarm', true);
     // A commitment created from the Cronograma should appear there.
     if (page === 'timeline') Object.assign(record, { attendance: 'inPerson', includeInTimeline: true });
     const start = time ? DateTime.fromISO(`${day}T${time}`) : DateTime.fromISO(`${fresh.startDay}T${fresh.startTime}`);
@@ -488,17 +493,17 @@ function Workspace({ account, accountChanged, leave }: {
       </Pressable>
     </>}>
   <KeyboardAvoidingView style={s.screen} enabled={assistantVisible} behavior="padding" keyboardVerticalOffset={top}>
-    <View style={{ minHeight: 61, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+    <View style={{ minHeight: 60, paddingLeft: 6, paddingRight: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <IconButton icon={review || editor ? 'arrow-back' : 'menu-outline'} label={review || editor ? 'Voltar' : 'Abrir menu'}
         onPress={() => {
           if (review) closeReview();
           else if (editor) setEditor(undefined);
           else { Keyboard.dismiss(); setDrawer(true); }
         }} />
-      <View style={{ flex: 1 }}>{!review && !editor && page === 'agenda' ? <Brand /> : <Txt size={20} bold>{heading}</Txt>}</View>
+      <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!review && !editor && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
         onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
-      {!review && !editor && <ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} />}
+      {!review && !editor && <View style={{ marginLeft: 4 }}><ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} /></View>}
     </View>
     {alarmError && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
       <ErrorLabel message={alarmError} /><Chip text="Tentar armar novamente" onPress={refreshAlarms} />
@@ -550,11 +555,11 @@ function Workspace({ account, accountChanged, leave }: {
       count.value === undefined ? <View style={s.body}>{count.error ? <>
         <ErrorLabel message={count.error} /><Button title="Tentar novamente" onPress={count.retry} />
       </> : <ActivityIndicator color={t.accent} />}</View> : <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
-        close={() => setEditor(undefined)} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />
+        calendars={data.calendars} close={() => setEditor(undefined)} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />
       : <View style={s.screen}>
         <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={data.calendars} selection={selection}
-            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => { displayChanged.current = true; setDisplay(current => ({ ...current, agenda })); }} add={(d, time) => data.calendars.length ? create(d, time) : navigate('calendars')} />}
+            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => { displayChanged.current = true; setDisplay(current => ({ ...current, agenda })); }} add={(d, time) => create(d, time)} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={data.calendars} selection={selection} open={open}
             filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
@@ -573,16 +578,9 @@ function Workspace({ account, accountChanged, leave }: {
               </Pressable>)}
             </View>
             <View style={{ flex: 1, display: calendarTab === 'list' ? 'flex' : 'none' }}>
-              <ScrollView contentContainerStyle={s.body}>
-                {!data.calendars.length && <Card><Txt bold>Nenhuma agenda cadastrada</Txt><Txt muted>Crie, importe ou conecte uma agenda para adicionar compromissos.</Txt></Card>}
-                {data.calendars.map(c => <Pressable key={c.id} accessibilityRole="button" onPress={() => setEditor({ type: 'calendar', value: c })}>
-                  <Card style={{ flexDirection: 'row', alignItems: 'center' }}><View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: c.color }} />
-                    <View style={{ flex: 1 }}><Txt bold size={17}>{c.name}</Txt><Txt muted size={12}>{modes[c.mode]}{c.visible ? '' : ' · Oculta nas visões'}</Txt></View>
-                    <Icon name="chevron-forward" size={17} />
-                  </Card>
-                </Pressable>)}
-                <Button title="Nova agenda" icon="add" onPress={() => create()} />
-              </ScrollView>
+              <CalendarList calendars={data.calendars} open={c => setEditor({ type: 'calendar', value: c })} add={() => create()}
+                connectGoogle={() => setCalendarTab('google')}
+                reorder={ids => write(() => db.saveCalendarOrder(ids))} choosePreferred={id => write(() => db.savePreferredCalendar(id))} />
             </View>
             <View style={{ flex: 1, display: calendarTab === 'import' ? 'flex' : 'none' }}>
               {importOpened && <ImportCalendars viewCalendars={() => setCalendarTab('list')} save={async calendars => {
@@ -596,11 +594,18 @@ function Workspace({ account, accountChanged, leave }: {
             </View>
           </View>}
           {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars}
-            eventSaved={async () => { void scheduleAlerts(await readLocal(), alarmRevision); }}
+            eventSaved={async () => {
+              void scheduleAlerts(await readLocal(), alarmRevision);
+              // Commitments the assistant saved in a Google agenda wait in the outbox.
+              void sendQueuedGoogleCreation().then(result => {
+                if (result.changed) refresh();
+                setGoogleRevision(value => value + 1);
+              }).catch(() => { /* The saved event remains in the local outbox. */ });
+            }}
             viewEvent={event => { select(event.startDay); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={openExit} photo={profilePhoto} />}
         </Suspense>
-          {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => page === 'alarms' || data.calendars.length ? create() : navigate('calendars')}
+          {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
             style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
               backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
             <Icon name="add" color={t.onPrimary} size={27} />

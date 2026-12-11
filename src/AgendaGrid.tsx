@@ -2,17 +2,33 @@ import { DateTime } from 'luxon';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, AppState, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent } from 'react-native';
 import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaDisplayItems, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaStartOffset,
-  agendaRecentering, currentMinute, presentCalendarGrid, type AgendaStep } from './agendaLayout';
+  agendaRecentering, blendColor, currentMinute, presentCalendarGrid, readableText, type AgendaStep } from './agendaLayout';
 import type { AgendaDayCache, ShownOccurrence } from './agendaView';
 import { blockStart } from './agendaQueries';
 import { dayKey, occurrenceStatusKey, type Entry } from './model';
-import { Chip, ErrorLabel, ModalCard, Txt, s, useTheme } from './ui';
+import { Chip, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from './ui';
 
-const gutter = 48;
-const horizontalCardGap = 3;
+const gutter = 46;
+const horizontalCardGap = 2;
 const verticalCardGap = 2;
-const cardTitleLine = 14;
-const cardTitlePadding = 2;
+const cardTitleLine = 15;
+const cardTitlePadding = 3;
+const dayHeaderHeight = 58;
+const allDayRowHeight = 24;
+const maxAllDayRows = 2;
+
+/** Out of office, focus time and working location sit behind the day, as calendar apps show them. */
+function ambientIcon(item: ShownOccurrence): IconName | undefined {
+  if (item.entry.kind === 'away' || item.entry.googleDetails?.eventType === 'outOfOffice') return 'briefcase-outline';
+  if (item.entry.googleDetails?.eventType === 'focusTime') return 'headset-outline';
+  if (item.entry.googleDetails?.eventType === 'workingLocation') return 'location-outline';
+}
+
+/** The card color: the event color softened into the background, with text that stays readable. */
+function cardColors(color: string, background: string, light: boolean) {
+  const fill = blendColor(color, background, light ? 0.92 : 0.78);
+  return { fill, text: readableText(fill) };
+}
 const noOccurrences: ShownOccurrence[] = [];
 const clockFormat = (i: number) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`;
 const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
@@ -137,9 +153,10 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   useEffect(() => { onVisiblePeriod(from, to, selected); }, [onVisiblePeriod, from, to, selected]);
   const columns = mountedDays.map(({ index, date }) => ({ index, day: date,
     list: cache.peek(date) ?? noOccurrences }));
-  const hasAllDay = columns.some(({ list }) => list.some(item => item.entry.allDay));
-  const [reservedAllDayRow, setReservedAllDayRow] = useState(hasAllDay);
-  useEffect(() => { if (hasAllDay) setReservedAllDayRow(true); }, [hasAllDay]);
+  const allDayRows = Math.min(maxAllDayRows, Math.max(0, ...columns.map(({ list }) => list.filter(item => item.entry.allDay).length)));
+  // Keep the row once shown, so the grid does not jump while scrolling sideways.
+  const [reservedAllDayRows, setReservedAllDayRows] = useState(allDayRows);
+  useEffect(() => { if (allDayRows > reservedAllDayRows) setReservedAllDayRows(allDayRows); }, [allDayRows, reservedAllDayRows]);
 
   useLayoutEffect(() => {
     if (verticallyFocused.current || viewportHeight <= 0 || contentHeight < viewportHeight + openingOffset || !vertical.current) return;
@@ -188,10 +205,13 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   };
   const gutterStyle = { position: 'absolute' as const, left: 0, top: 0, width: gutter, transform: [{ translateX: scrollX }], zIndex: 2 };
   // The hour labels only change with the zoom step; scrolling re-renders the grid often.
-  const hourLabels = useMemo(() => ticks.map(minute => <View key={minute} style={{ height: slotHeight, alignItems: 'flex-end', paddingRight: 5 }}>
-    <Txt size={minute % 60 === 0 ? 11 : 10} bold={minute % 60 === 0} muted>{clockFormat(minute)}</Txt>
+  const hourLabels = useMemo(() => ticks.map(minute => <View key={minute} style={{ height: slotHeight, alignItems: 'flex-end', paddingRight: 6 }}>
+    {minute > 0 && (minute % 60 === 0 || slotHeight >= 40) && <View style={{ marginTop: -8 }}>
+      <Txt size={minute % 60 === 0 ? 11 : 10} muted>{clockFormat(minute)}</Txt></View>}
   </View>), [ticks, slotHeight]);
-  const headerHeight = hasAllDay || reservedAllDayRow ? 84 : 54;
+  const shownAllDayRows = Math.max(allDayRows, reservedAllDayRows);
+  const headerHeight = dayHeaderHeight + (shownAllDayRows ? shownAllDayRows * allDayRowHeight + 6 : 0);
+  const light = t.background !== '#151719';
 
   return <>
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
@@ -216,28 +236,29 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
             const today = currentMinute(now, day) !== undefined;
             const focused = !!centered && index === visible.focused;
             const allDay = list.filter(item => item.entry.allDay);
-            const [firstAllDay] = allDay;
+            const fits = allDay.length <= shownAllDayRows ? allDay.length : shownAllDayRows - 1;
             return <View key={+day} style={{ position: 'absolute', left: gutter + index * columnWidth, width: columnWidth,
-              height: headerHeight - 2, alignItems: 'center', padding: 6, gap: 3, overflow: 'hidden' }}>
-              <Txt size={11} color={today ? t.accent : t.muted}>{weekdayName(day)}</Txt>
+              height: headerHeight - 2, alignItems: 'center', paddingTop: 6, overflow: 'hidden' }}>
+              <Txt size={11} bold={today} color={today ? t.accent : t.muted}>{weekdayName(day).replace('.', '')}</Txt>
               <View accessible accessibilityLabel={today ? `Hoje, ${day.toFormat('dd/MM/yyyy')}` : day.toFormat('dd/MM/yyyy')}
                 accessibilityState={{ selected: focused }}
-                style={{ minWidth: 30, paddingHorizontal: 5, borderRadius: 8, alignItems: 'center',
-                  backgroundColor: focused ? t.primary : today ? t.tint : 'transparent' }}>
-                <Txt size={19} bold color={focused ? t.onPrimary : today ? t.accent : t.text}>{day.day}</Txt>
+                style={{ width: 34, height: 34, marginTop: 2, borderRadius: 17, alignItems: 'center', justifyContent: 'center',
+                  backgroundColor: today ? t.primary : focused ? t.alt : 'transparent' }}>
+                <Txt size={18} bold={today || focused} color={today ? t.onPrimary : t.text}>{day.day}</Txt>
               </View>
-              {firstAllDay && <View style={[s.row, { width: '100%', gap: 3 }]}>
-                <Pressable accessibilityRole="button" accessibilityLabel={firstAllDay.entry.title} onPress={() => openEvent(firstAllDay)}
-                  style={{ flex: 1, minWidth: 0, minHeight: 24, justifyContent: 'center', borderRadius: 5, paddingHorizontal: 4,
-                    backgroundColor: `${firstAllDay.color}38` }}>
-                  <Txt size={11} bold lines={1}>{firstAllDay.entry.title}</Txt>
-                </Pressable>
-                {allDay.length > 1 && <Pressable accessibilityRole="button"
+              {shownAllDayRows > 0 && <View style={{ position: 'absolute', top: dayHeaderHeight, left: 2, right: 2, gap: 2 }}>
+                {allDay.slice(0, fits).map(item => {
+                  const colors = cardColors(item.color, t.background, light);
+                  return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${item.entry.title}, dia inteiro`} onPress={() => openEvent(item)}
+                    style={{ height: allDayRowHeight - 2, justifyContent: 'center', borderRadius: 5, paddingHorizontal: 5, backgroundColor: colors.fill }}>
+                    <Text numberOfLines={1} style={{ color: colors.text, fontSize: 11, fontWeight: '700', includeFontPadding: false }}>{item.entry.title}</Text>
+                  </Pressable>;
+                })}
+                {allDay.length > fits && <Pressable accessibilityRole="button"
                   accessibilityLabel={`Ver os ${allDay.length} compromissos de dia inteiro de ${day.toFormat('dd/MM')}`}
-                  onPress={() => setOpenedPile(allDay)} hitSlop={{ top: 4, bottom: 4 }}
-                  style={{ minWidth: 24, minHeight: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3,
-                    borderRadius: 5, backgroundColor: t.alt }}>
-                  <Txt bold size={11} color={t.accent}>+{allDay.length - 1}</Txt>
+                  onPress={() => setOpenedPile(allDay)}
+                  style={{ height: allDayRowHeight - 2, justifyContent: 'center', borderRadius: 5, paddingHorizontal: 5, backgroundColor: t.alt }}>
+                  <Txt bold size={11} color={t.accent} lines={1}>+{allDay.length - fits} {allDay.length - fits === 1 ? 'outro' : 'outros'}</Txt>
                 </Pressable>}
               </View>}
             </View>;
@@ -253,7 +274,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
             </Animated.View>
             {columns.map(({ day, index, list }) => <DayHours key={+day} stamp={+day} left={gutter + index * columnWidth}
               width={columnWidth} height={height} hourHeight={hourHeight} slotHeight={slotHeight} ticks={ticks} list={list}
-              minute={currentMinute(now, day)} openEvent={openEvent} add={addEvent} setOpenedPile={setOpenedPile} />)}
+              minute={currentMinute(now, day)} openEvent={openEvent} add={addEvent} setOpenedPile={setOpenedPile} light={light} />)}
           </View>
         </ScrollView>
       </View>
@@ -275,10 +296,10 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   </>;
 }
 
-const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile }: {
+const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
-  add: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void;
+  add: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
 }) {
   const t = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -287,8 +308,11 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
   const day = useMemo(() => DateTime.fromMillis(stamp), [stamp]);
   const { cards, piles } = useMemo(() => {
     const timed = list.filter(item => !item.entry.allDay).map(item => ({ ...agendaCardBounds(item, day, hourHeight), item }));
-    return presentCalendarGrid(agendaDisplayItems(timed, height, minCardHeight, verticalCardGap), width);
-  }, [list, day, hourHeight, height, minCardHeight, width]);
+    const laid = presentCalendarGrid(agendaDisplayItems(timed, height, minCardHeight, verticalCardGap), width,
+      { nearStart: Math.max(lineHeight + 8, hourHeight / 2) });
+    // Background blocks go under the appointments drawn over them.
+    return { ...laid, cards: [...laid.cards].sort((a, b) => Number(!ambientIcon(a.item.item)) - Number(!ambientIcon(b.item.item))) };
+  }, [list, day, hourHeight, height, minCardHeight, width, lineHeight]);
 
   const label = useMemo(() => day.toFormat('dd/MM'), [day]);
   // One touch target per day instead of one per slot: the slot comes from the touch position.
@@ -305,32 +329,42 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
         add(dayKey(day), clockFormat(ticks[slot]));
       }}>{lines}</Pressable>
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
-      const title = item.entry.title;
+      const title = item.entry.title || '(Sem título)';
       const cardHeight = end - start - verticalCardGap;
-      const tall = cardHeight >= 2 * lineHeight + 14;
-      return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${title}, ${localTime(item.start)}`}
-        onPress={() => openEvent(item)} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
-          width: cardWidth - horizontalCardGap, height: cardHeight, backgroundColor: t.surface, borderRadius: Math.min(7, cardHeight / 2), overflow: 'hidden' }}>
-        <View style={{ flex: 1, borderColor: item.color, borderLeftWidth: 3, backgroundColor: `${item.color}47`, paddingHorizontal: 4,
-          justifyContent: tall ? 'flex-start' : 'center', paddingVertical: cardTitlePadding, opacity: item.entry.completed.includes(item.day) ? 0.55 : 1 }}>
-          <Text numberOfLines={tall ? 2 : 1}
-            style={{ color: t.text, fontSize: 11, lineHeight: cardTitleLine, fontWeight: '700', includeFontPadding: false }}>{title}</Text>
-          {cardHeight >= 3 * lineHeight + 20 && <Txt muted size={10} lines={1}>{localTime(item.start)}</Txt>}
-        </View>
+      const ambient = ambientIcon(item);
+      const done = item.entry.completed.includes(item.day);
+      const colors = cardColors(item.color, t.background, light);
+      const time = `${localTime(item.start)} – ${localTime(item.end)}`;
+      // Narrow cards show only the start, as calendar apps do, instead of a cut-off range.
+      const shownTime = cardWidth >= 118 ? time : localTime(item.start);
+      const rows = Math.max(1, Math.floor((cardHeight - 2 * cardTitlePadding) / lineHeight));
+      const showTime = rows >= 2 && cardWidth >= 54;
+      const titleRows = Math.max(1, showTime ? rows - 1 : rows);
+      return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${title}, ${time}${done ? ', concluído' : ''}`}
+        onPress={() => openEvent(item)} style={({ pressed }) => ({ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
+          width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
+          paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: (done ? 0.5 : 1) * (pressed ? 0.75 : 1),
+          justifyContent: rows === 1 ? 'center' : 'flex-start',
+          ...(ambient ? { backgroundColor: `${item.color}2e`, borderLeftWidth: 3, borderColor: item.color }
+            : { backgroundColor: colors.fill, borderWidth: 1, borderColor: t.background }) })}>
+        <Text numberOfLines={titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
+          includeFontPadding: false, textDecorationLine: done ? 'line-through' : 'none' }}>
+          {ambient && <Icon name={ambient} size={11} color={ambient ? t.text : colors.text} />}{ambient ? ' ' : ''}{title}
+        </Text>
+        {showTime && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
+          lineHeight: cardTitleLine, includeFontPadding: false }}>{shownTime}</Text>}
       </Pressable>;
     })}
-    {piles.map(({ at, items }) => <Pressable key={at} accessibilityRole="button" accessibilityLabel={`Ver ${items.length} compromissos próximos ou sobrepostos`}
-      onPress={() => setOpenedPile(items.map(cell => cell.item))} hitSlop={{ top: 3, bottom: 4, left: 4, right: 2 }}
-      style={{ position: 'absolute', right: 3, top: Math.max(0, Math.min(height - 24, at)), minWidth: 32, alignItems: 'center',
-        borderRadius: 7, paddingVertical: 3, paddingHorizontal: 4, backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 }}>
-      <Txt bold size={11} color={t.accent}>+{items.length - 1}</Txt>
+    {piles.map(({ at, left, width: pileWidth, hidden, items }) => <Pressable key={at} accessibilityRole="button"
+      accessibilityLabel={`Ver ${items.length} compromissos sobrepostos`}
+      onPress={() => setOpenedPile(items.map(cell => cell.item))} hitSlop={{ top: 3, bottom: 4 }}
+      style={{ position: 'absolute', top: Math.max(0, Math.min(height - 26, at)), left: left + horizontalCardGap / 2, width: pileWidth - horizontalCardGap,
+        minHeight: 26, alignItems: 'center', justifyContent: 'center', borderRadius: 6, backgroundColor: t.alt, borderColor: t.border, borderWidth: 1 }}>
+      <Txt bold size={11} color={t.accent}>+{hidden}</Txt>
     </Pressable>)}
     {minute !== undefined && <View pointerEvents="none" accessible accessibilityLabel={`Agora, ${label}, ${clockFormat(minute)}`}
       style={{ position: 'absolute', top: minute * hourHeight / 60, left: 0, right: 0, height: 2, backgroundColor: t.accent, zIndex: 1 }}>
-      <View style={{ position: 'absolute', width: 8, height: 8, left: 0, top: -3, borderRadius: 4, backgroundColor: t.accent }} />
-      <View style={{ position: 'absolute', right: 3, top: -17, paddingHorizontal: 4, borderRadius: 5, backgroundColor: t.primary }}>
-        <Txt bold size={10} color={t.onPrimary}>{clockFormat(minute)}</Txt>
-      </View>
+      <View style={{ position: 'absolute', width: 10, height: 10, left: 0, top: -4, borderRadius: 5, backgroundColor: t.accent }} />
     </View>}
   </View>;
 });

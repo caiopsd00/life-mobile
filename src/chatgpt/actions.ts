@@ -253,6 +253,8 @@ export function preferredCalendar(calendars: Calendar[], hint?: string | null) {
     const name = normalized(hint);
     return calendars.find(calendar => normalized(calendar.name) === name || normalized(calendar.googlePrimaryAccount ?? '') === name);
   }
+  const chosen = calendars.find(calendar => calendar.preferred);
+  if (chosen) return chosen;
   const visible = calendars.filter(calendar => calendar.visible);
   return visible.find(calendar => calendar.googlePrimaryAccount && !isWorkspaceAccount(calendar.googlePrimaryAccount))
     ?? visible.find(calendar => normalized(calendar.name) === 'pessoal')

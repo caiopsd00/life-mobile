@@ -1,7 +1,6 @@
 import type { CreationDefaults } from './creationDefaults';
 import type { DateTime } from 'luxon';
 import type { AgendaSelection } from './agendaSelection';
-import { layoutOverlap } from './model';
 import type { TimelineFilters } from './timelineView';
 
 export const agendaModes = { day: 'Dia', three: '3 dias', week: 'Semana', month: 'Mês', list: 'Lista' } as const;
@@ -86,34 +85,74 @@ export function currentMinute(now: DateTime, day: DateTime): number | undefined 
   return local.hasSame(day, 'day') ? local.hour * 60 + local.minute : undefined;
 }
 
-export function presentCalendarGrid<T extends { start: number; end: number }>(items: T[], columnWidth: number) {
-  const crowdedGroups = new Map<number, T[]>();
-  const minCardWidth = 68;
-  const cards = layoutOverlap(items).map(item => {
-    if (item.columns === 1 || columnWidth / item.columns >= minCardWidth) {
-      const lane = columnWidth / item.columns;
-      return { item, left: lane * item.column, width: lane * item.span };
+export type GridOptions = {
+  /** Cards starting closer than this share the width side by side; later ones are drawn over, slightly indented. */
+  nearStart?: number;
+  /** Indentation of each card drawn over an earlier one. */
+  indent?: number;
+  /** Narrowest card worth drawing; the rest of a crowded group opens from a "+N" button. */
+  minWidth?: number;
+};
+
+/**
+ * Lays out one day's timed cards the way calendar apps do: appointments that start together share the
+ * column side by side; one that starts later inside a longer appointment is drawn over it, indented,
+ * so both titles stay readable without extra buttons.
+ */
+export function presentCalendarGrid<T extends { start: number; end: number }>(items: T[], columnWidth: number,
+  { nearStart = 24, indent = Math.min(16, columnWidth * 0.14), minWidth = 30 }: GridOptions = {}) {
+  type Group = { start: number; depth: number; members: T[] };
+  const groups: Group[] = [];
+  const placed: { item: T; group: Group }[] = [];
+  for (const item of [...items].sort((a, b) => a.start - b.start || b.end - a.end)) {
+    const active = placed.filter(other => other.item.end > item.start);
+    const near = active.find(other => item.start - other.group.start < nearStart);
+    if (near) {
+      near.group.members.push(item);
+      placed.push({ item, group: near.group });
+      continue;
     }
-    const group = crowdedGroups.get(item.group);
-    if (group) group.push(item); else crowdedGroups.set(item.group, [item]);
-    // Offset the front edge of each card while keeping a usable width for the title.
-    const offset = Math.min(16, Math.max(0, columnWidth - minCardWidth) / (item.columns - 1));
-    return { item, left: offset * item.column, width: columnWidth - offset * (item.columns - 1) };
-  });
-  return { cards, piles: [...crowdedGroups.values()].flatMap(conflictButtons) };
+    const group = { start: item.start, depth: active.length ? Math.max(...active.map(other => other.group.depth)) + 1 : 0, members: [item] };
+    groups.push(group);
+    placed.push({ item, group });
+  }
+  const cards: { item: T; left: number; width: number }[] = [];
+  const piles: { at: number; left: number; width: number; hidden: number; items: T[] }[] = [];
+  for (const group of groups) {
+    const left = Math.min(group.depth * indent, Math.max(0, columnWidth - 2 * minWidth));
+    const available = columnWidth - left;
+    const lanes = Math.max(1, Math.min(group.members.length, Math.floor(available / minWidth)));
+    const lane = available / lanes;
+    const shown = group.members.length > lanes ? lanes - 1 : lanes;
+    group.members.slice(0, shown).forEach((item, index) => cards.push({ item, left: left + index * lane, width: lane }));
+    if (shown < group.members.length) {
+      piles.push({ at: group.start, left: left + shown * lane, width: lane, hidden: group.members.length - shown, items: group.members });
+    }
+  }
+  return { cards, piles };
 }
 
-function conflictButtons<T extends { start: number; end: number }>(group: T[]) {
-  const buttons: { at: number; items: T[] }[] = [];
-  let active: T[] = [];
-  for (let index = 0; index < group.length;) {
-    const at = group[index].start;
-    active = active.filter(item => item.end > at);
-    while (index < group.length && group[index].start === at) active.push(group[index++]);
-    if (active.length < 2) continue;
-    const previous = buttons[buttons.length - 1];
-    if (previous && at - previous.at < 26) previous.items = [...new Set([...previous.items, ...active])];
-    else buttons.push({ at, items: [...active] });
-  }
-  return buttons;
+const hex = (color: string) => {
+  const value = color.trim().replace('#', '');
+  const full = value.length === 3 ? value.split('').map(digit => digit + digit).join('') : value.slice(0, 6);
+  const number = Number.parseInt(full, 16);
+  return Number.isNaN(number) || full.length !== 6 ? undefined : [number >> 16 & 255, number >> 8 & 255, number & 255];
+};
+
+/** Mixes a color into the background, as calendar apps soften event colors in dark mode. */
+export function blendColor(color: string, base: string, amount: number) {
+  const top = hex(color); const bottom = hex(base);
+  if (!top || !bottom) return color;
+  return `#${top.map((channel, index) => Math.round(channel * amount + bottom[index] * (1 - amount)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Dark or white text, whichever reads better on the card color. */
+export function readableText(background: string) {
+  const rgb = hex(background);
+  if (!rgb) return '#ffffff';
+  const [r, g, b] = rgb.map(channel => {
+    const value = channel / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? '#14161a' : '#ffffff';
 }

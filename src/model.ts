@@ -26,6 +26,14 @@ export type Calendar = {
   id: string; name: string; color: string; mode: Mode; visible: boolean; googleSource?: string; googleWritable?: boolean;
   googleReadAccount?: string; googleWriteAccount?: string;
   googlePrimaryAccount?: string; googlePrimaryWritable?: boolean; googleMeetSupported?: boolean;
+  /** Position in the user's list of agendas. */
+  order?: number;
+  /** New commitments start in this agenda. */
+  preferred?: boolean;
+  /** Fora do escritório is recorded in this agenda. */
+  outOfOffice?: boolean;
+  /** Copied from an .ics file: it shows events but does not receive new ones. */
+  imported?: boolean;
 };
 export type AlarmSettings = {
   alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean; alarmSkipDay?: string;
@@ -85,6 +93,14 @@ export const isTime = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
 export function effectiveMode(entry: Entry, calendar?: Calendar): Mode {
   if (entry.kind === 'alarm') return 'alarm';
   return entry.mode === 'inherit' ? calendar?.mode ?? 'silent' : entry.mode;
+}
+
+/** New commitments go to Google agendas the Life can write to, or to agendas created in the Life. */
+export const canCreateIn = (calendar: Calendar) => calendar.googleSource ? !!calendar.googleWritable : !calendar.imported;
+export const creationCalendars = (calendars: Calendar[]) => calendars.filter(canCreateIn);
+export function preferredCreationCalendar(calendars: Calendar[]) {
+  const choices = creationCalendars(calendars);
+  return choices.find(calendar => calendar.preferred) ?? choices.find(calendar => calendar.visible) ?? choices[0];
 }
 
 export const hasAlarm = (entry: Entry, calendar?: Calendar) => effectiveMode(entry, calendar) === 'alarm';

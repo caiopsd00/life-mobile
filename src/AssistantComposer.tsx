@@ -9,11 +9,13 @@ type Props = {
   sending: boolean; recording: boolean; speechSupported: boolean;
   onText: (text: string) => void; attach: (kind: Attachment['kind']) => void;
   remove: (file: Attachment) => void; dictate: () => void; cancelDictation: () => void;
+  /** Words recognized so far and the voice level (0 to 1) while dictating. */
+  heard: string; level: number; sendDictation: () => void;
   send: () => void; stop: () => void;
 };
 
 export function AssistantComposer({ text, files, error, disabled, sending, recording, speechSupported, onText, attach,
-  remove, dictate, cancelDictation, send, stop }: Props) {
+  remove, dictate, cancelDictation, heard, level, sendDictation, send, stop }: Props) {
   const t = useTheme();
   const [showSources, setShowSources] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -31,7 +33,7 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
           <RoundControl icon="close" label={`Remover ${file.name}`} disabled={disabled || recording} onPress={() => remove(file)} size={42} />
         </View>)}
       </View>}
-      {recording ? <DictationControls finish={dictate} cancel={cancelDictation} /> : <View style={[s.row, { alignItems: 'flex-end', gap: 4 }]}>
+      {recording ? <DictationControls typed={text} heard={heard} level={level} finish={dictate} send={sendDictation} cancel={cancelDictation} /> : <View style={[s.row, { alignItems: 'flex-end', gap: 4 }]}>
         <RoundControl icon="add" label="Adicionar foto ou arquivo" disabled={disabled || files.length >= maxAttachments}
           onPress={() => { Keyboard.dismiss(); setShowSources(true); }} filled />
         <TextInput multiline maxLength={maxChatText} value={text} onChangeText={onText}
@@ -39,9 +41,12 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
           accessibilityLabel="Mensagem para o Assistente" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           style={{ flex: 1, minHeight: 44, maxHeight: 112, fontSize: 15, paddingTop: 11, paddingBottom: 9,
             paddingHorizontal: 4, color: t.text, textAlignVertical: 'top' }} />
-        {speechSupported && !sending && <RoundControl icon="mic-outline" label="Ditar mensagem" disabled={disabled} onPress={dictate} />}
-        <RoundControl icon={sending ? 'stop' : 'arrow-up'} label={sending ? 'Parar resposta' : 'Enviar mensagem'}
-          disabled={!sending && !canSend} onPress={sending ? stop : send} filled primary />
+        {speechSupported && !sending && !text.trim() && !files.length ? <RoundControl icon="mic" label="Falar mensagem" disabled={disabled} onPress={dictate} filled primary />
+          : <>
+            {speechSupported && !sending && <RoundControl icon="mic-outline" label="Falar mais" disabled={disabled} onPress={dictate} />}
+            <RoundControl icon={sending ? 'stop' : 'arrow-up'} label={sending ? 'Parar resposta' : 'Enviar mensagem'}
+              disabled={!sending && !canSend} onPress={sending ? stop : send} filled primary />
+          </>}
       </View>}
     </View>
     {showSources && <ModalCard title="Adicionar à mensagem" icon="attach-outline" close={() => setShowSources(false)}>
@@ -51,24 +56,37 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
   </View>;
 }
 
-function DictationControls({ finish, cancel }: { finish: () => void; cancel: () => void }) {
+const bars = 28;
+
+/** While dictating: the words recognized so far, the voice level and the timer, with cancel, review and send. */
+function DictationControls({ typed, heard, level, finish, send, cancel }: {
+  typed: string; heard: string; level: number; finish: () => void; send: () => void; cancel: () => void;
+}) {
   const t = useTheme();
   const [seconds, setSeconds] = useState(0);
+  const [history, setHistory] = useState<number[]>(() => Array(bars).fill(0));
   useEffect(() => {
     const started = Date.now();
     const ticker = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 250);
     return () => clearInterval(ticker);
   }, []);
-  return <View style={[s.row, { gap: 8 }]}>
-    <RoundControl icon="close" label="Cancelar ditado" onPress={cancel} />
-    <View style={[s.row, { flex: 1, gap: 8 }]}>
-      <Icon name="mic" color={t.accent} />
-      <View style={{ flex: 1 }}>
-        <Txt bold size={14}>Ouvindo…</Txt><Txt muted size={12}>O ditado vira texto para revisar</Txt>
-      </View>
+  useEffect(() => { setHistory(current => [...current.slice(1), level]); }, [level]);
+  const words = [typed.trim(), heard].filter(Boolean).join(' ');
+  return <View style={{ gap: 10, paddingHorizontal: 4, paddingTop: 4 }} accessibilityLiveRegion="polite">
+    <View style={{ minHeight: 44, maxHeight: 110, paddingHorizontal: 6, justifyContent: 'center' }}>
+      {words ? <Txt size={15} lines={4}>{typed.trim() && <Txt size={15} muted>{typed.trim()} </Txt>}{heard}</Txt>
+        : <Txt size={15} muted>Pode falar… o texto aparece aqui.</Txt>}
     </View>
-    <Txt size={13} muted>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</Txt>
-    <RoundControl icon="checkmark" label="Concluir ditado" onPress={finish} primary filled />
+    <View style={[s.row, { gap: 6 }]}>
+      <RoundControl icon="close" label="Cancelar ditado" onPress={cancel} filled />
+      <View style={[s.row, { flex: 1, gap: 2, height: 32, justifyContent: 'center' }]} accessible accessibilityLabel="Ouvindo">
+        {history.map((value, index) => <View key={index} style={{ width: 3, borderRadius: 2, height: 4 + value * 26,
+          backgroundColor: t.accent, opacity: 0.35 + 0.65 * (index / bars) }} />)}
+      </View>
+      <View style={{ minWidth: 38, alignItems: 'center' }}><Txt size={13} muted>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</Txt></View>
+      <RoundControl icon="checkmark" label="Parar e revisar o texto" onPress={finish} filled />
+      <RoundControl icon="arrow-up" label="Parar e enviar" onPress={send} filled primary />
+    </View>
   </View>;
 }
 

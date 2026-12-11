@@ -11,12 +11,16 @@ export type EventDefaults = {
   offsets: number[];
   /** How long before the commitment its alarm rings, in minutes. */
   alarmOffset: number;
+  /** New commitments notify; agendas no longer decide this. */
+  notify: boolean;
+  /** New commitments also ring as an alarm. */
+  wake: boolean;
 };
 export type CreationDefaults = { alarm: AlarmDefaults; event: EventDefaults };
 
 export const builtInDefaults: CreationDefaults = {
   alarm: { sound: 'default', alarmTone: null, vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes, rampSeconds: 30, alarmNoticeOffset: defaultAlarmNotice },
-  event: { duration: 60, offsets: [0], alarmOffset: defaultAlarmAdvance },
+  event: { duration: 60, offsets: [0], alarmOffset: defaultAlarmAdvance, notify: true, wake: false },
 };
 
 const whole = (value: unknown, min: number, max: number, fallback: number) =>
@@ -44,6 +48,8 @@ export function creationDefaults(saved?: Partial<{ alarm: Partial<AlarmDefaults>
       duration: whole(event.duration, 5, 24 * 60, base.event.duration),
       offsets: offsets.length ? offsets : base.event.offsets,
       alarmOffset: whole(event.alarmOffset, 0, maxAlarmAdvance, base.event.alarmOffset),
+      notify: typeof event.notify === 'boolean' ? event.notify : base.event.notify,
+      wake: typeof event.wake === 'boolean' ? event.wake : base.event.wake,
     },
   };
 }

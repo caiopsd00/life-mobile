@@ -16,11 +16,17 @@ import kotlin.concurrent.thread
 
 class LifeChatGptModule : Module() {
     private val lock = Any()
-    private val dictation = LocalDictation()
+    private val dictation = LocalDictation { text, level ->
+        sendEvent("onDictation", buildMap<String, Any> {
+            if (text != null) put("text", text)
+            if (level != null) put("level", level.toDouble())
+        })
+    }
     private var pending: LoopbackLogin? = null
 
     override fun definition() = ModuleDefinition {
         Name("LifeChatGPT")
+        Events("onDictation")
 
         Function("supportsDictation") { appContext.reactContext?.let(dictation::supported) ?: false }
         AsyncFunction("dictate") { promise: Promise ->

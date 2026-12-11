@@ -70,29 +70,28 @@ export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open
     return data.length ? [{ title: pt(d).toFormat('cccc, dd/LL'), data }] : [];
   }), [mode, days, dayItems]);
   return <View style={s.screen}>
-    <View style={{ gap: 10, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 11 }}>
-      <View style={s.between}><View style={{ flex: 1 }}><Txt size={11} bold color={t.accent}>MEUS COMPROMISSOS</Txt>
-        <Txt size={25} bold lines={1}>{monthTitle}</Txt></View>
-        <Pressable accessibilityRole="button" accessibilityLabel={pickerOpen ? 'Recolher calendário mensal' : 'Abrir calendário mensal'}
+    <View style={{ gap: 8, paddingLeft: 10, paddingRight: 8, paddingTop: 8, paddingBottom: 8 }}>
+      <View style={[s.row, { gap: 0 }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`${monthTitle}. ${pickerOpen ? 'Recolher' : 'Abrir'} calendário mensal`}
           accessibilityState={{ expanded: pickerOpen }} onPress={() => {
             Keyboard.dismiss();
             setPickerOpen(open => !open);
-          }} style={[s.row, { gap: 2, minWidth: 40, minHeight: 44, justifyContent: 'center' }]}>
-          <Icon name="calendar-outline" size={20} color={pickerOpen ? t.accent : t.text} />
-          <Icon name={pickerOpen ? 'chevron-up' : 'chevron-down'} size={13} color={pickerOpen ? t.accent : t.muted} />
+          }} android_ripple={{ color: t.tint, borderless: false }}
+          style={[s.row, { flex: 1, gap: 4, minHeight: 44, paddingHorizontal: 6, borderRadius: 12 }]}>
+          <View style={{ flexShrink: 1 }}><Txt size={22} bold lines={1}>{monthTitle}</Txt></View>
+          <Icon name={pickerOpen ? 'caret-up' : 'caret-down'} size={14} color={pickerOpen ? t.accent : t.muted} />
         </Pressable>
-        <IconButton icon="search-outline" label="Buscar compromissos" onPress={() => { setSearchOpen(v => !v); if (searchOpen) setQuery(''); }} />
-        <Chip text="Hoje" onPress={() => jumpTo(today())} />
+        <IconButton icon="chevron-back" label="Período anterior" onPress={() => move(-1)} />
+        <IconButton icon="chevron-forward" label="Próximo período" onPress={() => move(1)} />
+        <IconButton icon={searchOpen ? 'close' : 'search-outline'} label={searchOpen ? 'Fechar busca' : 'Buscar compromissos'}
+          onPress={() => { setSearchOpen(v => !v); if (searchOpen) setQuery(''); }} />
+        <TodayButton onPress={() => jumpTo(today())} />
       </View>
       {pickerOpen && <AgendaDatePicker day={day} revision={revision} calendars={calendars} selection={selection} query={search}
         choose={chooseDate} close={closePicker} />}
-      <View style={s.between}>
-        <IconButton icon="chevron-back" label="Período anterior" onPress={() => move(-1)} />
-        {mode !== 'month' && <Txt size={13} muted>{dayKey(firstVisible) === dayKey(lastVisible) ? firstVisible.toFormat('dd/MM') :
-          `${firstVisible.toFormat('dd/MM')} – ${lastVisible.toFormat('dd/MM')}`}</Txt>}
-        <IconButton icon="chevron-forward" label="Próximo período" onPress={() => move(1)} />
-      </View>
-      {searchOpen && <Field label="Buscar neste período" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={setQuery} />}
+      {searchOpen && <Field label="Buscar neste período" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={setQuery} autoFocus />}
+      {!showGrid && mode !== 'month' && <Txt size={12} muted>{dayKey(firstVisible) === dayKey(lastVisible) ? firstVisible.toFormat('dd/MM') :
+        `${firstVisible.toFormat('dd/MM')} – ${lastVisible.toFormat('dd/MM')}`}</Txt>}
     </View>
     {!showGrid && periodQuery.error && <View style={s.body}><ErrorLabel message={periodQuery.error} />
       <Chip text="Tentar novamente" onPress={periodQuery.retry} /></View>}
@@ -114,6 +113,17 @@ export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open
       : <AgendaGrid key={`${mode}:${step}:${focusVersion}`} day={day} revision={revision} cache={gridCache}
         dayCount={count} width={width} step={step} centered={centered} open={open} add={add} onVisiblePeriod={showPeriod} />}
   </View>;
+}
+
+/** Today's date inside a small calendar, as in calendar apps; it brings the view back to today. */
+function TodayButton({ onPress }: { onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel="Ir para hoje" onPress={onPress} hitSlop={4}
+    style={({ pressed }) => ({ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.6 : 1 })}>
+    <View style={{ width: 26, height: 26, borderRadius: 7, borderWidth: 2, borderTopWidth: 5, borderColor: t.text, alignItems: 'center', justifyContent: 'center' }}>
+      <Txt size={11} bold>{DateTime.local().day}</Txt>
+    </View>
+  </Pressable>;
 }
 
 function EntryRow({ o, open }: { o: Shown; open: Props['open'] }) {

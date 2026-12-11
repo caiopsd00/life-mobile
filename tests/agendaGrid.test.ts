@@ -1,42 +1,40 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaRecentering, agendaStartOffset, agendaSteps, currentMinute, minuteInDay, presentCalendarGrid } from '../src/agendaLayout';
+import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaRecentering, agendaStartOffset, agendaSteps, blendColor, currentMinute, minuteInDay, presentCalendarGrid, readableText } from '../src/agendaLayout';
 import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agendaView';
 import { matchesAlarmSelection } from '../src/agendaSelection';
 import { alertJobs, freshEntry, type Calendar } from '../src/model';
 
-it('leaves side-by-side cards room to grow into a lane after the direct conflict ends', () => {
-  const items = [
-    { id: 'long', start: 0, end: 80 },
-    { id: 'busy', start: 10, end: 20 },
-    { id: 'parallel', start: 10, end: 25 },
-    { id: 'later', start: 25, end: 50 },
-    { id: 'alone', start: 80, end: 90 },
-  ];
+it('puts appointments that start together side by side', () => {
+  const items = [{ id: 'a', start: 0, end: 60 }, { id: 'b', start: 10, end: 40 }];
   const { cards, piles } = presentCalendarGrid(items, 240);
   expect(piles).toEqual([]);
-  expect(cards.find(card => card.item.id === 'later')).toMatchObject({ left: 80, width: 160 });
-  expect(cards.find(card => card.item.id === 'alone')).toMatchObject({ left: 0, width: 240 });
+  expect(cards.map(card => [card.item.id, card.left, card.width])).toEqual([['a', 0, 120], ['b', 120, 120]]);
 });
 
-it('preserves card width in crowded groups and keeps each item accessible in the pile', () => {
-  const items = Array.from({ length: 6 }, (_, i) => ({ i, start: 0, end: 45 }));
-  const { cards, piles } = presentCalendarGrid(items, 104);
-  expect(cards).toHaveLength(items.length);
-  expect(cards.every(card => card.width >= 68 && card.left + card.width <= 104)).toBe(true);
-  expect(piles[0].items.map(item => item.i)).toEqual(items.map(item => item.i));
-  expect(cards[0].left).toBeLessThan(cards[1].left);
-});
-
-it('places a group control at each separate collision with a long event', () => {
+it('draws a later appointment over a long one, indented, so both titles stay readable', () => {
   const allMorning = { id: 'long', start: 0, end: 260 };
   const first = { id: 'early', start: 90, end: 130 };
   const last = { id: 'late', start: 180, end: 240 };
-  const { piles } = presentCalendarGrid([allMorning, first, last], 104);
-  expect(piles.map(pile => [pile.at, pile.items.map(item => item.id)])).toEqual([
-    [90, ['long', 'early']],
-    [180, ['long', 'late']],
-  ]);
+  const { cards, piles } = presentCalendarGrid([allMorning, first, last], 104, { indent: 14 });
+  expect(piles).toEqual([]);
+  expect(cards.map(card => [card.item.id, card.left, card.width])).toEqual([['long', 0, 104], ['early', 14, 90], ['late', 14, 90]]);
+});
+
+it('keeps each card of a crowded group readable and opens the rest from a button', () => {
+  const items = Array.from({ length: 6 }, (_, i) => ({ i, start: 0, end: 45 }));
+  const { cards, piles } = presentCalendarGrid(items, 104);
+  expect(cards).toHaveLength(2);
+  expect(cards.every(card => card.width >= 30 && card.left + card.width <= 104)).toBe(true);
+  expect(piles).toHaveLength(1);
+  expect(piles[0].hidden).toBe(4);
+  expect(piles[0].items.map(item => item.i)).toEqual(items.map(item => item.i));
+});
+
+it('softens event colors and picks readable text', () => {
+  expect(blendColor('#ffffff', '#000000', 0.5)).toBe('#808080');
+  expect(readableText('#cae211')).toBe('#14161a');
+  expect(readableText('#1e3a8a')).toBe('#ffffff');
 });
 
 it('lets consecutive appointments touch without overlapping at any scale', () => {
@@ -68,8 +66,9 @@ it('reserves a line for short appointments without changing their time or clippi
     expect(visible.end).toBe(dayHeight);
     expect(visible.end - visible.start - 2).toBe(18);
     const overlapping = agendaDisplayItems([agendaCardBounds(previous, day, scale), real], dayHeight, 18, 2);
-    const [pile] = presentCalendarGrid(overlapping, 104).piles;
-    expect(pile.items.map(({ start, end }) => ({ start, end }))).toEqual(overlapping);
+    const laid = presentCalendarGrid(overlapping, 104);
+    expect(laid.piles).toEqual([]);
+    expect(laid.cards.map(card => ({ start: card.item.start, end: card.item.end }))).toEqual(overlapping);
 
     const twoAdjacent = agendaDisplayItems([{ start: 30, end: 33 }, { start: 33, end: 65 }], dayHeight, 18, 2);
     expect(twoAdjacent[0].end).toBe(twoAdjacent[1].start);
@@ -82,7 +81,10 @@ it('keeps real overlaps within a minute at the coarsest scale', () => {
   const first = { start: day.plus({ hours: 11 }), end: day.plus({ hours: 11, minutes: 30, seconds: 15 }) };
   const next = { start: day.plus({ hours: 11, minutes: 30 }), end: day.plus({ hours: 12 }) };
   const cards = [first, next].map(item => agendaCardBounds(item, day, agendaHourHeight[360]));
-  expect(presentCalendarGrid(cards, 104).piles[0].items).toHaveLength(2);
+  // The overlap is real, so the two cards never cover each other completely.
+  const laid = presentCalendarGrid(cards, 104).cards;
+  expect(laid).toHaveLength(2);
+  expect(laid[1].left).toBeGreaterThan(laid[0].left);
 });
 
 it('locates the current-time marker only in the current local date column', () => {

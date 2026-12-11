@@ -21,6 +21,9 @@ export function isWorkspaceAccount(email?: string | null) {
 }
 
 export function preferredOutOfOfficeCalendar(calendars: Calendar[]) {
+  // The user chooses it in Agendas; the guesses below only cover agendas set up before that option.
+  const chosen = calendars.find(calendar => calendar.outOfOffice);
+  if (chosen) return chosen;
   if (!workspaceDomain()) return;
   const primary = calendars.filter(calendar => calendar.googleSource && isWorkspaceAccount(calendar.googlePrimaryAccount));
   if (primary.length) return primary.length === 1 ? primary[0] : undefined;

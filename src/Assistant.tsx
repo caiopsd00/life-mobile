@@ -4,15 +4,15 @@ import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from './chatgpt/actions';
 import { DateTime } from 'luxon';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, Image, Keyboard, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, AppState, Easing, FlatList, Image, Keyboard, Pressable, ScrollView, Text, View } from 'react-native';
 import type { Calendar, Entry } from './model';
 import { requestChat } from './chatgpt/assistant';
 import { attachmentUri, pickAttachments, removeAttachment } from './chatgpt/attachments';
 import { canDictate, dictation } from './chatgpt/dictation';
 import { explainToolFailure, maxChatReply, maxChatText, pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope, type Proposal, type ToolTrace } from './chatgpt/history';
-import { chatGptNativeAvailable, connectChatGpt, connectionsUrl, disconnectChatGpt, readConnections, usageUrl, type ConnectionInfo, type Registration } from './chatgpt/session';
+import { chatGptNativeAvailable, connectChatGpt, disconnectChatGpt, readConnections, type ConnectionInfo, type Registration } from './chatgpt/session';
 import { clearAssistantChat, resolveAssistantAction, readChatPage, startChatTurn, updateChatReply } from './storage';
-import { Button, Card, ConfirmDialog, ErrorLabel, Icon, IconButton, ModalCard, Section, Txt, s, useTheme } from './ui';
+import { Button, Card, ConfirmDialog, ErrorLabel, Icon, ModalCard, Section, Txt, s, useTheme, type IconName } from './ui';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
 
@@ -52,18 +52,29 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   };
 
   const connect = (account?: Registration) => void run(signal => connectChatGpt(profile, account, signal));
-  const browser = (url: string) => { void Linking.openURL(url).catch(() => setError('Não consegui abrir o navegador.')); };
   if (!chatGptNativeAvailable) return <View style={s.body}><Section title="Assistente do Life"><Txt muted>O chat requer o APK do Life.</Txt></Section></View>;
   const account = connection?.active;
   const accountControls = <>
-    {!account && <Txt bold size={18} header>Conta do ChatGPT</Txt>}
-    {account && <Txt muted>{account.email || 'Conta conectada'} · Uso pela franquia do plano</Txt>}
+    {!account && <View style={{ gap: 6 }}>
+      <View style={{ width: 52, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+        <Icon name="sparkles" size={26} color={t.accent} /></View>
+      <Txt bold size={20} header>Assistente do Life</Txt>
+      <Txt muted>Conecte sua conta do ChatGPT para criar, encontrar e ajustar compromissos e despertadores conversando.</Txt>
+    </View>}
+    {account && <View style={[s.row, { gap: 12, padding: 12, borderRadius: 16, backgroundColor: t.alt }]}>
+      <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+        <Txt bold color={t.accent}>{(account.email || 'C').slice(0, 1).toUpperCase()}</Txt></View>
+      <View style={{ flex: 1, gap: 2 }}><Txt bold lines={1}>{account.email || 'Conta conectada'}</Txt>
+        <View style={[s.row, { gap: 5 }]}><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#4ade80' }} />
+          <Txt muted size={12}>Conectada · uso pela franquia do plano</Txt></View></View>
+    </View>}
     <ScrollView style={{ maxHeight: 240 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
       {connection?.saved.filter(item => item.id !== account?.id).map((item, index) =>
         <Button key={item.id} title={`Reconectar ${item.email || `conta ${index + 1}`}`} variant="secondary" disabled={busy} onPress={() => connect(item)} />)}
-      {account && <Button title="Renovar autorização" variant="secondary" disabled={busy} onPress={() => connect(account)} />}
-      <Button title={connection?.saved.length ? 'Conectar outra conta' : 'Entrar com ChatGPT'} busy={busy} onPress={() => connect()} />
-      {account && <Button title="Desconectar" variant="secondary" disabled={busy} onPress={() => void run(async () => {
+      {account && <Button title="Renovar autorização" icon="refresh-outline" variant="secondary" disabled={busy} onPress={() => connect(account)} />}
+      <Button title={connection?.saved.length ? 'Conectar outra conta' : 'Entrar com ChatGPT'} icon={connection?.saved.length ? 'person-add-outline' : 'log-in-outline'}
+        busy={busy} onPress={() => connect()} />
+      {account && <Button title="Desconectar" icon="log-out-outline" variant="danger" disabled={busy} onPress={() => void run(async () => {
         const revoked = await disconnectChatGpt(profile);
         if (!revoked) setError('Desconectado neste aparelho. Confira a revogação nas conexões do ChatGPT.');
       })} />}
@@ -72,8 +83,6 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
       <Txt muted size={13}>Conclua a autorização no navegador e toque em “Voltar ao Life”.</Txt>
       <Button title="Cancelar conexão" variant="secondary" onPress={() => operation.current?.abort()} />
     </>}
-    <View style={s.wrap}><Button title="Uso do plano" variant="secondary" onPress={() => browser(usageUrl)} />
-      <Button title="Conexões" variant="secondary" onPress={() => browser(connectionsUrl)} /></View>
     <ErrorLabel message={error} />
   </>;
 
@@ -107,6 +116,8 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   const [spoken, setSpoken] = useState(false);
   const [speechSupported] = useState(canDictate);
   const [recording, setRecording] = useState(false);
+  const [heard, setHeard] = useState('');
+  const [level, setLevel] = useState(0);
   const [busy, setBusy] = useState<'send' | 'pick' | 'save' | 'clear'>();
   const [workingId, setWorkingId] = useState<number>();
   const [stage, setStage] = useState('Preparando contexto…');
@@ -174,8 +185,8 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
     if (alive.current) setMessages(current => newFirst(current ?? [], message));
   };
 
-  const send = () => {
-    const body = text.trim();
+  const send = (spokenText?: string) => {
+    const body = (spokenText ?? text).trim();
     if (!messages || (body === '' && !draftFiles.length)) return;
     Keyboard.dismiss();
     void run('send', async () => {
@@ -190,7 +201,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
       let frame: number | undefined;
       const clearFrame = () => { if (frame !== undefined) cancelAnimationFrame(frame); frame = undefined; };
       try {
-        const pair = await startChatTurn(scope, { role: 'user', text: body, attachments, ...(spoken ? { dictated: true } : {}) });
+        const pair = await startChatTurn(scope, { role: 'user', text: body, attachments, ...(spoken || spokenText !== undefined ? { dictated: true } : {}) });
         if (pair.pending.role !== 'assistant') throw new Error('Não consegui iniciar a resposta.');
         current = pair.pending;
         if (alive.current) {
@@ -261,22 +272,38 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
     setDraftFiles(files.current);
   });
 
-  const dictate = async () => {
+  const sendAfterDictation = useRef(false);
+  const dictate = async (thenSend = false) => {
     if (!dictation || pending.current) return;
     if (listening.current) {
+      sendAfterDictation.current = thenSend;
       await dictation.finishDictation().catch(() => undefined);
       return;
     }
     listening.current = true;
-    setRecording(true); setError(undefined);
+    sendAfterDictation.current = false;
+    setRecording(true); setError(undefined); setHeard(''); setLevel(0);
     Keyboard.dismiss();
+    // Show the words as they are recognized, and the voice level, while the user speaks.
+    const updates = dictation.addListener?.('onDictation', update => {
+      if (!alive.current) return;
+      if (update.text !== undefined) setHeard(update.text);
+      if (update.level !== undefined) setLevel(update.level);
+    });
+    let message: string | undefined;
     try {
       const transcription = await dictation.dictate();
       if (!transcription || !alive.current) return;
-      setText(current => [current.trimEnd(), transcription].filter(Boolean).join(' ').slice(0, maxChatText));
-      setSpoken(true);
+      const combined = [text.trimEnd(), transcription].filter(Boolean).join(' ').slice(0, maxChatText);
+      if (sendAfterDictation.current) message = combined;
+      else { setText(combined); setSpoken(true); }
     } catch (error) { if (alive.current) setError(messageOf(error)); }
-    finally { listening.current = false; if (alive.current) setRecording(false); }
+    finally {
+      updates?.remove();
+      listening.current = false;
+      if (alive.current) { setRecording(false); setHeard(''); setLevel(0); }
+    }
+    if (message !== undefined && alive.current) send(message);
   };
 
   const updateReview = (id: number, review?: DraftReview) => setReviews(current => {
@@ -298,21 +325,28 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
     });
   };
 
+  const locked = !!busy || recording;
   return <View style={s.screen}>
-    <View style={[s.between, { borderBottomWidth: 1, borderColor: t.border, paddingHorizontal: 12 }]}>
-      <View style={{ flex: 1 }}><Txt bold size={13} lines={1}>{accountLabel || 'ChatGPT conectado'}</Txt></View>
-      {!busy && !recording && <IconButton icon="settings-outline" label="Gerenciar conta do ChatGPT" onPress={openAccount} />}
-      {!!messages?.length && !busy && !recording && !loadingMore &&
-        <IconButton icon="trash-outline" label="Apagar conversa" onPress={() => setClear(true)} />}
+    <View style={[s.between, { gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: t.border }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Conta do ChatGPT, ${accountLabel || 'conectada'}`} accessibilityHint="Renovar, trocar ou desconectar a conta"
+        disabled={locked} onPress={openAccount} android_ripple={{ color: t.tint }}
+        style={[s.row, { flexShrink: 1, gap: 8, minHeight: 40, paddingLeft: 4, paddingRight: 12, borderRadius: 20, backgroundColor: t.alt, opacity: locked ? 0.6 : 1 }]}>
+        <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+          <Txt bold size={13} color={t.accent}>{(accountLabel || 'C').slice(0, 1).toUpperCase()}</Txt></View>
+        <View style={{ flexShrink: 1 }}><Txt bold size={13} lines={1}>{accountLabel || 'ChatGPT conectado'}</Txt></View>
+        <Icon name="chevron-down" size={14} color={t.muted} />
+      </Pressable>
+      {!!messages?.length && !locked && !loadingMore &&
+        <Pressable accessibilityRole="button" accessibilityLabel="Nova conversa" onPress={() => setClear(true)} android_ripple={{ color: t.tint }}
+          style={[s.row, { gap: 6, minHeight: 40, paddingHorizontal: 12, borderRadius: 20 }]}>
+          <Icon name="create-outline" size={18} color={t.accent} /><Txt bold size={13} color={t.accent}>Nova</Txt>
+        </Pressable>}
     </View>
     {!messages ? <View style={s.body}>{error ? <><ErrorLabel message={error} /><Button title="Tentar novamente" onPress={reload} /></> :
       <ActivityIndicator color={t.accent} />}</View> :
       <FlatList ref={history} inverted data={messages} keyExtractor={item => String(item.id)} style={s.screen}
         contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled" initialNumToRender={12}
-        ListEmptyComponent={<Card><Txt bold size={19}>O que você quer agendar?</Txt>
-          <Txt muted>Ex.: dentista amanhã às 9h, por 45 minutos.</Txt>
-          <Txt muted size={12}>Ao enviar, o ChatGPT recebe o texto, anexos escolhidos e contexto desta conversa.</Txt>
-        </Card>}
+        ListEmptyComponent={<Welcome speech={speechSupported} choose={prompt => { setText(prompt); setSpoken(false); }} />}
         ListFooterComponent={hasMore ? <Button title="Ver mensagens anteriores" variant="secondary" busy={loadingMore}
           onPress={() => void loadOlder()} /> : undefined}
         renderItem={({ item }) => <ChatBubble message={item} working={workingId === item.id ? stage : undefined}
@@ -326,10 +360,11 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
         files.current = files.current.filter(item => item.key !== file.key);
         setDraftFiles(files.current); removeAttachment(file);
       }}
-      dictate={() => void dictate()} cancelDictation={() => void dictation?.cancelDictation().catch(() => undefined)}
-      send={send} stop={() => operation.current?.abort()} />}
-    {clear && <ConfirmDialog title="Apagar esta conversa?" confirmLabel="Apagar conversa" danger icon="trash-outline"
-      description="O histórico, os anexos e o resumo desta conta serão apagados do aparelho. Eventos já salvos continuam na agenda."
+      heard={heard} level={level} dictate={() => void dictate()} sendDictation={() => void dictate(true)}
+      cancelDictation={() => void dictation?.cancelDictation().catch(() => undefined)}
+      send={() => send()} stop={() => operation.current?.abort()} />}
+    {clear && <ConfirmDialog title="Começar uma nova conversa?" confirmLabel="Apagar e começar" danger icon="create-outline"
+      description="O histórico, os anexos e o resumo desta conversa serão apagados do aparelho. Eventos já salvos continuam na agenda."
       close={() => setClear(false)} confirm={() => void run('clear', async () => {
         (await clearAssistantChat(scope)).forEach(removeAttachment);
         setMessages([]); setHasMore(false); setReviews({});
@@ -349,7 +384,7 @@ function ChatBubble({ message, working, disabled, calendars, showImage, viewEven
   const [expanded, setExpanded] = useState(false);
   const [showTime, setShowTime] = useState(false);
   const fromUser = message.role === 'user';
-  const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'ChatGPT';
+  const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
   const openTime = () => setShowTime(true);
   const interrupted = !fromUser && message.status === 'pending' && !working;
   const details = !fromUser && !!(message.reasoning || message.traces?.length || message.text && (message.error || interrupted));
@@ -358,14 +393,13 @@ function ChatBubble({ message, working, disabled, calendars, showImage, viewEven
     : undefined);
   const action = fromUser ? undefined : message.action ?? pendingAssistantAction(message);
 
-  return <Card style={fromUser ? { alignSelf: 'flex-end', maxWidth: '92%', backgroundColor: t.tint, padding: 11, gap: 7 }
-    : { padding: 11, gap: 9 }}>
+  const body = <>
     {(!!message.text || !!info) && <Pressable onLongPress={openTime} accessibilityLabel={[author, message.text, info].filter(Boolean).join('. ')}
       accessibilityActions={[{ name: 'longpress', label: 'Mostrar horário' }]}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') openTime(); }}>
-      {!!message.text && (fromUser ? <Txt>{message.text}</Txt> : <AssistantText text={message.text} />)}
-      {!!info && <View style={[s.row, { marginTop: message.text ? 6 : 0 }]}>
-        {working && <ActivityIndicator size="small" color={t.accent} />}
+      {!!message.text && (fromUser ? <Text selectable style={{ color: t.text, fontSize: 15, lineHeight: 21 }}>{message.text}</Text> : <AssistantText text={message.text} />)}
+      {!!info && <View style={[s.row, { marginTop: message.text ? 6 : 0, gap: 8 }]}>
+        {working && <Typing />}
         <Txt muted size={13}>{info}</Txt>
       </View>}
     </Pressable>}
@@ -397,12 +431,84 @@ function ChatBubble({ message, working, disabled, calendars, showImage, viewEven
     {showTime && <ModalCard title={author} icon="time-outline" close={() => setShowTime(false)}>
       <Txt muted>{DateTime.fromMillis(message.at).toFormat("dd/MM/yyyy 'às' HH:mm")}</Txt>
     </ModalCard>}
-  </Card>;
+  </>;
+  if (fromUser) return <View style={{ alignSelf: 'flex-end', maxWidth: '86%', gap: 4, alignItems: 'flex-end' }}>
+    <View style={{ backgroundColor: t.tint, paddingVertical: 10, paddingHorizontal: 14, gap: 7,
+      borderRadius: 20, borderBottomRightRadius: 6 }}>{body}</View>
+    {message.dictated && <View style={[s.row, { gap: 4, paddingRight: 6 }]}><Icon name="mic-outline" size={12} color={t.muted} /><Txt size={11} muted>Ditado</Txt></View>}
+  </View>;
+  return <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+    <View style={{ width: 28, height: 28, marginTop: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+      <Icon name="sparkles" size={15} color={t.accent} /></View>
+    <View style={{ flex: 1, gap: 9, paddingTop: 3 }}>{body}</View>
+  </View>;
 }
 
-function AssistantText({ text, size, muted }: { text: string; size?: number; muted?: boolean }) {
-  return <Txt size={size} muted={muted}>{text.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
-    index % 2 ? <Text key={index} style={{ fontWeight: '700' }}>{part.slice(2, -2)}</Text> : part)}</Txt>;
+const suggestions: { icon: IconName; text: string }[] = [
+  { icon: 'calendar-outline', text: 'Marcar dentista amanhã às 9h, por 45 minutos' },
+  { icon: 'today-outline', text: 'O que tenho na agenda hoje?' },
+  { icon: 'alarm-outline', text: 'Criar um despertador às 6h30 de segunda a sexta' },
+  { icon: 'swap-horizontal-outline', text: 'Mudar minha reunião de amanhã para as 15h' },
+];
+
+function Welcome({ speech, choose }: { speech: boolean; choose: (prompt: string) => void }) {
+  const t = useTheme();
+  return <View style={{ gap: 16, paddingVertical: 12 }}>
+    <View style={{ gap: 8, alignItems: 'flex-start' }}>
+      <View style={{ width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+        <Icon name="sparkles" size={24} color={t.accent} /></View>
+      <Txt bold size={22} header>Como posso ajudar?</Txt>
+      <Txt muted>Peça em linguagem natural. Antes de salvar, você revisa cada compromisso ou despertador.</Txt>
+    </View>
+    <View style={{ gap: 8 }}>
+      {suggestions.map(item => <Pressable key={item.text} accessibilityRole="button" accessibilityHint="Coloca o exemplo no campo de mensagem"
+        onPress={() => choose(item.text)} android_ripple={{ color: t.tint }}
+        style={[s.row, { gap: 12, minHeight: 52, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface, overflow: 'hidden' }]}>
+        <Icon name={item.icon} size={19} color={t.accent} />
+        <View style={{ flex: 1 }}><Txt size={14}>{item.text}</Txt></View>
+        <Icon name="arrow-up-outline" size={15} color={t.muted} />
+      </Pressable>)}
+    </View>
+    <View style={[s.row, { gap: 6 }]}>
+      <Icon name={speech ? 'mic-outline' : 'lock-closed-outline'} size={14} color={t.muted} />
+      <View style={{ flex: 1 }}><Txt muted size={12}>{speech ? 'Toque no microfone para falar. O áudio é transcrito no próprio aparelho.'
+        : 'Ao enviar, o ChatGPT recebe o texto, os anexos escolhidos e o contexto desta conversa.'}</Txt></View>
+    </View>
+  </View>;
+}
+
+/** Three dots that pulse while the answer is being written. */
+function Typing() {
+  const t = useTheme();
+  const [phase] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(phase, { toValue: 3, duration: 1100, easing: Easing.linear, useNativeDriver: true }));
+    loop.start();
+    return () => loop.stop();
+  }, [phase]);
+  return <View style={[s.row, { gap: 4, height: 18 }]}>{[0, 1, 2].map(index => <Animated.View key={index} style={{ width: 7, height: 7, borderRadius: 4,
+    backgroundColor: t.accent, opacity: phase.interpolate({ inputRange: [index, index + 0.5, index + 1, 3], outputRange: [0.3, 1, 0.3, 0.3], extrapolate: 'clamp' }) }} />)}</View>;
+}
+
+const bold = (text: string) => text.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
+  index % 2 ? <Text key={index} style={{ fontWeight: '700' }}>{part.slice(2, -2)}</Text> : part);
+
+/** Answer text with bold and simple lists, which is how the assistant formats its replies. */
+function AssistantText({ text, size = 15, muted }: { text: string; size?: number; muted?: boolean }) {
+  const t = useTheme();
+  const color = muted ? t.muted : t.text;
+  const blocks = text.split(/\n{2,}/);
+  return <View style={{ gap: 8 }}>{blocks.map((block, index) => {
+    const lines = block.split('\n');
+    if (lines.every(line => /^\s*(?:[-*•]|\d+[.)])\s+/.test(line))) return <View key={index} style={{ gap: 4 }}>{lines.map((line, row) => {
+      const marker = line.match(/^\s*(\d+[.)]|[-*•])\s+/)!;
+      return <View key={row} style={{ flexDirection: 'row', gap: 8, paddingLeft: 2 }}>
+        <Text style={{ color, fontSize: size, lineHeight: size * 1.45, minWidth: 12 }}>{/\d/.test(marker[1]) ? marker[1] : '•'}</Text>
+        <Text style={{ flex: 1, color, fontSize: size, lineHeight: size * 1.45 }}>{bold(line.slice(marker[0].length))}</Text>
+      </View>;
+    })}</View>;
+    return <Text key={index} selectable style={{ color, fontSize: size, lineHeight: size * 1.45 }}>{bold(block)}</Text>;
+  })}</View>;
 }
 
 const failureLabels = {
