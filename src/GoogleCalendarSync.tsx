@@ -30,7 +30,9 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
       if (result?.changed || disconnected) updated();
       setAccounts(await listGoogleAccounts());
       if (disconnected) setFeedback('Conta desconectada. A última cópia continua no aparelho.');
-      else if (result) setFeedback(success ?? (result.problems ? 'Confira o estado das contas abaixo.' : 'Google Agenda atualizado.'));
+      else if (result?.problems) setFeedback('Confira o erro na conta abaixo.');
+      else if (result) setFeedback(success ?? 'Google Agenda atualizado.');
+      else setFeedback('A autorização do Google foi cancelada.');
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Não foi possível atualizar o Google Agenda.');
     } finally { pending.current = false; setBusy(false); }

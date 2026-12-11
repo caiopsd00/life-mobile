@@ -26,6 +26,7 @@ fun main() {
         check(!result.isDone)
         val page = request("/auth/callback?state=$state&code=fixture-code&client_id=oaiapp_fixture")
         check(page.startsWith("HTTP/1.1 200") && page.contains("Cache-Control: no-store") && page.contains("life-mobile://chatgpt-return") && !page.contains("fixture-code"))
+        check(page.contains("color-scheme") && page.contains("#d3eb15") && page.contains("Referrer-Policy: no-referrer"))
         check(result.get(2, TimeUnit.SECONDS)["code"] == "fixture-code")
     }
     LoopbackLogin(state).use { login ->
@@ -34,5 +35,20 @@ fun main() {
         login.close()
         check(result.get(2, TimeUnit.SECONDS))
     }
-    println("Loopback: callback, autenticação por state, host, cancelamento e resposta sem credenciais OK")
+    LoopbackLogin(state, "life-mobile-dev").use { login ->
+        val uri = URI.create(login.redirectUri)
+        val result = FutureTask { login.await() }
+        thread(isDaemon = true) { result.run() }
+        val page = Socket(uri.host, uri.port).use { socket ->
+            socket.soTimeout = 3000
+            socket.getOutputStream().write(
+                "GET /auth/callback?state=$state&code=dev-code HTTP/1.1\r\nHost: ${uri.host}:${uri.port}\r\nConnection: close\r\n\r\n".toByteArray()
+            )
+            socket.getInputStream().bufferedReader().readText()
+        }
+        check(page.startsWith("HTTP/1.1 200"))
+        check(page.contains("life-mobile-dev://chatgpt-return") && !page.contains("life-mobile://chatgpt-return"))
+        check(result.get(2, TimeUnit.SECONDS)["code"] == "dev-code")
+    }
+    println("Loopback: estado, host, cancelamento e retorno às versões Life e Life Dev OK")
 }

@@ -1,3 +1,4 @@
+import type { CreationDefaults } from './creationDefaults';
 import type { DateTime } from 'luxon';
 import type { AgendaSelection } from './agendaSelection';
 import { layoutOverlap } from './model';
@@ -10,6 +11,8 @@ export type AgendaStep = (typeof agendaSteps)[number];
 export type AgendaViewSettings = { mode: AgendaMode; step: AgendaStep };
 export type DisplaySettings = {
   agenda: AgendaViewSettings; timeline: TimelineFilters; selection: AgendaSelection; standalone: boolean;
+  /** Starting values for new alarms and commitments; see creationDefaults. */
+  defaults?: CreationDefaults;
 };
 export const defaultDisplaySettings: DisplaySettings = {
   agenda: { mode: 'three', step: 30 },
@@ -60,6 +63,22 @@ export function agendaCardBounds(item: { start: DateTime; end: DateTime }, day: 
   // A clock change can move the local end time back into the same hour.
   const duration = Math.max(0, +item.end - +item.start);
   return { start, end: Math.min(hourHeight * 24, start + duration * hourHeight / 3_600_000) };
+}
+
+export function agendaDisplayItems<T extends { start: number; end: number }>(items: T[], dayHeight: number, minimum: number, gap: number) {
+  const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
+  let previousEnd = 0;
+  return sorted.map((item, index) => {
+    const height = Math.min(dayHeight, Math.max(item.end - item.start, minimum + gap));
+    const nextStart = sorted[index + 1]?.start ?? dayHeight;
+    const upper = nextStart - height;
+    // Borrow empty space above a short card if that keeps a following appointment clear.
+    const fitsBeforeNext = item.end <= nextStart && previousEnd <= upper;
+    const start = Math.max(0, Math.min(item.start, fitsBeforeNext ? upper : dayHeight - height));
+    const end = start + height;
+    previousEnd = Math.max(previousEnd, end);
+    return { ...item, start, end };
+  });
 }
 
 export function currentMinute(now: DateTime, day: DateTime): number | undefined {

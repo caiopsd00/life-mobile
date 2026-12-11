@@ -3,9 +3,13 @@ package expo.modules.lifegooglecalendar
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
@@ -15,6 +19,13 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class LifeGoogleCalendarModule : Module() {
     private data class Operation(val promise: Promise, val interactive: Boolean, var email: String? = null, val scope: String = CALENDAR_SCOPE)
     private var pending: Operation? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var authorizationTimeout: Runnable? = null
+
+    private fun stopAuthorizationTimeout() {
+        authorizationTimeout?.let(main::removeCallbacks)
+        authorizationTimeout = null
+    }
 
     override fun definition() = ModuleDefinition {
         Name("LifeGoogleCalendar")
@@ -47,31 +58,30 @@ class LifeGoogleCalendarModule : Module() {
             authorizeAccount(email, interactive, scope, promise)
         }.runOnQueue(Queues.MAIN)
 
-        OnActivityResult { _, (request, result, data) ->
+        OnActivityResult { activity, (request, result, data) ->
             if (request != PICK_ACCOUNT && request != GRANT_ACCESS) return@OnActivityResult
             val operation = pending ?: return@OnActivityResult
-            if (result != Activity.RESULT_OK) {
-                finish(operation, null)
-                return@OnActivityResult
-            }
             if (request == PICK_ACCOUNT) {
+                if (result != Activity.RESULT_OK) {
+                    finish(operation, null)
+                    return@OnActivityResult
+                }
                 val email = data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
                 if (email.isNullOrBlank()) {
                     fail(operation, "ERR_GOOGLE_ACCOUNT", "O Android não retornou a conta selecionada.")
                 } else {
                     operation.email = email
-                    authorize(operation)
+                    authorize(operation, activity)
                 }
             } else {
-                val activity = appContext.currentActivity
                 try {
-                    if (activity == null || data == null) {
-                        fail(operation, "ERR_GOOGLE_AUTH", "A autorização do Google não pôde ser concluída.")
+                    if (data == null) {
+                        fail(operation, "ERR_GOOGLE_AUTH", "O Google não concluiu a autorização. Confira o cliente OAuth Android do pacote e do SHA-1 deste APK ou tente autorizar novamente.")
                     } else {
                         handleToken(operation, Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data))
                     }
-                } catch (_: Exception) {
-                    fail(operation, "ERR_GOOGLE_AUTH", "O Google não autorizou o acesso solicitado. Confira a conta e a configuração do Life.")
+                } catch (error: Exception) {
+                    authorizationFailed(operation, error)
                 }
             }
         }
@@ -107,8 +117,7 @@ class LifeGoogleCalendarModule : Module() {
         authorize(operation)
     }
 
-    private fun authorize(operation: Operation) {
-        val activity = appContext.currentActivity
+    private fun authorize(operation: Operation, activity: Activity? = appContext.currentActivity) {
         val email = operation.email
         if (activity == null || email.isNullOrBlank()) {
             fail(operation, "ERR_GOOGLE_AUTH", "Não foi possível acessar a conta Google neste aparelho.")
@@ -120,9 +129,13 @@ class LifeGoogleCalendarModule : Module() {
                 .setRequestedScopes(listOf(Scope(operation.scope)))
                 .setOptOutIncludingGrantedScopes(true)
                 .build()
+            authorizationTimeout = Runnable {
+                fail(operation, "ERR_GOOGLE_TIMEOUT", "O Google demorou para responder. Confira a internet e tente novamente.")
+            }.also { main.postDelayed(it, 25_000) }
             Identity.getAuthorizationClient(activity).authorize(request)
                 .addOnSuccessListener { result ->
                     if (pending !== operation) return@addOnSuccessListener
+                    stopAuthorizationTimeout()
                     if (!result.hasResolution()) {
                         handleToken(operation, result)
                     } else if (!operation.interactive) {
@@ -140,12 +153,25 @@ class LifeGoogleCalendarModule : Module() {
                         }
                     }
                 }
-                .addOnFailureListener {
-                    fail(operation, "ERR_GOOGLE_AUTH", "O Google não autorizou o acesso solicitado. Confira a conta, a conexão e a configuração do Life.")
-                }
-        } catch (_: Exception) {
-            fail(operation, "ERR_GOOGLE_AUTH", "Não foi possível iniciar a autorização da agenda do Google.")
+                .addOnFailureListener { error -> authorizationFailed(operation, error) }
+        } catch (error: Exception) {
+            authorizationFailed(operation, error)
         }
+    }
+
+    private fun authorizationFailed(operation: Operation, error: Exception) {
+        val status = (error as? ApiException)?.statusCode
+        val message = when (status) {
+            CommonStatusCodes.DEVELOPER_ERROR ->
+                "O Google não reconheceu este APK. Cadastre o pacote e o SHA-1 da assinatura no cliente OAuth Android do Life."
+            CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT ->
+                "O Google não respondeu à autorização. Confira a internet e tente novamente."
+            CommonStatusCodes.CANCELED ->
+                "A autorização do Google foi cancelada. Tente novamente e confirme o acesso solicitado."
+            null -> "Não foi possível autorizar a conta Google. Tente novamente."
+            else -> "O Google recusou a autorização (código $status). Confira o cliente OAuth Android e o acesso da conta no Google Cloud."
+        }
+        fail(operation, "ERR_GOOGLE_AUTH", message)
     }
 
     private fun handleToken(operation: Operation, result: AuthorizationResult) {
@@ -162,12 +188,14 @@ class LifeGoogleCalendarModule : Module() {
 
     private fun finish(operation: Operation, result: Map<String, String>?) {
         if (pending !== operation) return
+        stopAuthorizationTimeout()
         pending = null
         operation.promise.resolve(result)
     }
 
     private fun fail(operation: Operation, code: String, message: String) {
         if (pending !== operation) return
+        stopAuthorizationTimeout()
         pending = null
         operation.promise.reject(code, message, null)
     }

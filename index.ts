@@ -1,3 +1,5 @@
+// Install before any date math, including the headless alarm renewal task.
+import './src/zoneOffsets';
 import { registerRootComponent } from 'expo';
 import { AppRegistry } from 'react-native';
 import App from './src/App';

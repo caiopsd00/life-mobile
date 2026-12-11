@@ -1,6 +1,9 @@
 package expo.modules.lifealarm
 
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 private fun alarm(id: String, at: Long) = JSONObject().put("id", id).put("source", id).put("at", at).put("mode", "alarm")
 
@@ -18,6 +21,10 @@ fun main() {
     var recovered = AlarmTurns(JSONObject(turns.encode().toString()))
     val current = RingingAlarm(checkNotNull(recovered.selectAlarm(300L)))
     check(current.id == "first" && current.ringMillis == 180_000L)
+    check(recovered.activeForScreen(current.commandKey, 1_000L)?.getString("id") == "first")
+    check(recovered.activeForScreen(current.commandKey, 180_300L) == null)
+    check(recovered.activeForScreen("second:100", 1_000L) == null)
+    check(recovered.activeForScreen("first:99", 1_000L) == null)
     check(recovered.presented(current.job))
 
     // Second interruption while the first of three simultaneous turns is ringing.
@@ -27,6 +34,7 @@ fun main() {
     recovered.replace(listOf(fourth), sources, JSONObject(), 1_000L, 0)
     check(recovered.finish(current.job, 181_000L, snooze = true))
     check(!recovered.finish(current.job, 181_000L, snooze = true))
+    check(recovered.activeForScreen(current.commandKey, 181_001L) == null)
 
     recovered = AlarmTurns(JSONObject(recovered.encode().toString()))
     check(recovered.jobs.single { it.optBoolean("snoozed") }.getLong("at") == 601_000L)
@@ -46,5 +54,31 @@ fun main() {
     sources.put("first", "v2")
     recovered.replace(listOf(first), sources, JSONObject(), 181_003L, 0)
     check(recovered.jobs.isEmpty())
-    println("Fila persistente: recuperação, ordem, soneca e deduplicação OK")
+    val reminders = AlarmTurns()
+    val overdue = alarm("reminder", 100L).put("mode", "notification")
+    val pending = alarm("pending-reminder", 100L).put("mode", "notification")
+    reminders.replace(listOf(first, overdue, pending), sources, JSONObject(), 0, 0)
+    reminders.collect("alarm", 200L)
+    reminders.collect("notification", 200L)
+    check(reminders.finishReminders(listOf(overdue, first), 200L))
+    check(!reminders.finishReminders(listOf(overdue), 200L))
+    check(reminders.waiting("notification").single().getString("id") == "pending-reminder")
+    check(reminders.selectAlarm(200L)?.getString("id") == "first")
+    val zone = TimeZone.getTimeZone("America/Sao_Paulo")
+    fun format(pattern: String) = SimpleDateFormat(pattern, Locale.ROOT).apply { timeZone = zone }
+    val full = format("yyyy-MM-dd HH:mm")
+    val stamp = checkNotNull(full.parse("2026-12-10 12:00"))
+    fun display(details: JSONObject) = agendaReminderText(details, stamp, format("HH:mm"), format("dd/MM"))
+    fun timed(start: String, end: String) = JSONObject()
+        .put("start", checkNotNull(full.parse(start)).time).put("end", checkNotNull(full.parse(end)).time)
+    check(display(timed("2026-12-10 16:00", "2026-12-10 17:10")) == "16:00 – 17:10")
+    check(display(timed("2026-12-11 16:00", "2026-12-11 17:10")) == "11/12 · 16:00 – 17:10")
+    check(display(timed("2026-12-10 22:00", "2026-12-11 02:00")) == "10/12 às 22:00 – 11/12 às 02:00")
+    val allDay = JSONObject().put("first", "2026-12-10").put("last", "2026-12-10")
+    check(display(JSONObject().put("allDay", allDay)) == "Dia inteiro")
+    allDay.put("last", "2026-12-11")
+    check(display(JSONObject().put("allDay", allDay)) == "10/12 – 11/12 · Dia inteiro")
+    check(display(JSONObject()) == null)
+    println("Horários e datas de lembretes OK")
+    println("Fila persistente: recuperação, ordem, soneca, deduplicação e lembretes em lote OK")
 }

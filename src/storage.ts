@@ -1,10 +1,16 @@
+import { DateTime } from 'luxon';
+import { matchesTarget, previewEdit, reviewedProposal, targetOccurrences, validateActionEntry,
+  type ActionSpec, type Approval, type Target } from './chatgpt/actions';
+import { alarmIds, reminderIds, entryEndOnE, entryKind, entryMode, entryParent, entryQueryIndexes, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds } from './entryQueries';
+import { guestEmails, isGuestEmail, mergeSuggestions, type ContactSuggestion } from './googleCalendar/people';
+import { chatWindow, pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
 import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
 import { agendaSteps, defaultDisplaySettings, type DisplaySettings } from './agendaLayout';
 import { importedTimingChanged, moveImportedException } from './icalSchedule';
 import { calendarEventId, type CalendarImportResult, type ImportedCalendar } from './calendarImport';
-import { planRecurringChange, type RecurringAction } from './recurringEvents';
-import { legacyEntry, validateEntry, type Calendar, type Entry } from './model';
+import { planRecurringChange, recurringOccurrence, type RecurringAction } from './recurringEvents';
+import { dayKey, legacyEntry, repeats, validateEntry, type Calendar, type Entry } from './model';
 import { googleMeetStatus, googleVideoLink, type GoogleEvent, type GoogleReminder } from './googleCalendar/api';
 import type { PeopleSource } from './googleCalendar/people';
 import { keepLocalGooglePreferences, localGoogleEventSettings } from './googleCalendar/projection';
@@ -15,7 +21,14 @@ const legacyDatabaseName = 'vida.db';
 
 async function restoreLegacyDatabase(db: SQLite.SQLiteDatabase) {
   const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-  if (version?.user_version || !new File(SQLite.defaultDatabaseDirectory, legacyDatabaseName).exists) return;
+  if (version?.user_version) return;
+
+  // Android SQLite provides an absolute path; Expo FileSystem opens file URIs.
+  const directory = SQLite.defaultDatabaseDirectory;
+  const directoryUri = directory.startsWith('/')
+    ? `file://${directory.split('/').map(encodeURIComponent).join('/')}`
+    : directory;
+  if (!new File(directoryUri, legacyDatabaseName).exists) return;
 
   const legacy = await SQLite.openDatabaseAsync(legacyDatabaseName, { useNewConnection: true });
   try {
@@ -157,6 +170,31 @@ async function migrate(db: SQLite.SQLiteDatabase) {
       if (await db.getFirstAsync('PRAGMA foreign_key_check')) throw new Error('O banco tem vínculos inválidos.');
     });
   }
+  if (!version || version < 12) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_memory (
+        profile TEXT NOT NULL, account TEXT NOT NULL, summary TEXT NOT NULL, through_id INTEGER NOT NULL,
+        PRIMARY KEY (profile, account)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS assistant_messages_by_chat ON assistant_messages (profile, account, id);
+      PRAGMA user_version = 12;`);
+    });
+  }
+  if (!version || version < 13) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`${entryQueryIndexes} PRAGMA user_version = 13;`);
+    });
+  }
+  if (!version || version < 14) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`CREATE TABLE IF NOT EXISTS agenda_grid_cache (
+        key TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, saved_at INTEGER NOT NULL, body TEXT NOT NULL);
+        PRAGMA user_version = 14;`);
+    });
+  }
 }
 
 let writer: ReturnType<typeof openWriter> | undefined;
@@ -179,6 +217,11 @@ async function openReader() {
 let reader: ReturnType<typeof openReader> | undefined;
 function database() {
   return reader ??= openReader().catch(error => { reader = undefined; throw error; });
+}
+
+/** Opens and migrates the database ahead of the first read, e.g. while the user signs in. */
+export function prepareDatabase() {
+  return database().then(() => undefined);
 }
 
 let writeQueue = Promise.resolve();
@@ -206,36 +249,25 @@ function runWrite(sql: string, ...params: SQLite.SQLiteBindValue[]) {
   return write(db => db.runAsync(sql, ...params));
 }
 
-type AgendaData = { calendars: Calendar[]; entries: Entry[] };
 type CalendarRow = { body: string; writable: number | null; meetSupported: number | null; primaryEmail: string | null; writeEmail: string | null; readEmail: string | null };
-type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null };
-const entryRows = new Map<string, { row: EntryRow; entry: Entry }>();
+type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; revision: number };
+type Overview = { calendars: Calendar[]; revision: number };
 let lastCalendarRows: CalendarRow[] = [];
-let loadedRevision = 0;
-let snapshot: AgendaData | undefined;
-let readQueue = Promise.resolve();
+let lastCalendars: Calendar[] | undefined;
 
-export function loadData() {
-  const result = readQueue.then(readAgenda);
-  readQueue = result.then(() => undefined, () => undefined);
-  return result;
-}
-
-async function readAgenda(): Promise<AgendaData> {
+export async function loadOverview(): Promise<Overview> {
   const db = await database();
-  // Read the revision before the records. A concurrent write can safely be read
-  // twice, but cannot be skipped by advancing past a revision we haven't read.
   const revision = (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'agenda_entry_changes'"))?.seq ?? 0;
   const calendarRows = await db.getAllAsync<CalendarRow>(`SELECT c.body, a.can_create AS writable, g.meet_supported AS meetSupported,
     g.primary_account_email AS primaryEmail, a.email AS writeEmail, r.email AS readEmail FROM calendars c
     LEFT JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
     LEFT JOIN google_accounts a ON a.email = g.write_email
     LEFT JOIN google_accounts r ON r.email = g.account_email ORDER BY c.rowid`);
-  const calendars = snapshot && calendarRows.length === lastCalendarRows.length && calendarRows.every(
+  const calendars = lastCalendars && calendarRows.length === lastCalendarRows.length && calendarRows.every(
     (row, index) => row.body === lastCalendarRows[index].body && row.writable === lastCalendarRows[index].writable
       && row.meetSupported === lastCalendarRows[index].meetSupported && row.primaryEmail === lastCalendarRows[index].primaryEmail && row.writeEmail === lastCalendarRows[index].writeEmail
       && row.readEmail === lastCalendarRows[index].readEmail,
-  ) ? snapshot.calendars : calendarRows.map(row => ({
+  ) ? lastCalendars : calendarRows.map(row => ({
     ...JSON.parse(row.body) as Calendar, googleWritable: row.writable === 1,
     googleMeetSupported: row.writable === 1 && row.meetSupported === 1,
     googleReadAccount: row.readEmail ?? undefined, googleWriteAccount: row.writeEmail ?? undefined,
@@ -243,34 +275,154 @@ async function readAgenda(): Promise<AgendaData> {
     googlePrimaryWritable: row.writable === 1 && row.primaryEmail !== null && row.writeEmail === row.primaryEmail,
   }));
 
-  const rows = !snapshot
-    ? await db.getAllAsync<EntryRow>(`SELECT e.id, e.rowid, e.body, o.attempted, o.problem FROM entries e
-        LEFT JOIN google_outbox o ON o.entry_id = e.id ORDER BY e.rowid`)
-    : revision === loadedRevision ? [] : await db.getAllAsync<EntryRow | { id: string; body: null }>(
-      `SELECT c.id, e.rowid, e.body, o.attempted, o.problem FROM agenda_entry_changes c
-      LEFT JOIN entries e ON e.id = c.id LEFT JOIN google_outbox o ON o.entry_id = e.id WHERE c.revision > ?`, loadedRevision);
+  lastCalendarRows = calendarRows;
+  lastCalendars = calendars;
+  return { calendars, revision };
+}
 
-  const deleted: string[] = [];
-  const updated: { row: EntryRow; entry: Entry }[] = [];
-  for (const row of rows) {
-    const prior = entryRows.get(row.id);
-    if (row.body === null) {
-      if (prior) deleted.push(row.id);
-      continue;
-    }
-    if (prior?.row.body === row.body && prior.row.attempted === row.attempted && prior.row.problem === row.problem && prior.row.rowid === row.rowid) continue;
+// Every write to an entry or its Google outbox row gets a new change revision
+// (see the agenda_change_* triggers), so the revision identifies a decoded body.
+// Reusing the same Entry object also keeps the per-entry occurrence and alert caches.
+const entrySelect = `SELECT e.id, e.rowid, e.body, o.attempted, o.problem, coalesce(ch.revision, 0) AS revision FROM entries e
+  LEFT JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
+const decoded = new Map<string, { revision: number; attempted: number | null; problem: string | null; entry: Entry }>();
+const decodedLimit = 4096;
+function decodeEntry(row: EntryRow) {
+  let cached = decoded.get(row.id);
+  if (cached?.revision !== row.revision || cached.attempted !== row.attempted || cached.problem !== row.problem) {
     const entry = legacyEntry(JSON.parse(row.body) as Entry);
     if (row.attempted !== null) entry.googlePending = { attempted: !!row.attempted, problem: row.problem };
-    updated.push({ row, entry });
+    cached = { revision: row.revision, attempted: row.attempted, problem: row.problem, entry };
   }
-  for (const id of deleted) entryRows.delete(id);
-  for (const item of updated) entryRows.set(item.row.id, item);
-  lastCalendarRows = calendarRows;
-  loadedRevision = revision;
-  const entries = snapshot && !deleted.length && !updated.length ? snapshot.entries
-    : [...entryRows.values()].sort((a, b) => a.row.rowid - b.row.rowid).map(item => item.entry);
-  if (!snapshot || snapshot.calendars !== calendars || snapshot.entries !== entries) snapshot = { calendars, entries };
-  return snapshot;
+  decoded.delete(row.id);
+  decoded.set(row.id, cached);
+  if (decoded.size > decodedLimit) decoded.delete(decoded.keys().next().value!);
+  return cached.entry;
+}
+
+async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
+  const rows = await (await database()).getAllAsync<EntryRow>(sql, ...params);
+  const entries: Entry[] = [];
+  let tick = performance.now();
+  for (const row of rows) {
+    if (performance.now() - tick > 8) { await new Promise<void>(resolve => setTimeout(resolve, 0)); tick = performance.now(); }
+    entries.push(decodeEntry(row));
+  }
+  return entries;
+}
+
+export async function readAgendaGridBlock(key: string, revision: number) {
+  const row = await (await database()).getFirstAsync<{ body: string }>(
+    'SELECT body FROM agenda_grid_cache WHERE key = ? AND revision = ?', key, revision);
+  return row?.body;
+}
+
+export async function saveAgendaGridBlock(key: string, revision: number, body: string) {
+  // A dense block is still usable in memory. Bound the copy kept on disk.
+  if (body.length > 256_000) return;
+  await writeTransaction(async db => {
+    await db.runAsync(`INSERT INTO agenda_grid_cache (key, revision, saved_at, body)
+      SELECT ?, ?, ?, ? WHERE ? = COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'agenda_entry_changes'), 0)
+      ON CONFLICT(key) DO UPDATE SET revision = excluded.revision, saved_at = excluded.saved_at, body = excluded.body`,
+    key, revision, Date.now(), body, revision);
+    await db.runAsync(`DELETE FROM agenda_grid_cache WHERE key IN (
+      SELECT key FROM agenda_grid_cache ORDER BY saved_at DESC, rowid DESC LIMIT -1 OFFSET 10
+    )`);
+  });
+}
+
+const windows = new Map<string, Promise<Entry[]>>();
+export function loadEntriesBetween(earliest: string, latest: string, revision: number, timeline = false) {
+  const key = JSON.stringify([earliest, latest, revision, timeline]);
+  let result = windows.get(key);
+  if (!result) {
+    const window = `SELECT id FROM entries WHERE ${ordinaryWindow} UNION ALL SELECT id FROM entries WHERE ${entrySeries}`;
+    result = queryEntries(timeline ? `WITH chosen AS (SELECT id FROM (${window}) WHERE id IN (${timelineIds})) ${entrySelect} WHERE e.id IN (
+        SELECT id FROM chosen UNION ALL SELECT ${entryParent} FROM entries WHERE id IN (SELECT id FROM chosen)
+      ) ORDER BY e.rowid` : `${entrySelect} WHERE e.id IN (${window}) ORDER BY e.rowid`, earliest, latest);
+  }
+  windows.delete(key);
+  windows.set(key, result);
+  if (windows.size > 16) windows.delete(windows.keys().next().value!);
+  const request = result;
+  void request.catch(() => { if (windows.get(key) === request) windows.delete(key); });
+  return request;
+}
+
+export function loadTimelineCandidates(latest: string) {
+  return queryEntries(`${entrySelect} WHERE e.id IN (${timelineIds})
+    AND (${entrySeriesOnE} OR json_extract(e.body, '$.startDay') <= ?) ORDER BY e.rowid`, latest);
+}
+
+const alarmLists = new Map<boolean, { key: string; request: Promise<Entry[]> }>();
+export function loadAlarmEntries(overview: Overview, earliestReminder?: string) {
+  const listOnly = earliestReminder === undefined;
+  const key = JSON.stringify([overview.revision, earliestReminder, overview.calendars.map(c => [c.id, c.mode])]);
+  const cached = alarmLists.get(listOnly);
+  if (cached?.key === key) return cached.request;
+  // Keep old alarm sources available for snoozes. One-off reminders more than
+  // two days in the past have no valid future dispatch.
+  const request = listOnly
+    ? queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds}) ORDER BY e.rowid`)
+    : queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds} UNION ALL ${reminderIds}) ORDER BY e.rowid`, earliestReminder);
+  alarmLists.set(listOnly, { key, request });
+  void request.catch(() => { if (alarmLists.get(listOnly)?.request === request) alarmLists.delete(listOnly); });
+  return request;
+}
+
+export async function loadEntryContext(id: string) {
+  const items = await queryEntries(`${entrySelect} WHERE e.id = ? OR e.id = (
+    SELECT ${entryParent} FROM entries WHERE id = ?
+  )`, id, id);
+  const entry = items.find(item => item.id === id);
+  return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
+}
+
+export async function calendarUseCount(id: string) {
+  return (await (await database()).getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM entries WHERE calendar_id = ?', id))?.count ?? 0;
+}
+
+export async function hasUnassignedEntries(alarmsOnly: boolean) {
+  return !!await (await database()).getFirstAsync(`SELECT 1 FROM entries WHERE calendar_id IS NULL AND ${entryKind} <> 'alarm'
+    ${alarmsOnly ? `AND ${entryMode} = 'alarm'` : ''} LIMIT 1`);
+}
+
+export async function loadGuestSuggestions(calendarId: string) {
+  const rows = await (await database()).getAllAsync<{ guests: string | null; contacts: string | null; attendees: string | null }>(`
+    SELECT json_extract(body, '$.guests') AS guests, json_extract(body, '$.guestContacts') AS contacts,
+      json_extract(body, '$.googleDetails.attendees') AS attendees
+    FROM entries WHERE calendar_id = ? AND (
+      json_extract(body, '$.guests') <> '' OR json_array_length(body, '$.guestContacts') > 0
+      OR json_array_length(body, '$.googleDetails.attendees') > 0
+    ) ORDER BY rowid`, calendarId);
+  const contacts: ContactSuggestion[] = [];
+  let tick = performance.now();
+  for (const row of rows) {
+    if (performance.now() - tick > 8) { await new Promise<void>(resolve => setTimeout(resolve, 0)); tick = performance.now(); }
+    if (row.contacts) for (const contact of JSON.parse(row.contacts) as ContactSuggestion[]) contacts.push(contact);
+    if (row.attendees) for (const guest of JSON.parse(row.attendees) as { email?: string; displayName?: string }[]) {
+      if (guest.email) contacts.push({ email: guest.email, name: guest.displayName });
+    }
+    if (row.guests) for (const email of guestEmails(row.guests).filter(isGuestEmail)) contacts.push({ email });
+  }
+  return mergeSuggestions(contacts);
+}
+
+export async function* reviewEntryPages(earliest: string) {
+  const db = await database();
+  let cursor = 0;
+  while (true) {
+    const rows = await db.getAllAsync<EntryRow & { seriesId: string | null }>(`${entrySelect.replace(' FROM entries e', `, (
+      SELECT id FROM entries AS parent WHERE parent.id = json_extract(e.body, '$.icalParentId')
+    ) AS seriesId FROM entries e`)} WHERE e.rowid > ? AND (
+      ${entrySeriesOnE}
+      OR ${entryEndOnE} >= ?
+    ) ORDER BY e.rowid LIMIT 96`, cursor, earliest);
+    if (!rows.length) return;
+    cursor = rows[rows.length - 1].rowid;
+    yield rows.map(row => ({ entry: decodeEntry(row), seriesId: row.seriesId ?? row.id }));
+    if (rows.length < 96) return;
+  }
 }
 export async function saveCalendar(c: Calendar) {
   const { googleWritable: _writable, googlePrimaryAccount: _primary, googlePrimaryWritable: _primaryWritable, googleMeetSupported: _meetSupported,
@@ -304,14 +456,247 @@ async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {
       WHERE json_extract(entries.body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, e.id, e.calendarId, JSON.stringify(e));
   if (!saved.changes) throw new Error('O evento mudou na sincronização. Volte à agenda e abra o evento de novo.');
 }
-export async function insertAssistantEvent(e: Entry) {
-  if (e.kind !== 'event' || e.mode !== 'silent' || e.frequency !== 'none' || e.offsets.length || e.guests || !e.calendarId || validateEntry(e)) {
-    throw new Error('O assistente só pode criar um evento simples, sem alarmes nem convites.');
-  }
-  try {
-    await runWrite('INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING', e.id, e.calendarId, JSON.stringify(e));
-  } catch { throw new Error('Não foi possível salvar o evento na agenda escolhida.'); }
+const chatWhere = 'profile = ? AND account = ?';
+type ChatRow = { id: number; at: number; body: string };
+const chatMessage = ({ id, at, body }: ChatRow): ChatMessage => ({ ...JSON.parse(body) as Message, id, at });
+
+export async function readChatPage(scope: ChatScope, before?: number) {
+  const rows = await (await database()).getAllAsync<ChatRow>(
+    `SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} ${before === undefined ? '' : 'AND id < ?'} ORDER BY id DESC LIMIT 31`,
+    scope.profile, scope.account, ...(before === undefined ? [] : [before]));
+  return { messages: rows.slice(0, 30).map(chatMessage), hasMore: rows.length > 30 };
 }
+
+export async function startChatTurn(scope: ChatScope, user: UserMessage) {
+  return writeTransaction(async db => {
+    const insert = async (message: Message): Promise<ChatMessage> => {
+      const at = Date.now();
+      const result = await db.runAsync('INSERT INTO assistant_messages (profile, account, at, body) VALUES (?, ?, ?, ?)',
+        scope.profile, scope.account, at, JSON.stringify(message));
+      return { ...message, id: result.lastInsertRowId, at };
+    };
+    const sent = await insert(user);
+    const pending = await insert({ role: 'assistant', text: '', status: 'pending' });
+    return { sent, pending };
+  });
+}
+
+export async function updateChatReply(scope: ChatScope, message: AssistantMessage & { id: number; at?: number }) {
+  const { id, at: _at, ...body } = message;
+  await runWrite(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
+    AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
+}
+
+export async function chatContext(scope: ChatScope, through: number) {
+  const db = await database();
+  const memory = await db.getFirstAsync<ChatMemory>(`SELECT summary, through_id AS through FROM assistant_memory WHERE ${chatWhere}`,
+    scope.profile, scope.account);
+  const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages
+    WHERE ${chatWhere} AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete')
+    ORDER BY id DESC LIMIT ?`, scope.profile, scope.account, through, chatWindow);
+  return { recent: rows.reverse().map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
+}
+
+export async function readChatForCompaction(scope: ChatScope, after: number, before: number) {
+  const rows = await (await database()).getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages
+    WHERE ${chatWhere} AND id > ? AND id < ? AND
+      (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete') ORDER BY id LIMIT 12`,
+    scope.profile, scope.account, after, before);
+  return rows.map(chatMessage);
+}
+
+export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
+  await runWrite(`INSERT INTO assistant_memory VALUES (?, ?, ?, ?)
+    ON CONFLICT(profile, account) DO UPDATE SET summary = excluded.summary, through_id = excluded.through_id
+      WHERE assistant_memory.through_id < excluded.through_id`, scope.profile, scope.account, memory.summary, memory.through);
+}
+
+export async function resolveChatProposal(scope: ChatScope, messageId: number, calendarId: string | null) {
+  return writeTransaction(async db => {
+    const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
+      scope.profile, scope.account, messageId);
+    const message = row && chatMessage(row);
+    if (!message || message.role !== 'assistant' || message.proposal?.state !== 'pending') throw new Error('Esta proposta já foi resolvida.');
+    if (calendarId !== null) {
+      if (!await db.getFirstAsync('SELECT id FROM calendars WHERE id = ?', calendarId)) throw new Error('A agenda escolhida não está mais disponível.');
+      const entry = { ...message.proposal.entry, calendarId };
+      if (entry.kind !== 'event' || entry.mode !== 'silent' || entry.frequency !== 'none' || entry.offsets.length || entry.guests || validateEntry(entry)) {
+        throw new Error('O assistente só pode criar um evento simples, sem alarmes nem convites.');
+      }
+      await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
+      message.proposal = { state: 'saved', entry };
+    } else {
+      message.proposal = { ...message.proposal, state: 'discarded' };
+    }
+    const { id, at: _at, ...body } = message;
+    await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
+    await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);
+    return message;
+  });
+}
+
+type ActionRow = EntryRow & { revision: number; calendarName: string | null };
+const assistantSelect = `SELECT e.id, e.rowid, e.body, o.attempted, o.problem, c.name AS calendarName,
+  coalesce(ch.revision, 0) AS revision FROM entries e
+  LEFT JOIN google_outbox o ON o.entry_id = e.id
+  LEFT JOIN (SELECT id, json_extract(body, '$.name') AS name FROM calendars) c ON c.id = e.calendar_id
+  LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
+const eventLimit = 48;
+
+async function matchAssistantEntries(db: SQLite.SQLiteDatabase, action: ActionSpec) {
+  const { selector } = action;
+  const start = selector.targetDay && DateTime.fromISO(selector.targetDay).minus({ days: 2 });
+  const end = selector.targetDay && DateTime.fromISO(selector.throughDay ?? selector.targetDay).plus({ days: 2 });
+  const dateCondition = start && end ? `AND e.id IN (
+    SELECT id FROM entries WHERE ${ordinaryWindow} UNION ALL SELECT id FROM entries WHERE ${entrySeries}
+  )` : '';
+  const dates = start && end ? [dayKey(start), dayKey(end)] : [];
+  const kind = action.kind === 'alarm' ? "= 'alarm'" : "<> 'alarm'";
+  const matched: Target[] = [];
+  let cursor = 0;
+  let tick = performance.now();
+  while (matched.length <= eventLimit) {
+    const rows = await db.getAllAsync<ActionRow>(`${assistantSelect}
+      WHERE e.rowid > ? AND json_extract(e.body, '$.kind') ${kind} ${dateCondition}
+      ORDER BY e.rowid LIMIT 80`, cursor, ...dates);
+    for (const row of rows) {
+      const entry = decodeEntry(row);
+      if (!matchesTarget(entry, row.calendarName, selector)) continue;
+      for (const item of targetOccurrences(entry, selector)) {
+        matched.push({ ...item, entry, revision: row.revision, calendar: row.calendarName ?? undefined });
+        if (matched.length > eventLimit) break;
+      }
+      if (matched.length > eventLimit) break;
+      if (performance.now() - tick >= 8) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        tick = performance.now();
+      }
+    }
+    if (rows.length < 80) break;
+    cursor = rows[rows.length - 1].rowid;
+  }
+  matched.sort((a, b) => a.day.localeCompare(b.day) || a.time.localeCompare(b.time) || a.entry.title.localeCompare(b.entry.title));
+  return { items: matched.slice(0, eventLimit), hasMore: matched.length > eventLimit };
+}
+
+async function assistantRow(db: SQLite.SQLiteDatabase, id: string) {
+  return db.getFirstAsync<ActionRow>(`${assistantSelect} WHERE e.id = ?`, id);
+}
+
+export async function loadAssistantTargets(action: ActionSpec) {
+  if (action.operation !== 'edit' && action.operation !== 'delete') throw new Error('Esta ação não precisa selecionar um registro.');
+  return matchAssistantEntries(await database(), action);
+}
+
+export async function loadAssistantParent(id: string) {
+  const row = await assistantRow(await database(), id);
+  return row ? { entry: decodeEntry(row), revision: row.revision } : null;
+}
+
+export async function resolveAssistantAction(scope: ChatScope, messageId: number, approval: Approval | null, newId: string) {
+  return writeTransaction(async db => {
+    const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
+      scope.profile, scope.account, messageId);
+    const message = row && chatMessage(row);
+    const action = message?.role === 'assistant' ? pendingAssistantAction(message) : undefined;
+    if (!message || message.role !== 'assistant' || !action || action.state !== 'pending') throw new Error('Esta ação já foi resolvida.');
+    if (!approval) {
+      message.action = { ...action, state: 'denied', result: { message: 'Ação negada.' } };
+    } else {
+      const result = await applyAssistantAction(db, action, approval, newId, DateTime.local());
+      message.action = { ...action, state: 'confirmed', result };
+    }
+    delete message.proposal;
+    const { id, at: _at, ...body } = message;
+    await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
+    await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);
+    return message;
+  });
+}
+
+async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval, newId: string, now: DateTime) {
+  const { kind, operation } = action;
+  const label = kind === 'alarm' ? 'Despertador' : 'Compromisso';
+  if (operation === 'view') {
+    const { items, hasMore } = await matchAssistantEntries(db, action);
+    return { message: items.length ? `${items.length} resultado(s)${hasMore ? ' · refine os filtros para ver outros' : ''}.` : 'Nenhum registro encontrado para esse pedido.',
+      entries: items.map(({ detail }) => detail), hasMore };
+  }
+  const calendarId = approval.edited ? approval.edited.entry.calendarId : approval.calendarId;
+  if (calendarId && (calendarId === 'alarms' || !await db.getFirstAsync('SELECT id FROM calendars WHERE id = ?', calendarId))) {
+    throw new Error('A agenda escolhida não está disponível.');
+  }
+  if (operation === 'create') {
+    if (!action.entry || action.entry.kind !== kind || kind === 'event' && !calendarId) throw new Error('Revise os dados e escolha a agenda.');
+    const entry = { ...reviewedProposal(action.entry, approval.edited), calendarId: kind === 'event' ? calendarId! : null };
+    const trigger = DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone });
+    if (kind === 'alarm' && +trigger <= +now) throw new Error('O horário desta proposta já passou. Edite a proposta para escolher outro horário.');
+    validateActionEntry(entry);
+    // A create can never update an existing record, even if a proposal is replayed.
+    await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
+    return { message: `${label} salvo no Life.`, entries: [entry] };
+  }
+
+  const selected = approval.targetId ? await assistantRow(db, approval.targetId) : undefined;
+  if (!selected || selected.revision !== approval.targetRevision) throw new Error('O registro mudou. Atualize a proposta antes de confirmar.');
+  const target = decodeEntry(selected);
+  if ((target.kind === 'alarm') !== (kind === 'alarm') || !matchesTarget(target, selected.calendarName, action.selector)
+    || !targetOccurrences(target, action.selector).some(occurrence => occurrence.occurrenceDay === approval.occurrenceDay
+      && occurrence.occurrenceKey === approval.occurrenceKey)) {
+    throw new Error('O registro escolhido não corresponde ao pedido.');
+  }
+  if (target.googleSource || target.googlePending) throw new Error('Edite ou exclua este compromisso pelo Google Agenda.');
+  const parent = target.icalParentId ? await assistantRow(db, target.icalParentId) : undefined;
+  if (parent?.revision !== approval.parentRevision) throw new Error('A série mudou. Atualize a proposta antes de confirmar.');
+  const series = parent ? decodeEntry(parent) : target;
+  if (series.googleSource || series.googlePending) throw new Error('Edite ou exclua esta série pelo Google Agenda.');
+  const seriesAction = kind === 'event' && (repeats(series) || !!parent);
+  if (seriesAction && (!approval.scope || approval.scope !== 'all' && !approval.occurrenceDay && !parent)) {
+    throw new Error('Escolha a data da ocorrência e quais eventos da série quer alterar.');
+  }
+  const originalCalendar = operation === 'edit' && target.calendarId ? await db.getFirstAsync<{ body: string }>(
+    'SELECT body FROM calendars WHERE id = ?', target.calendarId) : undefined;
+  const preview = operation === 'edit' ? {
+    ...previewEdit(action, target, parent ? series : undefined, approval, now, originalCalendar ? JSON.parse(originalCalendar.body) as Calendar : undefined),
+    calendarId: kind === 'alarm' ? null : approval.calendarId ?? target.calendarId,
+  } : undefined;
+  if (preview && JSON.stringify(preview) !== approval.editSnapshot) {
+    throw new Error('A prévia mudou. Atualize a proposta antes de confirmar.');
+  }
+  const edited = preview && { ...reviewedProposal(preview, approval.edited),
+    calendarId: kind === 'alarm' ? null : approval.edited ? calendarId ?? null : preview.calendarId };
+  if (edited?.kind === 'alarm' && edited.enabled && edited.frequency === 'none' && approval.edited &&
+    (edited.startDay !== target.startDay || edited.startTime !== target.startTime || !target.enabled) &&
+    +DateTime.fromISO(`${edited.startDay}T${edited.startTime}`, { zone: edited.zone }) <= +now) {
+    throw new Error('Escolha um horário futuro para o despertador.');
+  }
+  if (seriesAction) {
+    const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(series, approval.occurrenceDay, approval.occurrenceKey) : undefined;
+    if (approval.scope !== 'all' && !occurrence && !parent) throw new Error('A ocorrência escolhida não está mais disponível.');
+    await applyRecurringMutation(db, {
+      series, original: target, occurrence, scope: approval.scope!, edited, newId,
+      keepImportedRepeat: approval.edited?.keepImportedRepeat ?? action.changes?.frequency == null,
+    });
+  } else if (edited) {
+    await writeEntry(db, edited);
+  } else {
+    await db.runAsync('DELETE FROM entries WHERE id = ?', target.id);
+  }
+  const appliedScope = seriesAction ? { this: 'Esta ocorrência', following: 'Esta ocorrência e as seguintes', all: 'Toda a série' }[approval.scope!] : '';
+  const message = operation === 'delete' ? `${label} excluído do Life.` : `${label} atualizado no Life.`;
+  return { message: appliedScope ? `${message} ${appliedScope}.` : message, entries: edited ? [edited] : undefined };
+}
+
+export async function clearAssistantChat(scope: ChatScope) {
+  return writeTransaction(async db => {
+    const files = await db.getAllAsync<{ body: string }>(`SELECT body FROM assistant_messages WHERE ${chatWhere}
+      AND json_array_length(body, '$.attachments') > 0`, scope.profile, scope.account);
+    await db.runAsync(`DELETE FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
+    await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere}`, scope.profile, scope.account);
+    return files.flatMap(({ body }) => (JSON.parse(body) as UserMessage).attachments) as Attachment[];
+  });
+}
+
 export async function loadDisplaySettings(): Promise<DisplaySettings | undefined> {
   const row = await (await database()).getFirstAsync<{ body: string }>('SELECT body FROM display_settings WHERE id = 1');
   if (!row) return;
@@ -337,21 +722,23 @@ export async function deleteEntry(id: string) {
 }
 
 export async function changeRecurringEvent(action: RecurringAction) {
-  await writeTransaction(async transaction => {
-    const rows = await transaction.getAllAsync<{ body: string }>(`SELECT body FROM entries
-      WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?)
-      AND json_extract(body, '$.googleSource') IS NULL
-      AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, action.series.id, action.series.id);
-    const entries = rows.map(row => legacyEntry(JSON.parse(row.body) as Entry));
-    const master = entries.find(entry => entry.id === action.series.id);
-    const original = entries.find(entry => entry.id === action.original.id);
-    if (JSON.stringify(master) !== JSON.stringify(action.series) || JSON.stringify(original) !== JSON.stringify(action.original)) {
-      throw new Error('O evento mudou. Volte à agenda e abra o evento de novo.');
-    }
-    const { updates, deletes } = planRecurringChange(action, entries.filter(entry => entry.id !== action.series.id));
-    for (const id of deletes) await transaction.runAsync('DELETE FROM entries WHERE id = ?', id);
-    for (const entry of updates) await writeEntry(transaction, entry);
-  });
+  await writeTransaction(transaction => applyRecurringMutation(transaction, action));
+}
+
+async function applyRecurringMutation(transaction: SQLite.SQLiteDatabase, action: RecurringAction) {
+  const rows = await transaction.getAllAsync<{ body: string }>(`SELECT body FROM entries
+    WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?)
+    AND json_extract(body, '$.googleSource') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, action.series.id, action.series.id);
+  const entries = rows.map(row => legacyEntry(JSON.parse(row.body) as Entry));
+  const master = entries.find(entry => entry.id === action.series.id);
+  const original = entries.find(entry => entry.id === action.original.id);
+  if (JSON.stringify(master) !== JSON.stringify(action.series) || JSON.stringify(original) !== JSON.stringify(action.original)) {
+    throw new Error('O evento mudou. Volte à agenda e abra o evento de novo.');
+  }
+  const { updates, deletes } = planRecurringChange(action, entries.filter(entry => entry.id !== action.series.id));
+  for (const id of deletes) await transaction.runAsync('DELETE FROM entries WHERE id = ?', id);
+  for (const entry of updates) await writeEntry(transaction, entry);
 }
 
 export async function importCalendars(calendars: ImportedCalendar[]): Promise<CalendarImportResult> {
@@ -416,13 +803,58 @@ export async function setGooglePeoplePermission(email: string, source: PeopleSou
   const field = source === 'directory' ? 'directory_enabled' : 'contacts_enabled';
   await runWrite(`UPDATE google_accounts SET ${field} = ? WHERE email = ?`, allowed ? 1 : 0, email);
 }
+export async function readGoogleEventFamilies(source: string, changes: GoogleEvent[]) {
+  if (!changes.length) return [];
+  const db = await database();
+  // A cancellation can omit its UID/parent, and a moved exception can have
+  // different old and new links. Traverse both sets before reading event bodies.
+  const delta = JSON.stringify(changes.map(({ id, iCalUID, recurringEventId }) => [id, iCalUID?.trim() ?? '', recurringEventId ?? null]));
+  const rows = await db.getAllAsync<{ body: string }>(`
+    WITH RECURSIVE requested(id, uid, parent) AS (
+      SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each($delta)
+    ), affected(id) AS (
+      SELECT id FROM requested
+      UNION
+      SELECT parent FROM requested WHERE parent IS NOT NULL
+      UNION
+      SELECT peer.event_id FROM requested d JOIN google_events peer
+        ON peer.source_id = $source AND trim(json_extract(peer.body, '$.iCalUID')) = d.uid WHERE d.uid <> ''
+      UNION
+      SELECT child.event_id FROM affected a JOIN google_events child
+        ON child.source_id = $source AND json_extract(child.body, '$.recurringEventId') = a.id
+      UNION
+      SELECT json_extract(old.body, '$.recurringEventId') FROM affected a JOIN google_events old
+        ON old.source_id = $source AND old.event_id = a.id WHERE json_extract(old.body, '$.recurringEventId') IS NOT NULL
+      UNION
+      SELECT peer.event_id FROM affected a JOIN google_events old ON old.source_id = $source AND old.event_id = a.id
+      JOIN google_events peer ON peer.source_id = $source AND trim(json_extract(peer.body, '$.iCalUID')) = trim(json_extract(old.body, '$.iCalUID'))
+        WHERE trim(json_extract(old.body, '$.iCalUID')) <> ''
+    )
+    SELECT e.body FROM affected a JOIN google_events e ON e.source_id = $source AND e.event_id = a.id ORDER BY e.event_id
+  `, { $source: source, $delta: delta });
+  return parseGoogleRows(rows);
+}
+
 export async function readGoogleEvents(source: string) {
-  const rows = await (await database()).getAllAsync<{ body: string }>('SELECT body FROM google_events WHERE source_id = ?', source);
-  return rows.map(row => JSON.parse(row.body) as GoogleEvent);
+  const rows = await (await database()).getAllAsync<{ body: string }>('SELECT body FROM google_events WHERE source_id = ? ORDER BY event_id', source);
+  return parseGoogleRows(rows);
+}
+
+async function parseGoogleRows(rows: { body: string }[]) {
+  const events: GoogleEvent[] = [];
+  let sliceStart = performance.now();
+  for (const row of rows) {
+    if (performance.now() - sliceStart >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+    events.push(JSON.parse(row.body) as GoogleEvent);
+  }
+  return events;
 }
 
 export async function saveGoogleSource(source: GoogleSource, calendar: Calendar, snapshot?: {
-  events: GoogleEvent[]; entries: Entry[]; removedEvents?: string[];
+  events: GoogleEvent[]; entries: Entry[]; removedEvents?: string[]; removedEntryIds?: string[];
 }) {
   await writeTransaction(async transaction => {
     await transaction.runAsync(`INSERT INTO google_sources (id, account_email, rank, sync_token, primary_account_email, reminder_defaults) VALUES (?, ?, ?, ?, ?, ?)
@@ -437,9 +869,11 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
     }
     if (!snapshot) return;
     const projected = new Set(snapshot.entries.map(entry => entry.id));
-    const existing = await transaction.getAllAsync<{ id: string }>("SELECT id FROM entries WHERE json_extract(body, '$.googleSource') = ?", source.id);
-    for (const { id } of existing) {
-      if (!projected.has(id)) await transaction.runAsync('DELETE FROM entries WHERE id = ?', id);
+    const existing = snapshot.removedEntryIds ?? (await transaction.getAllAsync<{ id: string }>(
+      "SELECT id FROM entries WHERE json_extract(body, '$.googleSource') = ?", source.id)).map(row => row.id);
+    for (const id of existing) {
+      if (!projected.has(id)) await transaction.runAsync(
+        "DELETE FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') = ?", id, source.id);
     }
     const write = await transaction.prepareAsync(`INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body

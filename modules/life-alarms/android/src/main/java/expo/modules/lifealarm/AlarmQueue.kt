@@ -1,5 +1,7 @@
 package expo.modules.lifealarm
 
+import android.Manifest
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,23 +10,137 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.PowerManager
 import android.os.Build
 import android.os.UserManager
+import android.provider.Settings
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.Executors
 
 internal const val ALARM = "alarm"
 internal const val REMINDER = "notification"
 internal const val FIRED = "life.alarm.FIRED"
 internal const val RESUME_RINGING = "life.alarm.RESUME"
 
+// AlarmManager releases its CPU lock when onReceive returns. Hold a bounded
+// handoff until the service has started the turn and acquired its ringing lock.
+// Receiver and service callbacks run on the main thread in the same process.
+internal object RingStartup {
+    private const val EXTRA = "life.alarm.START_TOKEN"
+    private var token = 0L
+    private var lock: PowerManager.WakeLock? = null
+
+    fun acquire(context: Context, intent: Intent) {
+        val wake = lock ?: context.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Life:AlarmDelivery").also {
+                it.setReferenceCounted(false)
+                lock = it
+            }
+        wake.acquire(60_000L)
+        intent.putExtra(EXTRA, ++token)
+    }
+
+    fun release(intent: Intent?) {
+        if (intent == null || !intent.hasExtra(EXTRA) || intent.getLongExtra(EXTRA, 0) != token) return
+        lock?.let { if (it.isHeld) it.release() }
+        lock = null
+    }
+}
+
+internal object AlarmDiagnostics {
+    private fun prefs(context: Context) = context.createDeviceProtectedStorageContext()
+        .getSharedPreferences("life_alarm_diagnostics", Context.MODE_PRIVATE)
+
+    private inline fun record(context: Context, write: (SharedPreferences) -> Unit) {
+        try { write(prefs(context)) }
+        catch (error: RuntimeException) { Log.w("LifeAlarms", "Não foi possível registrar o diagnóstico.", error) }
+    }
+
+    fun armed(context: Context, at: Long?) = record(context) { saved ->
+        if (saved.getLong("armedFor", 0) == (at ?: 0)) return@record
+        val edit = saved.edit().putLong("armedFor", at ?: 0)
+        if (at != null) edit.putLong("lastArmedFor", at)
+        edit.apply()
+    }
+
+    fun mark(context: Context, stage: String) = record(context) { saved ->
+        saved.edit().putLong(stage, System.currentTimeMillis()).apply()
+    }
+
+    fun markOnce(context: Context, key: String, stage: String) = record(context) { saved ->
+        if (saved.getString("turn", null) == key && !saved.contains(stage)) {
+            saved.edit().putLong(stage, System.currentTimeMillis()).apply()
+        }
+    }
+
+    fun beginTurn(context: Context, key: String) = record(context) { saved ->
+        // Keep the evidence if Android restores the same turn after killing the process.
+        if (saved.getString("turn", null) == key) return@record
+        saved.edit().putString("turn", key).remove("ringingAt").remove("audioAt").remove("vibrationAt")
+            .remove("screenAt").remove("activityCreatedAt").remove("screenRequestAt").remove("automaticScreenAt").remove("directRequestAt").remove("directScreenAt")
+            .remove("screenConditions").remove("failureAt").remove("failure").apply()
+    }
+
+    fun screenRequest(context: Context, conditions: String) = record(context) { saved ->
+        saved.edit().putLong("screenRequestAt", System.currentTimeMillis()).putString("screenConditions", conditions).apply()
+    }
+
+    fun note(context: Context, message: String) = record(context) { saved ->
+        saved.edit().putLong("failureAt", System.currentTimeMillis()).putString("failure", message).apply()
+    }
+
+    fun failure(context: Context, stage: String, error: Throwable) {
+        Log.w("LifeAlarms", stage, error)
+        note(context, "$stage · ${error.javaClass.simpleName}")
+    }
+
+    @Volatile private var watchingCrashes = false
+
+    // The alarm screen and service share one process, so a crash in either one
+    // silences the turn without reaching any catch block. Keep that evidence.
+    fun recordCrashes(context: Context) {
+        if (watchingCrashes) return
+        watchingCrashes = true
+        val app = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val cause = generateSequence(error) { it.cause }.last()
+                val place = generateSequence(error) { it.cause }.flatMap { it.stackTrace.asSequence() }
+                    .firstOrNull { it.className.startsWith("expo.modules.lifealarm.") }
+                    ?.let { "${it.className.substringAfterLast('.')}.${it.methodName} · " }.orEmpty()
+                // The process is about to die: write synchronously.
+                prefs(app).edit().putLong("failureAt", System.currentTimeMillis())
+                    .putString("failure", "Falha fatal · $place${cause.javaClass.simpleName}").commit()
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    fun read(context: Context): Map<String, Any> {
+        val saved = prefs(context)
+        return buildMap {
+            for (key in listOf("armedFor", "lastArmedFor", "receivedAt", "serviceAt", "ringingAt", "audioAt", "vibrationAt", "screenAt", "activityCreatedAt", "screenRequestAt", "automaticScreenAt", "directRequestAt", "directScreenAt", "failureAt")) {
+                saved.getLong(key, 0).takeIf { it > 0 }?.let { put(key, it.toDouble()) }
+            }
+            saved.getString("screenConditions", null)?.let { put("screenConditions", it) }
+            saved.getString("failure", null)?.let { put("failure", it) }
+        }
+    }
+}
+
 internal object AlarmQueue {
     private const val QUEUE = "life_alarm_queue"
     private const val LEGACY_QUEUE = "vida_alarm_queue"
     private const val RETRY = 15_000L
+    private var cached: AlarmTurns? = null
 
     private fun prefs(c: Context, name: String = QUEUE) =
         c.createDeviceProtectedStorageContext().getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -32,13 +148,18 @@ internal object AlarmQueue {
         c.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
     fun unlocked(c: Context) = c.getSystemService(UserManager::class.java).isUserUnlocked
 
-    private fun presentationKey(job: JSONObject) = "${job.getString("source")}:${job.optString("mode")}:${job.has("alarmAt")}"
+    private fun sourcePresentationKey(job: JSONObject) = "${job.getString("source")}:${job.optString("mode")}:${job.has("alarmAt")}"
+
+    private fun presentationKey(job: JSONObject) =
+        if (job.optString("mode") == REMINDER && !job.has("alarmAt")) "event:${job.getString("id")}"
+        else sourcePresentationKey(job)
 
     private fun updatePresentation(c: Context, jobs: List<JSONObject>) {
         val updated = JSONObject()
         for (job in jobs) {
             val item = JSONObject().put("title", job.optString("title"))
             job.optString("toneUri").takeIf { it.isNotEmpty() }?.let { item.put("toneUri", it) }
+            job.optJSONObject("reminder")?.let { item.put("reminder", it) }
             updated.put(presentationKey(job), item)
         }
         check(details(c).edit().putString("presentation", updated.toString()).commit())
@@ -49,19 +170,24 @@ internal object AlarmQueue {
             ?: details(c, LEGACY_QUEUE).getString("presentation", "{}") ?: "{}") else JSONObject()
 
     private fun withPresentation(job: JSONObject, saved: JSONObject): JSONObject {
-        val presentation = saved.optJSONObject(presentationKey(job)) ?: return job
+        val presentation = saved.optJSONObject(presentationKey(job))
+            ?: saved.optJSONObject(sourcePresentationKey(job)) ?: return job
         return JSONObject(job.toString()).apply {
             presentation.optString("title").takeIf { it.isNotEmpty() }?.let { put("title", it) }
             presentation.optString("toneUri").takeIf { it.isNotEmpty() }?.let { put("toneUri", it) }
+            presentation.optJSONObject("reminder")?.let { put("reminder", it) }
         }
     }
 
     private fun withoutPresentation(job: JSONObject) = JSONObject(job.toString()).apply {
         remove("title")
         remove("toneUri")
+        remove("reminder")
     }
 
-    private fun state(c: Context): AlarmTurns {
+    private fun state(c: Context): AlarmTurns = cached ?: readState(c).also { if (unlocked(c)) cached = it }
+
+    private fun readState(c: Context): AlarmTurns {
         val saved = prefs(c).getString("state", null)
         if (saved != null) return AlarmTurns(JSONObject(saved))
         val oldState = prefs(c, LEGACY_QUEUE).getString("state", null)
@@ -80,11 +206,16 @@ internal object AlarmQueue {
     }
 
     private fun persist(c: Context, state: AlarmTurns) {
-        check(prefs(c).edit().putString("state", state.encode().toString()).commit()) { "Não foi possível gravar a fila de alertas." }
+        if (!prefs(c).edit().putString("state", state.encode().toString()).commit()) {
+            cached = null
+            error("Não foi possível gravar a fila de alertas.")
+        }
     }
 
     private fun operation(c: Context, mode: String, recovery: Boolean = false) = PendingIntent.getBroadcast(c, (if (mode == ALARM) 50 else 51) + if (recovery) 10 else 0,
-        Intent(c, AlarmReceiver::class.java).setAction(FIRED).putExtra("mode", mode), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        Intent(c, AlarmReceiver::class.java).setAction(FIRED).putExtra("mode", mode).apply {
+            if (mode == ALARM) addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     fun launch(c: Context): PendingIntent? = c.packageManager.getLaunchIntentForPackage(c.packageName)?.let {
         PendingIntent.getActivity(c, 52, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -98,45 +229,62 @@ internal object AlarmQueue {
     }
     private fun exact(m: AlarmManager) = Build.VERSION.SDK_INT < 31 || m.canScheduleExactAlarms()
     private fun notes(c: Context) = notify(c).areNotificationsEnabled()
+    // "Appear on top" is the only grant that lets a background app open its
+    // own alarm screen when System UI keeps the full-screen intent as a banner.
+    fun canOpenOverApps(c: Context) = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c)
     fun status(c: Context): Map<String, Boolean> {
         ensureChannels(c)
         val n = notify(c)
-        val alarmChannel = Build.VERSION.SDK_INT < 26 || (n.getNotificationChannel(channel(c, ALARM))?.importance ?: 0) > 0
+        val alarmImportance = if (Build.VERSION.SDK_INT < 26) NotificationManager.IMPORTANCE_HIGH
+            else n.getNotificationChannel(channel(c, ALARM))?.importance ?: NotificationManager.IMPORTANCE_NONE
         val reminderChannel = Build.VERSION.SDK_INT < 26 || (n.getNotificationChannel(channel(c, REMINDER))?.importance ?: 0) > 0
         return mapOf("exact" to exact(c.getSystemService(AlarmManager::class.java)), "notifications" to notes(c),
-            "alarmChannel" to alarmChannel, "reminderChannel" to reminderChannel,
-            "fullScreen" to (Build.VERSION.SDK_INT < 34 || n.canUseFullScreenIntent()))
+            "alarmChannel" to (alarmImportance > NotificationManager.IMPORTANCE_NONE),
+            "alarmHeadsUp" to (alarmImportance >= NotificationManager.IMPORTANCE_HIGH), "reminderChannel" to reminderChannel,
+            "backgroundAllowed" to (Build.VERSION.SDK_INT < 28 || !c.getSystemService(ActivityManager::class.java).isBackgroundRestricted),
+            "fullScreen" to (Build.VERSION.SDK_INT < 34 || n.canUseFullScreenIntent()),
+            "overlay" to canOpenOverApps(c),
+            "bootReceiver" to (c.checkSelfPermission(Manifest.permission.RECEIVE_BOOT_COMPLETED) == PackageManager.PERMISSION_GRANTED))
     }
 
     fun ensureChannels(c: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
-            notify(c).createNotificationChannel(NotificationChannel(channel(c, ALARM), "Despertadores", NotificationManager.IMPORTANCE_HIGH).apply {
+            val manager = notify(c)
+            val alarm = channel(c, ALARM)
+            val reminder = channel(c, REMINDER)
+            if (manager.getNotificationChannel(alarm) == null) manager.createNotificationChannel(NotificationChannel(alarm, "Despertadores", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             })
-            notify(c).createNotificationChannel(NotificationChannel(channel(c, REMINDER), "Lembretes da agenda", NotificationManager.IMPORTANCE_DEFAULT))
+            if (manager.getNotificationChannel(reminder) == null)
+                manager.createNotificationChannel(NotificationChannel(reminder, "Lembretes da agenda", NotificationManager.IMPORTANCE_DEFAULT))
         }
     }
     @Synchronized fun replace(c: Context, incoming: JSONArray, signatures: JSONObject, pauses: JSONObject, generatedAt: Long, renewAt: Long) {
         val state = state(c)
         val jobs = objects(incoming)
         state.replace(jobs.map(::withoutPresentation), signatures, pauses, generatedAt, renewAt)
+        cached = null
         // Preserve labels for active/snoozed items whose occurrence is already in the past.
         val keys = jobs.map(::presentationKey).toHashSet()
         val saved = presentation(c)
         updatePresentation(c, state.jobs.filter { presentationKey(it) !in keys }.map { withPresentation(it, saved) } + jobs)
         persist(c, state)
-        arm(c, state)
+        cached = state
+        // Schedule the renewal first: a refused alarm must not leave the plan without its next refresh.
         AlarmRenewal.update(c, state.needsRenewal, state.renewalTime)
+        arm(c, state, strict = true)
     }
 
     @Synchronized fun rearm(c: Context) {
         arm(c, state(c))
     }
 
-    private fun arm(c: Context, state: AlarmTurns) {
+    private fun arm(c: Context, state: AlarmTurns, strict: Boolean = false) {
         val manager = c.getSystemService(AlarmManager::class.java)
         val now = System.currentTimeMillis()
         val status = status(c)
+        // In strict mode the first refusal is reported, but only after every mode was armed or cleared.
+        var failure: SecurityException? = null
         for (mode in listOf(ALARM, REMINDER)) {
             val intent = operation(c, mode)
             val pending = state.waiting(mode)
@@ -153,19 +301,33 @@ internal object AlarmQueue {
             val canExact = exact(manager)
             try {
                 val allowed = enabled && (mode != ALARM || canExact)
+                if (mode == ALARM && !allowed) AlarmDiagnostics.armed(c, null)
+                if (strict && !allowed && (scheduled != null || pending.isNotEmpty())) {
+                    val refused = SecurityException("O Android não permite armar este alerta.")
+                    if (mode == ALARM) AlarmDiagnostics.failure(c, "Agendamento", refused)
+                    failure = failure ?: refused
+                }
                 if (scheduled == null || !allowed) {
                     manager.cancel(intent)
+                    if (mode == ALARM) AlarmDiagnostics.armed(c, null)
                 } else {
                     val time = maxOf(now + 250, scheduled)
-                    if (mode == ALARM) manager.setAlarmClock(AlarmManager.AlarmClockInfo(time, launch(c) ?: intent), intent)
-                    else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
+                    if (mode == ALARM) {
+                        manager.setAlarmClock(AlarmManager.AlarmClockInfo(time, launch(c) ?: intent), intent)
+                        AlarmDiagnostics.armed(c, time)
+                    } else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
                     else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
                 }
                 if (recovery == Long.MAX_VALUE || !allowed) manager.cancel(retryIntent)
                 else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, recovery, retryIntent)
                 else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, recovery, retryIntent)
-            } catch (_: SecurityException) { /* Permission can change while arming. */ }
+            } catch (error: SecurityException) {
+                if (mode == ALARM) AlarmDiagnostics.failure(c, "Agendamento", error)
+                if (strict) failure = failure ?: error
+                Log.w("LifeAlarms", "A permissão mudou ao armar o alerta.", error)
+            }
         }
+        failure?.let { throw it }
     }
 
     @Synchronized fun collect(c: Context, mode: String): List<JSONObject> {
@@ -176,10 +338,16 @@ internal object AlarmQueue {
         return state.waiting(mode).map { withPresentation(it, saved) }
     }
 
+    @Synchronized fun activeForScreen(c: Context, key: String): RingingAlarm? =
+        state(c).activeForScreen(key, System.currentTimeMillis())?.let { RingingAlarm(withPresentation(it, presentation(c))) }
+
     @Synchronized fun next(c: Context): RingingAlarm? {
         val state = state(c)
-        val job = state.selectAlarm(System.currentTimeMillis()) ?: return null
-        persist(c, state)
+        val now = System.currentTimeMillis()
+        val collected = state.collect(ALARM, now)
+        val job = state.selectAlarm(now)
+        if (collected || job != null) persist(c, state)
+        if (job == null) { arm(c, state); return null }
         arm(c, state)
         return RingingAlarm(withPresentation(job, presentation(c)))
     }
@@ -198,6 +366,24 @@ internal object AlarmQueue {
         arm(c, state)
     }
 
+    @Synchronized fun snoozes(c: Context): List<Map<String, Any>> =
+        state(c).snoozes(System.currentTimeMillis()).map { mapOf("source" to it.getString("source"), "at" to it.getLong("at").toDouble()) }
+
+    @Synchronized fun cancelSnooze(c: Context, source: String): Boolean {
+        val state = state(c)
+        if (!state.cancelSnooze(source, System.currentTimeMillis())) return false
+        persist(c, state)
+        arm(c, state)
+        return true
+    }
+
+    @Synchronized fun finishReminders(c: Context, jobs: List<JSONObject>) {
+        val state = state(c)
+        if (!state.finishReminders(jobs, System.currentTimeMillis())) return
+        persist(c, state)
+        arm(c, state)
+    }
+
     @Synchronized fun scheduleRenewal(c: Context, urgent: Boolean = false) {
         val state = state(c)
         AlarmRenewal.update(c, state.needsRenewal, state.renewalTime, urgent)
@@ -206,38 +392,83 @@ internal object AlarmQueue {
 }
 
 class AlarmReceiver : BroadcastReceiver() {
+    companion object {
+        private val worker = Executors.newSingleThreadExecutor()
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != FIRED) {
-            AlarmQueue.rearm(context)
-            if (AlarmQueue.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
-            return
-        }
-        val mode = intent.getStringExtra("mode") ?: return
-        if (mode != ALARM && mode != REMINDER) return
-        val status = AlarmQueue.status(context)
-        if (status["notifications"] != true || status[if (mode == ALARM) "alarmChannel" else "reminderChannel"] != true) return
-        val due = AlarmQueue.collect(context, mode)
-        if (due.isEmpty()) return
-        if (mode == ALARM) {
+        if (intent.action == FIRED && intent.getStringExtra("mode") == ALARM) {
+            // Start from the exact-alarm broadcast before doing storage work.
+            // That broadcast is exempt from foreground-service start restrictions.
             val ring = Intent(context, RingService::class.java).setAction(RESUME_RINGING)
             try {
+                RingStartup.acquire(context, ring)
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(ring) else context.startService(ring)
-            } catch (error: IllegalStateException) {
-                Log.w("LifeAlarms", "O Android adiou o serviço de toque.", error)
+                AlarmDiagnostics.mark(context, "receivedAt")
+            } catch (error: RuntimeException) {
+                RingStartup.release(ring)
+                Log.w("LifeAlarms", "O Android recusou a abertura do serviço de toque.", error)
+                AlarmDiagnostics.mark(context, "receivedAt")
+                AlarmDiagnostics.failure(context, "Abertura do serviço", error)
+                inBackground { AlarmQueue.collect(context, ALARM) }
             }
-        } else for (job in due) {
-            @Suppress("DEPRECATION")
-            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER)) else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
-            val alarmAt = job.optLong("alarmAt")
-            val message = if (alarmAt > 0) {
-                val formatted = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(alarmAt))
-                "Próximo despertador · $formatted"
-            } else "Lembrete da agenda · Life"
-            val n = b.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(job.optString("title", "Lembrete"))
-                .setContentText(message).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-                .setContentIntent(AlarmQueue.launch(context)).build()
-            AlarmQueue.notify(context).notify(job.optString("id"), 1, n)
-            AlarmQueue.finish(context, job)
+            return
+        }
+        if (intent.action == FIRED && intent.getStringExtra("mode") != REMINDER) return
+        val fired = intent.action == FIRED
+        inBackground {
+            if (fired) deliverReminders(context)
+            else {
+                AlarmQueue.rearm(context)
+                if (AlarmQueue.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
+            }
+        }
+    }
+
+    private fun inBackground(block: () -> Unit) {
+        val result = goAsync()
+        worker.execute {
+            try { block() }
+            catch (error: RuntimeException) { Log.e("LifeAlarms", "Falha ao processar alertas.", error) }
+            finally { result.finish() }
+        }
+    }
+
+    private fun deliverReminders(context: Context) {
+        val status = AlarmQueue.status(context)
+        if (status["notifications"] != true || status["reminderChannel"] != true) return
+        val due = AlarmQueue.collect(context, REMINDER)
+        val delivered = mutableListOf<JSONObject>()
+        val timeFormat by lazy { android.text.format.DateFormat.getTimeFormat(context) }
+        val dateFormat by lazy { android.text.format.DateFormat.getMediumDateFormat(context) }
+        val deliveredAt = Date()
+        try {
+            for (job in due) {
+                @Suppress("DEPRECATION")
+                val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER)) else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
+                val alarmAt = job.optLong("alarmAt")
+                val message = if (alarmAt > 0) {
+                    val formatted = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(alarmAt))
+                    b.setLargeIcon(android.graphics.drawable.Icon.createWithResource(context, context.applicationInfo.icon))
+                    "Próximo despertador · $formatted"
+                } else {
+                    val reminder = job.optJSONObject("reminder")
+                    reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { b.setSubText(it) }
+                    b.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
+                    val text = reminder?.let { agendaReminderText(it, deliveredAt, timeFormat, dateFormat) }
+                        ?: "Compromisso da agenda"
+                    b.setStyle(Notification.BigTextStyle().bigText(text))
+                    text
+                }
+                val n = b.setSmallIcon(R.drawable.life_notification)
+                    .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
+                    .setContentText(message).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
+                    .setContentIntent(AlarmQueue.launch(context)).build()
+                AlarmQueue.notify(context).notify(job.optString("id"), 1, n)
+                delivered.add(job)
+            }
+        } finally {
+            AlarmQueue.finishReminders(context, delivered)
         }
     }
 }

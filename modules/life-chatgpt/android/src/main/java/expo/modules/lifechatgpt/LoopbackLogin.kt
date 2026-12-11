@@ -13,7 +13,7 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal class LoopbackLogin(private val state: String) : AutoCloseable {
+internal class LoopbackLogin(private val state: String, private val returnScheme: String = "life-mobile") : AutoCloseable {
     private val server = ServerSocket().apply {
         bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0), 4)
         soTimeout = 1000
@@ -87,12 +87,41 @@ internal class LoopbackLogin(private val state: String) : AutoCloseable {
     }
 
     private fun reply(client: Socket, valid: Boolean) {
-        val body = if (valid) """<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Life</title><h1>Volte ao Life</h1><p>O aplicativo vai concluir a conexão com o ChatGPT.</p><p><a href="life-mobile://chatgpt-return">Voltar ao Life</a></p></html>"""
-            else "Esta solicitação não pertence à conexão atual do Life."
+        val body = if (valid) """
+            <!doctype html>
+            <html lang="pt-BR">
+              <head>
+                <meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <meta name="color-scheme" content="dark">
+                <title>Volte ao Life</title>
+                <style>
+                  * { box-sizing: border-box }
+                  body { margin: 0; min-height: 100dvh; display: grid; place-items: center;
+                         background: #161719; color: #f5f5f5; padding: 24px; font: 1rem system-ui, sans-serif }
+                  main { width: min(100%, 26rem); border: 1px solid #393d44; border-radius: 22px;
+                         padding: 24px; background: #202328 }
+                  strong { color: #d3eb15 }
+                  h1 { margin: .65rem 0; font-size: 1.65rem; line-height: 1.2 }
+                  p { margin: 0 0 1.5rem; color: #c1c4cb; line-height: 1.5 }
+                  a { display: block; background: #d3eb15; color: #161719; text-align: center;
+                      border-radius: 14px; padding: .85rem 1rem; text-decoration: none; font-weight: 700 }
+                </style>
+              </head>
+              <body>
+                <main>
+                  <strong>Life</strong>
+                  <h1>Volte ao Life</h1>
+                  <p>Volte ao aplicativo para concluir a conexão com o ChatGPT.</p>
+                  <a href="$returnScheme://chatgpt-return">Voltar ao Life</a>
+                </main>
+              </body>
+            </html>
+        """.trimIndent() else "Esta solicitação não pertence à conexão atual do Life."
         val bytes = body.toByteArray(Charsets.UTF_8)
         client.getOutputStream().apply {
             val status = if (valid) "200 OK" else "400 Bad Request"
-            write(("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            write(("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
             write(bytes)
             flush()
         }

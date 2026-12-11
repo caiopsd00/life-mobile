@@ -38,6 +38,7 @@ export function ProfilePhotoSection({ profile, photo, onChange }: {
       } else {
         const source = await chooseGoogleProfilePhoto();
         if (source) onChange(await saveProfilePhoto(profile, source));
+        else setError('A seleção da conta Google foi cancelada.');
       }
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Não foi possível atualizar a foto.');

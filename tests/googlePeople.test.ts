@@ -31,13 +31,13 @@ it('normaliza e-mails e usa somente nomes, endereços de e-mail e fotos entregue
 
 it('busca apenas a foto do perfil da conta Google autorizada', async () => {
   const photo = 'https://lh3.googleusercontent.com/account-photo';
-  const fetch = vi.fn().mockResolvedValue(Response.json({ photos: [
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ photos: [
     { url: 'https://lh3.googleusercontent.com/default', default: true },
     { url: photo, metadata: { primary: true } },
   ] }));
   vi.stubGlobal('fetch', fetch);
   await expect(getMyGooglePhoto('profile-token')).resolves.toBe(photo);
-  const [target, options] = fetch.mock.calls[0];
+  const [target, options] = fetch.mock.calls[1];
   expect(new URL(target).pathname).toBe('/v1/people/me');
   expect(new URL(target).searchParams.get('personFields')).toBe('photos');
   expect(options.headers.Authorization).toBe('Bearer profile-token');
@@ -51,4 +51,13 @@ it('sugere nomes e e-mails e mantém nome e foto apenas para os convidados escol
   expect(rememberGuests('Ana@example.com', [ana], [other])).toEqual([ana]);
   expect(rememberGuests('outro@example.org', [ana], [other])).toMatchObject([other]);
   expect(rememberGuests('', [ana])).toBeUndefined();
+});
+
+it('usa a foto do endpoint de perfil sem chamar a People API quando a imagem está disponível', async () => {
+  const picture = 'https://lh3.googleusercontent.com/profile';
+  const request = vi.fn().mockResolvedValue(Response.json({ picture }));
+  vi.stubGlobal('fetch', request);
+  await expect(getMyGooglePhoto('token')).resolves.toBe(picture);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toBe('https://openidconnect.googleapis.com/v1/userinfo');
 });

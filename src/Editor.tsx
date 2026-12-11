@@ -1,20 +1,25 @@
 import { DateTime } from 'luxon';
 import { randomUUID } from 'expo-crypto';
-import { useCallback, useMemo, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
 import { alarmPauseFor, alarmTitle, attendanceFor, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
-  modes, newEventAlarm, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry, weekdayLabels,
+  modes, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry,
   type Attendance, type Calendar, type Entry, type EventAlarm, type EventStatus, type Mode } from './model';
+import { reviewedProposal, type ProposalEdit } from './chatgpt/actions';
 import { editImportedTiming } from './icalSchedule';
 import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from './googleCalendar/create';
 import { occurrenceDraft, recurringOccurrence, recurringScopes, type RecurringAction, type RecurringScope } from './recurringEvents';
-import { guestEmails, isGuestEmail, mergeSuggestions, rememberGuests, type ContactSuggestion } from './googleCalendar/people';
+import { guestEmails, isGuestEmail, rememberGuests, type ContactSuggestion } from './googleCalendar/people';
 import { applyGoogleReminders, localGoogleEventSettings } from './googleCalendar/projection';
+import { loadGuestSuggestions } from './storage';
+import { useLocalQuery } from './useLocalQuery';
+import { nextRingLabel, repeatLabel } from './alarmLabels';
 import { Button, Card, Chip, ChoiceField, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
+const noGuests: ContactSuggestion[] = [];
 export const modeOptions = Object.keys(modes) as Mode[];
 const kinds = ['event', 'away'] as const;
 const modalities: { id: Attendance; label: string }[] = [{ id: 'inPerson', label: 'Presencial' }, { id: 'online', label: 'Online' }];
@@ -30,6 +35,8 @@ export function Colors({ value, change, inheritLabel }: { value: string; change:
 }
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Não foi possível salvar.';
+/** The open editor answers the Android back button first, so unsaved changes are not lost by accident. */
+export const editorBack: { current?: () => boolean } = {};
 
 function CalendarPicker({ calendars, selected, allowUnassigned, readOnly, change }: {
   calendars: Calendar[]; selected: string | null; allowUnassigned: boolean; readOnly: boolean; change: (id: string | null) => void;
@@ -45,45 +52,46 @@ function CalendarPicker({ calendars, selected, allowUnassigned, readOnly, change
     change={id => change(id || null)} />;
 }
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, entries, existing, timelineDefault, initialAlarmId, save, publish, createMeet, cancelPublish, remove, changeRecurring, close, review }: {
-  original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; entries: Entry[]; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
+type EntryEditorActions = {
   changeRecurring: (action: RecurringAction) => Promise<void>;
   save: (entry: Entry) => Promise<void>; publish: (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string) => Promise<void>; createMeet: (id: string) => Promise<void>;
-  cancelPublish: (id: string) => Promise<void>; remove: (id: string) => Promise<void>; close: () => void;
+  cancelPublish: (id: string) => Promise<void>; remove: (id: string) => Promise<void>;
+};
+type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
+
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, save, publish, createMeet, cancelPublish, remove, changeRecurring, close, review, proposal }: {
+  original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
+  /** Starting settings for alarms added to a commitment. */
+  alarmDefaults?: Partial<EventAlarm>;
+  close: () => void;
   review?: { previous?: () => void; skip: () => void };
-}) {
+} & (EntryEditorActions & { proposal?: never } | Partial<Record<keyof EntryEditorActions, never>> & { proposal: DraftReview })) {
   const t = useTheme();
   const managed = !!(original.googleSource || original.googlePending);
-  const series = parent ?? original;
-  const scoped = existing && !managed && !series.googleSource && !series.googlePending && series.kind !== 'alarm' && repeats(series);
+  const series = proposal?.series ?? parent ?? original;
+  const scoped = !proposal && existing && !managed && !series.googleSource && !series.googlePending && series.kind !== 'alarm' && repeats(series);
   const selected = useMemo(() => scoped && !parent ? recurringOccurrence(original, occurrence, occurrenceStatus) : undefined,
     [scoped, parent, original, occurrence, occurrenceStatus]);
   const statusKey = occurrenceStatus ?? (selected && occurrenceStatusKey(selected));
-  const [edited, set] = useState(() => occurrenceDraft(original, selected, parent)); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
+  const [initial] = useState(() => occurrenceDraft(original, selected, parent));
+  const [edited, set] = useState(initial); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [expandedAlarm, setExpandedAlarm] = useState<string | null>(() => initialAlarmId ?? eventAlarms(original)[0].id);
   const [addMeet, setAddMeet] = useState(false);
   const [guestQuery, setGuestQuery] = useState('');
   const [inviteConfirmation, setInviteConfirmation] = useState<{ entry: Entry; sender: string; calendar: string; emails: string[] }>();
-  const [keepImportedRepeat, setKeepImportedRepeat] = useState(!!series.icalSeries);
+  const [keepImportedRepeat, setKeepImportedRepeat] = useState(proposal?.keepImportedRepeat ?? !!series.icalSeries);
   const [confirmation, setConfirmation] = useState<{ action: 'save' | 'delete'; scope: RecurringScope; entry?: Entry }>();
-  const newOutOfOffice = !existing && edited.kind === 'away';
+  const newOutOfOffice = !proposal && !existing && edited.kind === 'away';
   const nexCalendar = edited.kind === 'away' ? preferredOutOfOfficeCalendar(calendars) : undefined;
   const managedDraft = { ...original, ...localGoogleEventSettings(edited) };
   const draft = managed ? managedDraft.googleDetails && !managedDraft.googleAlertOverride
     ? applyGoogleReminders(managedDraft, managedDraft.googleDetails) : managedDraft :
     newOutOfOffice && edited.calendarId === null ? { ...edited, calendarId: nexCalendar?.id ?? null } : edited;
   const isAlarm = draft.kind === 'alarm'; const calendar = calendars.find(c => c.id === draft.calendarId);
-  const localGuestSuggestions = useMemo(() => {
-    if (managed || draft.kind !== 'event' || !draft.calendarId) return [];
-    const contacts = entries.filter(entry => entry.calendarId === draft.calendarId).flatMap(entry => [
-      ...(entry.guestContacts ?? []),
-      ...(entry.googleDetails?.attendees ?? []).flatMap(guest =>
-        guest.email ? [{ email: guest.email, name: guest.displayName }] : []),
-      ...guestEmails(entry.guests).filter(isGuestEmail).map(email => ({ email })),
-    ]);
-    return mergeSuggestions(contacts);
-  }, [draft.calendarId, draft.kind, entries, managed]);
+  const guestCalendar = advanced && !managed && draft.kind === 'event' ? draft.calendarId ?? undefined : undefined;
+  const { value: localGuestSuggestions } = useLocalQuery(guestCalendar, revision,
+    () => loadGuestSuggestions(guestCalendar!));
   const changeGuests = useCallback((guests: string, contacts: ContactSuggestion[]) => set(current =>
     ({ ...current, guests, guestContacts: rememberGuests(guests, current.guestContacts, contacts) })), []);
   const enrichGuests = useCallback((contacts: ContactSuggestion[]) => set(current =>
@@ -95,15 +103,18 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const notificationOffsets = draft.offsets.length ? draft.offsets : [0];
   const orderedNotificationOffsets = [...new Set(notificationOffsets)].sort((a, b) => a - b);
   const alarmNow = DateTime.local();
+  // What the alarm will do once saved: saving switches it on and moves a past one-time alarm forward.
+  const nextRing = isAlarm ? (nextAlarmFiring({ ...draft, enabled: true }, alarmNow)
+    ?? nextAlarmFiring(scheduleStandaloneAlarm({ ...draft, enabled: true }, alarmNow), alarmNow))?.at : undefined;
   const attendance = attendanceFor(draft);
-  const canPublish = !existing && (draft.kind === 'event' && !!calendar?.googleWritable ||
+  const canPublish = !proposal && !existing && (draft.kind === 'event' && !!calendar?.googleWritable ||
     newOutOfOffice && !!calendar?.googlePrimaryWritable && isWorkspaceAccount(calendar.googlePrimaryAccount));
   const canPublishMeet = canPublish && draft.kind === 'event' && !!calendar?.googleMeetSupported;
-  const canAddMeet = draft.kind === 'event' && !!draft.googleEventId && !!calendar?.googleMeetSupported;
+  const canAddMeet = !proposal && draft.kind === 'event' && !!draft.googleEventId && !!calendar?.googleMeetSupported;
   const meetLink = /^https:\/\/meet\.google\.com\//i.test(draft.meeting.trim()) ? draft.meeting.trim() : '';
   const requestMeet = async () => {
     setBusy(true); setError(undefined);
-    try { await createMeet(draft.id); }
+    try { await createMeet?.(draft.id); }
     catch (error) { setError(errorMessage(error)); }
     finally { setBusy(false); }
   };
@@ -122,7 +133,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     return { ...d, alarms: eventAlarms(d).map(item => item.id === alarm.id ? alarm : item) };
   });
   const addAlarm = () => {
-    const alarm = newEventAlarm(randomUUID());
+    const alarm = newEventAlarm(randomUUID(), alarmDefaults);
     set(d => ({ ...d, alarms: [...eventAlarms(d), alarm] }));
     setExpandedAlarm(alarm.id);
   };
@@ -145,7 +156,11 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     return { ...d, startDay, endDay: dayKey(DateTime.fromISO(startDay, { zone: 'UTC' }).plus({ days: Math.max(0, days) })) };
   });
   const startTime = (v: string) => set(d => {
-    const proposed = DateTime.fromISO(`${d.startDay}T${v}`, { zone: d.zone }).plus({ hours: 1 });
+    const previousStart = DateTime.fromISO(`${d.startDay}T${d.startTime}`, { zone: d.zone });
+    const previousEnd = DateTime.fromISO(`${d.endDay}T${d.endTime}`, { zone: d.zone });
+    // Moving the start keeps the event's length, as calendar apps do.
+    const duration = +previousEnd > +previousStart ? +previousEnd - +previousStart : 3_600_000;
+    const proposed = DateTime.fromISO(`${d.startDay}T${v}`, { zone: d.zone }).plus({ milliseconds: duration });
     return { ...d, startTime: v, ...(isAlarm ? {} : { endDay: dayKey(proposed), endTime: proposed.toFormat('HH:mm') }) };
   });
   const submit = async (entry = draft, send = false, invite?: { sender?: string }) => {
@@ -153,14 +168,26 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     if (pendingGuests.some(email => !isGuestEmail(email))) { setError('Informe um e-mail válido ou selecione um contato.'); return; }
     const guests = pendingGuests.length ? guestEmails([entry.guests, ...pendingGuests].join(',')).join(', ') : entry.guests;
     const guestContacts = !managed && entry.kind === 'event' && (entry.guestContacts || pendingGuests.length)
-      ? rememberGuests(guests, entry.guestContacts, localGuestSuggestions) : entry.guestContacts;
-    const timed = { ...entry, guests, guestContacts, title: entry.title.trim(), zone: entry.zone.trim(), ...(isAlarm ? { endDay: entry.startDay, allDay: false } : {}) };
-    const reschedule = isAlarm && (!existing || timed.startTime !== original.startTime || timed.frequency !== original.frequency
+      ? rememberGuests(guests, entry.guestContacts, localGuestSuggestions ?? noGuests) : entry.guestContacts;
+    const title = entry.title.trim() || (entry.kind === 'alarm' ? 'Despertador' : '');
+    // Saving an alarm switches it on, as clock apps do; the list's switch turns it off.
+    const timed = { ...entry, guests, guestContacts, title, zone: entry.zone.trim(),
+      ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal ? {} : { enabled: true }) } : {}) };
+    const passed = timed.frequency === 'none' && +DateTime.fromISO(`${timed.startDay}T${timed.startTime}`, { zone: timed.zone }) <= Date.now();
+    const reschedule = !proposal && isAlarm && (!existing || passed || timed.startTime !== original.startTime || timed.frequency !== original.frequency
       || timed.weekdays.join(',') !== original.weekdays.join(','));
     const normalized = reschedule ? scheduleStandaloneAlarm(timed) : timed;
-    const invalid = validateEntry(scoped ? { ...normalized, until: '' } : normalized);
+    const invalid = validateEntry(scoped || proposal?.occurrenceOnly ? { ...normalized, until: '' } : normalized);
     const unassigned = existing && original.calendarId === null && normalized.calendarId === null;
     if (invalid || (!isAlarm && !calendar && !unassigned)) { setError(invalid || 'Selecione uma agenda.'); return; }
+    if (proposal) {
+      try {
+        const entry = reviewedProposal(original, { entry: normalized, keepImportedRepeat });
+        proposal.apply({ entry, keepImportedRepeat });
+        close();
+      } catch (failure) { setError(errorMessage(failure)); }
+      return;
+    }
     if (send && !invite && normalized.kind === 'event' && normalized.guests.trim()) {
       const emails = guestEmails(normalized.guests);
       if (!emails.length || emails.some(email => !isGuestEmail(email))) { setError('Confira os e-mails dos participantes.'); return; }
@@ -178,14 +205,30 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     try {
       const adjusted = original.icalSeries && !keepImportedRepeat ? { ...normalized, icalSchedule: undefined, icalSeries: undefined } :
         !managed ? editImportedTiming(original, normalized) : normalized;
-      await (send ? publish(adjusted, canPublishMeet && addMeet, !!invite?.sender, invite?.sender) : save(adjusted)); close();
+      await (send ? publish?.(adjusted, canPublishMeet && addMeet, !!invite?.sender, invite?.sender) : save?.(adjusted)); close();
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
+  const latest = useRef({ edited, guestQuery, busy, close });
+  latest.current = { edited, guestQuery, busy, close };
+  useEffect(() => {
+    const back = () => {
+      const { edited: current, guestQuery: pending, busy: saving, close: leave } = latest.current;
+      if (saving) return true;
+      if (JSON.stringify(current) === JSON.stringify(initial) && !pending.trim()) return false;
+      Alert.alert('Descartar alterações?', 'As mudanças feitas neste compromisso não foram salvas.', [
+        { text: 'Continuar editando', style: 'cancel' },
+        { text: 'Descartar', style: 'destructive', onPress: leave },
+      ]);
+      return true;
+    };
+    editorBack.current = back;
+    return () => { if (editorBack.current === back) editorBack.current = undefined; };
+  }, [initial]);
   const interrupt = () => Alert.alert('Interromper envio?',
     draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.', [
       { text: 'Voltar', style: 'cancel' }, { text: 'Interromper', onPress: () => {
         setBusy(true); setError(undefined);
-        void cancelPublish(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+        void cancelPublish?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
       } },
     ], { cancelable: true });
   const applyRecurring = async () => {
@@ -193,7 +236,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const { scope, entry } = confirmation;
     setConfirmation(undefined); setBusy(true); setError(undefined);
     try {
-      await changeRecurring({ series, original, occurrence: selected, scope, edited: entry, keepImportedRepeat,
+      await changeRecurring?.({ series, original, occurrence: selected, scope, edited: entry, keepImportedRepeat,
         newId: entry && scope !== 'all' ? randomUUID() : undefined });
       close();
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
@@ -207,7 +250,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     Alert.alert('Excluir este registro?', 'A exclusão cancela os alertas futuros desse registro.', [
       { text: 'Cancelar', style: 'cancel' }, { text: 'Excluir', style: 'destructive', onPress: () => {
         setBusy(true); setError(undefined);
-        void remove(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+        void remove?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
       } },
     ], { cancelable: true });
   };
@@ -218,9 +261,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     {draft.googlePending ? <Section title="Envio ao Google pendente">
       <Txt muted size={13}>{draft.googlePending.problem || 'O compromisso já está no Life e será enviado quando houver conexão e permissão.'}</Txt>
     </Section> : managed && <Txt size={13} muted>Evento do Google Agenda. Edite os dados sincronizados no Google e as preferências locais no Life.</Txt>}
-    {!isAlarm && !managed && <View style={s.wrap}>{kinds.map(kind => <Chip key={kind} text={labels[kind]} selected={kind === draft.kind}
+    {!isAlarm && !managed && !proposal && <View style={s.wrap}>{kinds.map(kind => <Chip key={kind} text={labels[kind]} selected={kind === draft.kind}
       onPress={() => changeKind(kind)} />)}</View>}
-    <Field label={isAlarm ? 'Nome do despertador' : 'Título'} placeholder={isAlarm ? 'Ex.: Acordar' : 'Adicionar título'} value={draft.title} editable={!managed} onChangeText={v => update('title', v)} maxLength={140} />
+    {!isAlarm && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!managed} onChangeText={v => update('title', v)} maxLength={140} />}
     {!isAlarm && <Section title="Agenda">
       <CalendarPicker calendars={calendars} selected={draft.calendarId} allowUnassigned={existing && original.calendarId === null}
         readOnly={managed} change={id => update('calendarId', id)} />
@@ -235,18 +278,25 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           ? { ...current, occurrenceStatuses: { ...current.occurrenceStatuses, [statusKey]: status } }
           : { ...current, status })} />
     </Section>}
-    <Section title={isAlarm ? 'Horário do despertador' : 'Data e horário'}>
-      {isAlarm ? <TimeField label="Horário" value={draft.startTime} change={startTime} large />
-      : managed ? <Txt>{draft.startDay}{draft.allDay ? ' · Dia inteiro' : ` · ${draft.startTime}–${draft.endTime}`}</Txt>
+    {isAlarm ? <>
+      <TimeField hero label="Horário do despertador" value={draft.startTime} change={startTime} />
+      {proposal && <DateField label="Data inicial" value={draft.startDay} change={startDate} />}
+    </> : <Section title="Data e horário">
+      {managed ? <Txt>{draft.startDay}{draft.allDay ? ' · Dia inteiro' : ` · ${draft.startTime}–${draft.endTime}`}</Txt>
       : <><Toggle label="Dia inteiro" value={draft.allDay} onChange={v => update('allDay', v)} />
         <View style={s.row}><DateField label="Início" value={draft.startDay} change={startDate} />{!draft.allDay && <TimeField label="Hora inicial" value={draft.startTime} change={startTime} />}</View>
         <View style={s.row}><DateField label={draft.allDay ? 'Último dia' : 'Término'} value={draft.endDay} change={v => update('endDay', v)} />{!draft.allDay && <TimeField label="Hora final" value={draft.endTime} change={v => update('endTime', v)} />}</View></>}
-    </Section>
-    {isAlarm ? <Section title="Dias da semana">
-      <View style={s.wrap}>{weekdayLabels.map((day, i) => <Chip key={day} text={day} selected={standaloneWeekdays(draft).includes(i + 1)}
-        onPress={() => toggleWeekday(i + 1)} />)}</View>
-      {!standaloneWeekdays(draft).length && <Txt size={12} muted>{draft.frequency === 'none' ? 'Toca uma vez.' : frequencies[draft.frequency]}</Txt>}
-    </Section> : <Section title="Repetição">
+    </Section>}
+    {isAlarm ? <>
+      <WeekdayCircles selected={standaloneWeekdays(draft)} toggle={toggleWeekday} />
+      <View style={[s.between, { paddingHorizontal: 4 }]}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Txt bold>Próximo alarme</Txt>
+          <Txt muted size={13}>{nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
+        </View>
+        <Txt muted size={13}>{repeatLabel(draft)}</Txt>
+      </View>
+    </> : !proposal?.occurrenceOnly && <Section title="Repetição">
       {managed ? <Txt muted>{draft.icalSeries ? 'Série do Google Agenda' : frequencies[draft.frequency]}</Txt> :
         <RepeatField entry={draft} imported={series.icalSeries ? (keepImportedRepeat ? 'selected' : 'available') : false} change={values => {
           setKeepImportedRepeat(values === 'imported');
@@ -254,10 +304,16 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         }} />}
       {!managed && series.icalSeries && !keepImportedRepeat && <Txt muted size={12}>A nova regra substitui a repetição importada. As ocorrências já alteradas ficam como compromissos avulsos.</Txt>}
     </Section>}
-    <Card>
-      <Toggle label="Despertar" value={wakes} onChange={v => toggleAlert('alarm', v)} />
-      {isAlarm && wakes && <AlarmControls entry={draft} alarm={alarmCards[0]} standalone change={editAlarm} />}
-    </Card>
+    {isAlarm ? <AlarmControls entry={draft} alarm={eventAlarms(draft)[0]} standalone change={editAlarm} nameRow={
+      <View style={[s.row, { minHeight: 58, paddingHorizontal: 16, gap: 12 }]}>
+        <Icon name="pricetag-outline" size={22} color={t.accent} />
+        <Txt bold>Nome</Txt>
+        <TextInput accessibilityLabel="Nome do despertador" value={draft.title} onChangeText={v => update('title', v)} maxLength={140}
+          placeholder="Despertador" placeholderTextColor={t.muted} returnKeyType="done"
+          style={{ flex: 1, minHeight: 48, textAlign: 'right', color: t.text, fontSize: 15 }} />
+      </View>} /> : <Card>
+      <Toggle label="Tocar como despertador" hint="Toca em tela cheia, como um alarme." value={wakes} onChange={v => toggleAlert('alarm', v)} />
+    </Card>}
     {!isAlarm && wakes && <>
       {alarmCards.map((alarm, index) => {
         const open = expandedAlarm === alarm.id;
@@ -325,10 +381,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           icon="videocam-outline" variant="secondary" busy={busy} onPress={() => void requestMeet()} />
         {!!draft.icalSeries && <Txt size={13} muted>O link será adicionado à série no Google Agenda.</Txt>}
       </>}
-      {!meetLink && draft.kind === 'event' && !canPublishMeet && !canAddMeet && !draft.googlePending &&
+      {!proposal && !meetLink && draft.kind === 'event' && !canPublishMeet && !canAddMeet && !draft.googlePending &&
         <Txt size={13} muted>Para gerar um Meet, use uma agenda Google com permissão de escrita e suporte ao Meet.</Txt>}
-      {!managed && draft.kind === 'event' && <GoogleGuestPicker account={calendar?.googleWriteAccount ?? calendar?.googleReadAccount}
-        guests={draft.guests} savedContacts={draft.guestContacts} localContacts={localGuestSuggestions}
+      {!managed && draft.kind === 'event' && <GoogleGuestPicker account={proposal ? undefined : calendar?.googleWriteAccount ?? calendar?.googleReadAccount}
+        guests={draft.guests} savedContacts={draft.guestContacts} localContacts={localGuestSuggestions ?? noGuests}
         query={guestQuery} onQuery={setGuestQuery} onChange={changeGuests} onResolve={enrichGuests} />}
       <Button variant="secondary" title={advanced ? 'Ocultar mais opções' : 'Mais opções'} onPress={() => setAdvanced(a => !a)} />
       {advanced && <>
@@ -338,7 +394,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <Field label="Link da videoconferência" value={draft.meeting} editable={!managed} keyboardType="url" autoCapitalize="none" onChangeText={v => update('meeting', v)} />
         {!managed && <>{!newOutOfOffice && <Toggle label="Ocupado" value={draft.busy} onChange={v => update('busy', v)} />}
         <Txt size={13} bold>Visibilidade</Txt><View style={s.wrap}>{(['default', 'private', 'public'] as const).map((v, i) => <Chip key={v} text={['Padrão', 'Privado', 'Público'][i]} selected={draft.visibility === v} onPress={() => update('visibility', v)} />)}</View>
-        <Txt muted size={12}>Essas opções também são usadas ao enviar o evento ao Google Agenda.</Txt></>}
+        {!proposal && <Txt muted size={12}>Essas opções também são usadas ao enviar o evento ao Google Agenda.</Txt>}</>}
       </>}
     </Section>}
     {!isAlarm && <Section title="Cor do compromisso">
@@ -346,7 +402,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     </Section>}
   </ScrollView>
   <FormActions error={error}>
-    {review ? <>
+    {proposal ? <View style={s.wrap}>
+      <Button title="Cancelar" onPress={close} variant="secondary" />
+      <Button title="Atualizar prévia" icon="checkmark" style={{ flexGrow: 1 }} onPress={() => void submit()} />
+    </View> : review ? <>
       <View style={s.wrap}>
         <Button title="Anterior" variant="secondary" disabled={busy || !review.previous} style={{ paddingHorizontal: 10 }} onPress={() => review.previous?.()} />
         <Button title="Pular" variant="secondary" disabled={busy} style={{ paddingHorizontal: 10 }} onPress={review.skip} />
@@ -426,5 +485,25 @@ export function CalendarEditor({ original, useCount, existing, save, remove, clo
         onPress={() => { if (!draft.name.trim()) setError('Informe um nome.'); else void action(() => save({ ...draft, name: draft.name.trim() })); }} />
     </View>
   </FormActions>
+  </View>;
+}
+
+const weekdayOrder = [7, 1, 2, 3, 4, 5, 6];
+const weekdayLetters: Record<number, string> = { 7: 'D', 1: 'S', 2: 'T', 3: 'Q', 4: 'Q', 5: 'S', 6: 'S' };
+const weekdayNames: Record<number, string> = { 7: 'Domingo', 1: 'Segunda-feira', 2: 'Terça-feira', 3: 'Quarta-feira', 4: 'Quinta-feira', 5: 'Sexta-feira', 6: 'Sábado' };
+
+/** Days of the week as round toggles, Sunday first as on Brazilian calendars. */
+function WeekdayCircles({ selected, toggle }: { selected: number[]; toggle: (weekday: number) => void }) {
+  const t = useTheme();
+  return <View accessibilityRole="none" style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 4 }}>
+    {weekdayOrder.map(day => {
+      const on = selected.includes(day);
+      return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={weekdayNames[day]} accessibilityState={{ checked: on }}
+        onPress={() => toggle(day)} hitSlop={4}
+        style={{ flex: 1, maxWidth: 48, aspectRatio: 1, borderRadius: 999, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: on ? t.primary : t.alt, borderWidth: 1, borderColor: on ? t.primary : t.border }}>
+        <Txt bold color={on ? t.onPrimary : t.text}>{weekdayLetters[day]}</Txt>
+      </Pressable>;
+    })}
   </View>;
 }

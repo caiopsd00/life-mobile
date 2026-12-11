@@ -1,17 +1,25 @@
 package expo.modules.lifealarm
 
 import android.app.Activity
+import android.app.ActivityOptions
+import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,31 +27,39 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 private const val DISMISS = "life.alarm.DISMISS"
 private const val SNOOZE = "life.alarm.SNOOZE"
+private const val OPEN_FULL_SCREEN = "life.alarm.FULL_SCREEN"
+private const val OPEN_FROM_NOTIFICATION = "life.alarm.OPEN"
+private const val OPEN_DIRECTLY = "life.alarm.DIRECT"
 private const val EXTRA_ALARM_ID = "alarm_id"
+private const val PREPARING_NOTIFICATION_ID = 820
 private const val FIRST_RING_NOTIFICATION_ID = 821
+private val toneLoader = Executors.newFixedThreadPool(2)
 
 // Service commands and activity lifecycle callbacks run on the same main thread.
 private object RingScreen {
+    var lastShownKey: String? = null
     val listeners = mutableSetOf<(RingingAlarm?) -> Unit>()
     var alarm: RingingAlarm? = null
         set(value) {
@@ -58,11 +74,49 @@ private fun ringAction(context: Context, action: String, alarm: RingingAlarm): I
         .setData(Uri.Builder().scheme("life-alarm").authority("ring").appendPath(alarm.commandKey).build())
         .putExtra(EXTRA_ALARM_ID, alarm.commandKey)
 
+private fun screenIntent(context: Context, action: String, alarm: RingingAlarm): Intent =
+    Intent(context, RingActivity::class.java).setAction(action)
+        .setData(Uri.Builder().scheme("life-alarm").authority("screen").appendPath(alarm.commandKey).build())
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+
 class RingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var current: RingingAlarm? = null
     private var audio: MediaPlayer? = null
+    private var preparingAudio: Runnable? = null
+    private var audioRequest = 0L
+    private var fallbackTone: ToneGenerator? = null
+    private var fallbackStarted = false
+    private val pulse = object : Runnable {
+        override fun run() {
+            val tone = fallbackTone ?: return
+            if (tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 750) && !fallbackStarted) {
+                fallbackStarted = true
+                AlarmDiagnostics.mark(this@RingService, "audioAt")
+            }
+            handler.postDelayed(this, 1_200)
+        }
+    }
+    // Gradual volume scales the player only. The alarm volume the user chose in Android stays untouched
+    // and is the ceiling the ramp reaches.
+    private var rampStartedAt = 0L
+    private var rampMillis = 0L
+    private val ramp = object : Runnable {
+        override fun run() {
+            val media = audio ?: return
+            val level = rampLevel()
+            runCatching { media.setVolume(level, level) }
+            if (level < 1f) handler.postDelayed(this, 80)
+        }
+    }
+    private fun rampLevel(): Float {
+        if (rampMillis <= 0) return 1f
+        val progress = ((SystemClock.elapsedRealtime() - rampStartedAt).toFloat() / rampMillis).coerceIn(0f, 1f)
+        // Loudness is perceived roughly logarithmically; a squared curve rises evenly to the ear.
+        return progress * progress
+    }
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenFallback: Runnable? = null
     private var timeout: Runnable? = null
     private var latestStartId = 0
     private var notificationId = FIRST_RING_NOTIFICATION_ID
@@ -73,70 +127,162 @@ class RingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        AlarmDiagnostics.recordCrashes(this)
         AlarmQueue.ensureChannels(this)
     }
 
     private fun ringNotification(alarm: RingingAlarm): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE
-        val display = PendingIntent.getActivity(this, FIRST_RING_NOTIFICATION_ID,
-            Intent(this, RingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+        fun displayIntent(action: String) = screenIntent(this, action, alarm)
+        // Only the immutable intent for the native alarm screen may launch from
+        // the background. System UI still applies the full-screen permission.
+        val launchOptions = if (Build.VERSION.SDK_INT >= 35) ActivityOptions.makeBasic().apply {
+            @Suppress("DEPRECATION")
+            setPendingIntentCreatorBackgroundActivityStartMode(
+                if (Build.VERSION.SDK_INT >= 36) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                else ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            )
+        }.toBundle() else null
+        val automatic = PendingIntent.getActivity(this, 0, displayIntent(OPEN_FULL_SCREEN), flags, launchOptions)
+        val tapped = PendingIntent.getActivity(this, 0, displayIntent(OPEN_FROM_NOTIFICATION), flags)
         val snooze = PendingIntent.getService(this, 0, ringAction(this, SNOOZE, alarm), flags)
         val dismiss = PendingIntent.getService(this, 0, ringAction(this, DISMISS, alarm), flags)
         @Suppress("DEPRECATION")
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, AlarmQueue.channel(this, ALARM))
-            else Notification.Builder(this).setPriority(Notification.PRIORITY_MAX)
-        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        return builder.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Despertador · Life").setContentText(alarm.title)
+        fun base(): Notification.Builder {
+            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, AlarmQueue.channel(this, ALARM))
+                else Notification.Builder(this).setPriority(Notification.PRIORITY_MAX)
+            if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            return builder.setSmallIcon(R.drawable.life_notification).setContentTitle("Despertador · Life")
+                .setFullScreenIntent(automatic, true).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(tapped)
+                .addAction(Notification.Action.Builder(null, "Soneca", snooze).build())
+                .addAction(Notification.Action.Builder(null, "Desativar", dismiss).build())
+        }
+        // When personal content is hidden, keep the two controls on the
+        // lock screen without including the event or alarm name.
+        val publicVersion = base().setVisibility(Notification.VISIBILITY_PUBLIC).build()
+        // Android applies the user's grant and can retain actionable heads-up
+        // presentation when the full-screen launch is denied.
+        return base().setPublicVersion(publicVersion)
+            .setLargeIcon(Icon.createWithResource(this, applicationInfo.icon))
+            .setContentText(alarm.title)
             .setStyle(Notification.BigTextStyle().bigText(alarm.title))
-            .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setOngoing(true).setContentIntent(display).setFullScreenIntent(display, true).setDeleteIntent(dismiss)
-            .addAction(Notification.Action.Builder(null, "Soneca", snooze).build())
-            .addAction(Notification.Action.Builder(null, "Desativar", dismiss).build()).build()
+            .setVisibility(Notification.VISIBILITY_PRIVATE).build()
     }
 
     private fun startAudio(alarm: RingingAlarm) {
-        val job = alarm.job
-        val sound = job.optString("sound")
-        val fallback = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-        val custom = if (sound == "custom") job.optString("toneUri").takeIf { it.isNotBlank() }?.let(Uri::parse) else null
-        val player = MediaPlayer()
-        audio = player
-        try {
-            player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-            try {
-                player.setDataSource(this, custom ?: fallback)
-            } catch (error: Exception) {
-                if (custom == null) throw error
-                player.reset()
-                player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
-                player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-                player.setDataSource(this, fallback)
-            }
-            player.isLooping = true
-            player.setOnPreparedListener { if (audio === it) it.start() }
-            player.prepareAsync()
-        } catch (_: Exception) {
-            player.release()
+        val preferred = alarm.job.optString("toneUri").takeIf { alarm.job.optString("sound") == "custom" && it.isNotBlank() }
+            ?.let(Uri::parse)
+        val defaultTone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        playTone(preferred ?: defaultTone, defaultTone.takeIf { preferred != null && preferred != it })
+    }
+
+    private fun playTone(uri: Uri?, backup: Uri?) {
+        if (uri == null) {
+            startFallbackTone()
+            return
+        }
+        val request = ++audioRequest
+        fun recover(error: Throwable) {
+            if (audioRequest != request) return
+            audioRequest++
+            preparingAudio?.let(handler::removeCallbacks)
+            preparingAudio = null
+            audio?.release()
             audio = null
+            AlarmDiagnostics.failure(this, "Arquivo de toque · usando reserva", error)
+            if (backup != null) playTone(backup, null) else startFallbackTone()
+        }
+        // A content provider can block in setDataSource itself. Keep the main
+        // thread and its fallback timer independent of that lookup.
+        preparingAudio = Runnable { recover(IllegalStateException("Tempo de abertura do toque excedido")) }
+            .also { handler.postDelayed(it, 2_500L) }
+        toneLoader.execute {
+            val player = runCatching {
+                val media = MediaPlayer()
+                try {
+                    media.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    media.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
+                    media.setDataSource(this, uri)
+                    media.isLooping = true
+                    media.prepare()
+                    media
+                } catch (error: Exception) {
+                    media.release()
+                    throw error
+                }
+            }
+            handler.post {
+                player.fold(onSuccess = { media ->
+                    if (audioRequest != request) {
+                        media.release()
+                    } else {
+                        preparingAudio?.let(handler::removeCallbacks)
+                        preparingAudio = null
+                        audio = media
+                        media.setOnErrorListener { _, what, extra ->
+                            recover(IllegalStateException("MediaPlayer $what/$extra"))
+                            true
+                        }
+                        try {
+                            val level = rampLevel()
+                            media.setVolume(level, level)
+                            media.start()
+                            if (level < 1f) {
+                                handler.removeCallbacks(ramp)
+                                handler.postDelayed(ramp, 80)
+                            }
+                            AlarmDiagnostics.mark(this, "audioAt")
+                        } catch (error: RuntimeException) { recover(error) }
+                    }
+                }, onFailure = ::recover)
+            }
         }
     }
 
-    private fun startNext(promoteIfEmpty: Boolean = false) {
+    private fun startFallbackTone() {
+        // Use the alarm-volume stream if a custom or system audio file cannot be opened.
+        fallbackTone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 80) }
+            .onFailure { AlarmDiagnostics.failure(this, "Som de reserva", it) }.getOrNull()
+        if (fallbackTone != null) handler.post(pulse)
+    }
+
+    private fun promote(id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= 34 && getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
+            try {
+                startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+                return
+            } catch (error: RuntimeException) {
+                Log.w("LifeAlarms", "Tipo de serviço de alarme indisponível.", error)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(id, notification)
+        }
+    }
+
+    private fun prepareForeground() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val channel = "life_alarm_preparing"
+        val manager = AlarmQueue.notify(this)
+        if (manager.getNotificationChannel(channel) == null) {
+            manager.createNotificationChannel(NotificationChannel(channel, "Preparação do despertador", NotificationManager.IMPORTANCE_LOW))
+        }
+        val builder = Notification.Builder(this, channel).setSmallIcon(R.drawable.life_notification)
+            .setContentTitle("Despertador · Life").setOnlyAlertOnce(true)
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
+        promote(PREPARING_NOTIFICATION_ID, builder.build())
+    }
+
+    private fun startNext() {
         var next = AlarmQueue.next(this)
         while (next != null && next.job.getLong(RING_UNTIL) <= System.currentTimeMillis()) {
             AlarmQueue.finish(this, next.job, snooze = true)
             next = AlarmQueue.next(this)
         }
         if (next == null) {
-            // A concurrent edit can cancel the last queued item between the
-            // receiver starting a foreground service and this command arriving.
-            if (promoteIfEmpty && Build.VERSION.SDK_INT >= 26) {
-                startForeground(notificationId, Notification.Builder(this, AlarmQueue.channel(this, ALARM))
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Life").build())
-            }
             RingScreen.alarm = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(latestStartId)
@@ -144,23 +290,75 @@ class RingService : Service() {
         }
         val alarm = next
         current = alarm
+        AlarmDiagnostics.beginTurn(this, alarm.commandKey)
         RingScreen.alarm = alarm
         val remaining = (alarm.job.getLong(RING_UNTIL) - System.currentTimeMillis()).coerceAtLeast(1)
-        // A fresh ID gives each turn its own full-screen notification.
-        val id = notificationId++
-        startForeground(id, ringNotification(alarm))
-        AlarmQueue.presented(this, alarm.job)
-        if (id > FIRST_RING_NOTIFICATION_ID) AlarmQueue.notify(this).cancel(id - 1)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Life:RingTimeout")
             .apply { acquire(remaining + 5_000L) }
         timeout = Runnable { finishTurn(alarm, snoozed = true) }.also { handler.postDelayed(it, remaining) }
-        if (alarm.job.optString("sound") != "silent") startAudio(alarm)
+        AlarmDiagnostics.mark(this, "ringingAt")
+
+        // Foreground promotion already happened before opening the queue. A
+        // presentation or persistence error must not kill a ringing turn.
+        val id = notificationId++
+        rampStartedAt = SystemClock.elapsedRealtime()
+        rampMillis = alarm.job.optInt("rampSeconds", 0).coerceIn(0, 600) * 1000L
+        if (alarm.job.optString("sound") != "silent") {
+            runCatching { startAudio(alarm) }.onFailure {
+                AlarmDiagnostics.failure(this, "Início do áudio", it)
+                startFallbackTone()
+            }
+        }
         if (alarm.job.optBoolean("vibrate")) {
-            val pattern = longArrayOf(0, 550, 550)
-            @Suppress("DEPRECATION")
-            if (Build.VERSION.SDK_INT >= 26) vibrator()?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-            else vibrator()?.vibrate(pattern, 0)
+            runCatching { vibrateAlarm() }.onSuccess { AlarmDiagnostics.mark(this, "vibrationAt") }
+                .onFailure { AlarmDiagnostics.failure(this, "Vibração", it) }
+        }
+        runCatching {
+            promote(id, ringNotification(alarm))
+            val keyguard = getSystemService(KeyguardManager::class.java)
+            val power = getSystemService(PowerManager::class.java)
+            val lockedAtFire = keyguard.isKeyguardLocked || !power.isInteractive
+            val manager = AlarmQueue.notify(this)
+            fun fullScreenAllowed() = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()
+            fun channelIsHigh() = Build.VERSION.SDK_INT < 26 ||
+                (manager.getNotificationChannel(AlarmQueue.channel(this, ALARM))?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH
+            AlarmDiagnostics.screenRequest(this, listOf(
+                if (keyguard.isKeyguardLocked) "Aparelho bloqueado" else "Aparelho desbloqueado",
+                if (power.isInteractive) "tela ligada" else "tela apagada",
+                if (fullScreenAllowed()) "tela cheia permitida" else "tela cheia bloqueada",
+                if (channelIsHigh()) "canal de alta prioridade" else "canal abaixo da alta prioridade"
+            ).joinToString(" · "))
+            if (lockedAtFire && channelIsHigh() && fullScreenAllowed()) {
+                // Give System UI first chance. Re-check the actual turn, lock and user grants
+                // so a delayed fallback cannot open after a snooze, dismissal or unlock.
+                screenFallback = Runnable {
+                    if (current?.commandKey != alarm.commandKey || RingScreen.lastShownKey == alarm.commandKey) return@Runnable
+                    runCatching {
+                        if ((keyguard.isKeyguardLocked || !power.isInteractive) && AlarmQueue.canOpenOverApps(this) &&
+                            fullScreenAllowed() && channelIsHigh() && manager.areNotificationsEnabled() &&
+                            manager.currentInterruptionFilter in listOf(NotificationManager.INTERRUPTION_FILTER_ALL, NotificationManager.INTERRUPTION_FILTER_ALARMS)) {
+                            startActivity(screenIntent(this, OPEN_DIRECTLY, alarm))
+                            AlarmDiagnostics.mark(this, "directRequestAt")
+                        }
+                    }.onFailure { AlarmDiagnostics.failure(this, "Abertura direta da tela", it) }
+                }.also { handler.postDelayed(it, 1_500L) }
+            }
+        }.onFailure { AlarmDiagnostics.failure(this, "Notificação do toque", it) }
+        runCatching { AlarmQueue.presented(this, alarm.job) }
+            .onFailure { AlarmDiagnostics.failure(this, "Registro do toque na fila", it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrateAlarm() {
+        val vibration = vibrator() ?: return
+        val pattern = longArrayOf(0, 550, 550)
+        when {
+            Build.VERSION.SDK_INT >= 33 -> vibration.vibrate(VibrationEffect.createWaveform(pattern, 0),
+                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
+            Build.VERSION.SDK_INT >= 26 -> vibration.vibrate(VibrationEffect.createWaveform(pattern, 0),
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+            else -> vibration.vibrate(pattern, 0)
         }
     }
 
@@ -181,30 +379,61 @@ class RingService : Service() {
     }
 
     private fun stopSignals() {
+        screenFallback?.let(handler::removeCallbacks)
+        screenFallback = null
         timeout?.let(handler::removeCallbacks)
         timeout = null
+        audioRequest++
+        preparingAudio?.let(handler::removeCallbacks)
+        preparingAudio = null
+        fallbackStarted = false
+        handler.removeCallbacks(ramp)
         audio?.release()
         audio = null
-        vibrator()?.cancel()
+        handler.removeCallbacks(pulse)
+        fallbackTone?.release()
+        fallbackTone = null
+        runCatching { vibrator()?.cancel() }
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        when (intent?.action) {
-            SNOOZE, DISMISS -> {
-                val key = intent.getStringExtra(EXTRA_ALARM_ID)
-                val alarm = current ?: AlarmQueue.next(this)
-                if (alarm != null && alarm.commandKey == key) finishTurn(alarm, snoozed = intent.action == SNOOZE)
-                else if (current == null) startNext()
+        try {
+            if (intent?.action == RESUME_RINGING) {
+                // Meet Android's foreground deadline before reading or rewriting the alarm queue.
+                if (current == null) prepareForeground()
+                AlarmDiagnostics.mark(this, "serviceAt")
             }
-            else -> if (current == null) startNext(promoteIfEmpty = intent?.action == RESUME_RINGING)
+            when (intent?.action) {
+                SNOOZE, DISMISS -> {
+                    val key = intent.getStringExtra(EXTRA_ALARM_ID)
+                    val alarm = current ?: AlarmQueue.next(this)
+                    if (alarm != null && alarm.commandKey == key) finishTurn(alarm, snoozed = intent.action == SNOOZE)
+                    else if (current == null) startNext()
+                }
+                else -> if (current == null) startNext()
+                    else if (intent?.action == RESUME_RINGING) AlarmQueue.collect(this, ALARM)
+            }
+            return START_STICKY
+        } catch (error: RuntimeException) {
+            Log.e("LifeAlarms", "Falha no início do toque. A fila tentará recuperar o disparo.", error)
+            AlarmDiagnostics.failure(this, "Início do toque", error)
+            current = null
+            RingScreen.alarm = null
+            stopSignals()
+            runCatching { AlarmQueue.collect(this, ALARM) }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        } finally {
+            RingStartup.release(intent)
         }
-        return START_STICKY
     }
 
     override fun onDestroy() {
+        if (current != null) AlarmDiagnostics.note(this, "Serviço do despertador interrompido durante o toque")
         stopSignals()
         RingScreen.alarm = null
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -214,99 +443,208 @@ class RingService : Service() {
 
 class RingActivity : Activity() {
     private lateinit var title: TextView
-    private lateinit var time: TextView
-    private lateinit var snooze: Button
-    private lateinit var dismiss: Button
+    private lateinit var date: TextView
+    private lateinit var slider: AlarmSlider
+    private lateinit var hint: TextView
+    private var displayed: RingingAlarm? = null
     private val render: (RingingAlarm?) -> Unit = { alarm ->
+        val changed = displayed?.commandKey != alarm?.commandKey
+        displayed = alarm
         if (alarm == null) {
             finish()
         } else {
+            if (hasWindowFocus()) recordFocus(alarm)
             title.text = alarm.title
-            time.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(alarm.at))
-            snooze.setOnClickListener { startService(ringAction(this, SNOOZE, alarm)) }
-            dismiss.setOnClickListener { startService(ringAction(this, DISMISS, alarm)) }
+            title.visibility = if (alarm.title.isBlank()) View.GONE else View.VISIBLE
+            date.text = DateFormat.getDateInstance(DateFormat.FULL).format(Date()).replaceFirstChar { it.uppercase() }
+            val snooze = alarm.job.optInt("snooze", 10).coerceIn(1, 24 * 60 - 1)
+            val snoozeText = if (snooze % 60 == 0) "${snooze / 60} h" else if (snooze > 60) "${snooze / 60} h ${snooze % 60} min" else "$snooze min"
+            hint.text = "Deslize para a esquerda para soneca de $snoozeText ou para a direita para desativar"
+            slider.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
+            slider.onDismiss = { startService(ringAction(this, DISMISS, alarm)) }
+            if (changed) slider.reset()
         }
     }
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AlarmDiagnostics.recordCrashes(this)
+        intent.data?.lastPathSegment?.let { AlarmDiagnostics.markOnce(this, it, "activityCreatedAt") }
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-        } else {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.apply {
-                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsets.Type.systemBars())
-            }
-        } else {
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        // Some OEM builds still read only the window flags when deciding
+        // whether an activity may cover the keyguard. They never unlock it.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val lime = Color.rgb(202, 226, 17)
+        val muted = Color.rgb(156, 163, 172)
+        val backdrop = Color.rgb(18, 20, 22)
+        window.statusBarColor = backdrop
+        window.navigationBarColor = backdrop
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(ImageView(this@RingActivity).apply {
+                setImageResource(applicationInfo.icon)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(26), dp(26)))
+            addView(TextView(this@RingActivity).apply {
+                text = "Despertador"
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(lime)
+                setPadding(dp(8), 0, 0, 0)
+            })
+        }
+        date = TextView(this).apply {
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setTextColor(muted)
+        }
+        // The current time is the largest element on the screen, as on a bedside clock.
+        val clock = android.widget.TextClock(this).apply {
+            format24Hour = "HH:mm"
+            format12Hour = "h:mm"
+            textSize = 104f
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            letterSpacing = -0.02f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setTextColor(Color.WHITE)
+        }
+        // In 12-hour mode a small AM/PM sits beside the time; in 24-hour mode it stays empty.
+        val meridiem = android.widget.TextClock(this).apply {
+            format24Hour = ""
+            format12Hour = "a"
+            textSize = 26f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
+            setTextColor(muted)
+            setPadding(dp(6), 0, 0, 0)
+            visibility = if (android.text.format.DateFormat.is24HourFormat(this@RingActivity)) View.GONE else View.VISIBLE
+        }
+        val time = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            isBaselineAligned = true
+            addView(clock, LinearLayout.LayoutParams(-2, -2))
+            addView(meridiem, LinearLayout.LayoutParams(-2, -2))
+        }
+        title = TextView(this).apply {
+            textSize = 28f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.rgb(236, 238, 240))
+            setPadding(0, dp(6), 0, 0)
+        }
+        slider = AlarmSlider(this)
+        hint = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(muted)
+            setPadding(dp(8), dp(14), dp(8), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
-        val lime = Color.rgb(202, 226, 17)
+        val main = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(date, LinearLayout.LayoutParams(-1, -2))
+            addView(time, LinearLayout.LayoutParams(-1, -2))
+            addView(title, LinearLayout.LayoutParams(-1, -2))
+            addView(slider, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(44) })
+            addView(hint, LinearLayout.LayoutParams(-1, -2))
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(24), dp(32), dp(24), dp(32))
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+            addView(header, LinearLayout.LayoutParams(-1, -2))
+            addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(main, LinearLayout.LayoutParams(-1, -2))
+            addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 1.15f))
         }
-        root.addView(TextView(this).apply {
-            text = "LIFE · DESPERTADOR"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(lime)
-        })
-        title = TextView(this).apply {
-            textSize = 40f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.WHITE)
-            setPadding(0, dp(22), 0, 0)
-        }
-        time = TextView(this).apply {
-            textSize = 64f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(0, dp(6), 0, dp(34))
-        }
-        root.addView(title, LinearLayout.LayoutParams(-1, -2))
-        root.addView(time)
-        snooze = ringButton("Soneca", lime, Color.BLACK)
-        dismiss = ringButton("Desativar", Color.rgb(43, 48, 54), Color.WHITE)
-        root.addView(snooze, LinearLayout.LayoutParams(-1, -2))
-        root.addView(dismiss, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         setContentView(ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(Color.rgb(21, 23, 25))
+            // A soft glow behind the time keeps the dark screen easy on waking eyes.
+            background = android.graphics.drawable.GradientDrawable().apply {
+                gradientType = android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT
+                colors = intArrayOf(Color.rgb(38, 44, 22), backdrop)
+                gradientRadius = resources.displayMetrics.widthPixels * 0.9f
+                setGradientCenter(0.5f, 0.42f)
+            }
             addView(root)
         })
+        // Listen for the whole lifetime, not only while started: a screen left
+        // stopped behind the keyguard must still close when its turn ends.
+        RingScreen.listeners.add(render)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val alarm = displayed ?: return super.dispatchKeyEvent(event)
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            startService(ringAction(this, SNOOZE, alarm))
+        }
+        // Consume the release and repeats so holding a key cannot snooze the next turn.
+        return true
     }
 
     override fun onStart() {
         super.onStart()
-        RingScreen.listeners.add(render)
-        render(RingScreen.alarm)
+        attach(intent)
     }
 
-    override fun onStop() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        attach(intent)
+    }
+
+    private fun attach(intent: Intent) {
+        val key = intent.data?.lastPathSegment
+        val live = RingScreen.alarm
+        val alarm = live ?: key?.let { AlarmQueue.activeForScreen(this, it) }
+        render(alarm)
+        if (alarm == null) return
+        if (key == alarm.commandKey) when (intent.action) {
+            OPEN_FULL_SCREEN -> AlarmDiagnostics.markOnce(this, key, "automaticScreenAt")
+            OPEN_DIRECTLY -> AlarmDiagnostics.markOnce(this, key, "directScreenAt")
+        }
+        if (live == null) {
+            // A system launch can restore this activity before the sticky
+            // service. Resume only the unexpired turn found in native storage.
+            val resume = Intent(this, RingService::class.java).setAction(RESUME_RINGING)
+            try {
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(resume) else startService(resume)
+            } catch (error: RuntimeException) {
+                AlarmDiagnostics.failure(this, "Retomada do serviço na tela do alarme", error)
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) displayed?.let(::recordFocus)
+    }
+
+    private fun recordFocus(alarm: RingingAlarm) {
+        RingScreen.lastShownKey = alarm.commandKey
+        AlarmDiagnostics.markOnce(this, alarm.commandKey, "screenAt")
+    }
+
+    override fun onDestroy() {
         RingScreen.listeners.remove(render)
-        super.onStop()
+        super.onDestroy()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-
-    private fun ringButton(label: String, background: Int, foreground: Int) = Button(this).apply {
-        text = label
-        textSize = 22f
-        isAllCaps = false
-        minHeight = dp(76)
-        backgroundTintList = ColorStateList.valueOf(background)
-        setTextColor(foreground)
-    }
 }

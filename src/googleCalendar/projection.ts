@@ -52,10 +52,39 @@ const addText = (component: ICAL.Component, name: string, value?: string) => {
   if (value !== undefined && value !== '') component.addPropertyWithValue(name, value);
 };
 
+function eventGroup(event: GoogleEvent, byId: Map<string, GoogleEvent>) {
+  const master = event.recurringEventId ? byId.get(event.recurringEventId) : undefined;
+  return (master?.iCalUID || event.iCalUID || event.recurringEventId || event.id).trim();
+}
+
+export function changedGoogleGroups(before: GoogleEvent[], after: GoogleEvent[]) {
+  const oldById = new Map(before.map(event => [event.id, event]));
+  const newById = new Map(after.map(event => [event.id, event]));
+  const affected = new Set<string>();
+  for (const event of before) {
+    const next = newById.get(event.id);
+    const group = eventGroup(event, oldById);
+    const masterChanged = event.recurringEventId &&
+      oldById.get(event.recurringEventId) !== newById.get(event.recurringEventId);
+    if (next !== event || masterChanged || group !== eventGroup(next, newById)) {
+      affected.add(group);
+      if (next) affected.add(eventGroup(next, newById));
+    }
+  }
+  for (const event of after) {
+    if (!oldById.has(event.id)) affected.add(eventGroup(event, newById));
+  }
+  return {
+    before: before.filter(event => affected.has(eventGroup(event, oldById))),
+    after: after.filter(event => affected.has(eventGroup(event, newById))),
+    oldById, newById,
+  };
+}
+
 function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, calendarZone: string) {
   const master = event.recurringEventId ? byId.get(event.recurringEventId) : undefined;
   const component = new ICAL.Component('vevent');
-  addText(component, 'uid', master?.iCalUID || event.iCalUID || event.recurringEventId || event.id);
+  addText(component, 'uid', eventGroup(event, byId));
   if (event.originalStartTime) addDate(component, 'recurrence-id', event.originalStartTime, master?.start?.timeZone || calendarZone, 'identity');
   if (event.status === 'cancelled') {
     addText(component, 'status', 'CANCELLED');
@@ -126,13 +155,13 @@ export function applyGoogleReminders(entry: Entry, details?: GoogleEventDetails)
   } : {}) };
 }
 
-export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEvent[], links: GoogleCreationLink[] = [], colors: Record<string, { background?: string }> = {}) {
+export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEvent[], links: GoogleCreationLink[] = [], colors: Record<string, { background?: string }> = {},
+  byId = new Map(events.map(event => [event.id, event]))) {
   const parent = new ICAL.Component('vcalendar');
   addText(parent, 'version', '2.0');
   addText(parent, 'x-wr-calname', source.summaryOverride || source.summary || 'Google Agenda');
   const zone = source.timeZone && isIcalZone(source.timeZone) ? source.timeZone : 'UTC';
   addText(parent, 'x-wr-timezone', zone);
-  const byId = new Map(events.map(event => [event.id, event]));
   const byComponent = new Map<ICAL.Component, GoogleEvent>();
   let ignored = 0;
   for (const event of events) {
@@ -166,6 +195,39 @@ export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEven
     };
   });
   return { calendar: { ...imported.calendar, googleSource: source.id }, entries, ignored: imported.ignored + ignored };
+}
+
+export async function projectGoogleCalendarInBatches(source: GoogleCalendar, events: GoogleEvent[], links: GoogleCreationLink[],
+  colors?: Record<string, { background?: string }>, byId = new Map(events.map(event => [event.id, event]))) {
+  const groups = new Map<string, GoogleEvent[]>();
+  for (const event of events) {
+    const key = eventGroup(event, byId);
+    let group = groups.get(key);
+    if (!group) groups.set(key, group = []);
+    group.push(event);
+  }
+
+  const projection = projectGoogleCalendar(source, []);
+  let batch: GoogleEvent[] = [];
+  let sliceStart = performance.now();
+  for (const group of groups.values()) {
+    batch = batch.concat(group);
+    if (batch.length < 24) continue;
+    const result = projectGoogleCalendar(source, batch, links, colors, byId);
+    for (const entry of result.entries) projection.entries.push(entry);
+    projection.ignored += result.ignored;
+    batch = [];
+    if (performance.now() - sliceStart >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+  }
+  if (batch.length) {
+    const result = projectGoogleCalendar(source, batch, links, colors, byId);
+    for (const entry of result.entries) projection.entries.push(entry);
+    projection.ignored += result.ignored;
+  }
+  return projection;
 }
 
 export function localGoogleEventSettings(entry: Entry) {

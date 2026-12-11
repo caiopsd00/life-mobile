@@ -4,6 +4,19 @@
     "preview": {
       "distribution": "internal",
       "android": { "buildType": "apk" }
+    },
+    "preview-samsung": {
+      "extends": "preview",
+      "env": { "LIFE_ANDROID_TARGET": "samsung" }
+    },
+    "development-samsung": {
+      "extends": "preview-samsung",
+      "developmentClient": true,
+      "env": { "LIFE_ANDROID_VARIANT": "development" },
+      "android": {
+        "withoutCredentials": true,
+        "gradleCommand": ":app:assembleDebug"
+      }
     }
   }
 }

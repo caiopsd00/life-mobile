@@ -36,16 +36,37 @@ function earliestMatching(entry: Entry, statuses: ReadonlySet<EventStatus>, day:
   return earliest;
 }
 
-export function timelineStart(items: AgendaEntry[], statuses: EventStatus[], now: DateTime): DateTime {
+function timelineAnchor(statuses: EventStatus[], now: DateTime) {
   const open = statuses.filter(status => status !== 'done');
   const anchorStatuses = new Set(open.length ? open : statuses);
   const today = now.startOf('day');
   let first = today;
+  return {
+    consider(entry: Entry) {
+      const start = earliestMatching(entry, anchorStatuses, today);
+      if (start && +start < +first) first = start.setZone(today.zone);
+    },
+    current: () => first,
+  };
+}
+
+export function timelineStart(items: AgendaEntry[], statuses: EventStatus[], now: DateTime): DateTime {
+  const anchor = timelineAnchor(statuses, now);
+  for (const { entry } of items) anchor.consider(entry);
+  return anchor.current();
+}
+
+export async function timelineStartInSlices(items: AgendaEntry[], statuses: EventStatus[], now: DateTime) {
+  const anchor = timelineAnchor(statuses, now);
+  let tick = performance.now();
   for (const { entry } of items) {
-    const start = earliestMatching(entry, anchorStatuses, today);
-    if (start && +start < +first) first = start.setZone(today.zone);
+    anchor.consider(entry);
+    if (performance.now() - tick >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      tick = performance.now();
+    }
   }
-  return first;
+  return anchor.current();
 }
 
 export const columnCounts: Record<TimelineScale, number> = { hours: 48, days: 31, months: 12 };
@@ -64,14 +85,32 @@ export function timelineOffset(instant: DateTime, boundaries: DateTime[]): numbe
   return index + (value - +boundaries[index]) / (+boundaries[index + 1] - +boundaries[index]);
 }
 
-export function projectTimeline(items: AgendaEntry[], boundaries: DateTime[], statuses: EventStatus[], accent: string): ShownOccurrence[] {
+function timelineProjector(boundaries: DateTime[], statuses: EventStatus[], accent: string) {
   const first = boundaries[0];
   const last = boundaries[boundaries.length - 1];
   const selected = new Set(statuses);
-  return items.flatMap(({ entry, calendar }) => {
+  return ({ entry, calendar }: AgendaEntry) => {
     if (!selected.has(eventStatus(entry)) && !Object.values(entry.occurrenceStatuses ?? {}).some(status => selected.has(status))) return [];
     return occurrences(entry, first, last)
       .filter(item => selected.has(eventStatus(entry, occurrenceStatusKey(item))))
       .map(item => ({ ...item, calendar, color: entry.color || entry.googleDetails?.color || calendar?.color || accent }));
-  }).sort((a, b) => +a.start - +b.start);
+  };
+}
+
+export function projectTimeline(items: AgendaEntry[], boundaries: DateTime[], statuses: EventStatus[], accent: string): ShownOccurrence[] {
+  return items.flatMap(timelineProjector(boundaries, statuses, accent)).sort((a, b) => +a.start - +b.start);
+}
+
+export async function projectTimelineInSlices(items: AgendaEntry[], boundaries: DateTime[], statuses: EventStatus[], accent: string) {
+  const project = timelineProjector(boundaries, statuses, accent);
+  const visible: ShownOccurrence[] = [];
+  let tick = performance.now();
+  for (const candidate of items) {
+    for (const item of project(candidate)) visible.push(item);
+    if (performance.now() - tick >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      tick = performance.now();
+    }
+  }
+  return visible.sort((a, b) => +a.start - +b.start);
 }

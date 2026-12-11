@@ -2,16 +2,45 @@
   "expo": {
     "name": "Life",
     "slug": "life-mobile",
+    "icon": "./assets/life-icon.png",
     "version": "1.0.0",
     "scheme": "life-mobile",
     "orientation": "portrait",
-    "platforms": ["android"],
+    "platforms": [
+      "android"
+    ],
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.lifemobile.android",
-      "versionCode": 1,
-      "allowBackup": false
+      "versionCode": 7,
+      "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/life-adaptive.png",
+        "monochromeImage": "./assets/life-adaptive.png",
+        "backgroundColor": "#CAE211"
+      }
     },
-    "plugins": ["expo-secure-store", "expo-sqlite"]
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/life-icon.png",
+          "imageWidth": 96,
+          "backgroundColor": "#F3F5F2",
+          "dark": {
+            "backgroundColor": "#151719"
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "f2e121af-ce1e-4e94-948c-658eea5fc7a1"
+      }
+    },
+    "owner": "zinid-team"
   }
 }

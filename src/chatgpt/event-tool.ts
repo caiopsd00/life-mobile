@@ -1,77 +1,79 @@
 import { tool } from '@langchain/core/tools';
-import { DateTime } from 'luxon';
+import type { DateTime } from 'luxon';
 import { z } from 'zod';
-import { freshEntry, isDay, validateEntry, type Entry } from '../model';
+import { ActionValidation, alarmFields, categoryLabel, eventFields, makeAction, operationLabel, scopeField, selectorFields,
+  type ActionSpec, type AssistantAction, type Category, type Operation } from './actions';
+import type { ToolTrace } from './history';
 
-const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const badEvent = 'Confirme uma data e um horário válidos para criar o evento.';
-const date = z.string().refine(isDay, 'Data inválida.');
-const time = z.string().regex(clock).nullable();
-const eventSchema = z.strictObject({
-  title: z.string().trim().min(1).max(140),
-  startDay: date,
-  endDay: date,
-  startTime: time,
-  endTime: time,
-  allDay: z.boolean(),
-  location: z.string().trim().max(200).nullable(),
-  description: z.string().trim().max(600).nullable(),
-}).superRefine((e, ctx) => {
-  if (e.endDay < e.startDay || (e.allDay ? e.startTime !== null || e.endTime !== null : e.startTime === null || e.endTime === null)) {
-    ctx.addIssue({ code: 'custom', message: badEvent });
-  }
-});
+const definitions = [
+  { name: 'create_event', kind: 'event', operation: 'create', schema: z.strictObject(eventFields),
+    description: 'Propõe um compromisso local. Envie null para dados desconhecidos. Título, data inicial e hora inicial são obrigatórios, exceto hora em dia inteiro. O Life calcula padrões e pede confirmação.' },
+  { name: 'edit_event', kind: 'event', operation: 'edit', schema: z.strictObject({ ...selectorFields, ...eventFields, recurrenceScope: scopeField }),
+    description: 'Propõe ajustar um compromisso existente. Use campos target* para localizar o original e preencha só os campos que o usuário deseja mudar. Para séries, informe o escopo se o usuário o indicou.' },
+  { name: 'delete_event', kind: 'event', operation: 'delete', schema: z.strictObject({ ...selectorFields, recurrenceScope: scopeField }),
+    description: 'Propõe excluir um compromisso local. Informe nome ou data do original. Para recorrência, informe o escopo se o usuário o indicou.' },
+  { name: 'view_event', kind: 'event', operation: 'view', schema: z.strictObject(selectorFields),
+    description: 'Propõe mostrar compromissos no próprio Life, por nome, data ou período de até 31 dias. A consulta ocorre somente depois da confirmação.' },
+  { name: 'create_alarm', kind: 'alarm', operation: 'create', schema: z.strictObject(alarmFields),
+    description: 'Propõe um despertador avulso. Horário obrigatório. Sem data específica, use o próximo horário válido. Informe dias ISO se o usuário pedir repetição.' },
+  { name: 'edit_alarm', kind: 'alarm', operation: 'edit', schema: z.strictObject({ ...selectorFields, ...alarmFields }),
+    description: 'Propõe alterar um despertador avulso, inclusive ativar, desativar ou mudar dia e horário. Use targetTitle ou targetDay para identificar o original.' },
+  { name: 'delete_alarm', kind: 'alarm', operation: 'delete', schema: z.strictObject(selectorFields),
+    description: 'Propõe excluir um despertador avulso. Informe seu nome ou data. A exclusão exige confirmação no Life.' },
+  { name: 'view_alarm', kind: 'alarm', operation: 'view', schema: z.strictObject(selectorFields),
+    description: 'Propõe mostrar despertadores avulsos no próprio Life. Os filtros são opcionais. A consulta exige confirmação no Life.' },
+] as const satisfies readonly { name: string; kind: Category; operation: Operation; schema: z.ZodType; description: string }[];
 
-const description = 'Propõe a criação de um único evento local. O Life só salvará após confirmação. Não é possível editar, excluir, pesquisar ou programar lembretes por esta ferramenta.';
-const eventTool = tool((value) => eventSchema.parse(value), { name: 'create_event', description, schema: eventSchema });
+const registry = definitions.map(definition => ({
+  ...definition,
+  validator: tool((value) => value, { name: definition.name, description: definition.description, schema: definition.schema }),
+}));
 
+// The provider requires every property in a strict function schema; null
+// represents an absent field. The LangChain/Zod schema validates the input again locally.
 export const responseTools = [{
-  type: 'namespace', name: 'life', description: 'Criação de evento local na agenda do Life.', tools: [{
-    type: 'function', name: eventTool.name, description: eventTool.description, strict: true,
-    parameters: { type: 'object', additionalProperties: false, properties: {
-      title: { type: 'string', description: 'Título do evento.' },
-      startDay: { type: 'string', description: 'Data inicial no formato AAAA-MM-DD.' },
-      endDay: { type: 'string', description: 'Data final no formato AAAA-MM-DD. Para dia inteiro, último dia incluído.' },
-      startTime: { type: ['string', 'null'], description: 'Hora inicial HH:mm, ou null para dia inteiro.' },
-      endTime: { type: ['string', 'null'], description: 'Hora final HH:mm, ou null para dia inteiro.' },
-      allDay: { type: 'boolean', description: 'Verdadeiro apenas para evento de dia inteiro solicitado.' },
-      location: { type: ['string', 'null'], description: 'Local informado ou null.' },
-      description: { type: ['string', 'null'], description: 'Descrição informada ou null.' },
-    }, required: Object.keys(eventSchema.shape) },
-  }],
+  type: 'namespace', name: 'life', description: 'Propostas de compromisso e despertador que exigem confirmação local.',
+  tools: registry.map(({ validator: { name, description, schema } }) => {
+    const { properties } = z.toJSONSchema(schema, { io: 'input' });
+    const supported = JSON.parse(JSON.stringify(properties, (key, value) =>
+      ['format', 'pattern', 'minimum', 'maximum', 'minLength', 'maxLength', 'maxItems'].includes(key) ? undefined : value));
+    return { type: 'function', name, description, strict: true,
+      parameters: { type: 'object', properties: supported, required: Object.keys(supported), additionalProperties: false } };
+  }),
 }];
 
-type Context = { id: string; calendarId: string; zone: string };
-export type AssistantResult = { draft: Entry; reply?: never } | { reply: string; draft?: never };
+export const toolName = (name: unknown) => typeof name === 'string'
+  ? registry.find(item => name === item.name || name === `life.${item.name}`)?.name : undefined;
 
-export async function interpretResponse(output: unknown[], context: Context): Promise<AssistantResult> {
-  const items = output.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object');
-  const calls = items.filter(item => item.type === 'function_call' || String(item.type).endsWith('_call'));
-  if (!calls.length) {
-    const texts = items.flatMap(item => item.type === 'message' && Array.isArray(item.content) ? item.content : [])
-      .flatMap(part => part?.type === 'output_text' && typeof part.text === 'string' ? [part.text] : []);
-    return { reply: texts.join('\n').trim().slice(0, 400) || 'Informe o título, a data e o horário de um evento para continuar.' };
+export async function prepareToolAction(name: string, value: unknown, id: string, now: DateTime): Promise<ActionSpec> {
+  const registered = registry.find(item => item.name === name);
+  if (!registered) throw new ActionValidation('Esta ferramenta não está disponível no Life.');
+  const parsed = registered.validator.schema.safeParse(value);
+  if (!parsed.success) {
+    const fieldNames = parsed.error.issues.flatMap(issue => issue.path.length ? [String(issue.path[0])] : []);
+    const fields = [...new Set(fieldNames)].slice(0, 4);
+    throw new ActionValidation(fields.length ? `A ferramenta recebeu valores inválidos nos campos: ${fields.join(', ')}.` :
+      'A ferramenta recebeu dados fora do formato esperado. Reformule o pedido e tente novamente.', [], 'INVALID_INPUT');
   }
-  const [call] = calls;
-  const name = call.name;
-  if (calls.length !== 1 || call.type !== 'function_call' || (call.namespace != null && call.namespace !== 'life') ||
-    (name !== eventTool.name && name !== `life.${eventTool.name}`) || (call.status != null && call.status !== 'completed') ||
-    typeof call.arguments !== 'string' || call.arguments.length > 8192) throw new Error('O assistente só pode propor um evento por vez. Nada foi salvo.');
+  // The registered callback used to return its input unchanged. Invoke() also
+  // bootstraps LangSmith, which assumes navigator.userAgent exists on Android.
+  return makeAction(registered.kind, registered.operation, parsed.data as Record<string, unknown>, id, now);
+}
 
-  let data: z.infer<typeof eventSchema>;
-  try { data = eventSchema.parse(await eventTool.invoke(eventSchema.parse(JSON.parse(call.arguments)))); }
-  catch { throw new Error(badEvent); }
-  const e: Entry = {
-    ...freshEntry(context.id, context.calendarId, data.startDay), title: data.title,
-    startDay: data.startDay, endDay: data.endDay, startTime: data.startTime ?? '00:00', endTime: data.endTime ?? '00:00',
-    zone: context.zone, allDay: data.allDay, location: data.location ?? '', description: data.description ?? '', mode: 'silent', offsets: [],
-  };
-  const invalid = validateEntry(e);
-  if (invalid) throw new Error(invalid);
-  if (!e.allDay) {
-    for (const [d, t] of [[e.startDay, e.startTime], [e.endDay, e.endTime]]) {
-      if (DateTime.fromISO(`${d}T${t}`, { zone: context.zone }).toFormat("yyyy-MM-dd'T'HH:mm") !== `${d}T${t}`) throw new Error(badEvent);
+export async function previewTool(name: string, input: unknown, id: string, now: DateTime): Promise<{ trace: ToolTrace; action?: AssistantAction }> {
+  let output: ToolTrace['output'];
+  try {
+    const action = await prepareToolAction(name, input, id, now);
+    output = { ok: true, message: `${operationLabel[action.operation]} ${categoryLabel[action.kind]}. Aguardando confirmação no Life.` };
+    if (action.entry) {
+      const { title, startDay, endDay, startTime, endTime, allDay } = action.entry;
+      output.event = { title, startDay, endDay, startTime, endTime, allDay };
     }
+    return { trace: { name: `life.${name}`, input, output }, action: { ...action, state: 'pending' } };
+  } catch (error) {
+    output = error instanceof ActionValidation
+      ? { ok: false, code: error.code, message: error.message, ...(error.missing.length ? { missing: error.missing } : {}) }
+      : { ok: false, code: 'TOOL_RUNTIME', message: 'O Life encontrou uma falha interna ao preparar a ação. Nenhum registro foi alterado. Tente novamente.' };
+    return { trace: { name: `life.${name}`, input, output } };
   }
-  return { draft: e };
 }

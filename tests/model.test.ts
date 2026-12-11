@@ -57,6 +57,23 @@ describe('projeção de alertas do Android', () => {
     const c = { ...calendar, visible: false, mode: 'notification' as const };
     expect(alertJobs([build({ offsets: [10, 10, 0] })], [c], now).map(j => DateTime.fromMillis(j.at).setZone('America/Sao_Paulo').toFormat('HH:mm'))).toEqual(['08:50', '09:00']);
   });
+  it('carrega a conta e o intervalo de cada ocorrência em vez do horário de disparo', () => {
+    const c = { ...calendar, mode: 'notification' as const, googlePrimaryAccount: 'conta@example.com' };
+    const daily = build({ frequency: 'daily', startTime: '16:00', endTime: '17:10', offsets: [240] });
+    const [first, second] = alertJobs([daily], [c], now);
+    expect(first.at).toBe(+at('2027-01-04T12:00'));
+    expect(first.reminder).toMatchObject({ calendar: 'conta@example.com',
+      start: +at('2027-01-04T16:00'), end: +at('2027-01-04T17:10') });
+    expect(second.reminder).toMatchObject({ start: +at('2027-01-05T16:00'), end: +at('2027-01-05T17:10') });
+  });
+
+  it('leva as datas civis inclusivas de um lembrete de dia inteiro', () => {
+    const c = { ...calendar, name: 'Projetos', mode: 'notification' as const };
+    const [notice] = alertJobs([build({ allDay: true, endDay: '2027-01-06', alarmTime: '09:00' })], [c], now);
+    expect(notice.reminder).toMatchObject({ calendar: 'Projetos',
+      allDay: { first: '2027-01-04', last: '2027-01-06' } });
+  });
+
   it('usa o horário explícito em um evento de dia inteiro', () => {
     const [a] = alertJobs([build({ allDay: true, mode: 'alarm', alarmTime: '18:00', offsets: [30] })], [calendar], now);
     expect(a.at).toBe(+at('2027-01-04T17:30'));
@@ -89,4 +106,24 @@ it('mantém uma reserva e calcula a renovação antes de esgotar os disparos', (
   const renewed = planAlerts([daily], [calendar], later);
   expect(renewed.jobs[0].id).toBe(initial.jobs[24].id);
   expect(renewed.jobs[31].at).toBeGreaterThan(initial.jobs[31].at);
+});
+
+it('limita lembretes da agenda às próximas semanas e renova antes do fim', () => {
+  const now = at('2027-01-04T00:00');
+  const horizon = +now + 35 * 86_400_000;
+  const weekly = build({ frequency: 'weekly', weekdays: [1, 3], mode: 'notification', offsets: [10] });
+  const plan = planAlerts([weekly], [calendar], now);
+  expect(plan.jobs.length).toBe(10);
+  expect(plan.jobs.every(job => job.at <= horizon && job.mode === 'notification')).toBe(true);
+  expect(plan.replenishAt).toBeLessThanOrEqual(+now + 35 * 86_400_000 * 3 / 4);
+  const renewed = planAlerts([weekly], [calendar], DateTime.fromMillis(plan.replenishAt! + 1, { zone: now.zone }));
+  expect(renewed.jobs.at(-1)!.at).toBeGreaterThan(plan.jobs.at(-1)!.at);
+
+  // A yearly reminder keeps only its next firing, however far away.
+  const yearly = build({ startDay: '2020-09-01', endDay: '2020-09-01', frequency: 'yearly', mode: 'notification', offsets: [0] });
+  const birthday = planAlerts([yearly], [calendar], now);
+  expect(birthday.jobs.map(job => DateTime.fromMillis(job.at, { zone: now.zone }).toISODate())).toEqual(['2027-09-01']);
+
+  // Alarms keep the full reserve.
+  expect(planAlerts([build({ frequency: 'daily', mode: 'alarm', alarmOffset: 0 })], [calendar], now).jobs).toHaveLength(32);
 });

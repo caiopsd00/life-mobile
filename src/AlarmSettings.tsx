@@ -1,10 +1,10 @@
 import { DateTime } from 'luxon';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Keyboard, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { alarms, type AlarmTone } from './alarms';
-import { alarmPauseFor, dayKey, defaultAlarmNotice, defaultRingMinutes, maxAlarmAdvance, maxRingMinutes, maxSnooze, nextAlarmTime, selectAlarmPauseDay, validateAlarmPause,
-  type AlarmPause, type Entry, type EventAlarm } from './model';
-import { Button, CalendarGrid, DurationField, ErrorLabel, Field, Icon, IconButton, ModalCard, TimeField, Toggle, Txt, s, useTheme } from './ui';
+import { alarmPauseFor, alarmRamp, dayKey, defaultAlarmNotice, defaultRingMinutes, maxAlarmAdvance, maxRingMinutes, maxSnooze, nextAlarmTime, rampChoices, selectAlarmPauseDay,
+  validateAlarmPause, type AlarmPause, type Entry, type EventAlarm } from './model';
+import { Button, CalendarGrid, ChoiceField, DurationField, ErrorLabel, Field, Icon, IconButton, ModalCard, SettingRow, SettingsGroup, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
 export function alarmDuration(minutes: number) {
   const days = Math.floor(minutes / 1440);
@@ -13,14 +13,23 @@ export function alarmDuration(minutes: number) {
   return [days ? `${days} d` : '', hours ? `${hours} h` : '', remainder || !minutes ? `${remainder} min` : ''].filter(Boolean).join(' ');
 }
 
-export function AlarmControls({ entry, alarm, standalone, change }: {
-  entry: Entry; alarm: EventAlarm; standalone?: boolean; change: (next: EventAlarm, clearSkippedDay?: boolean) => void;
+export function rampLabel(seconds: number) {
+  if (!seconds) return 'Desligado';
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return seconds % 60 ? `${minutes} min ${seconds % 60} s` : `${minutes} min`;
+}
+export const rampOptions = rampChoices.map(seconds => ({ id: String(seconds), label: seconds ? `De 0 ao volume do alarme em ${rampLabel(seconds)}` : 'Desligado · começa no volume do alarme' }));
+
+export function AlarmControls({ entry, alarm, standalone, change, nameRow }: {
+  entry: Entry; alarm: EventAlarm; standalone?: boolean; change: (next: EventAlarm, clearSkippedDay?: boolean) => void; nameRow?: ReactNode;
 }) {
   const t = useTheme();
   const ringMinutes = alarm.ringMinutes ?? defaultRingMinutes;
   const [advanced, setAdvanced] = useState(false);
   const pause = alarmPauseFor(standalone ? { ...alarm, kind: 'alarm', skipDay: entry.skipDay } : alarm);
   const update = <K extends keyof EventAlarm>(key: K, value: EventAlarm[K]) => change({ ...alarm, [key]: value });
+  const ramp = alarmRamp(alarm);
   return <>
     {!standalone && <>
       <AlarmTextField title={entry.title} value={alarm.text ?? ''} change={v => update('text', v)} />
@@ -31,26 +40,33 @@ export function AlarmControls({ entry, alarm, standalone, change }: {
           return at === undefined ? 'Sem disparo previsto' : `Desperta em ${DateTime.fromMillis(at).toFormat("dd/MM 'às' HH:mm")}`;
         }} />
     </>}
-    <AlarmPauseField value={pause} zone={entry.zone} change={alarmPause => change({
-      ...alarm, alarmPause, alarmEnabled: true, alarmSkipDay: '',
-    }, true)} />
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }}
-      onPress={() => setAdvanced(value => !value)} style={[s.between, { minHeight: 44 }]}>
-      <Txt bold>Controles avançados</Txt><Icon name={advanced ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />
-    </Pressable>
-    {advanced && <>
-      <AlarmSoundField value={alarm.sound} tone={alarm.alarmTone} change={(sound, tone) => change({ ...alarm, sound, alarmTone: tone ?? null })} />
-      <Toggle label="Vibrar" value={alarm.vibrate} onChange={v => update('vibrate', v)} />
-      <DurationField label="Soneca" value={alarm.snooze} min={1} max={maxSnooze} change={v => update('snooze', v)} />
-      <View style={{ gap: 4 }}>
-        <DurationField label="Tempo de toque" value={ringMinutes} min={1} max={maxRingMinutes}
-          displayText={alarmDuration(ringMinutes)} change={v => update('ringMinutes', v)} />
-        <Txt muted size={13}>Ao terminar, o despertador entra em soneca automaticamente.</Txt>
-      </View>
-      <DurationField label="Notificação do despertador" value={alarm.alarmNoticeOffset ?? defaultAlarmNotice} max={maxAlarmAdvance} withDays
-        displayText={alarm.alarmNoticeOffset == null ? 'Sem aviso' : undefined} change={v => update('alarmNoticeOffset', v)}
-        clear={alarm.alarmNoticeOffset == null ? undefined : () => update('alarmNoticeOffset', null)} />
-    </>}
+    <SettingsGroup>
+      <AlarmPauseField row value={pause} zone={entry.zone} change={alarmPause => change({
+        ...alarm, alarmPause, alarmEnabled: true, alarmSkipDay: '',
+      }, true)} />
+    </SettingsGroup>
+    <SettingsGroup>
+      {nameRow}
+      <AlarmSoundField row value={alarm.sound} tone={alarm.alarmTone} change={(sound, tone) => change({ ...alarm, sound: sound === 'gentle' ? 'default' : sound, alarmTone: tone ?? null })} />
+      <Toggle icon="phone-portrait-outline" label="Vibrar" value={alarm.vibrate} onChange={v => update('vibrate', v)} />
+    </SettingsGroup>
+    <SettingsGroup>
+      <SettingRow icon="options-outline" label="Controles avançados" hint={advanced ? undefined : `Volume gradual ${rampLabel(ramp).toLowerCase()} · soneca ${alarmDuration(alarm.snooze)}`}
+        onPress={() => setAdvanced(value => !value)}
+        right={<Icon name={advanced ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />} />
+      {advanced && <ChoiceField row icon="volume-medium-outline" label="Aumento gradual do volume" value={String(ramp)}
+        hint="Sobe do silêncio até o volume de alarme do celular."
+        options={rampOptions.some(option => option.id === String(ramp)) ? rampOptions : [...rampOptions, { id: String(ramp), label: rampLabel(ramp) }]}
+        change={seconds => change({ ...alarm, rampSeconds: Number(seconds), sound: alarm.sound === 'gentle' ? 'default' : alarm.sound })} />}
+      {advanced && <DurationField row={{ icon: 'alarm-outline' }} label="Soneca" value={alarm.snooze} min={1} max={maxSnooze}
+        displayText={alarmDuration(alarm.snooze)} change={v => update('snooze', v)} />}
+      {advanced && <DurationField row={{ icon: 'hourglass-outline' }} label="Tempo de toque" value={ringMinutes} min={1} max={maxRingMinutes}
+        hint="Ao terminar, entra em soneca sozinho." displayText={alarmDuration(ringMinutes)} change={v => update('ringMinutes', v)} />}
+      {advanced && <DurationField row={{ icon: 'notifications-outline' }} label="Aviso antes de tocar" value={alarm.alarmNoticeOffset ?? defaultAlarmNotice}
+        max={maxAlarmAdvance} withDays hint="Notificação para dispensar com antecedência."
+        displayText={alarm.alarmNoticeOffset == null ? 'Sem aviso' : `${alarmDuration(alarm.alarmNoticeOffset)} antes`} change={v => update('alarmNoticeOffset', v)}
+        clear={alarm.alarmNoticeOffset == null ? undefined : () => update('alarmNoticeOffset', null)} />}
+    </SettingsGroup>
   </>;
 }
 
@@ -94,7 +110,7 @@ export function alarmPauseSummary(pause: AlarmPause | undefined, zone: string, n
   return endDay === today ? 'Pausado até o fim de hoje' : `Pausado até ${shortDate(endDay)} · ${duration(today, endDay)}`;
 }
 
-export function AlarmPauseField({ value, zone, change }: { value?: AlarmPause; zone: string; change: (pause: AlarmPause | null) => void }) {
+export function AlarmPauseField({ value, zone, change, row }: { value?: AlarmPause; zone: string; change: (pause: AlarmPause | null) => void; row?: boolean }) {
   const t = useTheme();
   const { height } = useWindowDimensions();
   const [editing, setEditing] = useState<{ draft: AlarmPause; month: DateTime }>();
@@ -111,12 +127,15 @@ export function AlarmPauseField({ value, zone, change }: { value?: AlarmPause; z
   };
   const { startDay, endDay } = editing?.draft ?? {};
   return <>
+    {row ? <SettingRow icon="pause-circle-outline" label="Pausar despertador" hint={value ? summary : 'Escolha dias sem tocar; ele volta sozinho.'}
+      accessibilityLabel={`Pausar despertador. ${summary}`} onPress={open}
+      right={<Icon name={value ? 'chevron-forward' : 'add'} color={value ? t.muted : t.accent} size={value ? 16 : 22} />} /> :
     <Pressable accessibilityRole="button" accessibilityLabel={`Pausa do despertador. ${summary}`} style={[s.field, s.row, { borderColor: t.border, backgroundColor: t.input }]}
       onPress={open}>
       <Icon name="pause-circle-outline" color={t.accent} size={23} />
       <View style={s.screen}><Txt bold>Pausa do despertador</Txt><Txt muted size={13}>{summary}</Txt></View>
       <Icon name="chevron-forward" color={t.muted} size={16} />
-    </Pressable>
+    </Pressable>}
     {editing && <ModalCard close={close}>
       <View style={s.between}><Txt bold size={18}>Pausar despertador</Txt><IconButton icon="close" label="Fechar pausa" onPress={close} /></View>
       <View style={{ gap: 3 }}>
@@ -155,8 +174,8 @@ const sounds = [
   { sound: 'default', title: 'Alerta padrão' },
 ] as const;
 
-export function AlarmSoundField({ value, tone, change }: {
-  value: Entry['sound']; tone?: AlarmTone | null; change: (sound: Entry['sound'], tone?: AlarmTone) => void;
+export function AlarmSoundField({ value, tone, change, row }: {
+  value: Entry['sound']; tone?: AlarmTone | null; change: (sound: Entry['sound'], tone?: AlarmTone) => void; row?: boolean;
 }) {
   const t = useTheme();
   const [open, setOpen] = useState(false);
@@ -175,12 +194,13 @@ export function AlarmSoundField({ value, tone, change }: {
   const options: { sound: Entry['sound']; title: string; tone?: AlarmTone }[] = [
     ...sounds, ...deviceTones.map(option => ({ sound: 'custom' as const, title: option.title, tone: option })),
   ];
-  return <View style={{ gap: 7 }}>
+  return <View style={{ gap: row ? 0 : 7 }}>
+    {row ? <SettingRow icon="musical-notes-outline" label="Som" value={name} onPress={() => setOpen(true)} /> : <>
     <Txt bold size={13}>Som</Txt>
     <Pressable accessibilityRole="button" accessibilityLabel={`Som. ${name}`} onPress={() => setOpen(true)}
       style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
       <View style={s.screen}><Txt lines={2} bold>{name}</Txt></View><Icon name="chevron-down" color={t.muted} size={16} />
-    </Pressable>
+    </Pressable></>}
     {value === 'silent' && alarms && !alarms.replaceWithPauses && <Txt muted size={12}>Atualize o build do Life para disparar sem som.</Txt>}
     {open && <ModalCard close={() => setOpen(false)}>
       <View style={s.between}><Txt bold size={18}>Som do despertador</Txt><IconButton icon="close" label="Fechar lista de sons" onPress={() => setOpen(false)} /></View>

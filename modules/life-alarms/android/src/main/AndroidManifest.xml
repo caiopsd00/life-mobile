@@ -1,10 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Opens the alarm screen directly when System UI keeps the full-screen intent as a banner. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application>
@@ -19,8 +23,10 @@
             </intent-filter>
         </receiver>
         <service android:name=".AlarmRenewalService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
-        <service android:name=".RingService" android:exported="false" android:directBootAware="true" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".RingService" android:exported="false" android:directBootAware="true"
+            android:stopWithTask="false" android:foregroundServiceType="mediaPlayback|systemExempted" />
         <activity android:name=".RingActivity" android:exported="false" android:directBootAware="true" android:excludeFromRecents="true"
-            android:launchMode="singleTop" android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:launchMode="singleTop" android:taskAffinity="${applicationId}.alarm" android:showWhenLocked="true" android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
     </application>
 </manifest>

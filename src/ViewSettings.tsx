@@ -4,7 +4,10 @@ import { agendaGroups } from './agendaSelection';
 import { agendaModes, agendaSteps, hasHourGrid, type AgendaMode, type DisplaySettings } from './agendaLayout';
 import { eventStatuses, type Calendar, type EventStatus } from './model';
 import { timelineScales, type TimelineScale } from './timelineView';
-import { Button, Chip, ErrorLabel, Icon, IconButton, ModalCard, Toggle, Txt, s, useTheme } from './ui';
+import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, IconButton, ModalCard, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
+import { AlarmSoundField, alarmDuration, rampOptions } from './AlarmSettings';
+import { creationDefaults, type AlarmDefaults, type EventDefaults } from './creationDefaults';
+import { maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze } from './model';
 
 export type SettingsView = 'agenda' | 'timeline' | 'alarms';
 
@@ -23,6 +26,18 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   const inAlarms = page === 'alarms';
   const visible = (calendar: Calendar) => calendarDraft.get(calendar.id) ?? calendar.visible;
   const all = calendars.every(visible) && (!hasUnassigned || draft.selection.unassigned) && (!inAlarms || draft.standalone);
+  const defaults = creationDefaults(draft.defaults);
+  const setAlarmDefault = (patch: Partial<AlarmDefaults>) => setDraft(current => {
+    const base = creationDefaults(current.defaults);
+    return { ...current, defaults: { ...base, alarm: { ...base.alarm, ...patch } } };
+  });
+  const setEventDefault = (patch: Partial<EventDefaults>) => setDraft(current => {
+    const base = creationDefaults(current.defaults);
+    return { ...current, defaults: { ...base, event: { ...base.event, ...patch } } };
+  });
+  const alarmLead = <DurationField row={{ icon: 'alarm-outline' }} label="Despertador antes do compromisso" value={defaults.event.alarmOffset}
+    max={maxAlarmAdvance} withDays displayText={defaults.event.alarmOffset ? `${alarmDuration(defaults.event.alarmOffset)} antes` : 'No horário'}
+    change={alarmOffset => setEventDefault({ alarmOffset })} />;
   const title = page === 'agenda' ? 'Configurações da agenda' : page === 'timeline' ? 'Configurações do cronograma' : 'Configurações dos despertadores';
   const applyDraft = async () => {
     if (saving.current) return;
@@ -43,6 +58,25 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
     <View style={s.between}><View style={s.screen}><Txt bold size={18}>{title}</Txt></View>
       <IconButton icon="close" label="Cancelar configurações" onPress={cancel} /></View>
     <ScrollView style={{ maxHeight: Math.max(120, height * 0.62) }} contentContainerStyle={{ gap: 12, paddingBottom: 2 }}>
+      {inAlarms && <>
+        <SettingsGroup title="Padrões para novos despertadores">
+          <AlarmSoundField row value={defaults.alarm.sound} tone={defaults.alarm.alarmTone}
+            change={(sound, tone) => setAlarmDefault({ sound: sound === 'gentle' ? 'default' : sound, alarmTone: tone ?? null })} />
+          <Toggle icon="phone-portrait-outline" label="Vibrar" value={defaults.alarm.vibrate} onChange={vibrate => setAlarmDefault({ vibrate })} />
+          <ChoiceField row icon="volume-medium-outline" label="Aumento gradual do volume" value={String(defaults.alarm.rampSeconds ?? 0)}
+            options={rampOptions} change={seconds => setAlarmDefault({ rampSeconds: Number(seconds) })} />
+          <DurationField row={{ icon: 'alarm-outline' }} label="Soneca" value={defaults.alarm.snooze} min={1} max={maxSnooze}
+            displayText={alarmDuration(defaults.alarm.snooze)} change={snooze => setAlarmDefault({ snooze })} />
+          <DurationField row={{ icon: 'hourglass-outline' }} label="Tempo de toque" value={defaults.alarm.ringMinutes ?? 5} min={1} max={maxRingMinutes}
+            displayText={alarmDuration(defaults.alarm.ringMinutes ?? 5)} change={ringMinutes => setAlarmDefault({ ringMinutes })} />
+          <DurationField row={{ icon: 'notifications-outline' }} label="Aviso antes de tocar" value={defaults.alarm.alarmNoticeOffset ?? 120}
+            max={maxAlarmAdvance} withDays displayText={defaults.alarm.alarmNoticeOffset == null ? 'Sem aviso' : `${alarmDuration(defaults.alarm.alarmNoticeOffset)} antes`}
+            change={alarmNoticeOffset => setAlarmDefault({ alarmNoticeOffset })}
+            clear={defaults.alarm.alarmNoticeOffset == null ? undefined : () => setAlarmDefault({ alarmNoticeOffset: null })} />
+          {alarmLead}
+        </SettingsGroup>
+        <Txt muted size={12}>Valem para despertadores e compromissos criados daqui em diante. Cada um ainda pode ser ajustado.</Txt>
+      </>}
       {page === 'agenda' && <>
         <Txt bold size={13}>Horizontal · Período exibido</Txt>
         <View style={s.wrap}>{(Object.keys(agendaModes) as AgendaMode[]).map(mode =>
@@ -53,6 +87,16 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
           <View style={s.wrap}>{agendaSteps.map(step => <Chip key={step} text={step < 60 ? `${step} min` : `${step / 60} h`} selected={draft.agenda.step === step}
             onPress={() => setDraft(current => ({ ...current, agenda: { ...current.agenda, step } }))} />)}</View>
         </>}
+        <SettingsGroup title="Padrões para novos compromissos">
+          <DurationField row={{ icon: 'time-outline' }} label="Duração" value={defaults.event.duration} min={5} max={24 * 60}
+            displayText={alarmDuration(defaults.event.duration)} change={duration => setEventDefault({ duration })} />
+          <DurationField row={{ icon: 'notifications-outline' }} label="Notificar antes" value={defaults.event.offsets[0] ?? 0}
+            max={maxNotificationAdvance} withDays displayText={defaults.event.offsets[0] ? `${alarmDuration(defaults.event.offsets[0])} antes` : 'No horário'}
+            hint="Vale nas agendas que notificam."
+            change={offset => setEventDefault({ offsets: [offset, ...defaults.event.offsets.slice(1).filter(item => item !== offset)] })} />
+          {alarmLead}
+        </SettingsGroup>
+        <Txt muted size={12}>O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </>}
       {page === 'timeline' && <>
         <Txt bold size={13}>Escala</Txt>

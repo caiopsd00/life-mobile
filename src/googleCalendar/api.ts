@@ -35,13 +35,25 @@ const calendarFields = 'nextPageToken,items(id,summary,summaryOverride,timeZone,
 const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties(autoDeclineMode),htmlLink,colorId,organizer(email,displayName),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,optional,resource,responseStatus,comment),attendeesOmitted,hangoutLink,conferenceData(createRequest(status),conferenceSolution(key),entryPoints(entryPointType,uri,label)),attachments(fileUrl,title,mimeType),extendedProperties(private)';
 const eventFields = `nextPageToken,nextSyncToken,items(${eventProperties})`;
 
+const limitReasons = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded']);
+
 export class GoogleCalendarHttpError extends Error {
-  constructor(readonly status: number) {
+  /** The Google answers some usage limits with 403; those are a pause, not a missing permission. */
+  readonly limited: boolean;
+  constructor(readonly status: number, reason?: string) {
+    const limited = status === 429 || status === 403 && !!reason && limitReasons.has(reason);
     super(status === 401 ? 'Autorize novamente esta conta do Google no Life.' :
-      status === 403 ? 'O Google recusou a leitura da agenda. Confira as permissões e a configuração da API.' :
-        status === 429 ? 'O Google limitou as consultas temporariamente. Tente mais tarde.' :
+      limited ? 'O Google limitou as consultas temporariamente. Tente mais tarde.' :
+        status === 403 ? 'O Google recusou a leitura da agenda. Confira as permissões e a configuração da API.' :
           'O Google Agenda não respondeu à atualização. Tente novamente.');
+    this.limited = limited;
   }
+}
+
+async function httpError(response: Response) {
+  if (response.status !== 403) return new GoogleCalendarHttpError(response.status);
+  const body = await response.json().catch(() => undefined) as { error?: { errors?: { reason?: string }[] } } | undefined;
+  return new GoogleCalendarHttpError(response.status, body?.error?.errors?.[0]?.reason);
 }
 
 async function list<T>(token: string, path: string, parameters: Record<string, string>, completeSync = false) {
@@ -58,7 +70,7 @@ async function list<T>(token: string, path: string, parameters: Record<string, s
       const response = await fetch(`${apiRoot}${path}?${query}`, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
       });
-      if (!response.ok) throw new GoogleCalendarHttpError(response.status);
+      if (!response.ok) throw await httpError(response);
       page = await response.json() as Page<T>;
       if (!page || typeof page !== 'object' || (page.items && !Array.isArray(page.items))) throw new Error();
     } catch (error) {
@@ -140,7 +152,7 @@ async function requestGoogleEvent(token: string, path: string, write?: EventWrit
       },
       ...(write ? { body: JSON.stringify(write.body) } : {}), signal: controller.signal,
     });
-    if (!response.ok) throw new GoogleCalendarHttpError(response.status);
+    if (!response.ok) throw await httpError(response);
     const event = await response.json() as GoogleEvent;
     if (!event?.id) throw new Error();
     return event;
@@ -188,7 +200,7 @@ export async function listGoogleEventColors(token: string): Promise<Record<strin
     const response = await fetch(`${apiRoot}/colors?fields=event`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
     });
-    if (!response.ok) throw new GoogleCalendarHttpError(response.status);
+    if (!response.ok) throw await httpError(response);
     const result = await response.json() as { event?: Record<string, { background?: string }> };
     return result.event ?? {};
   } finally {

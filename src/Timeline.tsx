@@ -1,18 +1,21 @@
 import { DateTime } from 'luxon';
 import { useDeferredValue, useMemo, useState } from 'react';
-import { FlatList, Pressable, ScrollView, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, View } from 'react-native';
+import { entriesForRange } from './agendaQueries';
+import { loadTimelineCandidates } from './storage';
+import { useLocalQuery } from './useLocalQuery';
 import type { AgendaSelection } from './agendaSelection';
-import { agendaEntryFilter, type AgendaEntry } from './agendaView';
-import { eventStatus, eventStatuses, occurrenceStatusKey, type Calendar, type Entry } from './model';
-import { projectTimeline, timelineBoundaries, timelineOffset, timelineScales, timelineStart, type TimelineFilters } from './timelineView';
-import { Chip, Field, IconButton, Txt, s, useTheme } from './ui';
+import { agendaEntryFilter } from './agendaView';
+import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, type Calendar, type Entry } from './model';
+import { projectTimelineInSlices, timelineBoundaries, timelineOffset, timelineScales, timelineStartInSlices, type TimelineFilters } from './timelineView';
+import { Chip, ErrorLabel, Field, IconButton, Txt, s, useTheme } from './ui';
 
+const empty: Awaited<ReturnType<typeof projectTimelineInSlices>> = [];
 const rowHeight = 52;
-const yellow = '#eab308';
 const columnWidth = { hours: 72, days: 68, months: 110 };
 
-export function Timeline({ entries, calendars, selection, filters, position, changePosition, open }: {
-  entries: Entry[]; calendars: Calendar[]; selection: AgendaSelection; filters: TimelineFilters;
+export function Timeline({ revision, calendars, selection, filters, position, changePosition, open }: {
+  revision: number; calendars: Calendar[]; selection: AgendaSelection; filters: TimelineFilters;
   position?: number; changePosition: (next?: number) => void; open: (entry: Entry, occurrence: string, statusKey?: string) => void;
 }) {
   const t = useTheme();
@@ -22,25 +25,37 @@ export function Timeline({ entries, calendars, selection, filters, position, cha
   const search = useDeferredValue(query);
   const now = DateTime.local();
   const today = now.startOf('day');
-  const candidates = useMemo(() => {
+  const filter = (entries: Entry[]) => {
     const eligible = agendaEntryFilter(entries, calendars, selection, search, true);
-    const items: AgendaEntry[] = [];
-    for (const entry of entries) {
+    return entries.flatMap(entry => {
       const item = eligible(entry);
-      if (item) items.push(item);
-    }
-    return items;
-  }, [entries, calendars, selection, search]);
-  const automaticStart = useMemo(() => timelineStart(candidates, filters.statuses, today), [candidates, filters.statuses, +today, today.zoneName]);
-  const first = position === undefined ? automaticStart : DateTime.fromMillis(position, { zone: now.zone });
+      return item ? [item] : [];
+    });
+  };
+  const viewKey = JSON.stringify([today.zoneName, selection, filters.statuses, search, calendars]);
+  const automatic = useLocalQuery(position === undefined ? JSON.stringify([+today, viewKey]) : undefined, revision,
+    async () => timelineStartInSlices(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today));
+  const first = position === undefined ? automatic.value ?? today : DateTime.fromMillis(position, { zone: now.zone });
   const boundaries = useMemo(() => timelineBoundaries(first, filters.scale), [+first, first.zoneName, filters.scale]);
-  const items = useMemo(() => projectTimeline(candidates, boundaries, filters.statuses, t.accent), [candidates, boundaries, filters.statuses, t.accent]);
+  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, filters.scale, viewKey, t.accent]) : undefined,
+    revision, async () => projectTimelineInSlices(filter(await entriesForRange(boundaries[0], boundaries[boundaries.length - 1], revision, true)),
+      boundaries, filters.statuses, t.accent));
+  const items = range.value ?? empty;
   const start = boundaries[0];
   const end = boundaries[boundaries.length - 1];
   const columns = boundaries.slice(0, -1);
   const col = columnWidth[filters.scale];
   const width = col * columns.length;
   const marker = +today >= +start && +today < +end ? timelineOffset(today, boundaries) * col : undefined;
+  // Column labels go through Intl; they only change with the period and scale.
+  const headers = useMemo(() => columns.map(date => {
+    const local = date.setLocale('pt-BR');
+    return {
+      key: +date, weekend: filters.scale === 'days' && date.weekday > 5,
+      label: filters.scale === 'hours' ? local.toFormat('HH:mm') : local.toFormat(filters.scale === 'days' ? 'dd/LL' : 'LLL yyyy'),
+      detail: filters.scale === 'days' ? local.toFormat('ccc') : filters.scale === 'hours' ? local.toFormat('dd/LL') : undefined,
+    };
+  }), [boundaries, filters.scale]);
   const dayLabel = start.setLocale('pt-BR').toFormat(filters.scale === 'hours' ? 'dd LLL yyyy' : 'LLLL yyyy').replace(/^./, c => c.toUpperCase());
   const previous = () => {
     const anchor = filters.scale === 'months' ? start.startOf('month') : start;
@@ -69,24 +84,22 @@ export function Timeline({ entries, calendars, selection, filters, position, cha
     <ScrollView key={`${filters.scale}:${+start}:${scrollVersion}`} horizontal nestedScrollEnabled style={s.screen} keyboardShouldPersistTaps="handled">
       <View style={{ width, flex: 1 }}>
         <View style={{ flexDirection: 'row', borderTopWidth: 1, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
-          {columns.map(date => {
-            const local = date.setLocale('pt-BR');
-            const label = filters.scale === 'hours' ? local.toFormat('HH:mm') : local.toFormat(filters.scale === 'days' ? 'dd/LL' : 'LLL yyyy');
-            const detail = filters.scale === 'days' ? local.toFormat('ccc') : filters.scale === 'hours' ? local.toFormat('dd/LL') : undefined;
-            return <View key={+date} style={{ width: col, height: 47, justifyContent: 'center', alignItems: 'center', backgroundColor: +date === +today ? t.tint : t.surface }}>
-              {detail && <Txt muted size={10}>{detail}</Txt>}<Txt bold size={14}>{label}</Txt>
-            </View>;
-          })}
+          {headers.map(({ key, label, detail }) => <View key={key} style={{ width: col, height: 47, justifyContent: 'center', alignItems: 'center', backgroundColor: key === +today ? t.tint : t.surface }}>
+            {detail && <Txt muted size={10}>{detail}</Txt>}<Txt bold size={14}>{label}</Txt>
+          </View>)}
         </View>
         <View style={s.screen}>
           <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, flexDirection: 'row' }}>
-            {columns.map(date => <View key={+date} style={{ width: col, borderRightWidth: 1, borderColor: t.border,
-              backgroundColor: filters.scale === 'days' && date.weekday > 5 ? t.surface : t.background }} />)}
+            {headers.map(({ key, weekend }) => <View key={key} style={{ width: col, borderRightWidth: 1, borderColor: t.border,
+              backgroundColor: weekend ? t.surface : t.background }} />)}
           </View>
           <FlatList nestedScrollEnabled data={items} style={s.screen} keyExtractor={item => item.key} keyboardShouldPersistTaps="handled"
             getItemLayout={(_, index) => ({ length: rowHeight, offset: rowHeight * index, index })}
             initialNumToRender={12} windowSize={7} contentContainerStyle={{ paddingBottom: 70 }}
-            ListEmptyComponent={<View style={{ padding: 16, maxWidth: columnWidth[filters.scale] * 4 }}><Txt muted>Nenhum compromisso para estes filtros.</Txt></View>}
+            ListEmptyComponent={<View style={{ padding: 16, maxWidth: columnWidth[filters.scale] * 4 }}>
+              {automatic.error || range.error ? <><ErrorLabel message={automatic.error ?? range.error} /><Chip text="Tentar novamente" onPress={automatic.error ? automatic.retry : range.retry} /></>
+                : !range.value ? <ActivityIndicator color={t.accent} /> : <Txt muted>Nenhum compromisso para estes filtros. O Cronograma mostra compromissos presenciais com “Mostrar no cronograma” ativado.</Txt>}
+            </View>}
             renderItem={({ item }) => {
               const key = occurrenceStatusKey(item);
               const status = eventStatuses[eventStatus(item.entry, key)];
@@ -107,7 +120,7 @@ export function Timeline({ entries, calendars, selection, filters, position, cha
                 </View>}
               </Pressable>;
             }} />
-          {marker !== undefined && <View pointerEvents="none" style={{ position: 'absolute', left: marker, top: 0, bottom: 0, width: 2, backgroundColor: yellow }} />}
+          {marker !== undefined && <View pointerEvents="none" style={{ position: 'absolute', left: marker, top: 0, bottom: 0, width: 2, backgroundColor: t.accent }} />}
         </View>
       </View>
     </ScrollView>

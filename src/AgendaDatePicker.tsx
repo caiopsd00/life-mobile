@@ -2,16 +2,18 @@ import { DateTime, Info } from 'luxon';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { BackHandler, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import type { AgendaSelection } from './agendaSelection';
-import { agendaMonthCounts, projectAgenda } from './agendaView';
-import { dayKey, today, type Calendar, type Entry } from './model';
+import { agendaMonthCounts } from './agendaView';
+import { agendaRange, entriesForRange } from './agendaQueries';
+import { useLocalQuery } from './useLocalQuery';
+import { dayKey, today, type Calendar } from './model';
 import { CalendarGrid, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
 
 const monthNames = Info.months('short', { locale: 'pt-BR' });
 const fullMonths = Info.months('long', { locale: 'pt-BR' });
 const validMonth = (date: DateTime) => date.isValid && date.year >= 1 && date.year <= 9999;
 
-export function AgendaDatePicker({ day, entries, calendars, selection, query, choose, close }: {
-  day: string; entries: Entry[]; calendars: Calendar[]; selection: AgendaSelection; query: string;
+export function AgendaDatePicker({ day, revision, calendars, selection, query, choose, close }: {
+  day: string; revision: number; calendars: Calendar[]; selection: AgendaSelection; query: string;
   choose: (day: string) => void; close: () => void;
 }) {
   const t = useTheme();
@@ -19,41 +21,17 @@ export function AgendaDatePicker({ day, entries, calendars, selection, query, ch
   const [width, setWidth] = useState(0);
   const [year, editYear] = useState<string>();
   const [error, setError] = useState<string>();
-  const [, updateMonths] = useState(0);
   const compactMonth = useMemo(() => [month.minus({ months: 1 }), month, month.plus({ months: 1 })], [month]);
-  // Only compute the active month synchronously. Adjacent months warm up as the UI idles.
-  const monthCounts = useMemo(() => {
-    const cache = new Map<string, ReadonlyMap<string, number>>();
-    return {
-      read(date: DateTime) {
-        const key = dayKey(date);
-        const old = cache.get(key);
-        if (old) return old;
-        const occurrences = projectAgenda(entries, calendars, selection, date, date.plus({ months: 1 }), { query, color: t.accent });
-        const counts = agendaMonthCounts(occurrences, date);
-        if (cache.size >= 5) cache.delete(cache.keys().next().value!);
-        cache.set(key, counts);
-        return counts;
-      },
-      peek: (date: DateTime) => cache.get(dayKey(date)),
-    };
-  }, [entries, calendars, selection, query, t.accent]);
-  const current = monthCounts.read(month);
+  const fetchMonth = (date: DateTime) => agendaRange(date, date.plus({ months: 1 }), revision, calendars, selection, query, t.accent);
+  const current = useLocalQuery(year === undefined ? JSON.stringify([dayKey(month), month.zoneName, calendars, query, selection, t.accent]) : undefined,
+    revision, () => fetchMonth(month).then(items => agendaMonthCounts(items, month)));
   useEffect(() => {
-    if (year !== undefined) return;
-    const sides = [compactMonth[0], compactMonth[2]].filter(date => validMonth(date) && !monthCounts.peek(date));
-    if (!sides.length) return;
-    let request: ReturnType<typeof requestIdleCallback>;
-    const warm = () => {
-      const next = sides.shift();
-      if (!next) return;
-      monthCounts.read(next);
-      updateMonths(value => value + 1);
-      if (sides.length) request = requestIdleCallback(warm);
-    };
-    request = requestIdleCallback(warm);
-    return () => cancelIdleCallback(request);
-  }, [compactMonth, monthCounts, year]);
+    if (!current.value || year !== undefined) return;
+    const idle = requestIdleCallback(() => {
+      for (const adjacent of [compactMonth[0], compactMonth[2]]) if (validMonth(adjacent)) void entriesForRange(adjacent, adjacent.plus({ months: 1 }), revision).catch(() => undefined);
+    });
+    return () => cancelIdleCallback(idle);
+  }, [compactMonth, current.value, year, revision, calendars, selection, query, t.accent]);
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (year !== undefined) { editYear(undefined); setError(undefined); }
@@ -75,7 +53,7 @@ export function AgendaDatePicker({ day, entries, calendars, selection, query, ch
     setError(undefined);
   };
   const stepYear = (direction: number) => editYear(String(Math.max(1, Math.min(9999, (Number(year) || month.year) + direction))));
-  const renderMonth = (date: DateTime) => <CalendarGrid month={date} compact counts={+date === +month ? current : monthCounts.peek(date)}
+  const renderMonth = (date: DateTime) => <CalendarGrid month={date} compact counts={+date === +month ? current.value : undefined}
     todayDay={today()} startDay={day} changeMonth={changeMonth} select={selected => {
       if (validMonth(DateTime.fromISO(selected))) choose(selected);
     }} />;
@@ -97,6 +75,7 @@ export function AgendaDatePicker({ day, entries, calendars, selection, query, ch
         if (year === undefined) changeMonth(compactMonth[2]); else stepYear(1);
       }} />
     </View>
+    <ErrorLabel message={current.error} />
     {year !== undefined ? <View style={{ gap: 5, paddingHorizontal: 7 }}>
       <Field label="Ano" value={year} maxLength={4} keyboardType="number-pad" selectTextOnFocus
         onChangeText={text => { editYear(text.replace(/\D/g, '')); setError(undefined); }} onSubmitEditing={() => pickMonth(month.month)} />

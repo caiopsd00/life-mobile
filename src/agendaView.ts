@@ -31,11 +31,16 @@ export function projectAgenda(entries: Entry[], calendars: Calendar[], selection
 }
 
 function projectRange(entries: Entry[], eligible: (entry: Entry) => AgendaEntry | undefined, from: DateTime, to: DateTime, color: string) {
+  const show = rangeProjector(eligible, from, to, color);
+  return entries.flatMap(show).sort((a, b) => +a.start - +b.start);
+}
+
+function rangeProjector(eligible: (entry: Entry) => AgendaEntry | undefined, from: DateTime, to: DateTime, color: string) {
   // Allow for different event time zones and for the last day of all-day events.
   const earliest = dayKey(from.minus({ days: 2 }));
   const latest = dayKey(to.plus({ days: 2 }));
-  return entries.flatMap(entry => {
-    if (!entry.icalSchedule && entry.frequency === 'none') {
+  return (entry: Entry) => {
+    if ((!entry.icalSchedule || entry.icalSeries === false) && entry.frequency === 'none' && !entry.recurrenceShift) {
       const lastDay = entry.kind === 'alarm' || entry.endDay < entry.startDay ? entry.startDay : entry.endDay;
       if (lastDay < earliest || entry.startDay > latest) return [];
     }
@@ -43,7 +48,22 @@ function projectRange(entries: Entry[], eligible: (entry: Entry) => AgendaEntry 
     if (!match) return [];
     const { calendar } = match;
     return occurrences(entry, from, to).map(item => ({ ...item, calendar, color: entry.color || entry.googleDetails?.color || calendar?.color || color }));
-  }).sort((a, b) => +a.start - +b.start);
+  };
+}
+
+export async function projectAgendaInSlices(entries: Entry[], calendars: Calendar[], selection: AgendaSelection,
+  from: DateTime, to: DateTime, query: string, color: string) {
+  const show = rangeProjector(agendaEntryFilter(entries, calendars, selection, query), from, to, color);
+  const items: ShownOccurrence[] = [];
+  let tick = performance.now();
+  for (const entry of entries) {
+    for (const item of show(entry)) items.push(item);
+    if (performance.now() - tick >= 8) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      tick = performance.now();
+    }
+  }
+  return items.sort((a, b) => +a.start - +b.start);
 }
 
 export function agendaMonthCounts(items: Occurrence[], month: DateTime) {
@@ -58,46 +78,60 @@ export function agendaMonthCounts(items: Occurrence[], month: DateTime) {
   return counts;
 }
 
-const agendaBlockDays = 5;
+export const agendaBlockDays = 5;
 const maxCachedBlocks = 10;
 
-function blockStart(day: DateTime) {
+export function blockStart(day: DateTime) {
   const civil = day.startOf('day').setZone('UTC', { keepLocalTime: true });
   const index = Math.floor(+civil / 86_400_000);
   return day.startOf('day').minus({ days: ((index % agendaBlockDays) + agendaBlockDays) % agendaBlockDays });
 }
 
-export function createAgendaDayCache(entries: Entry[], calendars: Calendar[], selection: AgendaSelection, query: string, color: string) {
-  const match = agendaEntryFilter(entries, calendars, selection, query);
-  const eligible = new Map<Entry, AgendaEntry | null>();
-  const select = (entry: Entry) => {
-    let item = eligible.get(entry);
-    if (item === undefined) { item = match(entry) ?? null; eligible.set(entry, item); }
-    return item ?? undefined;
-  };
-  const blocks = new Map<string, Map<string, ShownOccurrence[]>>();
-  const get = (day: DateTime, load: boolean): ShownOccurrence[] | undefined => {
-    const from = blockStart(day);
-    const key = dayKey(from);
-    let block = blocks.get(key);
-    if (!block && load) {
-      const to = from.plus({ days: agendaBlockDays });
-      const all = projectRange(entries, select, from, to, color);
-      block = new Map();
-      for (let date = from; +date < +to; date = date.plus({ days: 1 })) {
-        const next = +date.plus({ days: 1 });
-        block.set(dayKey(date), all.filter(item => +item.start < next && +item.end > +date));
-      }
-      if (blocks.size === maxCachedBlocks) blocks.delete(blocks.keys().next().value!);
-    }
-    if (block && load) {
-      blocks.delete(key);
-      blocks.set(key, block);
-    }
-    return block?.get(dayKey(day));
-  };
+export function createAgendaDayCache(load: (from: DateTime, to: DateTime, revision: number) => Promise<ShownOccurrence[]>) {
+  type Days = Map<string, ShownOccurrence[]>;
+  const blocks = new Map<string, { version: number; days: Days }>();
+  const pending = new Map<string, Promise<void>>();
+  const keyFor = (start: DateTime) => `${start.zoneName}:${dayKey(start)}`;
   return {
-    read: (day: DateTime) => get(day, true) ?? [],
-    peek: (day: DateTime) => get(day, false),
+    async read(date: DateTime, revision: number) {
+      const start = blockStart(date);
+      const key = keyFor(start);
+      const cached = blocks.get(key);
+      if (cached?.version === revision) {
+        blocks.delete(key);
+        blocks.set(key, cached);
+        return;
+      }
+      const inflight = `${revision}:${key}`;
+      let task = pending.get(inflight);
+      if (!task) {
+        const bounds = Array.from({ length: agendaBlockDays }, (_, i) => {
+          const day = start.plus({ days: i });
+          return { key: dayKey(day), from: +day, to: +day.plus({ days: 1 }) };
+        });
+        const group = (items: ShownOccurrence[], days: Days) => {
+          for (const day of bounds) {
+            const matches = items.filter(item => +item.start < day.to && +item.end > day.from);
+            if (matches.length) days.set(day.key, [...(days.get(day.key) ?? []), ...matches]);
+          }
+        };
+        task = load(start, start.plus({ days: agendaBlockDays }), revision).then(items => {
+          if ((blocks.get(key)?.version ?? -1) > revision) return;
+          const days: Days = new Map(bounds.map(day => [day.key, []]));
+          group(items, days);
+          blocks.delete(key);
+          blocks.set(key, { version: revision, days });
+          if (blocks.size > maxCachedBlocks) blocks.delete(blocks.keys().next().value!);
+        }).finally(() => pending.delete(inflight));
+        pending.set(inflight, task);
+      }
+      await task;
+    },
+    peek(date: DateTime) {
+      const key = keyFor(blockStart(date));
+      return blocks.get(key)?.days.get(dayKey(date));
+    },
   };
 }
+
+export type AgendaDayCache = ReturnType<typeof createAgendaDayCache>;

@@ -13,7 +13,18 @@ function fallbackZone(zone: string) {
   let timezone = ianaZones.get(zone);
   if (!timezone) {
     timezone = new ICAL.Timezone({ tzid: zone });
-    timezone.utcOffset = time => DateTime.fromISO(time.toString(), { zone }).offset * 60;
+    // ICAL.js asks for the same wall times many times while expanding a series.
+    const offsets = new Map<string, number>();
+    timezone.utcOffset = time => {
+      const wall = time.toString();
+      let offset = offsets.get(wall);
+      if (offset === undefined) {
+        offset = DateTime.fromISO(wall, { zone }).offset * 60;
+        if (offsets.size >= 50_000) offsets.clear();
+        offsets.set(wall, offset);
+      }
+      return offset;
+    };
     ianaZones.set(zone, timezone);
   }
   return timezone;
@@ -108,16 +119,17 @@ function prepareSchedule(source: string, zone: string) {
 }
 
 type RuleCursor = { iterator: ICAL.RecurExpansion; from: number; recent: { key: number; time: ICAL.Time }[]; steps: number; done: boolean };
-type ParsedSchedule = ReturnType<typeof prepareSchedule> & { cursor?: RuleCursor };
+type ParsedSchedule = ReturnType<typeof prepareSchedule> & { cursor?: RuleCursor; searchCursor?: RuleCursor };
 const parsedSchedules = new WeakMap<Entry, ParsedSchedule>();
 
 const civilKey = (date: { year: number; month: number; day: number }) => date.year * 10_000 + date.month * 100 + date.day;
 
-function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number) {
-  let cursor = schedule.cursor;
+function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number, filtered: boolean) {
+  const cursorKey = filtered ? 'searchCursor' : 'cursor';
+  let cursor = schedule[cursorKey];
   if (!cursor || from < cursor.from) {
     cursor = { iterator: schedule.event.iterator(), from, recent: [], steps: 0, done: false };
-    schedule.cursor = cursor;
+    schedule[cursorKey] = cursor;
   }
   for (const match of cursor.recent) {
     if (match.key >= from) yield match;
@@ -198,9 +210,8 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
     if (!ended && event.isRecurring() && (!stop || +originalStart < +stop)) {
       const earliestDay = start.isDate ? firstDay : civilKey(DateTime.fromMillis(firstInstant - 172_800_000, { zone: 'UTC' }));
       // A search from the start of a series should leave the agenda's active cursor intact.
-      const window = accept ? { ...schedule, cursor: undefined } : schedule;
       let remaining = limit;
-      for (const { key, time } of ruleStarts(window, start.isDate ? firstDay : firstInstant, earliestDay)) {
+      for (const { key, time } of ruleStarts(schedule, start.isDate ? firstDay : firstInstant, earliestDay, !!accept)) {
         if (time.isDate ? key > lastDay : stop && key >= +stop) break;
         if (add(time) && --remaining === 0) break;
       }

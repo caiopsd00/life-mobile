@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { interpretResponse, responseTools } from '../src/chatgpt/event-tool';
+import { DateTime } from 'luxon';
+import { describe, expect, it, vi } from 'vitest';
+import { prepareToolAction, previewTool, responseTools } from '../src/chatgpt/event-tool';
 import { readCompletedResponse } from '../src/chatgpt/stream';
 
 const context = { id: 'app-generated', calendarId: 'selected-locally', zone: 'America/Sao_Paulo' };
@@ -14,32 +15,67 @@ function stream(text: string, chunkSize = 13) {
   } });
 }
 
-describe('ferramenta de criação do LangChain', () => {
-  it('exporta uma única ferramenta para o modelo', () => {
-    expect(responseTools).toHaveLength(1);
-    expect(responseTools[0].tools.map(t => t.name)).toEqual(['create_event']);
+describe('ferramentas de agenda e despertador', () => {
+  const at = DateTime.fromISO('2027-05-01T10:00:00', { zone: context.zone });
+
+  it('prepara uma série semanal no ambiente Android que não fornece navigator.userAgent', async () => {
+    const weekly = {
+      title: 'Compromisso semanal de teste', startDay: '2026-12-11', endDay: null,
+      startTime: '10:30', endTime: '11:30', durationMinutes: null, allDay: false,
+      calendar: null, location: null, description: null, guests: null, meeting: null,
+      frequency: 'weekly', interval: 1, weekdays: [5], until: null, attendance: null, includeInTimeline: null,
+      status: null, busy: null, visibility: null, color: null, notificationOffsets: null, wake: null, alarmOffset: null,
+    };
+    const androidNow = DateTime.fromISO('2026-12-09T18:50', { zone: context.zone });
+    vi.stubGlobal('navigator', { product: 'ReactNative' });
+    vi.stubGlobal('process', { env: {} });
+    let prepared: Awaited<ReturnType<typeof previewTool>>;
+    try {
+      prepared = await previewTool('create_event', weekly, context.id, androidNow);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(prepared.trace.output).toMatchObject({ ok: true });
+    expect(prepared.action).toMatchObject({ state: 'pending', entry: {
+      startDay: '2026-12-11', endDay: '2026-12-11', startTime: '10:30', endTime: '11:30', frequency: 'weekly', weekdays: [5],
+    } });
   });
-  it('prepara um evento simples com ID e agenda escolhidos localmente', async () => {
-    const result = await interpretResponse([call()], context);
-    expect(result.draft).toMatchObject({ id: context.id, calendarId: context.calendarId, zone: context.zone, title: 'Dentista', description: 'Levar exames', kind: 'event', mode: 'silent', offsets: [], frequency: 'none', guests: '' });
+
+  it('registra só os dois CRUDs, com objetos estritos', () => {
+    const tools = responseTools[0].tools;
+    expect(tools.map(t => t.name)).toEqual([
+      'create_event', 'edit_event', 'delete_event', 'view_event', 'create_alarm', 'edit_alarm', 'delete_alarm', 'view_alarm',
+    ]);
+    for (const t of tools) {
+      expect(t.parameters.additionalProperties).toBe(false);
+      expect(t.parameters.required).toEqual(Object.keys(t.parameters.properties));
+    }
   });
-  it('aceita dia inteiro com os horários vazios', async () => {
-    const result = await interpretResponse([{ ...call(), arguments: JSON.stringify({ ...args, allDay: true, startTime: null, endTime: null }) }], context);
-    expect(result.draft).toMatchObject({ allDay: true, mode: 'silent' });
+
+  it('pede campos básicos ausentes e preenche os padrões do compromisso', async () => {
+    await expect(prepareToolAction('create_event', { title: 'Dentista' }, context.id, at)).rejects.toMatchObject({
+      missing: ['data do compromisso', 'horário inicial'],
+    });
+    const proposal = await prepareToolAction('create_event', { title: 'Dentista', startDay: '2027-05-03', startTime: '23:30' }, context.id, at);
+    expect(proposal.entry).toMatchObject({ title: 'Dentista', zone: context.zone, startTime: '23:30', endDay: '2027-05-04', endTime: '00:30',
+      mode: 'silent', alarmOffset: 30, alarmNoticeOffset: 120, status: 'pending', guests: '',
+      includeInTimeline: false, frequency: 'none', allDay: false, offsets: [] });
+    const whole = await prepareToolAction('create_event', { title: 'Feriado', startDay: '2027-05-03', allDay: true }, context.id, at);
+    expect(whole.entry).toMatchObject({ startDay: '2027-05-03', endDay: '2027-05-03', allDay: true });
   });
-  it('não aceita edição, ferramentas em lote ou parâmetros extras', async () => {
-    await expect(interpretResponse([call(args, 'delete_event')], context)).rejects.toThrow(/um evento/);
-    await expect(interpretResponse([call(), call()], context)).rejects.toThrow(/um evento/);
-    await expect(interpretResponse([call(args, 'create_event'), { type: 'web_search_call' }], context)).rejects.toThrow(/um evento/);
-    await expect(interpretResponse([{ ...call(), namespace: 'outro' }], context)).rejects.toThrow(/um evento/);
-    await expect(interpretResponse([call({ ...args, calendarId: 'trocar', mode: 'alarm' } as typeof args)], context)).rejects.toThrow(/Confirme/);
+
+  it('rejeita IDs inventados, parâmetros extras, datas inválidas e DST inexistente', async () => {
+    await expect(prepareToolAction('delete_event', { targetTitle: 'Dentista', id: 'injected' }, context.id, at)).rejects.toThrow();
+    await expect(prepareToolAction('create_event', { ...args, endTime: '09:00' }, context.id, at)).rejects.toThrow(/término/);
+    await expect(prepareToolAction('create_event', { ...args, startDay: '2027-03-14', endDay: '2027-03-14', startTime: '02:30', endTime: '04:00' },
+      context.id, at.setZone('America/New_York'))).rejects.toThrow(/horário/);
   });
-  it('rejeita horário inexistente no fuso e término anterior ao início', async () => {
-    await expect(interpretResponse([call({ ...args, endTime: '09:00' })], context)).rejects.toThrow(/término/);
-    await expect(interpretResponse([call({ ...args, startDay: '2027-03-14', endDay: '2027-03-14', startTime: '02:30', endTime: '04:00' })], { ...context, zone: 'America/New_York' })).rejects.toThrow(/Confirme/);
-  });
-  it('uma mensagem pedindo informações não cria rascunho', async () => {
-    expect(await interpretResponse([{ type: 'message', content: [{ type: 'output_text', text: 'Qual horário?' }] }], context)).toEqual({ reply: 'Qual horário?' });
+
+  it('propõe o próximo dia escolhido para um alarme e aplica seus padrões', async () => {
+    await expect(prepareToolAction('create_alarm', { title: 'Acordar' }, 'alarm', at)).rejects.toMatchObject({ missing: ['horário inicial'] });
+    const result = await prepareToolAction('create_alarm', { startTime: '07:00', weekdays: [1, 3] }, 'alarm', at);
+    expect(result.entry).toMatchObject({ id: 'alarm', kind: 'alarm', title: 'Despertador', startDay: '2027-05-03', startTime: '07:00',
+      weekdays: [1, 3], sound: 'default', ringMinutes: 5, snooze: 10, vibrate: true, alarmNoticeOffset: 120 });
   });
 });
 

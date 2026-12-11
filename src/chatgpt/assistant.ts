@@ -1,45 +1,109 @@
 import { fetch } from 'expo/fetch';
 import { DateTime } from 'luxon';
-import { z } from 'zod';
-import { interpretResponse, responseTools } from './event-tool';
+import { randomUUID } from 'expo-crypto';
+import { chatContext, readChatForCompaction, saveChatMemory } from '../storage';
+import { encodeAttachment } from './attachments';
+import { answerChat, compactConversation, type ChatProgress, type Request, type Respond } from './chat';
+import type { AssistantMessage, ChatScope } from './history';
 import { getAccess, resource } from './session';
 import { readCompletedResponse } from './stream';
 
-const catalog = z.object({ models: z.array(z.object({ slug: z.string(), visibility: z.string() })) });
+const models = {
+  chat: { id: 'gpt-6.2-sol', effort: 'high', name: 'GPT-6.2 Sol' },
+  compaction: { id: 'gpt-6-luna', effort: 'low', name: 'GPT-6 Luna' },
+} as const;
 
-async function modelFor(access: string, signal: AbortSignal) {
-  const r = await fetch(`${resource}/models`, { headers: { Authorization: `Bearer ${access}` }, redirect: 'error', signal });
-  if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'A sessão não tem acesso à franquia do ChatGPT. Reconecte sua conta.' : 'Não consegui consultar os modelos da sua assinatura.');
-  const parsed = catalog.safeParse(await r.json());
-  const available = parsed.success ? parsed.data.models.filter(m => m.visibility === 'list').map(m => m.slug) : [];
-  const preferred = ['gpt-5.6-terra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-5.6-sol', 'gpt-5.5'];
-  const model = preferred.find(m => available.includes(m)) ?? available.find(m => /^gpt-[56](?:\.\d+)?(?:-[a-z0-9]+)*$/.test(m) && !/codex|voice|audio|realtime|image|search|live|pro/.test(m));
-  if (!model) throw new Error('Nenhum modelo de texto elegível foi encontrado para sua conta.');
-  return model;
+class ResponseError extends Error {
+  constructor(message: string, readonly parameter?: string, readonly status = 0) { super(message); }
 }
 
-export async function requestEvent(profile: string, prompt: string, id: string, calendarId: string, signal: AbortSignal) {
-  const access = await getAccess(profile, signal);
-  const model = await modelFor(access, signal);
-  const tz = DateTime.local().zoneName;
-  const r = await fetch(`${resource}/responses`, {
-    method: 'POST', redirect: 'error', signal,
-    headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({
-      model, store: false, stream: true, parallel_tool_calls: false, tools: responseTools,
-      instructions: [
-        'Você é o assistente de criação de um único evento no Life. Responda em português do Brasil.',
-        `Data e hora locais: ${DateTime.local().toISO()}. Fuso: ${tz}. Use esse fuso para interpretar datas relativas.`,
-        'Se o pedido não for criar um evento, explique o limite. Não afirme que salvou o evento. Não invente uma data, local ou descrição.',
-        'Se faltar título, data ou hora inicial, peça a informação. Só aceite sem horário quando for explicitamente de dia inteiro.',
-        'Se não informarem duração ou término, use uma hora. Para um evento de dia inteiro sem término, repita a data inicial. Nunca solicite mais de um evento por vez.',
-        'Não execute outras ações: não há busca na agenda, verificação de conflitos, edição, exclusão, alarmes ou convites.',
-      ].join(' '),
-      input: [{ role: 'user', content: prompt }],
-    }),
-  });
-  if (r.status === 429) throw new Error('O ChatGPT limitou o uso neste momento. Confira a franquia ou tente mais tarde. Não há cobrança alternativa.');
-  if (r.status === 401 || r.status === 403) throw new Error('A autorização não permite usar o ChatGPT. Reconecte sua conta.');
-  if (!r.ok || !r.body) throw new Error('Não foi possível gerar a proposta com o ChatGPT. Nada foi salvo.');
-  return interpretResponse(await readCompletedResponse(r.body), { id, calendarId, zone: tz });
+async function responseError(response: Response, modelName: string) {
+  const payload = await response.json().catch(() => undefined) as { error?: { code?: string; param?: string } } | undefined;
+  const code = payload?.error?.code;
+  const parameter = payload?.error?.param;
+  const reference = response.headers.get('x-request-id');
+  const details = [code?.match(/^[a-z0-9_]{1,100}$/i)?.[0], reference?.match(/^[a-z0-9_-]{1,100}$/i)?.[0]].filter(Boolean).join(' · ');
+  const message = response.status === 429 ? 'O ChatGPT limitou o uso. Confira a franquia ou tente mais tarde.'
+    : code === 'model_not_found' ? `O ${modelName} não está disponível para a conta conectada.`
+    : code === 'subscription_sharing_user_not_eligible' ? 'Esta conta ou organização não permite o uso da franquia pelo Life.'
+    : response.status === 401 || response.status === 403 ? 'A autorização não permite usar o ChatGPT. Confira a conexão da conta.'
+    : code === 'subscription_sharing_unsupported_capability' || response.status === 415
+      ? 'O ChatGPT recusou um formato ou recurso desta mensagem.'
+      : 'Não foi possível concluir a resposta do ChatGPT.';
+  return new ResponseError(details ? `${message} (${details})` : message, response.status === 400 ? parameter : undefined, response.status);
+}
+
+function responder(purpose: keyof typeof models, access: string, signal: AbortSignal, onRetry: () => void): Respond {
+  const model = models[purpose];
+  let summaries = true;
+  let encrypted = true;
+  const send: Respond = async (request, onDelta) => {
+    const response = await fetch(`${resource}/responses`, {
+      method: 'POST', redirect: 'error', signal,
+      headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({
+        ...request, model: model.id, store: false, stream: true,
+        reasoning: { ...(summaries ? request.reasoning : undefined), effort: model.effort },
+        include: encrypted ? request.include : undefined,
+        ...(request.tools ? { parallel_tool_calls: false } : {}),
+      }),
+    });
+    if (!response.ok) throw await responseError(response, model.name);
+    if (!response.body) throw new Error('O ChatGPT não retornou o fluxo da resposta.');
+    return readCompletedResponse(response.body, onDelta);
+  };
+  return async (request, onDelta) => {
+    if (signal.aborted) throw new Error('Envio interrompido.');
+    try {
+      return await send(request, onDelta);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof ResponseError) {
+        // Optional display metadata can be omitted without changing the model or reasoning effort.
+        const optional = error.parameter === 'reasoning.summary' && summaries || /^include(?:\[0\])?$/.test(error.parameter ?? '') && encrypted;
+        if (error.parameter === 'reasoning.summary') summaries = false;
+        if (/^include(?:\[0\])?$/.test(error.parameter ?? '')) encrypted = false;
+        // A limit, a refused authorization or an unsupported request fails the same way twice.
+        if (!optional && error.status < 500) throw error;
+      }
+      onRetry();
+      if (signal.aborted) throw error;
+      return send(request, onDelta);
+    }
+  };
+}
+
+const encodeForRequest = (signal: AbortSignal) => {
+  const encoded = new Map<string, ReturnType<typeof encodeAttachment>>();
+  return (attachment: Parameters<typeof encodeAttachment>[0]) => {
+    if (signal.aborted) throw new Error('Envio interrompido.');
+    let part = encoded.get(attachment.key);
+    if (!part) {
+      part = encodeAttachment(attachment);
+      encoded.set(attachment.key, part);
+    }
+    return part;
+  };
+};
+
+export async function requestChat(scope: ChatScope, userMessageId: number, signal: AbortSignal,
+  onProgress: (event: ChatProgress) => void, saveTrace: (message: Partial<AssistantMessage>) => Promise<void>) {
+  const access = await getAccess(scope.profile, signal, scope.account);
+  const onRetry = () => onProgress({ stage: 'retry' });
+  const respond = responder('chat', access, signal, onRetry);
+  const summarize = responder('compaction', access, signal, onRetry);
+  const { recent, memory } = await chatContext(scope, userMessageId);
+  if (!recent.length) throw new Error('Não consegui abrir o contexto desta conversa.');
+  let checkpoint = memory;
+  while (true) {
+    if (signal.aborted) throw new Error('Envio interrompido.');
+    const older = await readChatForCompaction(scope, checkpoint.through, recent[0].id);
+    if (!older.length) break;
+    const summary = await compactConversation(summarize, checkpoint.summary, older, encodeForRequest(signal));
+    if (signal.aborted) throw new Error('Envio interrompido.');
+    checkpoint = { summary, through: older[older.length - 1].id };
+    await saveChatMemory(scope, checkpoint);
+  }
+  return answerChat({ respond, encode: encodeForRequest(signal), summary: checkpoint.summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress,
+    saveTrace: async update => { if (signal.aborted) throw new Error('Envio interrompido.'); await saveTrace(update); } });
 }

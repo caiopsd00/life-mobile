@@ -75,6 +75,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun waiting(mode: String) = jobs.filter { it.getString("mode") == mode && it.optBoolean(AWAITING) }
         .sortedBy { it.getLong("at") }
 
+    // A restored screen may only attach to an existing turn. Looking it up
+    // must never start a queued alarm, extend a deadline or consume a snooze.
+    fun activeForScreen(commandKey: String, now: Long): JSONObject? = jobs.firstOrNull {
+        it.optBoolean(AWAITING) && it.optString("mode") == "alarm" &&
+            it.optLong(RING_UNTIL) > now && RingingAlarm(it).commandKey == commandKey
+    }
+
     fun selectAlarm(now: Long): JSONObject? {
         val waiting = waiting("alarm")
         val next = waiting.firstOrNull { it.has(RING_UNTIL) } ?: waiting.firstOrNull() ?: return null
@@ -87,6 +94,32 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun presented(job: JSONObject): Boolean {
         val active = jobs.firstOrNull { it.has(RING_UNTIL) && sameOccurrence(it, job) } ?: return false
         active.put(PRESENTED, true)
+        return true
+    }
+
+    fun finishReminders(delivered: List<JSONObject>, now: Long): Boolean {
+        val keys = delivered.map { it.getString("id") to it.getLong("at") }.toHashSet()
+        val completed = jobs.filter { job ->
+            job.getString("mode") == REMINDER && job.optBoolean(AWAITING) &&
+                (job.getString("id") to job.getLong("at")) in keys
+        }.toHashSet()
+        if (completed.isEmpty()) return false
+        jobs = jobs.filterNot(completed::contains)
+        handled = handled + completed.map { job ->
+            JSONObject().put("id", job.getString("id")).put("at", job.getLong("at")).put("handledAt", now)
+        }
+        return true
+    }
+
+    /** Snoozes waiting to ring again; a snooze that is ringing now belongs to the ring screen. */
+    fun snoozes(now: Long) = jobs.filter {
+        it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) && it.getLong("at") >= now - MAX_DELAY
+    }
+
+    fun cancelSnooze(source: String, now: Long): Boolean {
+        val cancelled = snoozes(now).filter { it.getString("source") == source }
+        if (cancelled.isEmpty()) return false
+        jobs = jobs.filterNot { job -> cancelled.any { it === job } }
         return true
     }
 

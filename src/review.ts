@@ -35,20 +35,44 @@ export function updateReviewQueue(previous: ReviewItem[], position: ReviewPositi
 
 export function buildReviewQueue(entries: Entry[], calendars: Calendar[], selection: AgendaSelection, now: DateTime = DateTime.local()): ReviewItem[] {
   const entriesById = new Map(entries.map(entry => [entry.id, entry]));
+  const queue = reviewAccumulator(calendars, selection, now);
+  for (const entry of entries) {
+    queue.add(entry, entry.icalParentId && entriesById.has(entry.icalParentId) ? entry.icalParentId : entry.id);
+  }
+  return queue.items();
+}
+
+export async function reviewFromPages(pages: AsyncIterable<{ entry: Entry; seriesId: string }[]>, calendars: Calendar[],
+  selection: AgendaSelection, now: DateTime, signal: AbortSignal) {
+  const queue = reviewAccumulator(calendars, selection, now);
+  let tick = performance.now();
+  for await (const page of pages) {
+    for (const { entry, seriesId } of page) {
+      if (signal.aborted) return undefined;
+      queue.add(entry, seriesId);
+      if (performance.now() - tick >= 8) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        tick = performance.now();
+      }
+    }
+  }
+  return queue.items();
+}
+
+function reviewAccumulator(calendars: Calendar[], selection: AgendaSelection, now: DateTime) {
   const calendarsById = new Map(calendars.map(calendar => [calendar.id, calendar]));
   const items = new Map<string, ReviewItem>();
-  for (const entry of entries) {
-    const calendar = entry.calendarId === null ? undefined : calendarsById.get(entry.calendarId);
-    if (!matchesAgendaSelection(entry, calendar, selection)) continue;
-
-    const series = (entry.icalParentId && entriesById.get(entry.icalParentId)) || entry;
-    const date = reviewDate(entry, now);
-    if (!date) continue;
-    const item: ReviewItem = { entryId: series.id, ...date };
-    const known = items.get(series.id);
-    if (!known || +item.at < +known.at) items.set(series.id, item);
-  }
-  return [...items.values()].sort((a, b) => +a.at - +b.at || a.entryId.localeCompare(b.entryId));
+  return {
+    add(entry: Entry, entryId: string) {
+      const calendar = entry.calendarId === null ? undefined : calendarsById.get(entry.calendarId);
+      if (!matchesAgendaSelection(entry, calendar, selection)) return;
+      const date = reviewDate(entry, now);
+      if (!date) return;
+      const known = items.get(entryId);
+      if (!known || +date.at < +known.at) items.set(entryId, { entryId, ...date });
+    },
+    items: () => [...items.values()].sort((a, b) => +a.at - +b.at || a.entryId.localeCompare(b.entryId)),
+  };
 }
 
 function reviewDate(entry: Entry, now: DateTime): ReviewOccurrence | undefined {

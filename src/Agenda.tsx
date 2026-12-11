@@ -1,19 +1,23 @@
 import { DateTime } from 'luxon';
 import { useCallback, useDeferredValue, useMemo, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, SectionList, View, useWindowDimensions } from 'react-native';
 import type { AgendaSelection } from './agendaSelection';
 import { hasHourGrid, type AgendaViewSettings } from './agendaLayout';
 import { AgendaGrid } from './AgendaGrid';
 import { AgendaDatePicker } from './AgendaDatePicker';
-import { projectAgenda, type ShownOccurrence as Shown } from './agendaView';
+import type { ShownOccurrence as Shown } from './agendaView';
+import type { AgendaDayCache } from './agendaView';
+import { agendaGridCache, agendaRange } from './agendaQueries';
+import { useLocalQuery } from './useLocalQuery';
 import { dayKey, effectiveMode, modes, occurrenceStatusKey, today, weekdayLabels, type Calendar, type Entry } from './model';
-import { Card, Chip, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
+import { Card, Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
 
 const counts = { day: 1, three: 3, week: 7, month: 42, list: 30 };
+const noItems: Shown[] = [];
 const pt = (date: DateTime) => date.setLocale('pt-BR');
-type Props = { calendars: Calendar[]; entries: Entry[]; day: string; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void };
+type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void };
 
-export function Agenda({ calendars, entries, day, onDay, open, add, selection, display, changeDisplay }: Props) {
+export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open, add, selection, display, changeDisplay }: Props) {
   const t = useTheme();
   const { mode, step } = display;
   const [focusVersion, focusToday] = useState(0);
@@ -23,6 +27,8 @@ export function Agenda({ calendars, entries, day, onDay, open, add, selection, d
   const closePicker = useCallback(() => { Keyboard.dismiss(); setPickerOpen(false); }, []);
   const [searchOpen, setSearchOpen] = useState(false); const [query, setQuery] = useState('');
   const search = useDeferredValue(query);
+  const gridCache = useMemo(() => search ? agendaGridCache(calendars, selection, search, t.accent) : defaultGridCache,
+    [defaultGridCache, search, calendars, selection, t.accent]);
   const { width } = useWindowDimensions();
   const showGrid = hasHourGrid(mode);
   const selected = DateTime.fromISO(day).startOf('day');
@@ -30,8 +36,9 @@ export function Agenda({ calendars, entries, day, onDay, open, add, selection, d
   const count = counts[mode];
   const days = useMemo(() => showGrid ? [] : Array.from({ length: count }, (_, i) => first.plus({ days: i })), [first.toMillis(), first.zoneName, count, showGrid]);
   const to = first.plus({ days: count });
-  const all = useMemo(() => showGrid ? [] : projectAgenda(entries, calendars, selection, first, to, { query: search, color: t.accent }),
-    [entries, calendars, search, selection, t.accent, first.toMillis(), first.zoneName, to.toMillis(), showGrid]);
+  const periodQuery = useLocalQuery(showGrid ? undefined : JSON.stringify([+first, first.zoneName, +to, search, selection, calendars, t.accent]), revision,
+    () => agendaRange(first, to, revision, calendars, selection, search, t.accent));
+  const all = periodQuery.value ?? noItems;
   const dayItems = useMemo(() => new Map(days.map(d => {
     const end = +d.plus({ days: 1 });
     return [+d, all.filter(item => +item.start < end && +item.end > +d)];
@@ -56,10 +63,16 @@ export function Agenda({ calendars, entries, day, onDay, open, add, selection, d
     setPeriod(current => current.from === from && current.to === to ? current : { from, to });
   }, [onDay]);
   const byDay = (d: DateTime) => dayItems.get(+d) ?? [];
+  const todayKey = today();
+  const monthTitle = useMemo(() => pt(DateTime.fromISO(day)).toFormat('LLLL yyyy').replace(/^./, c => c.toUpperCase()), [day.slice(0, 7)]);
+  const sections = useMemo(() => mode !== 'list' ? [] : days.flatMap(d => {
+    const data = dayItems.get(+d) ?? [];
+    return data.length ? [{ title: pt(d).toFormat('cccc, dd/LL'), data }] : [];
+  }), [mode, days, dayItems]);
   return <View style={s.screen}>
     <View style={{ gap: 10, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 11 }}>
       <View style={s.between}><View style={{ flex: 1 }}><Txt size={11} bold color={t.accent}>MEUS COMPROMISSOS</Txt>
-        <Txt size={25} bold lines={1}>{pt(selected).toFormat('LLLL yyyy').replace(/^./, c => c.toUpperCase())}</Txt></View>
+        <Txt size={25} bold lines={1}>{monthTitle}</Txt></View>
         <Pressable accessibilityRole="button" accessibilityLabel={pickerOpen ? 'Recolher calendário mensal' : 'Abrir calendário mensal'}
           accessibilityState={{ expanded: pickerOpen }} onPress={() => {
             Keyboard.dismiss();
@@ -71,7 +84,7 @@ export function Agenda({ calendars, entries, day, onDay, open, add, selection, d
         <IconButton icon="search-outline" label="Buscar compromissos" onPress={() => { setSearchOpen(v => !v); if (searchOpen) setQuery(''); }} />
         <Chip text="Hoje" onPress={() => jumpTo(today())} />
       </View>
-      {pickerOpen && <AgendaDatePicker day={day} entries={entries} calendars={calendars} selection={selection} query={search}
+      {pickerOpen && <AgendaDatePicker day={day} revision={revision} calendars={calendars} selection={selection} query={search}
         choose={chooseDate} close={closePicker} />}
       <View style={s.between}>
         <IconButton icon="chevron-back" label="Período anterior" onPress={() => move(-1)} />
@@ -81,19 +94,24 @@ export function Agenda({ calendars, entries, day, onDay, open, add, selection, d
       </View>
       {searchOpen && <Field label="Buscar neste período" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={setQuery} />}
     </View>
+    {!showGrid && periodQuery.error && <View style={s.body}><ErrorLabel message={periodQuery.error} />
+      <Chip text="Tentar novamente" onPress={periodQuery.retry} /></View>}
+    {!showGrid && !periodQuery.value && !periodQuery.error && <ActivityIndicator color={t.accent} />}
     {mode === 'month' ?
       <ScrollView contentContainerStyle={s.body}><View style={s.row}>{weekdayLabels.map(label => <View key={label} style={{ flex: 1, alignItems: 'center' }}><Txt size={10} muted>{label}</Txt></View>)}</View>
         {Array.from({ length: 6 }, (_, week) => <View key={week} style={{ flexDirection: 'row', gap: 3 }}>
           {days.slice(week * 7, week * 7 + 7).map(d => <Pressable key={dayKey(d)} accessibilityRole="button" accessibilityLabel={d.toFormat('dd/MM/yyyy')} onPress={() => chooseDate(dayKey(d))}
-            style={{ flex: 1, minHeight: 56, paddingVertical: 7, alignItems: 'center', gap: 5, borderRadius: 10, backgroundColor: dayKey(d) === today() ? t.tint : t.surface }}>
-            <Txt bold={dayKey(d) === today()} muted={d.month !== selected.month}>{d.day}</Txt>
+            style={{ flex: 1, minHeight: 56, paddingVertical: 7, alignItems: 'center', gap: 5, borderRadius: 10, backgroundColor: dayKey(d) === todayKey ? t.tint : t.surface }}>
+            <Txt bold={dayKey(d) === todayKey} muted={d.month !== selected.month}>{d.day}</Txt>
             <View style={{ flexDirection: 'row', gap: 3 }}>{byDay(d).slice(0, 3).map(o => <View key={o.key} style={{ borderRadius: 3, width: 5, height: 5, backgroundColor: o.color }} />)}</View>
           </Pressable>)}</View>)}<Txt muted size={12}>Toque em um dia para abrir os horários.</Txt></ScrollView>
-      : mode === 'list' ? <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
-        {!all.length ? <Card><Txt bold>Nenhum compromisso neste período</Txt><Txt muted>Você pode criar um evento ou mudar os filtros.</Txt></Card> : days.filter(d => byDay(d).length).map(d =>
-          <View key={dayKey(d)} style={{ gap: 8 }}><Txt bold>{pt(d).toFormat('cccc, dd/LL')}</Txt>{byDay(d).map(o => <EntryRow key={o.key} o={o} open={open} />)}</View>)}
-        </ScrollView>
-      : <AgendaGrid key={`${mode}:${step}:${focusVersion}`} day={day} entries={entries} calendars={calendars} selection={selection} query={search}
+      : mode === 'list' ? <SectionList style={s.screen} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled"
+        sections={sections}
+        keyExtractor={item => item.key} renderSectionHeader={({ section }) => <Txt bold>{section.title}</Txt>}
+        renderItem={({ item }) => <EntryRow o={item} open={open} />}
+        ListEmptyComponent={periodQuery.value && !all.length ? <Card><Txt bold>Nenhum compromisso neste período</Txt>
+          <Txt muted>Você pode criar um evento ou mudar os filtros.</Txt></Card> : undefined} />
+      : <AgendaGrid key={`${mode}:${step}:${focusVersion}`} day={day} revision={revision} cache={gridCache}
         dayCount={count} width={width} step={step} centered={centered} open={open} add={add} onVisiblePeriod={showPeriod} />}
   </View>;
 }

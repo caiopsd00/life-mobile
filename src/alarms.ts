@@ -1,50 +1,104 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
-import { alarmPauseWindow, alarmSource, effectiveMode, entryAlerts, eventAlarms, planAlerts, type AlarmPauseWindow } from './model';
-import { loadData } from './storage';
+import { alarmPauseWindow, alarmSource, dayKey, effectiveMode, entryAlerts, eventAlarms, planEntryAlerts, reminderCalendarLabel, type AlertJob, type Entry, type AlarmPauseWindow } from './model';
+import { loadAlarmEntries, loadOverview } from './storage';
 
-export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; alarmChannel: boolean; reminderChannel: boolean };
+export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
+export type AlarmDiagnostics = {
+  armedFor?: number; lastArmedFor?: number; receivedAt?: number; serviceAt?: number;
+  activityCreatedAt?: number; screenRequestAt?: number; automaticScreenAt?: number; directRequestAt?: number; directScreenAt?: number; screenConditions?: string;
+  ringingAt?: number; audioAt?: number; vibrationAt?: number; screenAt?: number; failureAt?: number; failure?: string;
+};
 export type AlarmTone = { title: string; uri: string };
 export const alarms = requireOptionalNativeModule<{
   status: () => AlarmStatus;
+  diagnostics?: () => AlarmDiagnostics;
   replace?: (jobs: string, activeSources: string[]) => Promise<AlarmStatus>;
   replaceWithPauses?: (jobs: string, activeSources: string[], pauses: string) => Promise<AlarmStatus>;
   replacePlan?: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number) => Promise<AlarmStatus>;
   completeRenewal?: (request: string, success: boolean) => void;
   listAlarmSounds?: () => Promise<AlarmTone[]>;
-  requestExact: () => void;
-  requestNotifications: () => void;
-  requestFullScreen: () => void;
+  requestExact: () => Promise<boolean | void>;
+  requestNotifications: () => Promise<void>;
+  requestFullScreen: () => Promise<boolean | void>;
+  requestOverlay: () => Promise<boolean | void>;
+  openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
+  /** Snoozes waiting to ring again, by alarm source. */
+  snoozes?: () => { source: string; at: number }[];
+  cancelSnooze?: (source: string) => Promise<boolean>;
 }>('LifeAlarms');
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
 
 let queue = Promise.resolve<AlarmStatus | null>(null);
+const timingFingerprints = new WeakMap<Entry, string>();
+const signatureCache = new WeakMap<Entry, Map<string, string>>();
+function cachedFingerprint(entry: Entry, id: string, value: () => unknown) {
+  let known = signatureCache.get(entry);
+  if (!known) signatureCache.set(entry, known = new Map());
+  let signature = known.get(id);
+  if (signature === undefined) known.set(id, signature = fingerprint(value()));
+  return signature;
+}
+const planned = new WeakMap<Entry, {
+  mode: string;
+  calendarLabel?: string;
+  zone: string | null;
+  from: number;
+  until: number;
+  plan: ReturnType<typeof planEntryAlerts>;
+}>();
 
 export function configureAlerts() {
   const native = alarms;
   if (!native) return Promise.resolve(null);
   const update = queue.then(async () => {
-    const { entries, calendars } = await loadData();
+    const now = DateTime.local();
+    const overview = await loadOverview();
+    const entries = await loadAlarmEntries(overview, dayKey(now.minus({ days: 2 })));
+    const { calendars } = overview;
     const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
     const pauses: Record<string, AlarmPauseWindow> = Object.create(null);
     const signatures: Record<string, string> = Object.create(null);
+    let sliceStart = performance.now();
+    const jobs: AlertJob[] = [];
+    let replenishAt: number | undefined;
     const activeSources: string[] = [];
     const audibleSources: string[] = [];
     for (const entry of entries) {
+      if (performance.now() - sliceStart >= 8) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        sliceStart = performance.now();
+      }
       const calendar = entry.calendarId === null ? undefined : calendarById.get(entry.calendarId);
       if (!entry.enabled || (entry.calendarId !== null && !calendar)) continue;
       const mode = effectiveMode(entry, calendar);
       if (mode === 'silent') continue;
+      const calendarLabel = reminderCalendarLabel(calendar);
+      let cached = planned.get(entry);
+      if (!cached || cached.mode !== mode || cached.calendarLabel !== calendarLabel || cached.zone !== now.zoneName || +now < cached.from || +now >= cached.until) {
+        const plan = planEntryAlerts(entry, calendar, now);
+        const until = plan.jobs.reduce((next, job) => Math.min(next, job.at), plan.replenishAt ?? Infinity);
+        cached = { mode, calendarLabel, zone: now.zoneName, from: +now, until, plan };
+        planned.set(entry, cached);
+      }
+      for (const job of cached.plan.jobs) jobs.push(job);
+      if (cached.plan.replenishAt !== undefined) replenishAt = Math.min(replenishAt ?? Infinity, cached.plan.replenishAt);
       // Invalidate queued turns/snoozes when the occurrence was removed or moved.
       // Keep the signature stable when only the title or visual settings change.
-      const timing = fingerprint([entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.allDay, entry.zone,
-        entry.frequency, entry.interval, entry.weekdays, entry.until, entry.skipDay, entry.completed,
-        entry.icalSchedule, entry.recurrenceRange, entry.recurrenceShift]);
-      if (entryAlerts(entry, calendar).notification) {
-        signatures[entry.id] = fingerprint([timing, entry.offsets, entry.notificationTime ?? entry.alarmTime]);
+      let timing = timingFingerprints.get(entry);
+      if (!timing) {
+        timing = fingerprint([entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.allDay, entry.zone,
+          entry.frequency, entry.interval, entry.weekdays, entry.until, entry.skipDay, entry.completed,
+          entry.icalSchedule, entry.recurrenceRange, entry.recurrenceShift]);
+        timingFingerprints.set(entry, timing);
+      }
+      const notification = entryAlerts(entry, calendar).notification;
+      if (notification) {
+        const known = timing;
+        signatures[entry.id] = cachedFingerprint(entry, entry.id, () => [known, entry.offsets, entry.notificationTime ?? entry.alarmTime]);
       }
       if (mode !== 'alarm') continue;
       for (const alarm of eventAlarms(entry)) {
@@ -52,13 +106,16 @@ export function configureAlerts() {
         const id = alarmSource(entry, alarm);
         const pause = alarmPauseWindow(alarm, entry.zone);
         if (pause) pauses[id] = pause;
-        signatures[id] = fingerprint([timing, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, signatures[id]]);
+        const known = timing;
+        const previous = signatures[id];
+        // The alarm signature folds in the notification signature when both share an id.
+        signatures[id] = cachedFingerprint(entry, `${id}\u0000${previous ?? ''}`,
+          () => [known, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, previous]);
         activeSources.push(id);
         if (!pause && alarm.sound !== 'silent') audibleSources.push(id);
       }
     }
-    const now = DateTime.local();
-    const { jobs, replenishAt } = planAlerts(entries, calendars, now);
+    jobs.sort((a, b) => a.at - b.at);
     if (native.replacePlan) {
       return native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0);
     }

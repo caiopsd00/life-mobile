@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { agendaBufferDays, agendaCardBounds, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaRecentering, agendaStartOffset, agendaSteps, currentMinute, minuteInDay, presentCalendarGrid } from '../src/agendaLayout';
+import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaRecentering, agendaStartOffset, agendaSteps, currentMinute, minuteInDay, presentCalendarGrid } from '../src/agendaLayout';
 import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agendaView';
 import { matchesAlarmSelection } from '../src/agendaSelection';
 import { alertJobs, freshEntry, type Calendar } from '../src/model';
@@ -55,6 +55,28 @@ it('lets consecutive appointments touch without overlapping at any scale', () =>
   }
 });
 
+it('reserves a line for short appointments without changing their time or clipping them at midnight', () => {
+  const day = DateTime.fromISO('2026-12-08', { zone: 'America/Sao_Paulo' });
+  const short = { start: day.plus({ hours: 23, minutes: 58 }), end: day.plus({ hours: 23, minutes: 59 }) };
+  const previous = { start: day.plus({ hours: 22 }), end: short.start };
+  for (const step of agendaSteps) {
+    const scale = agendaHourHeight[step];
+    const dayHeight = scale * 24;
+    const real = agendaCardBounds(short, day, scale);
+    const [visible] = agendaDisplayItems([real], dayHeight, 18, 2);
+    expect(real.end - real.start).toBeCloseTo(scale / 60);
+    expect(visible.end).toBe(dayHeight);
+    expect(visible.end - visible.start - 2).toBe(18);
+    const overlapping = agendaDisplayItems([agendaCardBounds(previous, day, scale), real], dayHeight, 18, 2);
+    const [pile] = presentCalendarGrid(overlapping, 104).piles;
+    expect(pile.items.map(({ start, end }) => ({ start, end }))).toEqual(overlapping);
+
+    const twoAdjacent = agendaDisplayItems([{ start: 30, end: 33 }, { start: 33, end: 65 }], dayHeight, 18, 2);
+    expect(twoAdjacent[0].end).toBe(twoAdjacent[1].start);
+    expect(presentCalendarGrid(twoAdjacent, 104).piles).toEqual([]);
+  }
+});
+
 it('keeps real overlaps within a minute at the coarsest scale', () => {
   const day = DateTime.fromISO('2026-12-08', { zone: 'America/Sao_Paulo' });
   const first = { start: day.plus({ hours: 11 }), end: day.plus({ hours: 11, minutes: 30, seconds: 15 }) };
@@ -101,26 +123,39 @@ it('scrolls across days without a week boundary and keeps the same dates when re
   }
 });
 
-it('reuses nearby dates without eagerly projecting the entire agenda and evicts distant blocks', () => {
+it('reuses nearby dates without eagerly projecting the entire agenda and evicts distant blocks', async () => {
   const calendar: Calendar = { id: 'visible', name: 'Visível', color: '#eee', mode: 'silent', visible: true };
   const date = DateTime.fromISO('2026-12-20', { zone: 'America/Sao_Paulo' });
   const entry = { ...freshEntry('daily', calendar.id, '2026-12-01'), startDay: '2026-12-01', endDay: '2026-12-01',
     startTime: '11:00', endTime: '12:00', zone: 'America/Sao_Paulo', title: 'Daily', frequency: 'daily' } as const;
   const selection = { inPerson: false, alarm: false, unassigned: true };
-  const cache = createAgendaDayCache([entry], [calendar], selection, 'Daily', '#fff');
+  let reads = 0;
+  const cache = createAgendaDayCache(async (from, to) => {
+    reads++;
+    return projectAgenda([entry], [calendar], selection, from, to, { query: 'Daily', color: '#fff' });
+  });
   expect(cache.peek(date)).toBeUndefined();
-  const first = cache.read(date);
-  expect(first.map(item => item.day)).toEqual(['2026-12-20']);
-  expect(cache.read(date)).toBe(first);
+  await Promise.all([cache.read(date, 1), cache.read(date, 1)]);
+  const first = cache.peek(date);
+  expect(first?.map(item => item.day)).toEqual(['2026-12-20']);
+  await cache.read(date, 1);
+  expect(reads).toBe(1);
+  expect(cache.peek(date)).toBe(first);
+  const refresh = cache.read(date, 2);
+  expect(cache.peek(date)).toBe(first);
+  await refresh;
+  expect(reads).toBe(2);
   const next = date.plus({ days: 1 });
-  expect(cache.read(next)).toEqual(projectAgenda([entry], [calendar], selection, next, next.plus({ days: 1 }), { query: 'Daily', color: '#fff' }));
+  await cache.read(next, 2);
+  expect(cache.peek(next)).toEqual(projectAgenda([entry], [calendar], selection, next, next.plus({ days: 1 }), { query: 'Daily', color: '#fff' }));
   expect(agendaBufferDays).toBe(10);
   const buffered = Array.from({ length: 7 + agendaBufferDays * 2 }, (_, i) => date.plus({ days: i - agendaBufferDays }));
-  for (const day of buffered) cache.read(day);
+  for (const day of buffered) await cache.read(day, 2);
   expect(buffered.every(day => cache.peek(day) !== undefined)).toBe(true);
-  for (let i = 1; i < 12; i++) cache.read(date.plus({ days: i * 5 }));
+  for (let i = 1; i < 12; i++) await cache.read(date.plus({ days: i * 5 }), 2);
   expect(cache.peek(date)).toBeUndefined();
-  expect(cache.read(date)).toEqual(first);
+  await cache.read(date, 2);
+  expect(cache.peek(date)).toEqual(first);
 });
 
 it('centers a date selected from the monthly picker across the available column widths', () => {

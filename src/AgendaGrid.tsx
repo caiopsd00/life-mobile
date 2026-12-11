@@ -1,19 +1,31 @@
 import { DateTime } from 'luxon';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Animated, AppState, Pressable, ScrollView, Text, View, type NativeScrollEvent } from 'react-native';
-import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaStartOffset,
+import { Animated, AppState, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent } from 'react-native';
+import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaDisplayItems, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaStartOffset,
   agendaRecentering, currentMinute, presentCalendarGrid, type AgendaStep } from './agendaLayout';
-import type { AgendaSelection } from './agendaSelection';
-import { createAgendaDayCache, type ShownOccurrence } from './agendaView';
-import { dayKey, occurrenceStatusKey, type Calendar, type Entry } from './model';
-import { IconButton, ModalCard, Txt, s, useTheme } from './ui';
+import type { AgendaDayCache, ShownOccurrence } from './agendaView';
+import { blockStart } from './agendaQueries';
+import { dayKey, occurrenceStatusKey, type Entry } from './model';
+import { Chip, ErrorLabel, IconButton, ModalCard, Txt, s, useTheme } from './ui';
 
 const gutter = 48;
 const horizontalCardGap = 3;
 const verticalCardGap = 2;
+const cardTitleLine = 14;
+const cardTitlePadding = 2;
 const noOccurrences: ShownOccurrence[] = [];
 const clockFormat = (i: number) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`;
 const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
+// Weekday names go through Intl; keep the few the grid shows.
+const weekdayNames = new Map<number, string>();
+function weekdayName(day: DateTime) {
+  let name = weekdayNames.get(+day);
+  if (name === undefined) {
+    if (weekdayNames.size > 256) weekdayNames.clear();
+    weekdayNames.set(+day, name = day.setLocale('pt-BR').toFormat('ccc'));
+  }
+  return name;
+}
 
 function useLocalClock() {
   const [now, setNow] = useState(DateTime.local);
@@ -35,8 +47,8 @@ function useLocalClock() {
   return now;
 }
 
-export function AgendaGrid({ day, entries, calendars, selection, query, dayCount, width, step, centered, open, add, onVisiblePeriod }: {
-  day: string; entries: Entry[]; calendars: Calendar[]; selection: AgendaSelection; query: string; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
+export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, onVisiblePeriod }: {
+  day: string; revision: number; cache: AgendaDayCache; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
   open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void;
   onVisiblePeriod: (from: string, to: string, selected: string) => void;
 }) {
@@ -47,7 +59,12 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
   const hourHeight = agendaHourHeight[step];
   const slotHeight = hourHeight * step / 60;
   const height = hourHeight * 24;
-  const openingOffset = hourHeight * 7;
+  // Open near the current time when today is shown; otherwise at 07:00.
+  const [openingHour] = useState(() => {
+    const clock = DateTime.local();
+    return day === dayKey(clock) ? Math.max(0, clock.hour - 1) : 7;
+  });
+  const openingOffset = hourHeight * openingHour;
   const totalWidth = gutter + agendaCanvasDays * columnWidth;
   const initialOffset = useRef({ x: agendaStartOffset(viewport, columnWidth, !!centered), y: 0 }).current;
   const [scrollX] = useState(() => new Animated.Value(initialOffset.x));
@@ -69,7 +86,8 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
   const [, updateCache] = useState(0);
   const bottomPadding = Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
   const ticks = useMemo(() => Array.from({ length: 1440 / step }, (_, index) => index * step), [step]);
-  const cache = useMemo(() => createAgendaDayCache(entries, calendars, selection, query, t.accent), [entries, calendars, selection, query, t.accent]);
+  const [loadError, setLoadError] = useState(false);
+  const [retry, retryLoad] = useState(0);
   const bufferedDays = useMemo(() => {
     const start = Math.max(0, visible.first - agendaBufferDays);
     const end = Math.min(agendaCanvasDays, visible.end + agendaBufferDays);
@@ -77,35 +95,48 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
       index: start + i, date: origin.plus({ days: start + i - agendaCenterDay }),
     }));
   }, [origin, visible.first, visible.end]);
+  // Prefetch ten days on each side, but only mount the viewport and its immediate neighbors.
+  const mountedDays = useMemo(() => bufferedDays.filter(({ index }) => index >= visible.first - 1 && index <= visible.end),
+    [bufferedDays, visible.first, visible.end]);
   const from = dayKey(origin.plus({ days: visible.first - agendaCenterDay }));
   const to = dayKey(origin.plus({ days: visible.end - 1 - agendaCenterDay }));
   const selected = dayKey(origin.plus({ days: visible.focused - agendaCenterDay }));
 
-  // Prioritize visible dates. Neighbors are warmed one cache block at a time while idle.
-  for (const { index, date } of bufferedDays) {
-    if (index >= visible.first && index < visible.end) cache.read(date);
-  }
+  // Read visible blocks immediately. Fetch neighboring blocks one at a time
+  // when idle and preserve already shown data while a new revision arrives.
   useEffect(() => {
-    const distance = (index: number) => index < visible.first ? visible.first - index : index - visible.end + 1;
-    const neighbors = bufferedDays.filter(({ index }) => index < visible.first || index >= visible.end)
-      .sort((a, b) => distance(a.index) - distance(b.index));
-    let cursor = 0;
-    let request: ReturnType<typeof requestIdleCallback>;
+    let active = true;
+    let idle: ReturnType<typeof requestIdleCallback> | undefined;
+    setLoadError(false);
+    const centers = new Map<string, DateTime>();
+    const nearby = new Map<string, DateTime>();
+    for (const { index, date } of bufferedDays) {
+      const block = blockStart(date);
+      const key = dayKey(block);
+      (index >= visible.first && index < visible.end ? centers : nearby).set(key, block);
+    }
+    const fetchBlock = (start: DateTime) => cache.read(start, revision);
+    const focus = +DateTime.fromISO(selected);
+    const neighbors = [...nearby].filter(([key]) => !centers.has(key))
+      .sort((a, b) => Math.abs(+a[1] - focus) - Math.abs(+b[1] - focus));
     const warm = () => {
-      while (cursor < neighbors.length) {
-        const date = neighbors[cursor++].date;
-        if (cache.peek(date)) continue;
-        cache.read(date);
-        updateCache(version => version + 1);
-        if (cursor < neighbors.length) request = requestIdleCallback(warm);
-        return;
-      }
+      const next = neighbors.shift();
+      if (!active || !next) return;
+      void fetchBlock(next[1]).then(() => {
+        if (active && mountedDays.some(({ date }) => dayKey(blockStart(date)) === next[0])) updateCache(value => value + 1);
+      }).catch(() => undefined).finally(() => { if (active) idle = requestIdleCallback(warm); });
     };
-    request = requestIdleCallback(warm);
-    return () => cancelIdleCallback(request);
-  }, [cache, bufferedDays, visible.first, visible.end]);
+    void Promise.allSettled([...centers.values()].map(fetchBlock)).then(results => {
+      if (!active) return;
+      updateCache(value => value + 1);
+      setLoadError(results.some(result => result.status === 'rejected'));
+      idle = requestIdleCallback(warm);
+    });
+    return () => { active = false; if (idle !== undefined) cancelIdleCallback(idle); };
+  }, [cache, bufferedDays, mountedDays, visible.first, visible.end, selected, revision, retry]);
   useEffect(() => { onVisiblePeriod(from, to, selected); }, [onVisiblePeriod, from, to, selected]);
-  const columns = bufferedDays.map(({ index, date }) => ({ index, day: date, list: cache.peek(date) ?? noOccurrences }));
+  const columns = mountedDays.map(({ index, date }) => ({ index, day: date,
+    list: cache.peek(date) ?? noOccurrences }));
   const hasAllDay = columns.some(({ list }) => list.some(item => item.entry.allDay));
   const [reservedAllDayRow, setReservedAllDayRow] = useState(hasAllDay);
   useEffect(() => { if (hasAllDay) setReservedAllDayRow(true); }, [hasAllDay]);
@@ -156,9 +187,15 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
     updateVisible(rebase?.offset ?? x);
   };
   const gutterStyle = { position: 'absolute' as const, left: 0, top: 0, width: gutter, transform: [{ translateX: scrollX }], zIndex: 2 };
+  // The hour labels only change with the zoom step; scrolling re-renders the grid often.
+  const hourLabels = useMemo(() => ticks.map(minute => <View key={minute} style={{ height: slotHeight, alignItems: 'flex-end', paddingRight: 5 }}>
+    <Txt size={minute % 60 === 0 ? 11 : 10} bold={minute % 60 === 0} muted>{clockFormat(minute)}</Txt>
+  </View>), [ticks, slotHeight]);
   const headerHeight = hasAllDay || reservedAllDayRow ? 84 : 54;
 
   return <>
+    {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
+      <Chip text="Tentar novamente" onPress={() => retryLoad(v => v + 1)} /></View>}
     <Animated.ScrollView ref={horizontal} horizontal nestedScrollEnabled style={s.screen} showsHorizontalScrollIndicator={false}
       contentOffset={initialOffset} overScrollMode="never" bounces={false} decelerationRate={0} removeClippedSubviews={false}
       scrollEventThrottle={16} onScroll={onHorizontalScroll}
@@ -182,7 +219,7 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
             const [firstAllDay] = allDay;
             return <View key={+day} style={{ position: 'absolute', left: gutter + index * columnWidth, width: columnWidth,
               height: headerHeight - 2, alignItems: 'center', padding: 6, gap: 3, overflow: 'hidden' }}>
-              <Txt size={11} color={today ? t.accent : t.muted}>{day.setLocale('pt-BR').toFormat('ccc')}</Txt>
+              <Txt size={11} color={today ? t.accent : t.muted}>{weekdayName(day)}</Txt>
               <View accessible accessibilityLabel={today ? `Hoje, ${day.toFormat('dd/MM/yyyy')}` : day.toFormat('dd/MM/yyyy')}
                 accessibilityState={{ selected: focused }}
                 style={{ minWidth: 30, paddingHorizontal: 5, borderRadius: 8, alignItems: 'center',
@@ -212,9 +249,7 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
           onScrollBeginDrag={() => { verticallyFocused.current = true; }}>
           <View style={{ height }}>
             <Animated.View style={[gutterStyle, { height, backgroundColor: t.background }]}>
-              {ticks.map(minute => <View key={minute} style={{ height: slotHeight, alignItems: 'flex-end', paddingRight: 5 }}>
-                <Txt size={minute % 60 === 0 ? 11 : 10} bold={minute % 60 === 0} muted>{clockFormat(minute)}</Txt>
-              </View>)}
+              {hourLabels}
             </Animated.View>
             {columns.map(({ day, index, list }) => <DayHours key={+day} stamp={+day} left={gutter + index * columnWidth}
               width={columnWidth} height={height} hourHeight={hourHeight} slotHeight={slotHeight} ticks={ticks} list={list}
@@ -224,7 +259,7 @@ export function AgendaGrid({ day, entries, calendars, selection, query, dayCount
       </View>
     </Animated.ScrollView>
     {openedPile && <ModalCard close={() => setOpenedPile(undefined)}>
-      <View style={s.between}><View style={s.screen}><Txt bold size={18}>{openedPile[0].entry.allDay ? 'Compromissos de dia inteiro' : 'Horários sobrepostos'}</Txt></View>
+      <View style={s.between}><View style={s.screen}><Txt bold size={18}>{openedPile[0].entry.allDay ? 'Compromissos de dia inteiro' : 'Compromissos próximos'}</Txt></View>
         <IconButton icon="close" label="Fechar lista de compromissos" onPress={() => setOpenedPile(undefined)} />
       </View>
       <ScrollView style={{ maxHeight: 340 }}>
@@ -248,37 +283,51 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
   add: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void;
 }) {
   const t = useTheme();
+  const { fontScale } = useWindowDimensions();
+  const lineHeight = Math.ceil(cardTitleLine * fontScale);
+  const minCardHeight = lineHeight + 2 * cardTitlePadding;
   const day = useMemo(() => DateTime.fromMillis(stamp), [stamp]);
-  const { cards, piles } = useMemo(() => presentCalendarGrid(list.filter(item => !item.entry.allDay)
-    .map(item => ({ ...agendaCardBounds(item, day, hourHeight), item })), width), [list, day, hourHeight, width]);
+  const { cards, piles } = useMemo(() => {
+    const timed = list.filter(item => !item.entry.allDay).map(item => ({ ...agendaCardBounds(item, day, hourHeight), item }));
+    return presentCalendarGrid(agendaDisplayItems(timed, height, minCardHeight, verticalCardGap), width);
+  }, [list, day, hourHeight, height, minCardHeight, width]);
+
+  const label = useMemo(() => day.toFormat('dd/MM'), [day]);
+  // One touch target per day instead of one per slot: the slot comes from the touch position.
+  const lines = useMemo(() => <View pointerEvents="none">
+    {ticks.map(time => <View key={time} style={{ height: slotHeight, borderColor: t.border,
+      borderTopWidth: 1, borderLeftWidth: 1, opacity: time % 60 === 0 ? 1 : 0.55 }} />)}
+  </View>, [ticks, slotHeight, t.border]);
 
   return <View style={{ position: 'absolute', top: 0, left, width, height, backgroundColor: minute !== undefined ? t.surface : t.background }}>
-    {ticks.map(time => <Pressable key={time} accessibilityLabel={`Criar às ${clockFormat(time)}, ${day.toFormat('dd/MM')}`}
-      onPress={() => add(dayKey(day), clockFormat(time))} style={{ height: slotHeight, borderColor: t.border,
-        borderTopWidth: 1, borderLeftWidth: 1, opacity: time % 60 === 0 ? 1 : 0.55 }} />)}
+    <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
+      accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
+      onPress={event => {
+        const slot = Math.max(0, Math.min(ticks.length - 1, Math.floor(event.nativeEvent.locationY / slotHeight)));
+        add(dayKey(day), clockFormat(ticks[slot]));
+      }}>{lines}</Pressable>
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
       const title = item.entry.title;
-      const durationHeight = end - start;
-      const cardHeight = durationHeight - Math.min(verticalCardGap, durationHeight / 4);
-      const tall = cardHeight >= 42;
+      const cardHeight = end - start - verticalCardGap;
+      const tall = cardHeight >= 2 * lineHeight + 14;
       return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${title}, ${localTime(item.start)}`}
         onPress={() => openEvent(item)} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
           width: cardWidth - horizontalCardGap, height: cardHeight, backgroundColor: t.surface, borderRadius: Math.min(7, cardHeight / 2), overflow: 'hidden' }}>
         <View style={{ flex: 1, borderColor: item.color, borderLeftWidth: 3, backgroundColor: `${item.color}47`, paddingHorizontal: 4,
-          justifyContent: tall ? 'flex-start' : 'center', paddingTop: tall ? 3 : 0, opacity: item.entry.completed.includes(item.day) ? 0.55 : 1 }}>
-          {cardHeight >= 10 && <Text numberOfLines={tall ? 2 : 1}
-            style={{ color: t.text, fontSize: cardHeight < 16 ? 10 : 11, fontWeight: '700', includeFontPadding: false }}>{title}</Text>}
-          {cardHeight >= 62 && <Txt muted size={10} lines={1}>{localTime(item.start)}</Txt>}
+          justifyContent: tall ? 'flex-start' : 'center', paddingVertical: cardTitlePadding, opacity: item.entry.completed.includes(item.day) ? 0.55 : 1 }}>
+          <Text numberOfLines={tall ? 2 : 1}
+            style={{ color: t.text, fontSize: 11, lineHeight: cardTitleLine, fontWeight: '700', includeFontPadding: false }}>{title}</Text>
+          {cardHeight >= 3 * lineHeight + 20 && <Txt muted size={10} lines={1}>{localTime(item.start)}</Txt>}
         </View>
       </Pressable>;
     })}
-    {piles.map(({ at, items }) => <Pressable key={at} accessibilityRole="button" accessibilityLabel={`Ver ${items.length} compromissos com horários sobrepostos`}
+    {piles.map(({ at, items }) => <Pressable key={at} accessibilityRole="button" accessibilityLabel={`Ver ${items.length} compromissos próximos ou sobrepostos`}
       onPress={() => setOpenedPile(items.map(cell => cell.item))} hitSlop={{ top: 3, bottom: 4, left: 4, right: 2 }}
       style={{ position: 'absolute', right: 3, top: Math.max(0, Math.min(height - 24, at)), minWidth: 32, alignItems: 'center',
         borderRadius: 7, paddingVertical: 3, paddingHorizontal: 4, backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 }}>
       <Txt bold size={11} color={t.accent}>+{items.length - 1}</Txt>
     </Pressable>)}
-    {minute !== undefined && <View pointerEvents="none" accessible accessibilityLabel={`Agora, ${day.toFormat('dd/MM')}, ${clockFormat(minute)}`}
+    {minute !== undefined && <View pointerEvents="none" accessible accessibilityLabel={`Agora, ${label}, ${clockFormat(minute)}`}
       style={{ position: 'absolute', top: minute * hourHeight / 60, left: 0, right: 0, height: 2, backgroundColor: t.accent, zIndex: 1 }}>
       <View style={{ position: 'absolute', width: 8, height: 8, left: 0, top: -3, borderRadius: 4, backgroundColor: t.accent }} />
       <View style={{ position: 'absolute', right: 3, top: -17, paddingHorizontal: 4, borderRadius: 5, backgroundColor: t.primary }}>

@@ -47,13 +47,25 @@ export async function getMyGooglePhoto(token: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
   try {
-    const response = await fetch('https://people.googleapis.com/v1/people/me?personFields=photos&sources=READ_SOURCE_TYPE_PROFILE', {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
-    });
+    const options = {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: controller.signal, redirect: 'error' as const,
+    };
+    const userInfo = await fetch('https://openidconnect.googleapis.com/v1/userinfo', options);
+    if (userInfo.ok) {
+      const profile = await userInfo.json() as { picture?: string };
+      if (isGooglePhoto(profile?.picture)) return profile.picture;
+    }
+    const response = await fetch('https://people.googleapis.com/v1/people/me?personFields=photos&sources=READ_SOURCE_TYPE_PROFILE', options);
     if (!response.ok) throw new Error(response.status === 403
       ? 'O Google recusou o acesso à foto. Confira se a People API está habilitada e se a conta tem acesso.'
       : 'Não foi possível consultar a foto da conta Google.');
     return profilePhoto(await response.json() as Person);
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) {
+      throw new Error('Não foi possível conectar ao Google para buscar a foto. Confira a internet e tente novamente.');
+    }
+    throw error;
   } finally {
     clearTimeout(timeout);
   }

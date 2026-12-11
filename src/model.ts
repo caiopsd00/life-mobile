@@ -17,6 +17,9 @@ export const maxSnooze = 24 * 60 - 1;
 export const defaultAlarmAdvance = 30;
 export const defaultAlarmNotice = 120;
 export const defaultRingMinutes = 5;
+/** Seconds for the alarm to rise from silence to the phone's alarm volume. */
+export const maxRampSeconds = 300;
+export const rampChoices = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
 export const maxRingMinutes = 24 * 60 - 1;
 export type Calendar = {
   id: string; name: string; color: string; mode: Mode; visible: boolean; googleSource?: string; googleWritable?: boolean;
@@ -27,6 +30,8 @@ export type AlarmSettings = {
   alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean; alarmSkipDay?: string;
   alarmPause?: AlarmPause | null; alarmTone?: { uri: string; title: string } | null;
   sound: 'default' | 'gentle' | 'silent' | 'custom'; vibrate: boolean; snooze: number; ringMinutes?: number;
+  /** 0 or absent rings at full volume at once; the legacy 'gentle' sound ramps for a minute. */
+  rampSeconds?: number;
 };
 export type EventAlarm = AlarmSettings & { id: string; text?: string };
 export type RecurrencePoint = number | string;
@@ -54,8 +59,14 @@ export type Entry = AlarmSettings & {
   googleLocalDetails?: { guests: string; meeting: string; attachment: string };
 };
 export type Occurrence = { entry: Entry; day: string; start: DateTime; end: DateTime; key: string; recurrencePoint?: RecurrencePoint };
+type ReminderDetails = {
+  calendar?: string;
+  start: number;
+  end: number;
+  allDay?: { first: string; last: string };
+};
 export type AlertJob = { id: string; source: string; at: number; title: string; mode: 'alarm' | 'notification'; vibrate: boolean; snooze: number; sound: Entry['sound'];
-  toneUri?: string; alarmAt?: number; ringMinutes?: number };
+  toneUri?: string; alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails };
 
 export const colors = ['#cae211', '#60a5fa', '#f28e82', '#c4a1ff', '#4ade80', '#fbbf24', '#67e8f9', '#f49dc2'];
 export const labels: Record<Kind, string> = { event: 'Evento', task: 'Tarefa', away: 'Fora do escritório', birthday: 'Aniversário', alarm: 'Despertador' };
@@ -68,7 +79,7 @@ const civil = (day: string) => DateTime.fromISO(day, { zone: 'UTC' }).startOf('d
 const zoned = (day: string, time: string, zone: string) => DateTime.fromISO(`${day}T${time}`, { zone });
 const dayDiff = (a: DateTime, b: DateTime) => Math.round(a.diff(b, 'days').days);
 export const isDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && civil(day).isValid;
-const isTime = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+export const isTime = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
 export function effectiveMode(entry: Entry, calendar?: Calendar): Mode {
   if (entry.kind === 'alarm') return 'alarm';
   return entry.mode === 'inherit' ? calendar?.mode ?? 'silent' : entry.mode;
@@ -109,9 +120,9 @@ export const alarmAdvance = (entry: Entry) => entry.alarmOffset ?? (entry.kind =
 
 const primaryAlarm = 'primary';
 
-export function newEventAlarm(id: string): EventAlarm {
+export function newEventAlarm(id: string, defaults?: Partial<EventAlarm>): EventAlarm {
   return { id, alarmTime: '09:00', alarmOffset: defaultAlarmAdvance, alarmNoticeOffset: defaultAlarmNotice,
-    sound: 'default', vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes };
+    sound: 'default', vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes, ...defaults };
 }
 
 export function eventAlarms(entry: Entry): EventAlarm[] {
@@ -122,7 +133,7 @@ export function eventAlarms(entry: Entry): EventAlarm[] {
     id: index === 0 ? primaryAlarm : `previous-${alarmOffset}`,
     alarmOffset, alarmTime: entry.alarmTime, alarmNoticeOffset: entry.alarmNoticeOffset, alarmPause: entry.alarmPause,
     alarmSkipDay: entry.alarmSkipDay, alarmEnabled: entry.alarmEnabled, sound: entry.sound, alarmTone: entry.alarmTone,
-    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes,
+    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, rampSeconds: entry.rampSeconds,
   }));
 }
 
@@ -226,6 +237,7 @@ function validateAlarmSettings(alarm: AlarmSettings): string | undefined {
   if (alarm.alarmNoticeOffset != null && (!Number.isInteger(alarm.alarmNoticeOffset) || alarm.alarmNoticeOffset < 0 || alarm.alarmNoticeOffset > maxAlarmAdvance)) return 'Use uma antecedência de até 7 dias para o aviso do despertador.';
   if (!Number.isInteger(alarm.snooze) || alarm.snooze < 1 || alarm.snooze > maxSnooze) return 'Use uma soneca entre 1 minuto e 23 horas e 59 minutos.';
   if (alarm.ringMinutes !== undefined && (!Number.isInteger(alarm.ringMinutes) || alarm.ringMinutes < 1 || alarm.ringMinutes > maxRingMinutes)) return 'Use um tempo de toque entre 1 minuto e 23 horas e 59 minutos.';
+  if (alarm.rampSeconds !== undefined && (!Number.isInteger(alarm.rampSeconds) || alarm.rampSeconds < 0 || alarm.rampSeconds > maxRampSeconds)) return 'Use um aumento gradual de até 5 minutos.';
   return validateAlarmPause(alarm.alarmPause);
 }
 
@@ -272,11 +284,15 @@ export function occurrences(e: Entry, from: DateTime, to: DateTime): Occurrence[
   }
   const key = `${+from}:${from.zoneName}:${+to}:${to.zoneName}`;
   const cached = windows.get(key);
-  if (cached) return cached;
+  if (cached) {
+    windows.delete(key);
+    windows.set(key, cached);
+    return cached;
+  }
   const items = e.recurrenceRange || e.recurrenceShift ? [...entryOccurrences(e, from, to)] :
     e.icalSchedule ? importedOccurrences(e, from, to) : [...localOccurrences(e, from, to)];
   if (items.length <= 512) {
-    if (windows.size === 4) {
+    if (windows.size >= 16) {
       const oldest = windows.keys().next().value;
       if (oldest !== undefined) windows.delete(oldest);
     }
@@ -384,6 +400,10 @@ function* localOccurrences(e: Entry, from: DateTime, to?: DateTime, before?: Dat
 }
 
 const alertReserve = 32;
+// Agenda reminders only plan the next five weeks. A yearly series used to keep 32
+// years of jobs, which made the native queue large and slow to rewrite. The plan
+// renews before the horizon ends, and alarms keep their full reserve.
+export const reminderHorizon = 35 * 86_400_000;
 
 function* upcomingOccurrences(entry: Entry, from: DateTime, to: DateTime | undefined,
   accept: (item: Occurrence) => boolean, limit: number) {
@@ -421,7 +441,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   };
   for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
     entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {
-    yield { at: timeOf(item), key: item.key };
+    yield { at: timeOf(item), key: item.key, item };
   }
 }
 
@@ -434,11 +454,32 @@ export function nextAlarmTime(entry: Entry, now: DateTime, minutes?: number, ala
   return alarmFirings(entry, alarm, now, minutes ?? alarm.alarmOffset ?? 0, 1).next().value?.at;
 }
 
-export function planAlerts(entries: Entry[], calendars: Calendar[], now: DateTime = DateTime.local()) {
-  const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
+/** The next ring and the occurrence day it belongs to, ignoring whether the alarm is switched on. */
+export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms(entry)[0]) {
+  const next = alarmFirings(entry, alarm, now, alarm.alarmOffset ?? 0, 1).next().value;
+  return next && { at: next.at, day: next.item.day };
+}
+
+export const alarmRamp = (alarm: AlarmSettings) => alarm.rampSeconds ?? (alarm.sound === 'gentle' ? 60 : 0);
+
+export function reminderCalendarLabel(calendar?: Calendar) {
+  return calendar?.googlePrimaryAccount || calendar?.name || undefined;
+}
+
+export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: DateTime): { jobs: AlertJob[]; replenishAt?: number } {
   let replenishAt: number | undefined;
-  function reserve<T extends { at: number }>(firings: Iterable<T>) {
-    const slots = [...firings];
+  const horizon = +now + reminderHorizon;
+  function reserve<T extends { at: number }>(firings: Iterable<T>, until = Infinity) {
+    const slots: T[] = [];
+    let beyond: T | undefined;
+    for (const firing of firings) {
+      // Keep at least the next firing, even when it is past the horizon.
+      if (slots.length && firing.at > until) { beyond = firing; break; }
+      slots.push(firing);
+    }
+    if (beyond && slots.length <= alertReserve) {
+      replenishAt = Math.min(replenishAt ?? Infinity, +now + reminderHorizon * 3 / 4, beyond.at - 60_000);
+    }
     if (slots.length > alertReserve) {
       const extra = slots.pop()!;
       // Wake several slots before the end of the reserve, with a periodic
@@ -448,40 +489,51 @@ export function planAlerts(entries: Entry[], calendars: Calendar[], now: DateTim
     }
     return slots;
   }
-  const jobs = entries.flatMap(e => {
-    const calendar = e.calendarId === null ? undefined : calendarById.get(e.calendarId);
-    if (!e.enabled || (e.calendarId !== null && !calendar)) return [];
-    const mode = effectiveMode(e, calendar);
-    if (mode === 'silent') return [];
-    const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
-    const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
-    const limit = alertReserve + 1;
-    const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset => {
-      const time = e.notificationTime ?? (e.googleDetails && !e.googleAlertOverride ? '00:00' : e.alarmTime);
-      return reserve(upcomingFirings(e, now, time, offset, limit)).map(({ at, key }) => ({
-        ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
-      }));
-    });
-    const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
-      if (alarm.alarmEnabled === false) return [];
-      const source = alarmSource(e, alarm);
-      const title = alarmTitle(e, alarm);
-      const offset = alarm.alarmOffset ?? 0;
-      const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
-      const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
-        id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
-        sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
-        toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes,
-      }));
-      const lead = alarm.alarmNoticeOffset;
-      if (lead != null) {
-        for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
-          scheduled.push({ ...settings, source, title, at, alarmAt: at + lead * 60_000, mode: 'notification', id: `${idFor(key)}:notice` });
-        }
+  if (!e.enabled || (e.calendarId !== null && !calendar)) return { jobs: [], replenishAt };
+  const mode = effectiveMode(e, calendar);
+  if (mode === 'silent') return { jobs: [], replenishAt };
+  const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
+  const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
+  const limit = alertReserve + 1;
+  const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset => {
+    const time = e.notificationTime ?? (e.googleDetails && !e.googleAlertOverride ? '00:00' : e.alarmTime);
+    return reserve(upcomingFirings(e, now, time, offset, limit), horizon).map(({ at, key, item }) => ({
+      ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
+      reminder: {
+        calendar: reminderCalendarLabel(calendar), start: +item.start, end: +item.end,
+        allDay: e.allDay ? { first: dayKey(item.start), last: dayKey(item.end.minus({ days: 1 })) } : undefined,
+      },
+    }));
+  });
+  const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
+    if (alarm.alarmEnabled === false) return [];
+    const source = alarmSource(e, alarm);
+    const title = alarmTitle(e, alarm);
+    const offset = alarm.alarmOffset ?? 0;
+    const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
+    const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
+      id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
+      sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
+      toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
+    }));
+    const lead = alarm.alarmNoticeOffset;
+    if (lead != null) {
+      for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
+        scheduled.push({ ...settings, source, title, at, alarmAt: at + lead * 60_000, mode: 'notification', id: `${idFor(key)}:notice` });
       }
-      return scheduled;
-    });
-    return [...notifications, ...alarms];
+    }
+    return scheduled;
+  });
+  return { jobs: [...notifications, ...alarms], replenishAt };
+}
+
+export function planAlerts(entries: Entry[], calendars: Calendar[], now: DateTime = DateTime.local()) {
+  const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
+  let replenishAt: number | undefined;
+  const jobs = entries.flatMap(entry => {
+    const plan = planEntryAlerts(entry, entry.calendarId === null ? undefined : calendarById.get(entry.calendarId), now);
+    if (plan.replenishAt !== undefined) replenishAt = Math.min(replenishAt ?? Infinity, plan.replenishAt);
+    return plan.jobs;
   }).sort((a, b) => a.at - b.at);
   return { jobs, replenishAt };
 }

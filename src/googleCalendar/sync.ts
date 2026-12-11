@@ -1,9 +1,9 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo';
 import * as db from '../storage';
 import { addGoogleMeetConference, allowsGoogleMeet, calendarAccessRank, createGoogleEvent, GoogleCalendarHttpError, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, type GoogleCalendar } from './api';
 import { confirmedOutOfOffice, isWorkspaceAccount, isLifeCreation } from './create';
 import { getMyGooglePhoto, mergeSuggestions, queryGooglePeople, warmGoogleContacts, type ContactSuggestion, type PeopleSource } from './people';
-import { mergeGoogleEvents, projectGoogleCalendar } from './projection';
+import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
 
 type Credential = { email: string; accessToken: string };
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
@@ -72,7 +72,7 @@ export const createMeetForGoogleEvent = (entryId: string, requestId: string) => 
     if (error instanceof GoogleCalendarHttpError && error.status === 412) {
       throw new Error('O evento mudou no Google durante a solicitação. Tente criar o Meet novamente.');
     }
-    if (error instanceof GoogleCalendarHttpError && (error.status === 401 || error.status === 403 || error.status === 400)) {
+    if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 401 || error.status === 403 || error.status === 400)) {
       throw new Error('O Google recusou o Meet. Confira a permissão de escrita e as regras desta agenda.');
     }
     throw error;
@@ -185,7 +185,7 @@ type Candidate = { calendar: GoogleCalendar; credential: Credential; rank: numbe
 
 function creationError(error: unknown) {
   if (error instanceof GoogleCalendarHttpError && error.status === 400) return 'O Google recusou os dados do evento. Interrompa o envio e revise o compromisso.';
-  if (error instanceof GoogleCalendarHttpError && (error.status === 401 || error.status === 403)) {
+  if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 401 || error.status === 403)) {
     return 'O Google recusou a criação. Confira a permissão de envio desta conta.';
   }
   return errorText(error);
@@ -215,6 +215,9 @@ async function synchronize(initial?: Credential, writeCredential?: Credential): 
       if (!credential || credential.email !== account.email) throw new Error('Autorize novamente esta conta do Google no Life.');
       const { items } = await listGoogleCalendars(credential.accessToken);
       if (items.some(calendar => typeof calendar?.id !== 'string' || !calendar.id)) throw new Error('O Google não retornou a lista completa de agendas.');
+      if (!items.some(calendar => calendarAccessRank(calendar.accessRole))) {
+        throw new Error('O Google não retornou agendas acessíveis. A cópia no aparelho foi preservada.');
+      }
       checkedAccounts.add(account.email);
       for (const calendar of items) {
         const rank = calendarAccessRank(calendar.accessRole);
@@ -252,19 +255,24 @@ async function synchronize(initial?: Credential, writeCredential?: Credential): 
       const defaults = calendar.defaultReminders ?? [];
       const source = { id, email: credential.email, rank, token: delta.nextSyncToken, defaults, ...(primaryEmail ? { primaryEmail } : {}) };
       if (delta.full || delta.items.length || JSON.stringify(previous?.defaults ?? []) !== JSON.stringify(defaults)) {
-        const prior = delta.full ? [] : await db.readGoogleEvents(id);
+        const defaultsChanged = JSON.stringify(previous?.defaults ?? []) !== JSON.stringify(defaults);
+        const prior = delta.full ? [] : defaultsChanged ? await db.readGoogleEvents(id) : await db.readGoogleEventFamilies(id, delta.items);
         const events = mergeGoogleEvents(prior, delta.items);
-        const eventColors = events.some(event => event.colorId) ? await colorPalette(credential) : undefined;
-        const projection = projectGoogleCalendar(calendar, events, await db.listGoogleCreationLinks(id), eventColors);
+        const groups = delta.full || defaultsChanged ? undefined : changedGoogleGroups(prior, events);
+        const affected = groups?.after ?? events;
+        const eventColors = affected.some(event => event.colorId) ? await colorPalette(credential) : undefined;
+        const links = await db.listGoogleCreationLinks(id);
+        const projection = await projectGoogleCalendarInBatches(calendar, affected, links, eventColors, groups?.newById);
+        const removedEntryIds = groups ? (await projectGoogleCalendarInBatches(calendar, groups.before, links, undefined, groups.oldById)).entries.map(entry => entry.id) : undefined;
         const retained = new Set(events.map(event => event.id));
         const original = new Set(prior);
         await db.saveGoogleSource(source, projection.calendar, {
           events: delta.full ? events : events.filter(event => !original.has(event)),
-          entries: projection.entries,
+          entries: projection.entries, ...(removedEntryIds ? { removedEntryIds } : {}),
           removedEvents: delta.full ? undefined : prior.filter(event => !retained.has(event.id)).map(event => event.id),
         });
         changed = true;
-        if (projection.ignored > events.filter(event => event.status === 'cancelled').length) {
+        if (projection.ignored > affected.filter(event => event.status === 'cancelled').length) {
           problems.set(credential.email, 'Alguns eventos do Google usam um formato que o Life ainda não exibe.');
         }
       } else {

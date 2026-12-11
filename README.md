@@ -17,6 +17,14 @@ Ao atualizar uma instalação antiga, os registros das agendas padrão removidas
 
 O SQLite não é um cofre criptografado por senha: ele usa o isolamento do Android. Esta versão não tem backup nem recuperação por e-mail; limpar os dados ou desinstalar apaga a base.
 
+## Consultas locais
+
+Ao abrir o Life, o app lê as agendas e as configurações de exibição. A grade solicita ao SQLite os blocos de datas visíveis e prepara os blocos vizinhos enquanto a interface está ociosa. As visões mensal e de lista e o seletor de mês também consultam seus próprios períodos. A consulta usa índices de data para eventos avulsos e carrega as regras de recorrência candidatas. O cálculo final considera o fuso, os eventos de vários dias e as exceções.
+
+O Cronograma consulta seus candidatos para definir a data inicial e depois os eventos do período exibido. A revisão lê candidatos em páginas e mantém apenas a data e os identificadores necessários para a fila, com uma entrada por série. Ao abrir o editor, o Life busca o compromisso e, se necessário, a série. A busca de convidados locais lê apenas os campos de contato da agenda escolhida. Despertadores e agendamento de alertas têm consultas próprias.
+
+As alterações no SQLite invalidam as leituras de eventos. A atualização incremental do Google usa índices de UID e vínculo com a recorrência para ler a família afetada. Uma primeira sincronização, a troca de acesso ou a troca dos lembretes padrão ainda pode exigir reprocessar a agenda remota inteira.
+
 ## Importar agendas do Google
 
 Em **Agendas → Importar**, selecione arquivos `.ics` ou os ZIPs exportados pelo Google Agenda. Confira as agendas e toque em **Confirmar importação**. O Life guarda os eventos no aparelho como só visíveis. A importação não sobrescreve registros existentes. Para reconhecer uma agenda em outra exportação, mantenha o nome original do `.ics` dentro do ZIP.
@@ -45,9 +53,21 @@ Teste em um build Android próprio do Life, pois o Expo Go não inclui o módulo
 
 Na Agenda, toque no ícone de brilho; também dá para acessar por **Meu perfil → ChatGPT**. Toque em **Entrar com ChatGPT**, autorize no navegador e volte ao Life. É necessário um plano elegível ao uso no app e um APK com o módulo nativo (não funciona no Expo Go). A conexão usa o fluxo oficial [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source); não há chave de API, servidor do Life ou fallback pago.
 
-Escolha a agenda e tente “Amanhã às 9h, dentista por 45 minutos”. O LangChain Core valida a única ferramenta, `life.create_event`. O Life mostra a proposta, e somente **Confirmar e salvar** grava um novo evento. O evento é só visível: sem alarmes, convites ou notificações. O assistente não lê, edita ou exclui registros da agenda. Só o pedido, o fuso e a data atual são enviados à OpenAI; as credenciais ficam protegidas no aparelho.
+O Assistente abre como chat. As mensagens, as propostas e os detalhes das ferramentas ficam no SQLite, separados por perfil do Life e conexão do ChatGPT. As imagens e os documentos selecionados ficam em arquivos privados do app. Na barra superior, **Apagar conversa** remove o histórico local, o resumo e os anexos, preservando eventos já gravados.
 
-Para testar, descarte a primeira proposta e confirme que nada apareceu na agenda. Repita e confirme. Para ver esse mesmo evento no cronograma, edite o compromisso presencial e ative **Mostrar no cronograma**. Em seguida, tente pedir para apagar um evento: o assistente não tem essa ferramenta.
+O Assistente usa GPT-6.2 Sol com esforço de raciocínio `high` para respostas e ferramentas. A compactação do histórico usa GPT-6 Luna em `low`. Se uma chamada de inferência falhar, o Life tenta mais uma vez com o mesmo modelo e esforço.
+
+Cada envio inclui as oito mensagens mais recentes, contando a nova mensagem, e um resumo progressivo das anteriores quando há histórico suficiente. A compactação usa a mesma franquia do ChatGPT. O Life envia o contexto de data e fuso e o conteúdo das mensagens e anexos escolhidos, inclusive quando entram no resumo. Os dados da agenda e os contatos do aparelho ficam fora desse contexto. O chat mostra os resumos de raciocínio que o modelo disponibiliza e a entrada e a saída da ferramenta.
+
+No campo de mensagem, anexe imagens JPEG, PNG ou WebP ou documentos PDF, TXT, MD, CSV, JSON, DOCX, XLSX e PPTX. Escolha até três anexos, com 2 MB no total por mensagem. O botão de microfone usa o reconhecimento local do Android em português, quando disponível, e coloca o texto no campo para revisão. A mensagem enviada contém a transcrição. A permissão do microfone é verificada na entrada do APK nos dispositivos com reconhecimento local.
+
+O LangChain valida oito ferramentas para criar, editar, excluir ou visualizar compromissos e despertadores avulsos. Quando faltar um dado obrigatório, o resultado da ferramenta pede a informação no chat. Uma proposta só é executada ao tocar no botão de confirmação. **Negar ação** encerra a proposta. Para editar ou excluir, confira o registro e, nas séries de compromissos, escolha o escopo. A gravação também verifica se o registro mudou desde a prévia.
+
+Um compromisso novo usa duração de uma hora se você omitir o término, fica só visível por padrão e começa como pendente fora do Cronograma. Se pedir um despertador ligado sem informar antecedência, o padrão é 30 minutos. Despertadores avulsos usam o próximo horário válido quando não há data específica, vibram, tocam por cinco minutos e usam soneca de dez minutos e aviso duas horas antes por padrão. Os botões mostram os valores na prévia.
+
+Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico local e não entram no contexto reenviado ao modelo. Compromissos sincronizados do Google podem ser visualizados. Para editar ou excluir esses registros, use o Google Agenda. A criação pelo chat salva no Life.
+
+No Samsung, teste uma confirmação e um descarte, uma correção de horário em mensagens separadas, uma conversa com mais de oito mensagens, o ditado e o envio de uma imagem e um PDF. Feche e reabra o app para conferir o histórico. Troque de conta para validar o isolamento das conversas.
 
 ## Rodar e gerar o APK
 
@@ -95,13 +115,33 @@ No primeiro APK do Life, gere um keystore próprio quando o EAS pedir e mantenha
 
 Para a integração com o Google, obtenha o SHA-1 da chave Android em **Credentials** no projeto EAS do Life ou em `npx eas-cli@latest credentials -p android`. No projeto Google Cloud do Life, habilite **Google Calendar API** e **People API** e cadastre um cliente OAuth **Android** com o pacote Android efetivo do build e esse SHA-1. Em modo de teste, adicione as contas Google na lista de usuários de teste. Para build local com JDK e SDK Android configurados, use `npm run android`.
 
+### Perfis locais no Mac
+
+| Perfil | Finalidade | Assinatura |
+| --- | --- | --- |
+| `preview-samsung` | Atualizar o Life em aparelhos Android ARM64 | Chave de distribuição do Life |
+| `preview` | Gerar o APK universal | Chave de distribuição do Life |
+| `development-samsung` | Instalar o Life Dev em aparelhos Android ARM64 | Chave de depuração |
+
+Os perfis do Samsung incluem as bibliotecas `arm64-v8a` e ativam o cache de tarefas do Gradle. O cache é local ao Mac e acelera as compilações seguintes quando as entradas das tarefas são compatíveis.
+
+No Mac já configurado, `~/.config/life-mobile/start-apk-local.zsh` dispara `preview-samsung` em segundo plano e imprime os caminhos do log completo e do resumo. Abra o resumo para ver a etapa, o estado e o percentual estimado. O resumo mostra o tempo decorrido e chega a 100% quando o pacote, a assinatura e a arquitetura foram verificados na pasta temporária e a cópia para o destino passou pela comparação SHA-256. Para o APK universal, passe `--profile preview`. Para o Life Dev, passe `--profile development-samsung`.
+
+Para testar mudanças de telas e regras JavaScript ou TypeScript, instale uma vez o APK **Life Dev** e abra o servidor:
+
+```sh
+npm run start:dev -- --tunnel
+```
+
+Abra o QR code com o Life Dev. Gere outro APK Dev quando mudar o Kotlin, as permissões ou as dependências nativas. O Life Dev usa o pacote `app.lifemobile.android.dev` e possui dados locais separados do Life. Para testar o Google no Life Dev, cadastre o pacote de desenvolvimento e o SHA-1 da chave de depuração no projeto Google Cloud do Life.
+
 ## Teste no Samsung
 
-1. Crie sua conta. Em **Meu perfil → Vincular minha digital**, confirme sua senha e use o leitor na solicitação do Android. Bloqueie o app e teste o login com digital e com senha. Feche e reabra para conferir a persistência.
-2. Em **Agendas**, crie três agendas, uma para cada comportamento. Crie compromissos com horários futuros e ative **Mostrar no cronograma** em um compromisso presencial. Confira o registro nas duas visões. Alterne para dia inteiro, edite e apague um dos compromissos.
-3. Em **Despertadores**, permita notificações e alarmes exatos. Permitir tela cheia também é recomendado para testar com a tela bloqueada. Se você mudou uma permissão e a tela não atualizou, toque em **Verificar permissões**.
-4. Programe três despertadores no mesmo horário, com nomes e tempos de toque diferentes. Ative o modo avião e bloqueie a tela. Na tela cheia, toque em **Soneca** no primeiro e **Desativar** no segundo. Deixe o terceiro tocar até entrar sozinho em soneca. Confira se cada soneca voltou no horário configurado. Repita com a tela desbloqueada para verificar a notificação expandida e seus dois botões.
+1. Na entrada do APK, conclua **Configure o Life**. Libere notificações, alarmes exatos, tela de despertar, **Aparecer sobre outros apps** e os canais de despertadores e lembretes. Se o Android restringir a atividade do Life em segundo plano, ajuste a configuração de bateria. O app verifica tudo ao retornar das configurações, antes do login.
+2. Crie sua conta. Em **Meu perfil → Vincular minha digital**, confirme sua senha e use o leitor na solicitação do Android. Bloqueie o app e teste o login com digital e com senha. Feche e reabra para conferir a persistência.
+3. Em **Agendas**, crie três agendas, uma para cada comportamento. Crie compromissos com horários futuros e ative **Mostrar no cronograma** em um compromisso presencial. Confira o registro nas duas visões. Alterne para dia inteiro, edite e apague um dos compromissos.
+4. Programe três despertadores no mesmo horário, com nomes e tempos de toque diferentes. Ative o modo avião e bloqueie a tela. Na tela cheia, toque em **Soneca** no primeiro e **Desativar** no segundo. Deixe o terceiro tocar até entrar sozinho em soneca. Confira se cada soneca voltou no horário configurado. Repita com a tela desbloqueada. Primeiro deixe o Life em segundo plano e depois retire-o da lista de apps recentes. Em ambos os casos confira o toque e os botões da notificação.
 5. Repita com um alarme avulso já programado, reinicie o aparelho e aguarde o toque **antes do primeiro desbloqueio**. Após desbloquear, confira o título e o toque personalizado em um novo disparo. Para testar recuperação da fila, interrompa o processo durante o primeiro de três alarmes e confira a ordem e a soneca ao retomá-lo.
 6. Cadastre uma série anual que começou no passado e cuja próxima ocorrência esteja a mais de seis meses. Confira o próximo disparo na lista. Valide também a renovação com o Life fechado e em modo avião.
 
-O Life usa `AlarmManager.setAlarmClock` para o toque e recalcula uma reserva de disparos em segundo plano com os dados locais. A renovação depende de quando o Android executa o trabalho agendado. Alarmes em espera, em toque e em soneca ficam salvos para recuperação após interrupção. Após uma reinicialização, os horários já programados podem ser rearmados antes do primeiro desbloqueio. Nesse período o alarme usa um título genérico e, se houver toque personalizado, usa o padrão do sistema. O Android não dispara com o aparelho desligado. **Forçar parada** pode cancelar o agendamento até reabrir o Life.
+O Life usa `AlarmManager.setAlarmClock` para o toque e recalcula uma reserva de disparos em segundo plano com os dados locais. No Android 13 ou posterior, o Life usa a permissão de alarme exato concedida pelo sistema. No Android 12, confira o acesso especial em **Alarmes e lembretes**. Com o aparelho bloqueado ou a tela apagada, o Life pede a tela cheia pela notificação e também abre a tela do despertador diretamente. Essa abertura direta depende de **Aparecer sobre outros apps**, porque alguns aparelhos, como os Samsung, podem acender a tela e manter só a notificação. Na tela do despertador, deslize a alça para a esquerda para soneca ou para a direita para desativar; as teclas de volume também acionam a soneca. O volume pode subir do silêncio até o volume de alarme do aparelho no tempo escolhido em **Controles avançados → Aumento gradual do volume**, sem alterar o volume configurado no Android. Na lista de despertadores, **Dispensar** pula só o próximo toque, nas 12 horas anteriores. A renovação depende de quando o Android executa o trabalho agendado. Alarmes em espera, em toque e em soneca ficam salvos para recuperação após interrupção. Após uma reinicialização, os horários já programados podem ser rearmados antes do primeiro desbloqueio. Nesse período o alarme usa um título genérico e, se houver toque personalizado, usa o padrão do sistema. O Android não dispara com o aparelho desligado. **Forçar parada** pode cancelar o agendamento até reabrir o Life.

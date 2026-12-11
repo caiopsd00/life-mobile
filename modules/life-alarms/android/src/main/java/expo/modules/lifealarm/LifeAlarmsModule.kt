@@ -1,14 +1,15 @@
 package expo.modules.lifealarm
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONArray
@@ -16,11 +17,43 @@ import org.json.JSONObject
 
 class LifeAlarmsModule : Module() {
     private val context get() = requireNotNull(appContext.reactContext)
-    private fun activity(): Activity = requireNotNull(appContext.currentActivity)
+    private fun activity(): Activity = checkNotNull(appContext.currentActivity) {
+        "Abra a tela do Life para alterar as permissões."
+    }
+
+    private fun openSettings(action: String, withPackageUri: Boolean = true) {
+        val activity = activity()
+        val packageUri = Uri.parse("package:${activity.packageName}")
+        val intent = if (withPackageUri) Intent(action, packageUri)
+        else Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+        try {
+            activity.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+        } catch (_: SecurityException) {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+        }
+    }
+
+    private fun listAlarmSounds(): List<Map<String, String>> {
+        val manager = RingtoneManager(context).apply { setType(RingtoneManager.TYPE_ALARM) }
+        val titlesByUri = linkedMapOf<String, String>()
+        manager.cursor?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX)
+                val uri = manager.getRingtoneUri(cursor.position)?.toString()
+                if (!title.isNullOrBlank() && uri != null) titlesByUri.getOrPut(uri) { title }
+            }
+        }
+        return titlesByUri.map { (uri, title) -> mapOf("title" to title, "uri" to uri) }
+    }
 
     override fun definition() = ModuleDefinition {
         Name("LifeAlarms")
         Function("status") { AlarmQueue.status(context) }
+        Function("diagnostics") { AlarmDiagnostics.read(context) }
+        Function("snoozes") { AlarmQueue.snoozes(context) }
+        AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
         AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
             AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())
             AlarmQueue.status(context)
@@ -28,37 +61,39 @@ class LifeAlarmsModule : Module() {
         Function("completeRenewal") { request: String, success: Boolean ->
             AlarmRenewalService.complete(request, success)
         }
-        AsyncFunction("listAlarmSounds") { ->
-            val manager = RingtoneManager(context).apply { setType(RingtoneManager.TYPE_ALARM) }
-            manager.cursor?.use { cursor ->
-                buildList {
-                    while (cursor.moveToNext()) {
-                        val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX)
-                        val uri = manager.getRingtoneUri(cursor.position)?.toString()
-                        if (!title.isNullOrBlank() && uri != null) add(mapOf("title" to title, "uri" to uri))
-                    }
-                }.distinctBy { it["uri"] }
-            } ?: emptyList()
-        }
-        Function("requestExact") {
+        AsyncFunction("listAlarmSounds") { -> listAlarmSounds() }
+        AsyncFunction("requestExact") { ->
             if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
-                activity().startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
-            }
-        }
-        Function("requestNotifications") {
-            val a = activity()
-            a.runOnUiThread {
-                if (Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    a.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 740)
-                } else {
-                    a.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName))
+                openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                true
+            } else false
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("requestNotifications") { ->
+            openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS, withPackageUri = false)
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("openChannelSettings") { mode: String ->
+            if (Build.VERSION.SDK_INT >= 26) {
+                val activity = activity()
+                try {
+                    activity.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, AlarmQueue.channel(context, mode)))
+                } catch (_: ActivityNotFoundException) {
+                    openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS, withPackageUri = false)
                 }
             }
-        }
-        Function("requestFullScreen") {
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("requestFullScreen") { ->
             if (Build.VERSION.SDK_INT >= 34 && !context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) {
-                activity().startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}")))
-            }
-        }
+                openSettings(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                true
+            } else false
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("requestOverlay") { ->
+            if (!AlarmQueue.canOpenOverApps(context)) {
+                openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                true
+            } else false
+        }.runOnQueue(Queues.MAIN)
     }
 }
