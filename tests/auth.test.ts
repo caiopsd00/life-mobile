@@ -4,13 +4,14 @@ import { webcrypto } from 'node:crypto';
 import { createContext, runInContext } from 'node:vm';
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { authenticate, linkBiometric, readAccount, register, unlinkBiometric, unlockBiometric, type Account } from '../src/auth';
+import { authenticate, linkBiometric, readAccount, readSession, register, unlinkBiometric, unlockBiometric, writeSession, type Account } from '../src/auth';
 import { passwordInvocation, passwordScript, type DerivePassword } from '../src/passwordCrypto';
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async () => null),
   setItemAsync: vi.fn(async () => {}),
   deleteItemAsync: vi.fn(async () => {}),
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   canUseBiometricAuthentication: vi.fn(() => true),
 }));
 
@@ -107,4 +108,30 @@ it('reads a legacy local account so the name change keeps the same profile', asy
   vi.mocked(SecureStore.getItemAsync).mockResolvedValueOnce(null).mockResolvedValueOnce(JSON.stringify(existing));
   await expect(readAccount()).resolves.toEqual(existing);
   expect(SecureStore.getItemAsync).toHaveBeenNthCalledWith(2, 'vida.local.account.v1');
+});
+
+it('restores an authenticated session across reads and keeps manual lock and sign-out persisted', async () => {
+  const stored = new Map<string, string>();
+  vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => stored.get(key) ?? null);
+  vi.mocked(SecureStore.setItemAsync).mockImplementation(async (key, value) => { stored.set(key, value); });
+  const other = { ...existing, id: 'another-account' };
+  try {
+    await expect(readSession(existing)).resolves.toBe('locked');
+    await writeSession(existing, 'active');
+    await expect(readSession(existing)).resolves.toBe('active');
+    await expect(readSession(other)).resolves.toBe('locked');
+    expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith(
+      'life.local.session.v1', 'active:account-id', { keychainAccessible: 6 },
+    );
+
+    await writeSession(existing, 'locked');
+    await expect(readSession(existing)).resolves.toBe('locked');
+    await writeSession(existing, 'signedOut');
+    await expect(readSession(existing)).resolves.toBe('signedOut');
+    await expect(readSession(other)).resolves.toBe('locked');
+    expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(SecureStore.getItemAsync).mockResolvedValue(null);
+    vi.mocked(SecureStore.setItemAsync).mockResolvedValue(undefined);
+  }
 });

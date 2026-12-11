@@ -6,7 +6,7 @@ import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaDisplayItem
 import type { AgendaDayCache, ShownOccurrence } from './agendaView';
 import { blockStart } from './agendaQueries';
 import { dayKey, occurrenceStatusKey, type Entry } from './model';
-import { Chip, ErrorLabel, IconButton, ModalCard, Txt, s, useTheme } from './ui';
+import { Chip, ErrorLabel, ModalCard, Txt, s, useTheme } from './ui';
 
 const gutter = 48;
 const horizontalCardGap = 3;
@@ -258,10 +258,8 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
         </ScrollView>
       </View>
     </Animated.ScrollView>
-    {openedPile && <ModalCard close={() => setOpenedPile(undefined)}>
-      <View style={s.between}><View style={s.screen}><Txt bold size={18}>{openedPile[0].entry.allDay ? 'Compromissos de dia inteiro' : 'Compromissos próximos'}</Txt></View>
-        <IconButton icon="close" label="Fechar lista de compromissos" onPress={() => setOpenedPile(undefined)} />
-      </View>
+    {openedPile && <ModalCard title={openedPile[0].entry.allDay ? 'Compromissos de dia inteiro' : 'Compromissos próximos'}
+      icon="calendar-outline" close={() => setOpenedPile(undefined)}>
       <ScrollView style={{ maxHeight: 340 }}>
         {openedPile.map(item => <Pressable key={item.key} accessibilityRole="button" onPress={() => {
           setOpenedPile(undefined);

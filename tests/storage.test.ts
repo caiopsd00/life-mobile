@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DateTime } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { freshEntry, type Calendar } from '../src/model';
+import { freshEntry, newEventAlarm, type Calendar } from '../src/model';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
 
@@ -392,4 +392,46 @@ it('opens a new agenda cache from SQLite with the complete recurring events', as
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('deletes and restores a standalone alarm with its saved group', async () => {
+  const storage = await setup();
+  const alarm = { ...freshEntry('standalone', null, '2027-01-01', 'alarm'), alarmGroup: 'Manhã', enabled: true };
+  await storage.saveEntry(alarm);
+  const removed = await storage.removeAlarmCard(alarm.id, 'primary');
+  expect((await storage.loadEntryContext(alarm.id)).entry).toBeUndefined();
+  await storage.restoreAlarmCard(removed);
+  expect((await storage.loadEntryContext(alarm.id)).entry).toMatchObject(alarm);
+});
+
+it('deletes just the linked alarm, preserves notifications and restores without replacing event edits', async () => {
+  const storage = await setup();
+  const first = newEventAlarm('first', { alarmGroup: 'Trabalho' });
+  const second = newEventAlarm('second');
+  const event = { ...freshEntry('event', null, '2027-01-01'), mode: 'alarm' as const, notifyWithAlarm: true, alarms: [first, second] };
+  await storage.saveEntry(event);
+  const removedFirst = await storage.removeAlarmCard(event.id, first.id);
+  expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({ mode: 'alarm', alarms: [second] });
+  const removedLast = await storage.removeAlarmCard(event.id, second.id);
+  const remaining = (await storage.loadEntryContext(event.id)).entry!;
+  expect(remaining).toMatchObject({ mode: 'notification', offsets: event.offsets, alarms: [] });
+  await storage.saveEntry({ ...remaining, title: 'Edited while the alarm was absent' });
+  await storage.restoreAlarmCard(removedLast);
+  await storage.restoreAlarmCard(removedFirst);
+  expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({
+    title: 'Edited while the alarm was absent', mode: 'alarm', notifyWithAlarm: true, alarms: [first, second],
+  });
+});
+
+it('lists saved group names from standalone and linked alarms without applying view or active filters', async () => {
+  const storage = await setup();
+  const local = { ...freshEntry('local', null, '2027-01-01', 'alarm'), enabled: false, alarmGroup: '  Rotina  da manhã ' };
+  await storage.saveEntry(local);
+  await storage.saveEntry({ ...local, id: 'duplicate', alarmGroup: 'rotina da manhã' });
+  await storage.saveEntry({ ...freshEntry('event', null, '2027-01-01'), alarms: [
+    newEventAlarm('first', { alarmGroup: 'Trabalho' }),
+    newEventAlarm('empty', { alarmGroup: ' ' }),
+  ] });
+  const names = await storage.loadAlarmGroupNames();
+  expect(names.map(name => name.toLocaleLowerCase('pt-BR'))).toEqual(['rotina da manhã', 'trabalho']);
 });

@@ -12,7 +12,7 @@ import { canDictate, dictation } from './chatgpt/dictation';
 import { explainToolFailure, maxChatReply, maxChatText, pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope, type Proposal, type ToolTrace } from './chatgpt/history';
 import { chatGptNativeAvailable, connectChatGpt, connectionsUrl, disconnectChatGpt, readConnections, usageUrl, type ConnectionInfo, type Registration } from './chatgpt/session';
 import { clearAssistantChat, resolveAssistantAction, readChatPage, startChatTurn, updateChatReply } from './storage';
-import { Button, Card, ErrorLabel, Icon, IconButton, ModalCard, Section, Txt, s, useTheme } from './ui';
+import { Button, Card, ConfirmDialog, ErrorLabel, Icon, IconButton, ModalCard, Section, Txt, s, useTheme } from './ui';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
 
@@ -56,8 +56,7 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   if (!chatGptNativeAvailable) return <View style={s.body}><Section title="Assistente do Life"><Txt muted>O chat requer o APK do Life.</Txt></Section></View>;
   const account = connection?.active;
   const accountControls = <>
-    <View style={s.between}><Txt bold size={18}>Conta do ChatGPT</Txt>
-      {account && <IconButton icon="close" label="Fechar conta" onPress={() => { if (!operation.current) setShowAccount(false); }} />}</View>
+    {!account && <Txt bold size={18} header>Conta do ChatGPT</Txt>}
     {account && <Txt muted>{account.email || 'Conta conectada'} · Uso pela franquia do plano</Txt>}
     <ScrollView style={{ maxHeight: 240 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
       {connection?.saved.filter(item => item.id !== account?.id).map((item, index) =>
@@ -81,7 +80,8 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   return account ? <View style={s.screen}>
     <Chat key={`${profile}:${account.id}`} scope={{ profile, account: account.id }} accountLabel={account.email} {...chatProps}
       openAccount={() => setShowAccount(true)} accountMenuOpen={showAccount} />
-    {showAccount && <ModalCard close={() => { if (!operation.current) setShowAccount(false); }}>{accountControls}</ModalCard>}
+    {showAccount && <ModalCard title="Conta do ChatGPT" icon="person-circle-outline" dismissible={!busy}
+      close={() => { if (!operation.current) setShowAccount(false); }}>{accountControls}</ModalCard>}
   </View> : <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
     {connection || error ? <Card>{accountControls}</Card> : <ActivityIndicator color={t.accent} />}
   </ScrollView>;
@@ -328,18 +328,13 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
       }}
       dictate={() => void dictate()} cancelDictation={() => void dictation?.cancelDictation().catch(() => undefined)}
       send={send} stop={() => operation.current?.abort()} />}
-    {clear && <ModalCard close={() => setClear(false)}>
-      <Txt bold size={18}>Apagar esta conversa?</Txt>
-      <Txt muted>O histórico, os anexos e o resumo desta conta serão apagados do aparelho. Eventos já salvos continuam na agenda.</Txt>
-      <Button title="Apagar conversa" variant="danger" onPress={() => { setClear(false); void run('clear', async () => {
+    {clear && <ConfirmDialog title="Apagar esta conversa?" confirmLabel="Apagar conversa" danger icon="trash-outline"
+      description="O histórico, os anexos e o resumo desta conta serão apagados do aparelho. Eventos já salvos continuam na agenda."
+      close={() => setClear(false)} confirm={() => void run('clear', async () => {
         (await clearAssistantChat(scope)).forEach(removeAttachment);
         setMessages([]); setHasMore(false); setReviews({});
-      }); }} />
-      <Button title="Cancelar" variant="secondary" onPress={() => setClear(false)} />
-    </ModalCard>}
-    {image && <ModalCard close={() => setImage(undefined)}>
-      <View style={s.between}><View style={{ flex: 1 }}><Txt bold lines={1}>{image.name}</Txt></View>
-        <IconButton icon="close" label="Fechar imagem" onPress={() => setImage(undefined)} /></View>
+      })} />}
+    {image && <ModalCard title={image.name} icon="image-outline" close={() => setImage(undefined)}>
       <Image source={{ uri: attachmentUri(image) }} accessibilityLabel={image.name} style={{ width: '100%', height: 360 }} resizeMode="contain" />
     </ModalCard>}
   </View>;
@@ -399,9 +394,7 @@ function ChatBubble({ message, working, disabled, calendars, showImage, viewEven
         confirm={decideAction} deny={() => decideAction(null)} viewEvent={viewEvent} review={review} updateReview={updateReview} />}
       {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
     </>}
-    {showTime && <ModalCard close={() => setShowTime(false)}>
-      <View style={s.between}><Txt bold>{author}</Txt>
-        <IconButton icon="close" label="Fechar horário da mensagem" onPress={() => setShowTime(false)} /></View>
+    {showTime && <ModalCard title={author} icon="time-outline" close={() => setShowTime(false)}>
       <Txt muted>{DateTime.fromMillis(message.at).toFormat("dd/MM/yyyy 'às' HH:mm")}</Txt>
     </ModalCard>}
   </Card>;

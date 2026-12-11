@@ -1,7 +1,8 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { alarmCards, dismissNextRing, setAlarmActive } from '../src/alarmList';
-import { eventAlarms, freshEntry, type Entry } from '../src/model';
+import { alarmCards, dismissNextRing, groupAlarmCards, quickAlarm, quickAlarmTime, setAlarmActive } from '../src/alarmList';
+import { builtInDefaults } from '../src/creationDefaults';
+import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-07T23:05', { zone }); // quinta-feira
@@ -64,4 +65,26 @@ it('não deixa ligar o despertador de um compromisso que já passou', () => {
     endDay: '2027-01-06', mode: 'alarm' as const, alarmOffset: 30 };
   const [card] = alarmCards([event], now);
   expect(card).toMatchObject({ active: false, canRing: false, time: '10:00' });
+});
+
+it('saves a quick alarm five clock minutes ahead even across midnight', () => {
+  const late = DateTime.fromISO('2027-01-07T23:57:22', { zone });
+  if (!late.isValid) throw new Error('Invalid fixture date');
+  const time = quickAlarmTime(late);
+  expect(time).toBe('00:02');
+  const saved = quickAlarm('quick', time, { ...builtInDefaults.alarm, vibrate: false, snooze: 13 }, late);
+  expect(saved).toMatchObject({ startDay: '2027-01-08', endDay: '2027-01-08', startTime: time, alarmTime: time,
+    calendarId: null, frequency: 'none', enabled: true, vibrate: false, snooze: 13 });
+  expect(nextAlarmFiring(saved, late)?.at).toBe(+DateTime.fromISO('2027-01-08T00:02', { zone }));
+});
+
+it('organizes the flat list into named groups and keeps ungrouped alarms available', () => {
+  const linked = { ...freshEntry('event', 'calendar', '2027-01-08'), zone, title: 'Event', mode: 'alarm' as const,
+    alarms: [{ ...eventAlarms(alarm('clock', {}))[0], alarmGroup: 'rotina da MANHÃ' }] };
+  const cards = alarmCards([alarm('without', { startTime: '13:30' }),
+    alarm('grouped', { startTime: '06:30', alarmGroup: ' Rotina  da manhã ' }), linked], now);
+  const groups = groupAlarmCards(cards);
+  expect(groups.map(group => [group.title, group.data.map(card => card.entry.id)])).toEqual([
+    ['Rotina da manhã', ['grouped', 'event']], ['Sem grupo', ['without']],
+  ]);
 });

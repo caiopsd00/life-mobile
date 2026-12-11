@@ -1,7 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { DateTime } from 'luxon';
-import { useLayoutEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { ActivityIndicator, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, type TextInputProps, useColorScheme, View, type ViewStyle } from 'react-native';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, type GestureResponderEvent, type TextInputProps, useColorScheme, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { cachedAlarmPickerMode, readAlarmPickerMode, saveAlarmPickerMode, type AlarmPickerMode } from './alarmPickerPreference';
 import { dayKey, weekdayLabels } from './model';
 
 // Palette adapted from BR LIFT; the local app owns its branding and navigation.
@@ -90,13 +92,59 @@ export function SettingRow({ icon, label, value, hint, onPress, right, accessibi
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return <Card><Txt bold size={17} header>{title}</Txt>{children}</Card>;
 }
-export function ModalCard({ close, children }: { close: () => void; children: ReactNode }) {
-  return <Modal animationType="fade" transparent onRequestClose={close}>
-    <View style={s.scrim}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={close} accessible={false} />
-      <Card style={{ width: '100%', maxWidth: 480 }}>{children}</Card>
-    </View>
+export function ModalSurface({ close, children, layout = 'card', dismissible = true, keyboardAware = false }: {
+  close: () => void; children: ReactNode; layout?: 'card' | 'page'; dismissible?: boolean; keyboardAware?: boolean;
+}) {
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const surface = <View style={[s.scrim, layout === 'card' && { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 14 },
+      layout === 'page' && { paddingHorizontal: 0 }]}>
+      {layout !== 'page' && dismissible && <Pressable style={StyleSheet.absoluteFill} onPress={close} accessible={false} />}
+      <View accessibilityViewIsModal importantForAccessibility="yes"
+        style={[layout === 'card' ? [s.dialog, { borderColor: t.border, backgroundColor: t.surface }]
+          : { flex: 1, width: '100%', backgroundColor: t.background }]}>
+        {children}
+      </View>
+    </View>;
+  return <Modal animationType="fade" transparent statusBarTranslucent navigationBarTranslucent
+    onRequestClose={() => { if (dismissible) close(); }}>
+    {keyboardAware ? <KeyboardAvoidingView style={s.screen} behavior="padding">{surface}</KeyboardAvoidingView> : surface}
   </Modal>;
+}
+
+export function ModalHeading({ title, close, icon, action }: {
+  title: string; close?: () => void; icon?: IconName; action?: ReactNode;
+}) {
+  const t = useTheme();
+  return <View style={[s.row, { gap: 10, minHeight: 40 }]}>
+    {icon && <View style={[s.dialogIcon, { backgroundColor: t.tint }]}><Icon name={icon} color={t.accent} size={21} /></View>}
+    <View style={{ flex: 1, minWidth: 0 }}><Txt size={19} bold header>{title}</Txt></View>
+    {action}
+    {close && <Pressable accessibilityRole="button" accessibilityLabel="Fechar" onPress={close} hitSlop={4}
+      style={[s.iconButton, { borderRadius: 20, backgroundColor: t.alt }]}>
+      <Icon name="close" size={19} color={t.muted} />
+    </Pressable>}
+  </View>;
+}
+
+export function ModalCard({ title, icon, close, dismissible = true, keyboardAware, action, children }: {
+  title: string; icon?: IconName; close: () => void; dismissible?: boolean; keyboardAware?: boolean; action?: ReactNode; children: ReactNode;
+}) {
+  return <ModalSurface close={close} dismissible={dismissible} keyboardAware={keyboardAware}>
+    <ModalHeading title={title} icon={icon} close={dismissible ? close : undefined} action={action} />
+    {children}
+  </ModalSurface>;
+}
+
+export function ConfirmDialog({ title, description, confirmLabel, cancelLabel = 'Cancelar', danger, icon, close, confirm }: {
+  title: string; description: string; confirmLabel: string; cancelLabel?: string; danger?: boolean; icon?: IconName;
+  close: () => void; confirm: () => void;
+}) {
+  return <ModalCard title={title} icon={icon} close={close}>
+    <Txt muted>{description}</Txt>
+    <Button title={confirmLabel} variant={danger ? 'danger' : 'primary'} onPress={() => { close(); confirm(); }} />
+    <Button title={cancelLabel} variant="secondary" onPress={close} />
+  </ModalCard>;
 }
 export function RadioRow({ label, selected, choose, leading }: {
   label: string; selected: boolean; choose: () => void; leading?: ReactNode;
@@ -127,8 +175,7 @@ export function ChoiceField<T extends string>({ label, value, options, change, i
       <View style={s.screen}><Txt lines={2}>{summary}</Txt></View>
       <Icon name="chevron-down" size={18} color={t.muted} />
     </Pressable>}
-    {open && <ModalCard close={close}>
-      <View style={s.between}><Txt bold size={18}>{label}</Txt><IconButton icon="close" label={`Fechar ${label.toLowerCase()}`} onPress={close} /></View>
+    {open && <ModalCard title={label} icon={icon} close={close}>
       <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
         {options.map(option => <RadioRow key={option.id} label={option.label} selected={option.id === value}
           leading={option.leading} choose={() => { close(); change(option.id); }} />)}
@@ -195,7 +242,7 @@ export function DateField({ label, value, change, clear }: { label: string; valu
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
       <Txt bold>{value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar'}</Txt><Icon name="calendar-outline" size={17} />
     </Pressable>
-    {month && <ModalCard close={() => setMonth(undefined)}>
+    {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
       <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />
       <View style={s.row}>{clear && <Button style={{ flex: 1 }} variant="secondary" title="Limpar" onPress={() => { change(''); setMonth(undefined); }} />}
         <Button style={{ flex: 1 }} variant="secondary" title="Fechar" onPress={() => setMonth(undefined)} /></View>
@@ -255,22 +302,125 @@ function Wheel({ max, value, onChange, label, jump = 0, step }: {
     {step && <View style={{ alignItems: 'center' }}><IconButton icon="remove-circle-outline" label={`Diminuir ${step.label}`} onPress={() => step.change(-1)} /></View>}
   </View>;
 }
-export function TimeField({ label, value, change, large, hero }: { label: string; value: string; change: (v: string) => void; large?: boolean; hero?: boolean }) {
-  const [editing, setEditing] = useState<number[]>(); const t = useTheme();
+const clockPart = (value: number, delta: number, count: number) => (value + delta + count) % count;
+const twoDigits = (value: number) => String(value).padStart(2, '0');
+
+function ClockDial({ value, hours, pick, finish }: { value: number; hours: boolean; pick: (value: number) => void; finish: () => void }) {
+  const t = useTheme();
+  const { width, height } = useWindowDimensions();
+  const size = Math.min(262, width - 80, Math.max(154, height - 234));
+  const center = size / 2;
+  const outer = center - 22;
+  const inner = outer * 0.62;
+  const angle = (n: number, count: number) => n * 2 * Math.PI / count;
+  const markers = hours ? Array.from({ length: 24 }, (_, n) => n) : Array.from({ length: 12 }, (_, n) => n * 5);
+  const radius = hours && value >= 12 ? inner : outer;
+  const hand = angle(value, hours ? 12 : 60);
+  const read = ({ nativeEvent: { locationX, locationY } }: GestureResponderEvent) => {
+    const x = locationX - center;
+    const y = locationY - center;
+    const distance = Math.hypot(x, y);
+    if (distance < 13) return;
+    const count = hours ? 12 : 60;
+    const relative = Math.round(Math.atan2(x, -y) * count / (2 * Math.PI));
+    const n = clockPart(0, relative, count);
+    pick(hours && distance < (outer + inner) / 2 ? n + 12 : n);
+  };
+  return <View accessible accessibilityRole="adjustable" accessibilityLabel={hours ? 'Horas no relógio' : 'Minutos no relógio'}
+    accessibilityValue={{ now: value, min: 0, max: hours ? 23 : 59 }}
+    accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+    onAccessibilityAction={e => pick(clockPart(value, e.nativeEvent.actionName === 'increment' ? 1 : -1, hours ? 24 : 60))}
+    onStartShouldSetResponder={() => true} onResponderGrant={read} onResponderMove={read} onResponderRelease={finish}
+    style={{ width: size, height: size, borderRadius: center, alignSelf: 'center', backgroundColor: t.input }}>
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <View style={{ position: 'absolute', left: center - 1, top: center - radius, width: 2, height: radius * 2,
+        transform: [{ rotate: `${hand}rad` }] }}>
+        <View style={{ width: 2, height: radius, backgroundColor: t.accent }} />
+      </View>
+      <View style={{ position: 'absolute', left: center - 3, top: center - 3, width: 6, height: 6, borderRadius: 3, backgroundColor: t.accent }} />
+      <View style={{ position: 'absolute', left: center + Math.sin(hand) * radius - 16, top: center - Math.cos(hand) * radius - 16,
+        width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: t.primary }}>
+        {!markers.includes(value) && <Txt size={12} bold color={t.onPrimary}>{twoDigits(value)}</Txt>}
+      </View>
+      {markers.map(n => {
+        const a = angle(n, hours ? 12 : 60);
+        const r = hours && n >= 12 ? inner : outer;
+        return <View key={n} style={{ position: 'absolute', left: center + Math.sin(a) * r - 16, top: center - Math.cos(a) * r - 16,
+          width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+          <Txt size={13} bold={n === value} color={n === value ? t.onPrimary : undefined}>{twoDigits(n)}</Txt>
+        </View>;
+      })}
+    </View>
+  </View>;
+}
+
+export function TimePickerDialog({ title, value, close, confirm, busy, error, clock = false }: {
+  title: string; value: string; close: () => void; confirm: (time: string) => void; busy?: boolean; error?: string; clock?: boolean;
+}) {
+  const [parts, setParts] = useState(() => value.split(':').map(Number));
+  const [jump, setJump] = useState(0);
+  const [mode, setMode] = useState<AlarmPickerMode | undefined>(() => clock ? cachedAlarmPickerMode() : 'wheel');
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    if (mode) return;
+    let mounted = true;
+    void readAlarmPickerMode().then(saved => { if (mounted) setMode(saved); });
+    return () => { mounted = false; };
+  }, [mode]);
+  const dial = mode === 'dial';
+  const toggle = () => {
+    const next = dial ? 'wheel' : 'dial';
+    setMode(next);
+    void saveAlarmPickerMode(next).catch(() => undefined);
+  };
+  const change = (index: number, n: number) => setParts(p => index === 0 ? [n, p[1]] : [p[0], n]);
+  const step = (minutes: number) => {
+    setParts(([hour, minute]) => {
+      const total = clockPart(hour * 60 + minute, minutes, 1440);
+      return [Math.floor(total / 60), total % 60];
+    });
+    setJump(n => n + 1);
+  };
+  return <ModalCard title={title} icon={clock ? undefined : 'time-outline'} close={close} dismissible={!busy}
+    action={clock && mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
+      label={dial ? 'Usar rolagem' : 'Usar relógio circular'} onPress={toggle} /> : undefined}>
+    {!mode ? <ActivityIndicator /> : dial ? <View style={{ gap: 10 }}>
+      <ClockDial value={parts[active]} hours={active === 0} pick={n => change(active, n)}
+        finish={() => { if (active === 0) setActive(1); }} />
+      <View style={[s.row, { justifyContent: 'center' }]}>
+        <Chip text="Horas" selected={active === 0} onPress={() => setActive(0)} />
+        <Chip text="Minutos" selected={active === 1} onPress={() => setActive(1)} />
+      </View>
+    </View>
+      : <View style={s.row}>
+        {parts.map((part, index) => {
+          const limit = index === 0 ? 24 : 60;
+          const label = index === 0 ? 'Hora' : 'Minuto';
+          return <Wheel key={label} label={label} max={limit - 1} value={part} jump={jump} onChange={n => change(index, n)}
+            step={clock ? { label: index === 0 ? 'uma hora' : 'cinco minutos',
+              change: delta => step(delta * (index === 0 ? 60 : 5)) } : undefined} />;
+        })}
+      </View>}
+    <ErrorLabel message={error} />
+    <Button title="Confirmar" onPress={() => confirm(parts.map(twoDigits).join(':'))} busy={busy} disabled={!mode} />
+  </ModalCard>;
+}
+
+export function TimeField({ label, value, change, large, hero, clock = hero }: {
+  label: string; value: string; change: (v: string) => void; large?: boolean; hero?: boolean; clock?: boolean;
+}) {
+  const [editing, setEditing] = useState(false); const t = useTheme();
   return <View style={{ gap: 7, flex: 1 }}>{!hero && <Txt size={13} bold>{label}</Txt>}
-    {hero ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}. Toque para alterar.`} onPress={() => setEditing(value.split(':').map(Number))}
+    {hero ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}. Toque para alterar.`} onPress={() => setEditing(true)}
       style={{ alignItems: 'center', paddingVertical: 6 }}>
       <Text style={{ color: t.text, fontSize: 76, fontWeight: '300', letterSpacing: -1, includeFontPadding: false }}>{value}</Text>
       <Txt size={13} bold color={t.accent}>Alterar horário</Txt>
     </Pressable> :
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(value.split(':').map(Number))} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
       <Txt bold size={large ? 42 : 17}>{value}</Txt><Icon name="time-outline" size={large ? 28 : 17} />
     </Pressable>}
-    {editing && <ModalCard close={() => setEditing(undefined)}><Txt size={18} bold>{label}</Txt>
-      <View style={s.row}><Wheel label="Hora" max={23} value={editing[0]} onChange={n => setEditing(v => v && [n, v[1]])} />
-        <Wheel label="Minuto" max={59} value={editing[1]} onChange={n => setEditing(v => v && [v[0], n])} /></View>
-      <Button title="Confirmar" onPress={() => { change(editing.map(n => String(n).padStart(2, '0')).join(':')); setEditing(undefined); }} />
-    </ModalCard>}
+    {editing && <TimePickerDialog title={label} value={value} clock={clock} close={() => setEditing(false)}
+      confirm={time => { change(time); setEditing(false); }} />}
   </View>;
 }
 export function DurationField({ label, value, change, min = 0, max, preview, withDays, displayText, clear, row, hint, clearLabel = 'Desativar aviso' }: {
@@ -298,11 +448,8 @@ export function DurationField({ label, value, change, min = 0, max, preview, wit
       style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
       <Txt bold size={17}>{display}</Txt><Icon name="time-outline" size={17} />
     </Pressable></>}
-    {editing && <ModalCard close={() => setEditing(undefined)}>
-      <View style={{ gap: 4 }}>
-        <Txt size={18} bold>{label}</Txt>
-        {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}
-      </View>
+    {editing && <ModalCard title={label} icon="timer-outline" close={() => setEditing(undefined)}>
+      {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}
       <View style={s.row}>
         {withDays && <Wheel label="Dias" max={Math.floor(max / 1440)} value={Math.floor(editing.minutes / 1440)} jump={editing.jump}
           step={{ label: 'um dia', change: direction => adjust(v => v + direction * 1440, true) }}
@@ -327,6 +474,9 @@ export const s = StyleSheet.create({
   iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   chip: { minHeight: 38, justifyContent: 'center', borderWidth: 1, borderRadius: 10, paddingHorizontal: 11 },
   field: { borderRadius: 12, borderWidth: 1, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
-  scrim: { flex: 1, backgroundColor: '#0009', alignItems: 'center', justifyContent: 'center', padding: 16 },
+  scrim: { flex: 1, backgroundColor: '#090d12a8', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  dialog: { width: '100%', maxWidth: 480, maxHeight: '100%', padding: 16, gap: 12, borderWidth: 1,
+    borderRadius: 24, elevation: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.24, shadowRadius: 18 },
+  dialogIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   body: { padding: 16, gap: 14, paddingBottom: 32 },
 });

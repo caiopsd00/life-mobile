@@ -1,36 +1,38 @@
 import { randomUUID } from 'expo-crypto';
 import { StatusBar } from 'expo-status-bar';
 import { DateTime } from 'luxon';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, Switch, Text, TextInput, View, useColorScheme } from 'react-native';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { ActivityIndicator, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, TextInput, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { agendaGridCache } from './agendaQueries';
-import { Agenda } from './Agenda';
+import { AlarmList } from './AlarmListView';
 import { AndroidPermissions } from './AndroidPermissions';
 import { defaultDisplaySettings, type DisplaySettings } from './agendaLayout';
 import { ViewSettings, type SettingsView } from './ViewSettings';
-import { Timeline } from './Timeline';
 import { matchesAlarmSelection } from './agendaSelection';
-import { Assistant } from './Assistant';
 import { CalendarEditor, EntryEditor, editorBack } from './Editor';
-import { GoogleCalendarSync } from './GoogleCalendarSync';
 import { createMeetForGoogleEvent, googleCalendarAvailable, sendQueuedGoogleCreation, stopGoogleCreation, syncGoogleCalendars } from './googleCalendar/sync';
-import { ImportCalendars } from './ImportCalendars';
-import { ProfilePhotoButton, ProfilePhotoSection } from './ProfileAvatar';
+import { Avatar, ProfilePhotoButton } from './ProfileAvatar';
+import { WorkspaceDrawer } from './WorkspaceDrawer';
 import { readProfilePhoto, type ProfilePhoto } from './profilePhoto';
 import { PasswordWorker } from './PasswordWorker';
 import type { DerivePassword } from './passwordCrypto';
 import { alarms, configureAlerts } from './alarms';
 import * as auth from './auth';
-import { colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, modes, today, type Calendar, type Entry, type EventAlarm } from './model';
+import { colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, modes, nextAlarmFiring, today, type Calendar, type Entry, type EventAlarm } from './model';
 import { reviewFromPages, moveReview, updateReviewQueue, type ReviewItem, type ReviewPosition } from './review';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
-import { alarmCards, dismissNextRing, setAlarmActive, type AlarmCardState } from './alarmList';
-import { nextRingLabel, waitLabel } from './alarmLabels';
-import { alarmDuration } from './AlarmSettings';
+import { dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
+import { waitLabel } from './alarmLabels';
 import { creationDefaults } from './creationDefaults';
-import { Button, Card, Chip, ErrorLabel, Field, FormActions, Icon, IconButton, Section, Txt, s, useTheme, type IconName } from './ui';
+import { Button, Card, Chip, ErrorLabel, Field, FormActions, Icon, IconButton, ModalCard, Section, SettingRow, SettingsGroup, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
+
+const Agenda = lazy(() => import('./Agenda').then(module => ({ default: module.Agenda })));
+const Timeline = lazy(() => import('./Timeline').then(module => ({ default: module.Timeline })));
+const Assistant = lazy(() => import('./Assistant').then(module => ({ default: module.Assistant })));
+const GoogleCalendarSync = lazy(() => import('./GoogleCalendarSync').then(module => ({ default: module.GoogleCalendarSync })));
+const ImportCalendars = lazy(() => import('./ImportCalendars').then(module => ({ default: module.ImportCalendars })));
 
 type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'profile';
 const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
@@ -41,15 +43,15 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   assistant: { name: 'Assistente', short: 'Assistente', icon: 'sparkles-outline' },
   profile: { name: 'Meu perfil', short: 'Perfil', icon: 'person-circle-outline' },
 };
-const primary = ['agenda', 'timeline', 'alarms'] as const;
-const drawerPages = ['calendars', 'assistant'] as const;
+const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
+const initialPage = primary[0];
 const calendarTabs = [
   { id: 'list', label: 'Agendas' },
   { id: 'import', label: 'Importar' },
   { id: 'google', label: 'Google Agenda' },
 ] as const;
 type CalendarTab = (typeof calendarTabs)[number]['id'];
-type EditorState = { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string } | { type: 'calendar'; value: Calendar };
+type EditorState = { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean } | { type: 'calendar'; value: Calendar };
 type ReviewSession = ReviewPosition & { key: symbol; items: ReviewItem[] | null };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
 
@@ -68,22 +70,38 @@ export default function App() {
 
 function Root() {
   const t = useTheme(); const [account, setAccount] = useState<auth.Account | null | undefined>();
-  const [unlocked, setUnlocked] = useState(false); const [loadError, setLoadError] = useState(false);
+  const [session, setSession] = useState<auth.SessionStatus>('locked');
+  const [loadError, setLoadError] = useState(false);
   const read = useCallback(async () => {
     setLoadError(false);
-    try { setAccount(await auth.readAccount()); } catch { setLoadError(true); }
+    try {
+      const saved = await auth.readAccount();
+      setSession(saved ? await auth.readSession(saved) : 'locked');
+      setAccount(saved);
+    } catch { setLoadError(true); }
   }, []);
   useEffect(() => { void read(); }, [read]);
-  const enter = useCallback((a: auth.Account) => { setAccount(a); setUnlocked(true); }, []);
+  const enter = useCallback(async (verified: auth.Account) => {
+    setAccount(verified);
+    await auth.writeSession(verified, 'active');
+    setSession('active');
+  }, []);
+  const leave = async (status: 'locked' | 'signedOut') => {
+    if (!account) return;
+    await auth.writeSession(account, status);
+    setSession(status);
+  };
   return <SafeAreaView style={[s.screen, { backgroundColor: t.background }]}>
     <AndroidPermissions>{loadError ? <View style={s.body}><ErrorLabel message="Não consegui abrir os dados da conta neste aparelho." /><Button title="Tentar de novo" onPress={() => void read()} /></View>
       : account === undefined ? <ActivityIndicator style={{ flex: 1 }} color={t.accent} />
-      : unlocked && account ? <Workspace account={account} accountChanged={setAccount} lock={() => setUnlocked(false)} />
-      : <SignIn account={account} enter={enter} />}</AndroidPermissions>
+      : session === 'active' && account ? <Workspace account={account} accountChanged={setAccount} leave={leave} />
+      : <SignIn account={account} autoBiometric={session === 'locked'} enter={enter} />}</AndroidPermissions>
   </SafeAreaView>;
 }
 
-function SignIn({ account, enter }: { account: auth.Account | null; enter: (account: auth.Account) => void }) {
+function SignIn({ account, autoBiometric, enter }: {
+  account: auth.Account | null; autoBiometric: boolean; enter: (account: auth.Account) => Promise<void>;
+}) {
   const t = useTheme(); const [name, setName] = useState(''); const [email, setEmail] = useState(account?.email ?? '');
   const [password, setPassword] = useState(''); const [visible, setVisible] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
   const passwordWorker = useRef<DerivePassword>(null);
@@ -100,7 +118,7 @@ function SignIn({ account, enter }: { account: auth.Account | null; enter: (acco
     setBusy(true); setError(undefined);
     try {
       const verified = await verify();
-      if (verified) enter(verified);
+      if (verified) await enter(verified);
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Não foi possível entrar.');
     } finally {
@@ -118,7 +136,7 @@ function SignIn({ account, enter }: { account: auth.Account | null; enter: (acco
     return account;
   });
   useEffect(() => {
-    if (!account?.biometric || attemptedAutomaticBiometric.current) return;
+    if (!autoBiometric || !account?.biometric || attemptedAutomaticBiometric.current) return;
     let frame: number | undefined;
     const requestPrompt = () => {
       if (frame !== undefined || attemptedAutomaticBiometric.current) return;
@@ -133,7 +151,7 @@ function SignIn({ account, enter }: { account: auth.Account | null; enter: (acco
       if (frame !== undefined) cancelAnimationFrame(frame);
       listener.remove();
     };
-  }, [account?.biometric, enterWithDigital]);
+  }, [account?.biometric, autoBiometric, enterWithDigital]);
   return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.body, { flexGrow: 1, justifyContent: 'center', paddingVertical: 24, alignItems: 'stretch' }]}>
     <View style={{ width: '100%', maxWidth: 470, alignSelf: 'center', gap: 17 }}>
       <PasswordWorker ref={passwordWorker} />
@@ -157,8 +175,11 @@ function SignIn({ account, enter }: { account: auth.Account | null; enter: (acco
   </ScrollView>;
 }
 
-function Workspace({ account, accountChanged, lock }: { account: auth.Account; accountChanged: (value: auth.Account) => void; lock: () => void }) {
-  const t = useTheme(); const [page, setPage] = useState<Page>('agenda'); const [selected, select] = useState(today);
+function Workspace({ account, accountChanged, leave }: {
+  account: auth.Account; accountChanged: (value: auth.Account) => void; leave: (status: 'locked' | 'signedOut') => Promise<void>;
+}) {
+  const t = useTheme(); const [page, setPage] = useState<Page>(initialPage); const [selected, select] = useState(today);
+  const [agendaVisited, setAgendaVisited] = useState(false);
   const [display, setDisplay] = useState(defaultDisplaySettings);
   const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
   const eventAlarmDefaults = useMemo(() => ({ ...defaults.alarm, alarmOffset: defaults.event.alarmOffset }), [defaults]);
@@ -171,11 +192,36 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
   const [importOpened, setImportOpened] = useState(false);
   const [drawer, setDrawer] = useState(false); const [editor, setEditor] = useState<EditorState>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [alarmTab, setAlarmTab] = useState<'all' | 'groups'>('all');
+  const [openAlarmGroup, setOpenAlarmGroup] = useState<string>();
+  const [quickTime, setQuickTime] = useState<string>();
+  const [quickError, setQuickError] = useState<string>();
+  const savingQuickAlarm = useRef(false);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [alarmNotice, setAlarmNotice] = useState<{ text: string; undo?: () => Promise<void> }>();
+  useEffect(() => {
+    if (!alarmNotice) return;
+    const timer = setTimeout(() => setAlarmNotice(undefined), alarmNotice.undo ? 8500 : 5500);
+    return () => clearTimeout(timer);
+  }, [alarmNotice]);
+  const [exitOpen, setExitOpen] = useState(false);
+  const openExit = () => { setDrawer(false); setExitOpen(true); };
+  const [lockError, setLockError] = useState<string>();
+  const locking = useRef(false);
+  const lockApp = async () => {
+    if (locking.current) return;
+    locking.current = true;
+    setLockError(undefined);
+    Keyboard.dismiss();
+    try { await leave('locked'); }
+    catch { setLockError('Não foi possível bloquear o Life. Tente novamente.'); }
+    finally { locking.current = false; }
+  };
   const [review, setReview] = useState<ReviewSession>();
   const [data, setData] = useState<Awaited<ReturnType<typeof db.loadOverview>>>(); const [error, setError] = useState<string>();
   const calendars = data?.calendars;
-  const defaultGridCache = useMemo(() => calendars && agendaGridCache(calendars, selection, '', t.accent, account.id),
-    [calendars, selection.alarm, selection.inPerson, selection.unassigned, t.accent, account.id]);
+  const defaultGridCache = useMemo(() => agendaVisited && calendars ? agendaGridCache(calendars, selection, '', t.accent, account.id) : undefined,
+    [agendaVisited, calendars, selection.alarm, selection.inPerson, selection.unassigned, t.accent, account.id]);
   const [alarmError, setAlarmError] = useState<string>();
   const [alarmRevision, setAlarmRevision] = useState(0);
   const lastAlarmRequest = useRef<{ data: NonNullable<typeof data>; revision: number; done: Promise<void> }>(null);
@@ -186,13 +232,15 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
     }).catch(() => { /* The default remains available. */ }).finally(() => { if (!disposed) setDisplayLoaded(true); });
     return () => { disposed = true; };
   }, []);
-  const [profilePhoto, setProfilePhoto] = useState<ProfilePhoto | null>();
+  const [profilePhoto, setProfilePhoto] = useState<ProfilePhoto>();
   useEffect(() => {
     let disposed = false;
-    void readProfilePhoto(account.id).then(photo => {
-      if (!disposed) setProfilePhoto(current => current === undefined ? photo ?? null : current);
-    }).catch(() => { if (!disposed) setProfilePhoto(current => current === undefined ? null : current); });
-    return () => { disposed = true; };
+    const idle = requestIdleCallback(() => {
+      void readProfilePhoto(account.id).then(photo => {
+        if (!disposed) setProfilePhoto(photo);
+      }).catch(() => { /* The avatar uses the local fallback. */ });
+    }, { timeout: 800 });
+    return () => { disposed = true; cancelIdleCallback(idle); };
   }, [account.id]);
   const [googleRevision, setGoogleRevision] = useState(0);
   const readLocal = useCallback(async () => {
@@ -225,7 +273,7 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
   const startup = useRef(true);
   useEffect(() => {
     if (!data || !alarms) return;
-    // Android keeps the last plan, so the first check can wait for the agenda to appear.
+    // Android keeps the last plan while the first screen reads its local alarms.
     let idle: ReturnType<typeof requestIdleCallback> | undefined;
     const plan = () => { idle = requestIdleCallback(() => { startup.current = false; void scheduleAlerts(data, alarmRevision); }, { timeout: 1000 }); };
     const timer = startup.current ? setTimeout(plan, 2500) : undefined;
@@ -235,8 +283,9 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
   useEffect(() => {
     let disposed = false;
     let syncing = false;
+    let readyForOnline = false;
     const updateOnline = () => {
-      if (!googleCalendarAvailable || syncing) return;
+      if (!readyForOnline || !googleCalendarAvailable || syncing) return;
       syncing = true;
       void syncGoogleCalendars().then(result => {
         if (disposed || !result.accounts) return;
@@ -250,7 +299,12 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
     };
     refresh();
     let initialSync: ReturnType<typeof requestIdleCallback> | undefined;
-    const firstSync = setTimeout(() => { initialSync = requestIdleCallback(updateOnline, { timeout: 1000 }); }, 3000);
+    const firstSync = setTimeout(() => {
+      initialSync = requestIdleCallback(() => {
+        readyForOnline = true;
+        if (AppState.currentState !== 'background') updateOnline();
+      }, { timeout: 1000 });
+    }, 3000);
     const listener = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
     const poll = googleCalendarAvailable ? setInterval(() => {
       if (AppState.currentState === 'active') updateOnline();
@@ -263,15 +317,16 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
   }, [refresh]);
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawer) { setDrawer(false); return true; }
       if ((review || editor) && editorBack.current?.()) return true;
       if (review) { setReview(undefined); return true; }
       if (editor) { setEditor(undefined); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
-      if (page !== 'agenda') { setPage('agenda'); return true; }
+      if (page !== initialPage) { setPage(initialPage); return true; }
       return false;
     });
     return () => back.remove();
-  }, [calendarTab, editor, page, review]);
+  }, [calendarTab, drawer, editor, page, review]);
   const revision = data?.revision ?? 0;
   const alarmList = useLocalQuery(data && page === 'alarms' && !editor && !review
     ? JSON.stringify(data.calendars.map(c => [c.id, c.mode])) : undefined, revision, () => db.loadAlarmEntries(data!));
@@ -334,8 +389,8 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
       setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[data.calendars.length % colors.length], mode: 'silent', visible: true } }); return;
     }
     if (page === 'alarms') {
-      const record = freshEntry(randomUUID(), null, today(), 'alarm');
-      setEditor({ type: 'entry', value: { ...record, ...defaults.alarm, alarmOffset: 0 } });
+      setQuickError(undefined);
+      setQuickTime(quickAlarmTime());
       return;
     }
     if (!data.calendars.length) return;
@@ -355,6 +410,36 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
     // The plan is sent in the background; a failure appears in the alarm banner.
     void scheduleAlerts(await readLocal(), alarmRevision);
   };
+  const confirmQuickAlarm = async (time: string) => {
+    if (savingQuickAlarm.current) return;
+    savingQuickAlarm.current = true;
+    setQuickBusy(true); setQuickError(undefined);
+    try {
+      const entry = quickAlarm(randomUUID(), time, defaults.alarm);
+      await db.saveEntry(entry);
+      // The editor starts from the saved entry. The stored alert is armed before opening it.
+      try { await scheduleAlerts(await readLocal(), alarmRevision); }
+      catch { setAlarmError('O alarme foi salvo. Não foi possível atualizar os disparos no Android.'); }
+      const now = DateTime.local();
+      const next = nextAlarmFiring(entry, now);
+      setAlarmNotice({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo' });
+      setQuickTime(undefined);
+      setEditor({ type: 'entry', value: entry, alreadySaved: true });
+    } catch {
+      setQuickError('Não foi possível salvar o despertador. Tente novamente.');
+    } finally {
+      savingQuickAlarm.current = false;
+      setQuickBusy(false);
+    }
+  };
+  const removeAlarm = async (card: AlarmCardState) => {
+    const removed = await db.removeAlarmCard(card.entry.id, card.alarm.id);
+    setAlarmNotice({ text: 'Alarme excluído', undo: async () => {
+      await db.restoreAlarmCard(removed);
+      void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
+    } });
+    void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
+  };
   const publish = async (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string) => {
     await db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail);
     refresh();
@@ -370,6 +455,7 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
   const managedEditorEntry = editor?.type === 'entry' && (editor.value.googleSource || editor.value.googlePending)
     ? context.value?.entry : undefined;
   const navigate = (p: Page) => {
+    if (p === 'agenda') setAgendaVisited(true);
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
     if (p === 'calendars' && page !== 'calendars') { setCalendarTab('list'); setImportOpened(false); }
     setPage(p); setDrawer(false); setEditor(undefined);
@@ -386,12 +472,30 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
     return () => { show.remove(); hide.remove(); };
   }, [assistantVisible]);
   const heading = review ? 'Revisar eventos' : editor ? editor.type === 'calendar' ? 'Configurar agenda' : editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso' : nav[page].name;
-  return <KeyboardAvoidingView style={s.screen} enabled={assistantVisible} behavior="padding" keyboardVerticalOffset={top}>
+  return <WorkspaceDrawer open={drawer} onChange={setDrawer} swipeEnabled={!editor && !review && !settingsOpen && !quickTime && !exitOpen}
+    menu={<>
+      <Brand />
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 18 }}>
+        <DrawerItem icon="lock-closed-outline" label="Bloquear App" onPress={() => void lockApp()} />
+        <ErrorLabel message={lockError} />
+        <DrawerItem icon="sync-outline" label="Sincronizar Agendas" onPress={() => { navigate('calendars'); setCalendarTab('google'); }} />
+        <DrawerItem icon="list-outline" label="Revisar eventos" onPress={startReview} />
+      </ScrollView>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
+        style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
+        <Avatar size={38} photo={profilePhoto} />
+        <View style={s.screen}><Txt bold lines={2}>{account.name}</Txt></View>
+      </Pressable>
+    </>}>
+  <KeyboardAvoidingView style={s.screen} enabled={assistantVisible} behavior="padding" keyboardVerticalOffset={top}>
     <View style={{ minHeight: 61, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <IconButton icon={review || editor ? 'arrow-back' : 'menu-outline'} label={review || editor ? 'Voltar' : 'Abrir menu'}
-        onPress={() => review ? closeReview() : editor ? setEditor(undefined) : setDrawer(true)} />
+        onPress={() => {
+          if (review) closeReview();
+          else if (editor) setEditor(undefined);
+          else { Keyboard.dismiss(); setDrawer(true); }
+        }} />
       <View style={{ flex: 1 }}>{!review && !editor && page === 'agenda' ? <Brand /> : <Txt size={20} bold>{heading}</Txt>}</View>
-      {!review && !editor && page === 'agenda' && <IconButton icon="sparkles-outline" label="Criar evento com IA" onPress={() => navigate('assistant')} />}
       {!review && !editor && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
         onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
       {!review && !editor && <ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} />}
@@ -399,7 +503,7 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
     {alarmError && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
       <ErrorLabel message={alarmError} /><Chip text="Tentar armar novamente" onPress={refreshAlarms} />
     </View>}
-    {error && <View style={s.body}><ErrorLabel message={error} /><Button title="Tentar de novo" onPress={refresh} /></View>}
+    {error && <View style={[s.body, !data && s.screen]}><ErrorLabel message={error} /><Button title="Tentar de novo" onPress={refresh} /></View>}
     {!error && !(data && displayLoaded) && <ActivityIndicator style={{ flex: 1 }} color={t.accent} />}
     {data && displayLoaded && (review ? review.items === null ?
       reviewError ? <View style={s.body}><ErrorLabel message="Não consegui carregar a revisão." /><Button title="Tentar novamente" onPress={() => retryReview(v => v + 1)} /></View>
@@ -425,7 +529,7 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
         </View></FormActions>
       </>}
     </> : editor ? editor.type === 'entry' ?
-      !context.value ? <View style={s.body}>{context.error ? <>
+      !context.value && !editor.alreadySaved ? <View style={s.body}>{context.error ? <>
         <ErrorLabel message={context.error} /><Button title="Tentar novamente" onPress={context.retry} />
       </> : <ActivityIndicator color={t.accent} />}</View> : <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={managedEditorEntry ?? editor.value} occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
         parent={entryParent}
@@ -436,7 +540,7 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
             setTimelinePosition(undefined);
           }
         }}
-        existing={entryExists} timelineDefault={entryParent?.includeInTimeline} initialAlarmId={editor.alarmId}
+        existing={entryExists || !!editor.alreadySaved} timelineDefault={entryParent?.includeInTimeline} initialAlarmId={editor.alarmId}
         close={() => setEditor(undefined)} save={async e => {
           await write(() => db.saveEntry(e, editor.value));
           if (page === 'timeline' && eventStatus(e, editor.occurrenceStatus) === 'done' &&
@@ -447,13 +551,14 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
         <ErrorLabel message={count.error} /><Button title="Tentar novamente" onPress={count.retry} />
       </> : <ActivityIndicator color={t.accent} />}</View> : <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
         close={() => setEditor(undefined)} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />
-      : <>
-        <View style={s.screen}>
+      : <View style={s.screen}>
+        <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={data.calendars} selection={selection}
             day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => { displayChanged.current = true; setDisplay(current => ({ ...current, agenda })); }} add={(d, time) => data.calendars.length ? create(d, time) : navigate('calendars')} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={data.calendars} selection={selection} open={open}
             filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} />}
-          {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} calendars={data.calendars}
+          {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
+            openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} remove={removeAlarm}
             open={(entry, alarmId) => setEditor({ type: 'entry', value: entry, alarmId })} report={setAlarmError}
             setActive={(entry, alarm, active) => write(() => db.saveEntry(setAlarmActive(entry, alarm, active)))}
             dismiss={(entry, alarm, day) => write(() => db.saveEntry(dismissNextRing(entry, alarm, day)))} /> :
@@ -493,14 +598,16 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
           {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars}
             eventSaved={async () => { void scheduleAlerts(await readLocal(), alarmRevision); }}
             viewEvent={event => { select(event.startDay); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'profile' && <Profile account={account} accountChanged={accountChanged} lock={lock} openAssistant={() => navigate('assistant')}
-            photo={profilePhoto} photoChanged={setProfilePhoto} />}
+          {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={openExit} photo={profilePhoto} />}
+        </Suspense>
           {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => page === 'alarms' || data.calendars.length ? create() : navigate('calendars')}
-            style={{ position: 'absolute', bottom: 14, right: 15, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: t.primary, paddingHorizontal: 15, borderRadius: 19, elevation: 4 }}>
-            <Icon name="add" color={t.onPrimary} size={23} /><Txt color={t.onPrimary} bold size={13}>{page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'}</Txt>
+            style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
+              backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
+            <Icon name="add" color={t.onPrimary} size={27} />
           </Pressable>}
-        </View>
-        {!(assistantVisible && assistantKeyboard) && <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+        </View>)}
+        {!review && !editor && !(assistantVisible && assistantKeyboard) && <View accessibilityRole="tablist"
+          style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           {primary.map(p => <Pressable key={p} accessibilityRole="tab" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
             android_ripple={{ color: t.tint, borderless: true, radius: 36 }}
             style={{ flex: 1, minHeight: 57, paddingVertical: 5, gap: 3, justifyContent: 'center', alignItems: 'center' }}>
@@ -508,34 +615,64 @@ function Workspace({ account, accountChanged, lock }: { account: auth.Account; a
             <Txt size={11} bold={page === p} color={page === p ? t.accent : t.muted}>{nav[p].short}</Txt>
           </Pressable>)}
         </View>}
-      </>)}
+    {page === 'alarms' && alarmNotice && <View accessibilityLiveRegion="polite"
+      style={[s.between, { position: 'absolute', left: 12, right: 12, bottom: editor ? 80 : 130, paddingHorizontal: 14,
+        minHeight: 48, paddingVertical: 5, backgroundColor: t.surface, borderColor: t.border, borderWidth: 1, borderRadius: 18, elevation: 8 }]}>
+      <View style={{ flex: 1 }}><Txt size={14}>{alarmNotice.text}</Txt></View>
+      {alarmNotice.undo && <Pressable accessibilityRole="button" hitSlop={6} style={{ padding: 10 }} onPress={() => {
+        setAlarmNotice(undefined);
+        void alarmNotice.undo?.().catch(() => setAlarmError('Não foi possível desfazer a exclusão do despertador.'));
+      }}><Txt size={14} bold color={t.accent}>Desfazer</Txt></Pressable>}
+    </View>}
+    {quickTime && <TimePickerDialog title="Horário do despertador" value={quickTime} clock busy={quickBusy} error={quickError}
+      close={() => { if (!savingQuickAlarm.current) setQuickTime(undefined); }} confirm={time => void confirmQuickAlarm(time)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}
       hasUnassigned={!!unassigned.value}
       apply={applySettings} close={() => setSettingsOpen(false)} />}
-    {drawer && <Modal visible transparent animationType="fade" onRequestClose={() => setDrawer(false)}>
-      <View style={{ flex: 1, backgroundColor: '#0009', flexDirection: 'row' }}><SafeAreaView style={{ width: '55%', maxWidth: 350, padding: 15, backgroundColor: t.surface, borderTopRightRadius: 26 }}>
-        <View style={s.between}><Brand /><IconButton icon="close" label="Fechar menu" onPress={() => setDrawer(false)} /></View>
-        <ScrollView contentContainerStyle={{ gap: 8, paddingVertical: 20 }}>
-          {data && <Pressable accessibilityRole="button" onPress={startReview} style={[s.row, { minHeight: 53, paddingHorizontal: 13 }]}>
-            <Icon name="list-outline" />
-            <Txt bold>Revisar eventos</Txt>
-          </Pressable>}
-          {drawerPages.map(p =>
-          <Pressable key={p} accessibilityRole="button" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
-            style={{ ...s.row, minHeight: 53, gap: 13, paddingHorizontal: 13, borderRadius: 13, backgroundColor: p === page ? t.primary : 'transparent' }}>
-            <Icon name={nav[p].icon} color={p === page ? t.onPrimary : t.muted} /><Txt bold color={p === page ? t.onPrimary : undefined}>{nav[p].name}</Txt>
-          </Pressable>)}</ScrollView>
-        <Txt bold>{account.name}</Txt><Txt muted size={13}>Conta local</Txt>
-        <Pressable accessibilityRole="button" style={{ ...s.row, minHeight: 52 }} onPress={lock}><Icon name="lock-closed-outline" /><Txt bold>Bloquear app</Txt></Pressable>
-      </SafeAreaView><Pressable style={s.screen} accessibilityLabel="Fechar menu" onPress={() => setDrawer(false)} /></View>
-    </Modal>}
-  </KeyboardAvoidingView>;
+    {exitOpen && <ExitDialog close={() => setExitOpen(false)} leave={leave} />}
+  </KeyboardAvoidingView>
+  </WorkspaceDrawer>;
 }
 
-function Profile({ account, accountChanged, lock, openAssistant, photo, photoChanged }: {
-  account: auth.Account; accountChanged: (a: auth.Account) => void; lock: () => void; openAssistant: () => void;
-  photo?: ProfilePhoto | null; photoChanged: (photo: ProfilePhoto | null) => void;
+function DrawerItem({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+    android_ripple={{ color: t.tint }} style={[s.row, { minHeight: 53, gap: 12, paddingHorizontal: 10, borderRadius: 13, overflow: 'hidden' }]}>
+    <Icon name={icon} size={22} color={t.accent} />
+    <View style={s.screen}><Txt bold>{label}</Txt></View>
+  </Pressable>;
+}
+
+function ExitDialog({ close, leave }: {
+  close: () => void; leave: (status: 'locked' | 'signedOut') => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const changing = useRef(false);
+  const cancel = () => { if (!changing.current) close(); };
+  const choose = async (status: 'locked' | 'signedOut') => {
+    if (changing.current) return;
+    changing.current = true;
+    setBusy(true); setError(undefined);
+    try { await leave(status); }
+    catch { setError('Não consegui atualizar o acesso ao Life. Tente novamente.'); }
+    finally { changing.current = false; setBusy(false); }
+  };
+  return <ModalCard title="Bloquear ou sair?" icon="log-out-outline" close={cancel} dismissible={!busy}>
+    <SettingsGroup>
+      <SettingRow icon="lock-closed-outline" label="Bloquear app" hint="Protege o Life. Use sua digital ou senha para desbloquear."
+        onPress={busy ? undefined : () => void choose('locked')} />
+      <SettingRow icon="log-out-outline" label="Sair da conta" hint="Encerra a sessão neste aparelho. Seus dados ficam salvos."
+        onPress={busy ? undefined : () => void choose('signedOut')} />
+    </SettingsGroup>
+    <ErrorLabel message={error} />
+    <Button title="Cancelar" variant="secondary" onPress={cancel} busy={busy} />
+  </ModalCard>;
+}
+
+function Profile({ account, accountChanged, openExit, photo }: {
+  account: auth.Account; accountChanged: (a: auth.Account) => void; openExit: () => void; photo?: ProfilePhoto;
 }) {
   const [name, setName] = useState(account.name);
   const [error, setError] = useState<string>(); const [feedback, setFeedback] = useState<string>();
@@ -577,7 +714,12 @@ function Profile({ account, accountChanged, lock, openAssistant, photo, photoCha
   };
   return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
     <PasswordWorker ref={passwordWorker} />
-    <ProfilePhotoSection profile={account.id} photo={photo} onChange={photoChanged} />
+    <Section title="Meu perfil">
+      <View style={[s.row, { gap: 12 }]}>
+        <Avatar size={56} photo={photo} />
+        <View style={s.screen}><Txt bold size={18}>{account.name}</Txt></View>
+      </View>
+    </Section>
     <Section title="Seus dados">
       <Field label="Nome" value={name} onChangeText={setName} maxLength={80} /><Txt muted size={13}>{account.email}</Txt>
       <Button title="Salvar perfil" busy={busy === 'profile'} onPress={() => void run('profile', () => auth.renameAccount(account, name), 'Perfil atualizado.')} />
@@ -596,112 +738,9 @@ function Profile({ account, accountChanged, lock, openAssistant, photo, photoCha
           onPress={() => void run('unlink', () => auth.unlinkBiometric(account), 'Desbloqueio por digital desativado.')} />}
       </>}
       <Txt muted size={12}>O Android autoriza as biometrias cadastradas no aparelho. Você também pode continuar entrando com sua senha.</Txt>
-      <Button title="Bloquear app" variant="secondary" icon="lock-closed-outline" onPress={() => { if (!pending.current) lock(); }} />
+      <Button title="Sair" variant="secondary" icon="log-out-outline" onPress={() => { if (!pending.current) openExit(); }} />
     </Section>
     <ErrorLabel message={error} />{feedback && <Txt>{feedback}</Txt>}
-    <Section title="ChatGPT"><Txt muted size={13}>Conexão opcional para criar eventos no Life.</Txt><Button title="Abrir assistente" variant="secondary" onPress={openAssistant} /></Section>
     <Txt muted size={12}>O Life funciona offline. Desinstalar ou apagar os dados do app remove a agenda local.</Txt>
   </ScrollView>;
-}
-
-function AlarmList({ entries, calendars, open, setActive, dismiss, report }: {
-  entries: Entry[]; calendars: Calendar[]; open: (entry: Entry, alarmId: string) => void;
-  setActive: (entry: Entry, alarm: EventAlarm, active: boolean) => Promise<void>;
-  dismiss: (entry: Entry, alarm: EventAlarm, day: string) => Promise<void>;
-  report: (error: string) => void;
-}) {
-  const t = useTheme(); const [sending, setSending] = useState<string>();
-  // The switch moves at once; the saved value replaces it when the list reloads.
-  const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
-  useEffect(() => setOptimistic({}), [entries]);
-  const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60_000));
-  const readSnoozes = useCallback(() => {
-    try { return new Map<string, number>((alarms?.snoozes?.() ?? []).map(item => [item.source, item.at])); } catch { return new Map<string, number>(); }
-  }, []);
-  const [snoozes, setSnoozesState] = useState(readSnoozes);
-  // Keeps the same map while nothing changed, so the cards are not rebuilt on every tick.
-  const setSnoozes = useCallback((next: Map<string, number>) => setSnoozesState(current =>
-    current.size === next.size && [...next].every(([source, at]) => current.get(source) === at) ? current : next), []);
-  useEffect(() => {
-    const tick = () => { setMinute(Math.floor(Date.now() / 60_000)); setSnoozes(readSnoozes()); };
-    const timer = setInterval(tick, 15_000);
-    const listener = AppState.addEventListener('change', state => { if (state === 'active') tick(); });
-    return () => { clearInterval(timer); listener.remove(); };
-  }, [readSnoozes, setSnoozes]);
-  useEffect(() => setSnoozes(readSnoozes()), [entries, readSnoozes, setSnoozes]);
-  const run = async (source: string, job: () => Promise<void>, failure: string) => {
-    if (sending) return;
-    setSending(source);
-    try { await job(); } catch { report(failure); } finally { setSending(undefined); }
-  };
-  const toggleAlarm = (card: AlarmCardState, active: boolean) => {
-    setOptimistic(current => ({ ...current, [card.source]: active }));
-    void run(card.source, () => setActive(card.entry, card.alarm, active).catch(error => {
-      setOptimistic(current => { const { [card.source]: _, ...rest } = current; return rest; });
-      throw error;
-    }), 'Não foi possível alterar o despertador.');
-  };
-  const stopSnooze = (card: AlarmCardState) => Alert.alert('Parar a soneca?', `${card.title} não vai tocar de novo agora.`, [
-    { text: 'Manter soneca', style: 'cancel' },
-    { text: 'Parar soneca', style: 'destructive', onPress: () => void run(card.source, async () => {
-      await alarms?.cancelSnooze?.(card.source);
-      setSnoozes(readSnoozes());
-    }, 'Não foi possível parar a soneca.') },
-  ]);
-  const byId = useMemo(() => new Map(calendars.map(calendar => [calendar.id, calendar])), [calendars]);
-  const now = useMemo(() => DateTime.fromMillis(minute * 60_000), [minute]);
-  const cards = useMemo(() => alarmCards(entries, now, snoozes), [entries, now, snoozes]);
-  const upcoming = cards.reduce<number | undefined>((first, card) => {
-    if (!(optimistic[card.source] ?? card.active)) return first;
-    const at = card.snoozedUntil ?? card.nextAt;
-    return at === undefined || first !== undefined && first <= at ? first : at;
-  }, undefined);
-  return <FlatList style={s.screen} data={cards} keyExtractor={card => card.source} extraData={[optimistic, sending]}
-    contentContainerStyle={[s.body, { paddingBottom: 96, gap: 10 }]} initialNumToRender={8} windowSize={5}
-    ListHeaderComponent={<View style={{ gap: 2, paddingHorizontal: 4, paddingBottom: 4 }}>
-      <Txt size={22} bold header>{upcoming === undefined ? 'Nenhum despertador ligado' : `Próximo alarme ${waitLabel(Math.ceil((upcoming - Date.now()) / 60_000))}`}</Txt>
-      {upcoming !== undefined && <Txt muted>{nextRingLabel(DateTime.fromMillis(upcoming), now).split(' · ')[0]}</Txt>}
-      {!alarms && <Txt muted>O disparo nativo requer o APK do Life.</Txt>}
-    </View>}
-    ListEmptyComponent={<Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
-    renderItem={({ item: card }) => {
-      const { entry, alarm, source, title } = card;
-      const calendar = entry.calendarId === null ? undefined : byId.get(entry.calendarId);
-      const standalone = entry.kind === 'alarm';
-      const on = optimistic[source] ?? card.active;
-      const color = entry.color || calendar?.color || t.accent;
-      const busy = sending === source;
-      const offset = alarm.alarmOffset ?? 0;
-      const details = [
-        !standalone && calendar?.name,
-        !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
-        !card.canRing && 'O compromisso já passou',
-      ].filter(Boolean).join(' · ');
-      const status = on ? card.snoozedUntil ? `em soneca até ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}`
-        : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
-      return <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${card.time}, ${card.pauseLabel ?? card.dayLabel}, ${status}. Toque para editar.`}
-        onPress={() => open(entry, alarm.id)} android_ripple={{ color: `${color}55` }}
-        style={{ borderRadius: 24, paddingHorizontal: 18, paddingVertical: 14, gap: 4, overflow: 'hidden', borderWidth: 1,
-          backgroundColor: on ? `${color}30` : t.surface, borderColor: on ? `${color}99` : t.border }}>
-        <View style={[s.row, { minHeight: 28 }]}>
-          {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
-          <Txt size={13} bold color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt>
-          <View style={{ flex: 1, minWidth: 0 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
-          {on && card.snoozedUntil !== undefined ? <Pressable accessibilityRole="button" accessibilityLabel={`Em soneca até ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}. Toque para parar a soneca.`}
-            onPress={() => stopSnooze(card)} hitSlop={10} disabled={busy}>
-            <Txt size={13} bold color={t.text}>Em soneca até {DateTime.fromMillis(card.snoozedUntil).toFormat(DateTime.fromMillis(card.snoozedUntil).hasSame(now, 'day') ? 'HH:mm' : "ccc', 'HH:mm", { locale: 'pt-BR' })}</Txt>
-          </Pressable> : on && card.dismissible && card.nextDay ? <Pressable accessibilityRole="button" accessibilityLabel={`Dispensar o próximo toque de ${title}`}
-            onPress={() => void run(source, () => dismiss(entry, alarm, card.nextDay!), 'Não foi possível dispensar o despertador.')} hitSlop={10} disabled={busy}>
-            <Txt size={13} bold color={t.text}>Dispensar</Txt>
-          </Pressable> : null}
-        </View>
-        <View style={s.between}>
-          <Text style={{ fontSize: 46, lineHeight: 54, color: on ? t.text : t.muted, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
-          <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={busy || !card.canRing && !on}
-            onValueChange={value => toggleAlarm(card, value)} trackColor={{ true: t.primary, false: t.border }}
-            thumbColor={on ? t.accent === t.primary ? '#f2f2f3' : t.onPrimary : undefined} />
-        </View>
-        {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
-      </Pressable>;
-    }} />;
 }

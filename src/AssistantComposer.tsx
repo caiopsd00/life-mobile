@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image, Keyboard, Pressable, TextInput, View } from 'react-native';
 import { attachmentUri } from './chatgpt/attachments';
 import { maxAttachments, maxChatText, type Attachment } from './chatgpt/history';
-import { Button, ErrorLabel, Icon, IconButton, ModalCard, Txt, s, useTheme, type IconName } from './ui';
+import { Button, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from './ui';
 
 type Props = {
   text: string; files: Attachment[]; error?: string; disabled: boolean;
@@ -44,9 +44,7 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
           disabled={!sending && !canSend} onPress={sending ? stop : send} filled primary />
       </View>}
     </View>
-    {showSources && <ModalCard close={() => setShowSources(false)}>
-      <View style={s.between}><Txt bold size={18}>Adicionar à mensagem</Txt>
-        <IconButton icon="close" label="Cancelar anexo" onPress={() => setShowSources(false)} /></View>
+    {showSources && <ModalCard title="Adicionar à mensagem" icon="attach-outline" close={() => setShowSources(false)}>
       <Button title="Fotos" variant="secondary" icon="image-outline" onPress={() => { setShowSources(false); attach('image'); }} />
       <Button title="Arquivos" variant="secondary" icon="folder-open-outline" onPress={() => { setShowSources(false); attach('file'); }} />
     </ModalCard>}

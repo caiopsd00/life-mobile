@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { colors, frequencies, weekdayLabels, type Entry, type Frequency } from './model';
-import { Button, Chip, ChoiceField, DateField, ErrorLabel, Field, IconButton, ModalCard, Txt, s } from './ui';
+import { Button, Chip, ChoiceField, DateField, ErrorLabel, Field, ModalCard, Txt, s } from './ui';
 
 type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until'>;
 type RepeatChoice = Frequency | 'imported' | 'custom';
@@ -34,8 +34,7 @@ export function RepeatField({ entry, imported, change }: {
           { frequency: entry.frequency, interval: entry.interval, weekdays: entry.weekdays, until: entry.until });
       } else change(choice === 'imported' ? choice : simpleRepeat(choice));
     }} />
-    {custom && <ModalCard close={close}>
-      <View style={s.between}><Txt bold size={18}>Personalizar repetição</Txt><IconButton icon="close" label="Fechar repetição" onPress={close} /></View>
+    {custom && <ModalCard title="Personalizar repetição" icon="repeat-outline" close={close}>
       <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 12 }}>
         <View style={s.wrap}>{presets.slice(1).map(({ id }) => <Chip key={id} text={frequencies[id]} selected={id === custom.frequency}
           onPress={() => setCustom({ ...custom, frequency: id })} />)}</View>

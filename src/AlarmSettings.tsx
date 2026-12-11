@@ -1,10 +1,13 @@
 import { DateTime } from 'luxon';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Keyboard, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { alarmGroupName } from './alarmList';
 import { alarms, type AlarmTone } from './alarms';
+import { loadAlarmGroupNames } from './storage';
+import { useLocalQuery } from './useLocalQuery';
 import { alarmPauseFor, alarmRamp, dayKey, defaultAlarmNotice, defaultRingMinutes, maxAlarmAdvance, maxRingMinutes, maxSnooze, nextAlarmTime, rampChoices, selectAlarmPauseDay,
   validateAlarmPause, type AlarmPause, type Entry, type EventAlarm } from './model';
-import { Button, CalendarGrid, ChoiceField, DurationField, ErrorLabel, Field, Icon, IconButton, ModalCard, SettingRow, SettingsGroup, TimeField, Toggle, Txt, s, useTheme } from './ui';
+import { Button, CalendarGrid, ChoiceField, DurationField, ErrorLabel, Field, Icon, ModalCard, SettingRow, SettingsGroup, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
 export function alarmDuration(minutes: number) {
   const days = Math.floor(minutes / 1440);
@@ -33,7 +36,7 @@ export function AlarmControls({ entry, alarm, standalone, change, nameRow }: {
   return <>
     {!standalone && <>
       <AlarmTextField title={entry.title} value={alarm.text ?? ''} change={v => update('text', v)} />
-      {entry.allDay && <TimeField label="Hora do despertador" value={alarm.alarmTime} change={v => update('alarmTime', v)} />}
+      {entry.allDay && <TimeField clock label="Hora do despertador" value={alarm.alarmTime} change={v => update('alarmTime', v)} />}
       <DurationField label="Antecedência" value={alarm.alarmOffset ?? 0} max={maxAlarmAdvance} withDays change={v => update('alarmOffset', v)}
         preview={(minutes, openedAt) => {
           const at = nextAlarmTime(entry, DateTime.fromMillis(openedAt), minutes, alarm);
@@ -41,16 +44,15 @@ export function AlarmControls({ entry, alarm, standalone, change, nameRow }: {
         }} />
     </>}
     <SettingsGroup>
-      <AlarmPauseField row value={pause} zone={entry.zone} change={alarmPause => change({
-        ...alarm, alarmPause, alarmEnabled: true, alarmSkipDay: '',
-      }, true)} />
-    </SettingsGroup>
-    <SettingsGroup>
       {nameRow}
       <AlarmSoundField row value={alarm.sound} tone={alarm.alarmTone} change={(sound, tone) => change({ ...alarm, sound: sound === 'gentle' ? 'default' : sound, alarmTone: tone ?? null })} />
       <Toggle icon="phone-portrait-outline" label="Vibrar" value={alarm.vibrate} onChange={v => update('vibrate', v)} />
+      <AlarmGroupField value={alarm.alarmGroup ?? ''} change={value => update('alarmGroup', value)} />
     </SettingsGroup>
     <SettingsGroup>
+      <AlarmPauseField row value={pause} zone={entry.zone} change={alarmPause => change({
+        ...alarm, alarmPause, alarmEnabled: true, alarmSkipDay: '',
+      }, true)} />
       <SettingRow icon="options-outline" label="Controles avançados" hint={advanced ? undefined : `Volume gradual ${rampLabel(ramp).toLowerCase()} · soneca ${alarmDuration(alarm.snooze)}`}
         onPress={() => setAdvanced(value => !value)}
         right={<Icon name={advanced ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />} />
@@ -67,6 +69,37 @@ export function AlarmControls({ entry, alarm, standalone, change, nameRow }: {
         displayText={alarm.alarmNoticeOffset == null ? 'Sem aviso' : `${alarmDuration(alarm.alarmNoticeOffset)} antes`} change={v => update('alarmNoticeOffset', v)}
         clear={alarm.alarmNoticeOffset == null ? undefined : () => update('alarmNoticeOffset', null)} />}
     </SettingsGroup>
+  </>;
+}
+
+function AlarmGroupField({ value, change }: { value: string; change: (group: string) => void }) {
+  const t = useTheme();
+  const [draft, setDraft] = useState<string>();
+  const [typed, setTyped] = useState(false);
+  const { value: names } = useLocalQuery(draft === undefined ? undefined : 'alarm-groups', 0, loadAlarmGroupNames);
+  const normalized = (text: string) => alarmGroupName(text).normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR');
+  const query = typed ? normalized(draft ?? '') : '';
+  const matches = names?.filter(name => normalized(name).includes(query));
+  const close = () => { Keyboard.dismiss(); setDraft(undefined); };
+  const confirm = (name: string) => { change(alarmGroupName(name)); close(); };
+  return <>
+    <SettingRow icon="folder-outline" label="Grupo" value={value || 'Sem grupo'}
+      accessibilityLabel={`Grupo do despertador. ${value || 'Sem grupo'}`} onPress={() => { setTyped(false); setDraft(value); }} />
+    {draft !== undefined && <ModalCard title="Grupo do despertador" icon="folder-outline" close={close} keyboardAware>
+      <Field label="Nome do grupo" value={draft} placeholder="Buscar ou criar grupo" maxLength={40} selectTextOnFocus
+        returnKeyType="done" onSubmitEditing={() => confirm(draft)} onChangeText={text => { setTyped(true); setDraft(text); }} />
+      {!!matches?.length && <ScrollView keyboardShouldPersistTaps="handled"
+        style={{ maxHeight: 148, borderTopWidth: 1, borderColor: t.border }}>
+        {matches.map(name => <Pressable key={name} accessibilityRole="button" accessibilityLabel={`Usar grupo ${name}`}
+          onPress={() => confirm(name)} style={[s.row, { minHeight: 44, paddingHorizontal: 8, gap: 10 }]}
+          android_ripple={{ color: t.tint }}>
+          <Icon name="folder-outline" size={16} color={t.muted} />
+          <View style={s.screen}><Txt size={14}>{name}</Txt></View>
+          {name === draft && <Icon name="checkmark" size={16} color={t.accent} />}
+        </Pressable>)}
+      </ScrollView>}
+      <Button title="Confirmar grupo" onPress={() => confirm(draft)} />
+    </ModalCard>}
   </>;
 }
 
@@ -136,8 +169,7 @@ export function AlarmPauseField({ value, zone, change, row }: { value?: AlarmPau
       <View style={s.screen}><Txt bold>Pausa do despertador</Txt><Txt muted size={13}>{summary}</Txt></View>
       <Icon name="chevron-forward" color={t.muted} size={16} />
     </Pressable>}
-    {editing && <ModalCard close={close}>
-      <View style={s.between}><Txt bold size={18}>Pausar despertador</Txt><IconButton icon="close" label="Fechar pausa" onPress={close} /></View>
+    {editing && <ModalCard title="Pausar despertador" icon="pause-circle-outline" close={close}>
       <View style={{ gap: 3 }}>
         {startDay || endDay ? <>
           {startDay && <Txt bold size={14} color={t.accent}>Início · {showDate(startDay)}</Txt>}
@@ -202,8 +234,7 @@ export function AlarmSoundField({ value, tone, change, row }: {
       <View style={s.screen}><Txt lines={2} bold>{name}</Txt></View><Icon name="chevron-down" color={t.muted} size={16} />
     </Pressable></>}
     {value === 'silent' && alarms && !alarms.replaceWithPauses && <Txt muted size={12}>Atualize o build do Life para disparar sem som.</Txt>}
-    {open && <ModalCard close={() => setOpen(false)}>
-      <View style={s.between}><Txt bold size={18}>Som do despertador</Txt><IconButton icon="close" label="Fechar lista de sons" onPress={() => setOpen(false)} /></View>
+    {open && <ModalCard title="Som do despertador" icon="volume-high-outline" close={() => setOpen(false)}>
       <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
         {options.map(option => {
           const selected = option.sound === currentSound && option.tone?.uri === (currentSound === 'custom' ? tone?.uri : undefined);

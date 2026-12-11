@@ -6,6 +6,20 @@ import type { DerivePassword } from './passwordCrypto';
 export type Account = { id: string; name: string; email: string; salt: string; verifier: string; biometric: boolean; rounds: number; biometricKey?: "life" };
 const accountKey = 'life.local.account.v1';
 const legacyAccountKey = 'vida.local.account.v1';
+const sessionKey = 'life.local.session.v1';
+const sessionOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+export type SessionStatus = 'active' | 'locked' | 'signedOut';
+
+export async function readSession(account: Account): Promise<SessionStatus> {
+  const marker = await SecureStore.getItemAsync(sessionKey, sessionOptions);
+  if (marker === `active:${account.id}`) return 'active';
+  if (marker === `signedOut:${account.id}`) return 'signedOut';
+  return 'locked';
+}
+
+export function writeSession(account: Account, status: SessionStatus) {
+  return SecureStore.setItemAsync(sessionKey, `${status}:${account.id}`, sessionOptions);
+}
 const biometrics = (prefix: 'life' | 'vida') => ({
   key: `${prefix}.local.biometric.v1`,
   options: { requireAuthentication: true, authenticationPrompt: 'Desbloquear Life', keychainService: `${prefix}-biometric` },

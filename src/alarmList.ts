@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon';
-import { alarmPauseFor, alarmSource, alarmTitle, dayKey, eventAlarms, nextAlarmFiring, scheduleStandaloneAlarm,
-  type AlarmPause, type Entry, type EventAlarm } from './model';
+import { alarmPauseFor, alarmSource, alarmTitle, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, freshEntry, nextAlarmFiring, scheduleStandaloneAlarm,
+  type AlarmPause, type Calendar, type Entry, type EventAlarm } from './model';
 import { repeatLabel } from './alarmLabels';
+import type { AlarmDefaults } from './creationDefaults';
 
 /** How far ahead the next ring can be dismissed from the list. */
 export const dismissWindow = 12 * 3_600_000;
@@ -91,4 +92,57 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     };
   }));
   return cards.sort((a, b) => a.minuteOfDay - b.minuteOfDay || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source));
+}
+
+export function quickAlarmTime(now = DateTime.local()) {
+  return now.plus({ minutes: 5 }).toFormat('HH:mm');
+}
+
+export function quickAlarm(id: string, time: string, defaults: AlarmDefaults, now = DateTime.local()): Entry {
+  const base = freshEntry(id, null, dayKey(now), 'alarm');
+  return scheduleStandaloneAlarm({
+    ...base, ...defaults, zone: now.zoneName ?? base.zone, title: defaultAlarmTitle,
+    startTime: time, endTime: time, alarmTime: time, enabled: true,
+  }, now);
+}
+
+export const alarmGroupName = (name?: string) => name?.trim().replace(/\s+/g, ' ') ?? '';
+
+const groupKey = (name: string) => name.toLocaleLowerCase('pt-BR');
+
+export function alarmGroupNames(names: string[]) {
+  const groups = new Map<string, string>();
+  for (const name of names) {
+    const label = alarmGroupName(name);
+    const key = groupKey(label);
+    if (label && !groups.has(key)) groups.set(key, label);
+  }
+  return [...groups.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function groupAlarmCards(cards: AlarmCardState[]) {
+  const groups = new Map<string, { key: string; title: string; data: AlarmCardState[] }>();
+  for (const card of cards) {
+    const label = alarmGroupName(card.alarm.alarmGroup);
+    const key = groupKey(label);
+    const group = groups.get(key) ?? { key, title: label || 'Sem grupo', data: [] };
+    group.data.push(card);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || a.title.localeCompare(b.title, 'pt-BR'));
+}
+
+export function eventAlarmState(entry: Entry) {
+  return { mode: entry.mode, notifyWithAlarm: entry.notifyWithAlarm ?? false, alarms: eventAlarms(entry) };
+}
+
+export function withoutEventAlarm(entry: Entry, alarmId: string, calendar?: Calendar) {
+  const original = eventAlarmState(entry);
+  const alarms = original.alarms.filter(alarm => alarm.id !== alarmId);
+  if (alarms.length === original.alarms.length || !entryAlerts(entry, calendar).alarm) return;
+  return alarms.length ? { ...original, alarms } : {
+    mode: entryAlerts(entry, calendar).notification ? 'notification' as const : 'silent' as const,
+    notifyWithAlarm: false,
+    alarms,
+  };
 }

@@ -4,7 +4,7 @@ import { agendaGroups } from './agendaSelection';
 import { agendaModes, agendaSteps, hasHourGrid, type AgendaMode, type DisplaySettings } from './agendaLayout';
 import { eventStatuses, type Calendar, type EventStatus } from './model';
 import { timelineScales, type TimelineScale } from './timelineView';
-import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, IconButton, ModalCard, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
+import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
 import { AlarmSoundField, alarmDuration, rampOptions } from './AlarmSettings';
 import { creationDefaults, type AlarmDefaults, type EventDefaults } from './creationDefaults';
 import { maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze } from './model';
@@ -54,9 +54,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
       saving.current = false;
     }
   };
-  return <ModalCard close={cancel}>
-    <View style={s.between}><View style={s.screen}><Txt bold size={18}>{title}</Txt></View>
-      <IconButton icon="close" label="Cancelar configurações" onPress={cancel} /></View>
+  return <ModalCard title={title} icon="options-outline" close={cancel}>
     <ScrollView style={{ maxHeight: Math.max(120, height * 0.62) }} contentContainerStyle={{ gap: 12, paddingBottom: 2 }}>
       {inAlarms && <>
         <SettingsGroup title="Padrões para novos despertadores">

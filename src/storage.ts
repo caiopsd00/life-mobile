@@ -1,3 +1,4 @@
+import { alarmGroupNames, eventAlarmState, withoutEventAlarm } from './alarmList';
 import { DateTime } from 'luxon';
 import { matchesTarget, previewEdit, reviewedProposal, targetOccurrences, validateActionEntry,
   type ActionSpec, type Approval, type Target } from './chatgpt/actions';
@@ -370,6 +371,18 @@ export function loadAlarmEntries(overview: Overview, earliestReminder?: string) 
   return request;
 }
 
+export async function loadAlarmGroupNames() {
+  const db = await database();
+  const rows = await db.getAllAsync<{ name: string }>(`
+    SELECT json_extract(body, '$.alarmGroup') AS name FROM entries
+      WHERE json_type(body, '$.alarmGroup') = 'text'
+    UNION
+    SELECT CASE WHEN alarm.type = 'object' THEN json_extract(alarm.value, '$.alarmGroup') END AS name
+      FROM entries JOIN json_each(entries.body, '$.alarms') AS alarm
+    ORDER BY name COLLATE NOCASE`);
+  return alarmGroupNames(rows.map(row => row.name).filter(name => typeof name === 'string'));
+}
+
 export async function loadEntryContext(id: string) {
   const items = await queryEntries(`${entrySelect} WHERE e.id = ? OR e.id = (
     SELECT ${entryParent} FROM entries WHERE id = ?
@@ -717,6 +730,42 @@ export async function saveDisplaySettings(settings: DisplaySettings, changes: Re
 export async function deleteCalendar(id: string) {
   await runWrite("DELETE FROM calendars WHERE id = ? AND json_extract(body, '$.googleSource') IS NULL", id);
 }
+type RemovedAlarm = { entry: Entry; remaining?: NonNullable<ReturnType<typeof withoutEventAlarm>> };
+
+export function removeAlarmCard(id: string, alarmId: string): Promise<RemovedAlarm> {
+  return writeTransaction(async db => {
+    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
+    if (!row) throw new Error('O despertador já foi removido.');
+    const entry = legacyEntry(JSON.parse(row.body) as Entry);
+    if (entry.kind === 'alarm') {
+      await db.runAsync('DELETE FROM entries WHERE id = ?', id);
+      return { entry };
+    }
+    const calendar = entry.calendarId === null ? null
+      : await db.getFirstAsync<{ body: string }>('SELECT body FROM calendars WHERE id = ?', entry.calendarId);
+    const remaining = withoutEventAlarm(entry, alarmId, calendar ? JSON.parse(calendar.body) as Calendar : undefined);
+    if (!remaining) throw new Error('O despertador já foi removido.');
+    await writeEntry(db, { ...entry, ...remaining });
+    return { entry, remaining };
+  });
+}
+
+export function restoreAlarmCard({ entry, remaining }: RemovedAlarm) {
+  return writeTransaction(async db => {
+    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', entry.id);
+    if (!remaining) {
+      if (row) throw new Error('O despertador já existe.');
+      await writeEntry(db, entry);
+      return;
+    }
+    if (!row) throw new Error('O compromisso já foi removido.');
+    const current = legacyEntry(JSON.parse(row.body) as Entry);
+    const comparable = { ...eventAlarmState(current), alarms: current.alarms ?? eventAlarmState(current).alarms };
+    if (JSON.stringify(comparable) !== JSON.stringify(remaining)) throw new Error('Os alertas do compromisso foram alterados.');
+    await writeEntry(db, { ...current, ...eventAlarmState(entry) });
+  });
+}
+
 export async function deleteEntry(id: string) {
   await runWrite("DELETE FROM entries WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?) AND json_extract(body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)", id, id);
 }

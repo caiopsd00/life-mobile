@@ -14,6 +14,7 @@ export type AlarmPauseWindow = { startAt?: number; endBefore?: number };
 export const maxAlarmAdvance = 7 * 24 * 60;
 export const maxNotificationAdvance = 28 * 24 * 60;
 export const maxSnooze = 24 * 60 - 1;
+export const defaultAlarmTitle = 'Despertador';
 export const defaultAlarmAdvance = 30;
 export const defaultAlarmNotice = 120;
 export const defaultRingMinutes = 5;
@@ -28,6 +29,7 @@ export type Calendar = {
 };
 export type AlarmSettings = {
   alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean; alarmSkipDay?: string;
+  alarmGroup?: string;
   alarmPause?: AlarmPause | null; alarmTone?: { uri: string; title: string } | null;
   sound: 'default' | 'gentle' | 'silent' | 'custom'; vibrate: boolean; snooze: number; ringMinutes?: number;
   /** 0 or absent rings at full volume at once; the legacy 'gentle' sound ramps for a minute. */
@@ -131,7 +133,7 @@ export function eventAlarms(entry: Entry): EventAlarm[] {
     ? [alarmAdvance(entry)] : [...new Set(entry.offsets)];
   return offsets.map((alarmOffset, index) => ({
     id: index === 0 ? primaryAlarm : `previous-${alarmOffset}`,
-    alarmOffset, alarmTime: entry.alarmTime, alarmNoticeOffset: entry.alarmNoticeOffset, alarmPause: entry.alarmPause,
+    alarmOffset, alarmTime: entry.alarmTime, alarmNoticeOffset: entry.alarmNoticeOffset, alarmPause: entry.alarmPause, alarmGroup: entry.alarmGroup,
     alarmSkipDay: entry.alarmSkipDay, alarmEnabled: entry.alarmEnabled, sound: entry.sound, alarmTone: entry.alarmTone,
     vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, rampSeconds: entry.rampSeconds,
   }));

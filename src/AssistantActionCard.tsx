@@ -1,16 +1,16 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, View } from 'react-native';
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { alarmDuration } from './AlarmSettings';
-import { EntryEditor } from './Editor';
+import { EntryEditor, editorBack } from './Editor';
 import { categoryLabel, operationLabel, preferredCalendar, presentSelection, previewEdit,
   type Approval, type AssistantAction, type ProposalEdit, type Target } from './chatgpt/actions';
 import { attendanceFor, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels, type Calendar, type Entry } from './model';
 import { recurringScopes, type RecurringScope } from './recurringEvents';
 import { loadAssistantParent, loadAssistantTargets } from './storage';
 import { useLocalQuery } from './useLocalQuery';
-import { Button, Card, ChoiceField, ErrorLabel, Icon, IconButton, Txt, s, useTheme } from './ui';
+import { Button, Card, ChoiceField, ErrorLabel, Icon, ModalHeading, ModalSurface, Txt, s, useTheme } from './ui';
 
 const dayLabel = (day: string) => DateTime.fromISO(day).toFormat('dd/MM/yyyy');
 const targetKey = (target: Target) => `${target.entry.id}|${target.occurrenceKey ?? ''}`;
@@ -167,16 +167,16 @@ function ProposalEditor({ draft, series, keepImportedRepeat, calendars, existing
 }) {
   const t = useTheme();
   const { top } = useSafeAreaInsets();
-  return <Modal animationType="slide" onRequestClose={close}>
+  const requestClose = () => { if (!editorBack.current?.()) close(); };
+  return <ModalSurface layout="page" close={requestClose}>
     <SafeAreaView style={[s.screen, { backgroundColor: t.background }]}>
       <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={top} style={s.screen}>
-        <View style={[s.row, { padding: 10, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
-          <IconButton icon="close" label="Cancelar edição da proposta" onPress={close} />
-          <Txt size={18} bold>Editar proposta</Txt>
+        <View style={{ padding: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+          <ModalHeading title="Editar proposta" icon="pencil-outline" close={requestClose} />
         </View>
         <EntryEditor original={draft} calendars={calendars} existing={existing} revision={0} close={close}
           proposal={{ apply, series, occurrenceOnly, keepImportedRepeat }} />
       </KeyboardAvoidingView>
     </SafeAreaView>
-  </Modal>;
+  </ModalSurface>;
 }

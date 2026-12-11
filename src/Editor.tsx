@@ -1,11 +1,12 @@
 import { DateTime } from 'luxon';
 import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings';
+import { alarmGroupName } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
-import { alarmPauseFor, alarmTitle, attendanceFor, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
+import { alarmPauseFor, alarmTitle, attendanceFor, changeEntryAlert, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
   modes, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry,
   type Attendance, type Calendar, type Entry, type EventAlarm, type EventStatus, type Mode } from './model';
 import { reviewedProposal, type ProposalEdit } from './chatgpt/actions';
@@ -17,7 +18,7 @@ import { applyGoogleReminders, localGoogleEventSettings } from './googleCalendar
 import { loadGuestSuggestions } from './storage';
 import { useLocalQuery } from './useLocalQuery';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
-import { Button, Card, Chip, ChoiceField, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, TimeField, Toggle, Txt, s, useTheme } from './ui';
+import { Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
 const noGuests: ContactSuggestion[] = [];
 export const modeOptions = Object.keys(modes) as Mode[];
@@ -73,12 +74,16 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const selected = useMemo(() => scoped && !parent ? recurringOccurrence(original, occurrence, occurrenceStatus) : undefined,
     [scoped, parent, original, occurrence, occurrenceStatus]);
   const statusKey = occurrenceStatus ?? (selected && occurrenceStatusKey(selected));
-  const [initial] = useState(() => occurrenceDraft(original, selected, parent));
+  const [initial] = useState(() => {
+    const entry = occurrenceDraft(original, selected, parent);
+    return entry.kind === 'alarm' && entry.title === defaultAlarmTitle ? { ...entry, title: '' } : entry;
+  });
   const [edited, set] = useState(initial); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [expandedAlarm, setExpandedAlarm] = useState<string | null>(() => initialAlarmId ?? eventAlarms(original)[0].id);
   const [addMeet, setAddMeet] = useState(false);
   const [guestQuery, setGuestQuery] = useState('');
+  const [prompt, setPrompt] = useState<'discard' | 'interrupt' | 'delete'>();
   const [inviteConfirmation, setInviteConfirmation] = useState<{ entry: Entry; sender: string; calendar: string; emails: string[] }>();
   const [keepImportedRepeat, setKeepImportedRepeat] = useState(proposal?.keepImportedRepeat ?? !!series.icalSeries);
   const [confirmation, setConfirmation] = useState<{ action: 'save' | 'delete'; scope: RecurringScope; entry?: Entry }>();
@@ -169,9 +174,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const guests = pendingGuests.length ? guestEmails([entry.guests, ...pendingGuests].join(',')).join(', ') : entry.guests;
     const guestContacts = !managed && entry.kind === 'event' && (entry.guestContacts || pendingGuests.length)
       ? rememberGuests(guests, entry.guestContacts, localGuestSuggestions ?? noGuests) : entry.guestContacts;
-    const title = entry.title.trim() || (entry.kind === 'alarm' ? 'Despertador' : '');
+    const title = entry.title.trim() || (entry.kind === 'alarm' ? defaultAlarmTitle : '');
     // Saving an alarm switches it on, as clock apps do; the list's switch turns it off.
     const timed = { ...entry, guests, guestContacts, title, zone: entry.zone.trim(),
+      ...(entry.alarmGroup !== undefined && { alarmGroup: alarmGroupName(entry.alarmGroup) }),
+      ...(entry.alarms && { alarms: entry.alarms.map(alarm => alarm.alarmGroup === undefined ? alarm
+        : { ...alarm, alarmGroup: alarmGroupName(alarm.alarmGroup) }) }),
       ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal ? {} : { enabled: true }) } : {}) };
     const passed = timed.frequency === 'none' && +DateTime.fromISO(`${timed.startDay}T${timed.startTime}`, { zone: timed.zone }) <= Date.now();
     const reschedule = !proposal && isAlarm && (!existing || passed || timed.startTime !== original.startTime || timed.frequency !== original.frequency
@@ -208,29 +216,19 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       await (send ? publish?.(adjusted, canPublishMeet && addMeet, !!invite?.sender, invite?.sender) : save?.(adjusted)); close();
     } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
-  const latest = useRef({ edited, guestQuery, busy, close });
-  latest.current = { edited, guestQuery, busy, close };
+  const latest = useRef({ edited, guestQuery, busy });
+  latest.current = { edited, guestQuery, busy };
   useEffect(() => {
     const back = () => {
-      const { edited: current, guestQuery: pending, busy: saving, close: leave } = latest.current;
+      const { edited: current, guestQuery: pending, busy: saving } = latest.current;
       if (saving) return true;
       if (JSON.stringify(current) === JSON.stringify(initial) && !pending.trim()) return false;
-      Alert.alert('Descartar alterações?', 'As mudanças feitas neste compromisso não foram salvas.', [
-        { text: 'Continuar editando', style: 'cancel' },
-        { text: 'Descartar', style: 'destructive', onPress: leave },
-      ]);
+      setPrompt('discard');
       return true;
     };
     editorBack.current = back;
     return () => { if (editorBack.current === back) editorBack.current = undefined; };
   }, [initial]);
-  const interrupt = () => Alert.alert('Interromper envio?',
-    draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.', [
-      { text: 'Voltar', style: 'cancel' }, { text: 'Interromper', onPress: () => {
-        setBusy(true); setError(undefined);
-        void cancelPublish?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
-      } },
-    ], { cancelable: true });
   const applyRecurring = async () => {
     if (!confirmation) return;
     const { scope, entry } = confirmation;
@@ -247,14 +245,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       setConfirmation({ action: 'delete', scope: !review && (selected || parent) ? 'this' : 'all' });
       return;
     }
-    Alert.alert('Excluir este registro?', 'A exclusão cancela os alertas futuros desse registro.', [
-      { text: 'Cancelar', style: 'cancel' }, { text: 'Excluir', style: 'destructive', onPress: () => {
-        setBusy(true); setError(undefined);
-        void remove?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
-      } },
-    ], { cancelable: true });
+    setPrompt('delete');
   };
-  const secondaryAction = draft.googlePending ? <Button title="Interromper envio" variant="secondary" disabled={busy} onPress={interrupt} />
+  const secondaryAction = draft.googlePending ? <Button title="Interromper envio" variant="secondary" disabled={busy} onPress={() => setPrompt('interrupt')} />
     : existing && !managed ? <Button variant="danger" title="Excluir" disabled={busy} onPress={deleteRecord} /> : null;
 
   return <View style={s.screen}><ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
@@ -309,7 +302,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <Icon name="pricetag-outline" size={22} color={t.accent} />
         <Txt bold>Nome</Txt>
         <TextInput accessibilityLabel="Nome do despertador" value={draft.title} onChangeText={v => update('title', v)} maxLength={140}
-          placeholder="Despertador" placeholderTextColor={t.muted} returnKeyType="done"
+          placeholder={defaultAlarmTitle} placeholderTextColor={t.muted} returnKeyType="done"
           style={{ flex: 1, minHeight: 48, textAlign: 'right', color: t.text, fontSize: 15 }} />
       </View>} /> : <Card>
       <Toggle label="Tocar como despertador" hint="Toca em tela cheia, como um alarme." value={wakes} onChange={v => toggleAlert('alarm', v)} />
@@ -422,8 +415,20 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       </View>
     </>}
   </FormActions>
-  {inviteConfirmation && <ModalCard close={() => setInviteConfirmation(undefined)}>
-    <Txt size={19} bold>Enviar convites pelo Google Agenda?</Txt>
+  {prompt === 'discard' && <ConfirmDialog title="Descartar alterações?" description="As mudanças feitas neste compromisso não foram salvas."
+    confirmLabel="Descartar" cancelLabel="Continuar editando" danger icon="create-outline" close={() => setPrompt(undefined)} confirm={close} />}
+  {prompt === 'interrupt' && <ConfirmDialog title="Interromper envio?" confirmLabel="Interromper" cancelLabel="Voltar" icon="cloud-offline-outline"
+    description={draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.'}
+    close={() => setPrompt(undefined)} confirm={() => {
+      setBusy(true); setError(undefined);
+      void cancelPublish?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+    }} />}
+  {prompt === 'delete' && <ConfirmDialog title="Excluir este registro?" description="A exclusão cancela os alertas futuros desse registro."
+    confirmLabel="Excluir" danger icon="trash-outline" close={() => setPrompt(undefined)} confirm={() => {
+      setBusy(true); setError(undefined);
+      void remove?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+    }} />}
+  {inviteConfirmation && <ModalCard title="Enviar convites pelo Google Agenda?" icon="send-outline" close={() => setInviteConfirmation(undefined)}>
     <Txt size={13} muted>Agenda · {inviteConfirmation.calendar}</Txt>
     <Txt size={13} muted>Conta de envio · {inviteConfirmation.sender}</Txt>
     <ScrollView style={{ maxHeight: 150 }} contentContainerStyle={{ gap: 4 }}>
@@ -439,8 +444,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }} />
     <Button title="Cancelar" variant="secondary" onPress={() => setInviteConfirmation(undefined)} />
   </ModalCard>}
-  {confirmation && <ModalCard close={() => setConfirmation(undefined)}>
-    <Txt size={19} bold>{confirmation.action === 'save' ? 'Salvar evento recorrente' : 'Excluir evento recorrente'}</Txt>
+  {confirmation && <ModalCard title={confirmation.action === 'save' ? 'Salvar evento recorrente' : 'Excluir evento recorrente'}
+    icon="repeat-outline" close={() => setConfirmation(undefined)}>
     {(selected || parent) && <Txt size={13} muted>
       {DateTime.fromISO(occurrenceDraft(original, selected).startDay).toFormat('dd/MM/yyyy')}
     </Txt>}
@@ -462,6 +467,7 @@ export function CalendarEditor({ original, useCount, existing, save, remove, clo
   original: Calendar; useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
 }) {
   const [draft, set] = useState(original); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const action = async (run: () => Promise<void>) => {
     setBusy(true); setError(undefined);
     try { await run(); close(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
@@ -479,12 +485,14 @@ export function CalendarEditor({ original, useCount, existing, save, remove, clo
     <View style={s.wrap}>
       {existing && !draft.googleSource && <Button variant="danger" title="Excluir agenda" disabled={busy} onPress={() => {
         if (useCount) { setError('Mova ou exclua os compromissos desta agenda antes de excluí-la.'); return; }
-        Alert.alert('Excluir agenda?', draft.name, [{ text: 'Cancelar', style: 'cancel' }, { text: 'Excluir', style: 'destructive', onPress: () => void action(remove) }], { cancelable: true });
+        setConfirmRemoval(true);
       }} />}
       <Button title="Salvar agenda" busy={busy} style={{ flexGrow: 1 }}
         onPress={() => { if (!draft.name.trim()) setError('Informe um nome.'); else void action(() => save({ ...draft, name: draft.name.trim() })); }} />
     </View>
   </FormActions>
+  {confirmRemoval && <ConfirmDialog title="Excluir agenda?" description={draft.name} confirmLabel="Excluir" danger icon="trash-outline"
+    close={() => setConfirmRemoval(false)} confirm={() => void action(remove)} />}
   </View>;
 }
 

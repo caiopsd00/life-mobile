@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView } from 'react-native';
-import { Button, ErrorLabel, Section, Txt, s } from './ui';
+import { ScrollView } from 'react-native';
+import { Button, ConfirmDialog, ErrorLabel, Section, Txt, s } from './ui';
 import { connectGoogle, disconnectGoogle, googleCalendarAvailable, googleCreationAvailable, googlePeopleAvailable, setGoogleCreationPermission, setGooglePeopleAccess, syncGoogleCalendars, type GoogleSyncResult } from './googleCalendar/sync';
 import { isWorkspaceAccount } from './googleCalendar/create';
 import { listGoogleAccounts, type GoogleConnection } from './storage';
@@ -12,6 +12,7 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
   const [error, setError] = useState<string>();
   const [feedback, setFeedback] = useState<string>();
   const pending = useRef(false);
+  const [disconnectEmail, setDisconnectEmail] = useState<string>();
 
   useEffect(() => {
     let disposed = false;
@@ -37,11 +38,6 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
       setError(error instanceof Error ? error.message : 'Não foi possível atualizar o Google Agenda.');
     } finally { pending.current = false; setBusy(false); }
   };
-  const disconnect = (email: string) => Alert.alert('Desconectar conta?', 'O Life para de atualizar esta conta e mantém a última cópia no aparelho.', [
-    { text: 'Cancelar', style: 'cancel' },
-    { text: 'Desconectar', style: 'destructive', onPress: () => void run(async () => { await disconnectGoogle(email); return null; }, true) },
-  ], { cancelable: true });
-
   return <ScrollView contentContainerStyle={s.body}>
     <Txt muted>O Life abre com a cópia salva no aparelho e tenta atualizar as contas conectadas em segundo plano enquanto o app está em uso.</Txt>
     {!googleCalendarAvailable ? <Section title="Conexão no Android">
@@ -69,10 +65,14 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
               account.directoryEnabled ? 'Busca no diretório desativada.' : 'Busca no diretório ativada.')} />}
         </>}
         {account.problem && <Button title="Autorizar novamente" variant="secondary" busy={busy} onPress={() => void run(() => connectGoogle(account.email))} />}
-        <Button title="Desconectar" variant="secondary" busy={busy} onPress={() => disconnect(account.email)} />
+        <Button title="Desconectar" variant="secondary" busy={busy} onPress={() => setDisconnectEmail(account.email)} />
       </Section>)}
     </>}
     <ErrorLabel message={error} />
     {feedback && <Txt>{feedback}</Txt>}
+    {disconnectEmail && <ConfirmDialog title="Desconectar conta?"
+      description={`O Life para de atualizar ${disconnectEmail} e mantém a última cópia no aparelho.`}
+      confirmLabel="Desconectar" danger icon="unlink-outline" close={() => setDisconnectEmail(undefined)}
+      confirm={() => void run(async () => { await disconnectGoogle(disconnectEmail); return null; }, true)} />}
   </ScrollView>;
 }
