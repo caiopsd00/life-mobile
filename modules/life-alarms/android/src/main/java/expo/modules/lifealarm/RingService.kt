@@ -55,6 +55,8 @@ private const val OPEN_DIRECTLY = "life.alarm.DIRECT"
 private const val EXTRA_ALARM_ID = "alarm_id"
 private const val PREPARING_NOTIFICATION_ID = 820
 private const val FIRST_RING_NOTIFICATION_ID = 821
+/** How long the alarm sounds over music, at the alarm volume the user chose, before it only vibrates. */
+private const val OVER_MUSIC_MILLIS = 10_000L
 private val toneLoader = Executors.newFixedThreadPool(2)
 
 // Service commands and activity lifecycle callbacks run on the same main thread.
@@ -115,6 +117,8 @@ class RingService : Service() {
         // Loudness is perceived roughly logarithmically; a squared curve rises evenly to the ear.
         return progress * progress
     }
+    // Over music the alarm sounds at 100% of the chosen alarm volume for a short while, then keeps only its vibration.
+    private var musicSilence: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenFallback: Runnable? = null
     private var timeout: Runnable? = null
@@ -305,6 +309,7 @@ class RingService : Service() {
         rampStartedAt = SystemClock.elapsedRealtime()
         rampMillis = alarm.job.optInt("rampSeconds", 0).coerceIn(0, 600) * 1000L
         if (alarm.job.optString("sound") != "silent") {
+            if (runCatching { getSystemService(AudioManager::class.java).isMusicActive }.getOrDefault(false)) soundOverMusic(alarm)
             runCatching { startAudio(alarm) }.onFailure {
                 AlarmDiagnostics.failure(this, "Início do áudio", it)
                 startFallbackTone()
@@ -349,6 +354,37 @@ class RingService : Service() {
             .onFailure { AlarmDiagnostics.failure(this, "Registro do toque na fila", it) }
     }
 
+    /**
+     * Music is playing (Spotify, WhatsApp audio or any other app): nothing is paused. The alarm skips the
+     * gradual rise and starts at 100% of the alarm volume the user set in Android, which stays untouched.
+     * After [OVER_MUSIC_MILLIS] it goes quiet and keeps vibrating as configured.
+     */
+    private fun soundOverMusic(alarm: RingingAlarm) {
+        rampMillis = 0
+        AlarmDiagnostics.mark(this, "overMusicAt")
+        musicSilence = Runnable {
+            musicSilence = null
+            if (current?.commandKey != alarm.commandKey) return@Runnable
+            silenceAudio()
+            AlarmDiagnostics.mark(this, "overMusicSilencedAt")
+        }.also { handler.postDelayed(it, OVER_MUSIC_MILLIS) }
+    }
+
+    private fun silenceAudio() {
+        musicSilence?.let(handler::removeCallbacks)
+        musicSilence = null
+        audioRequest++
+        preparingAudio?.let(handler::removeCallbacks)
+        preparingAudio = null
+        fallbackStarted = false
+        handler.removeCallbacks(ramp)
+        audio?.release()
+        audio = null
+        handler.removeCallbacks(pulse)
+        fallbackTone?.release()
+        fallbackTone = null
+    }
+
     @Suppress("DEPRECATION")
     private fun vibrateAlarm() {
         val vibration = vibrator() ?: return
@@ -383,16 +419,7 @@ class RingService : Service() {
         screenFallback = null
         timeout?.let(handler::removeCallbacks)
         timeout = null
-        audioRequest++
-        preparingAudio?.let(handler::removeCallbacks)
-        preparingAudio = null
-        fallbackStarted = false
-        handler.removeCallbacks(ramp)
-        audio?.release()
-        audio = null
-        handler.removeCallbacks(pulse)
-        fallbackTone?.release()
-        fallbackTone = null
+        silenceAudio()
         runCatching { vibrator()?.cancel() }
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
