@@ -16,6 +16,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       package: development ? 'app.lifemobile.android.dev' : existingPackage || config.android?.package,
       // SYSTEM_ALERT_WINDOW stays in every variant: the alarm module needs it
       // to open its screen over the lock screen from the background.
+      // Photos come from Android's photo picker, which needs no permission. The
+      // picker library also declares the camera, which the app never opens.
+      blockedPermissions: [...(config.android?.blockedPermissions ?? []), 'android.permission.CAMERA'],
     },
     plugins: [...(config.plugins ?? []), ['expo-dev-client', { addGeneratedScheme: development }]],
   };

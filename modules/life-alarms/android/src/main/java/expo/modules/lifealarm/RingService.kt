@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioManager
@@ -41,6 +42,7 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextClock
 import android.widget.TextView
 import java.text.DateFormat
 import java.util.Date
@@ -257,7 +259,7 @@ class RingService : Service() {
                 startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
                 return
             } catch (error: RuntimeException) {
-                Log.w("LifeAlarms", "Tipo de serviço de alarme indisponível.", error)
+                Log.w(LOG_TAG, "Tipo de serviço de alarme indisponível.", error)
             }
         }
         if (Build.VERSION.SDK_INT >= 29) {
@@ -402,7 +404,7 @@ class RingService : Service() {
         try {
             AlarmQueue.finish(this, alarm.job, snooze = snoozed)
         } catch (error: RuntimeException) {
-            Log.e("LifeAlarms", "Não foi possível concluir o disparo. A fila será recuperada.", error)
+            Log.e(LOG_TAG, "Não foi possível concluir o disparo. A fila será recuperada.", error)
             stopSignals()
             current = null
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -445,7 +447,7 @@ class RingService : Service() {
             }
             return START_STICKY
         } catch (error: RuntimeException) {
-            Log.e("LifeAlarms", "Falha no início do toque. A fila tentará recuperar o disparo.", error)
+            Log.e(LOG_TAG, "Falha no início do toque. A fila tentará recuperar o disparo.", error)
             AlarmDiagnostics.failure(this, "Início do toque", error)
             current = null
             RingScreen.alarm = null
@@ -533,7 +535,7 @@ class RingActivity : Activity() {
             setTextColor(muted)
         }
         // The current time is the largest element on the screen, as on a bedside clock.
-        val clock = android.widget.TextClock(this).apply {
+        val clock = TextClock(this).apply {
             format24Hour = "HH:mm"
             format12Hour = "h:mm"
             textSize = 104f
@@ -545,7 +547,7 @@ class RingActivity : Activity() {
             setTextColor(Color.WHITE)
         }
         // In 12-hour mode a small AM/PM sits beside the time; in 24-hour mode it stays empty.
-        val meridiem = android.widget.TextClock(this).apply {
+        val meridiem = TextClock(this).apply {
             format24Hour = ""
             format12Hour = "a"
             textSize = 26f
@@ -600,8 +602,8 @@ class RingActivity : Activity() {
         setContentView(ScrollView(this).apply {
             isFillViewport = true
             // A soft glow behind the time keeps the dark screen easy on waking eyes.
-            background = android.graphics.drawable.GradientDrawable().apply {
-                gradientType = android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT
+            background = GradientDrawable().apply {
+                gradientType = GradientDrawable.RADIAL_GRADIENT
                 colors = intArrayOf(Color.rgb(38, 44, 22), backdrop)
                 gradientRadius = resources.displayMetrics.widthPixels * 0.9f
                 setGradientCenter(0.5f, 0.42f)

@@ -4,7 +4,8 @@ import { matchesTarget, previewEdit, reviewedProposal, targetOccurrences, valida
   type ActionSpec, type Approval, type Target } from './chatgpt/actions';
 import { alarmIds, reminderIds, entryEndOnE, entryKind, entryMode, entryParent, entryQueryIndexes, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds } from './entryQueries';
 import { guestEmails, isGuestEmail, mergeSuggestions, type ContactSuggestion } from './googleCalendar/people';
-import { chatWindow, pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
+import type { BatchItem, BatchRecord } from './chatgpt/batch';
+import { pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
 import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
 import { agendaSteps, defaultDisplaySettings, type DisplaySettings } from './agendaLayout';
@@ -12,6 +13,8 @@ import { importedTimingChanged, moveImportedException } from './icalSchedule';
 import { calendarEventId, type CalendarImportResult, type ImportedCalendar } from './calendarImport';
 import { planRecurringChange, recurringOccurrence, type RecurringAction } from './recurringEvents';
 import { dayKey, legacyEntry, repeats, validateEntry, type Calendar, type Entry } from './model';
+import { errorMessage } from './text';
+import { uiSlice } from './uiSlice';
 import { googleMeetStatus, googleVideoLink, type GoogleEvent, type GoogleReminder } from './googleCalendar/api';
 import type { PeopleSource } from './googleCalendar/people';
 import { keepLocalGooglePreferences, localGoogleEventSettings } from './googleCalendar/projection';
@@ -319,9 +322,9 @@ function decodeEntry(row: EntryRow) {
 async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
   const rows = await (await database()).getAllAsync<EntryRow>(sql, ...params);
   const entries: Entry[] = [];
-  let tick = performance.now();
+  const slice = uiSlice();
   for (const row of rows) {
-    if (performance.now() - tick > 8) { await new Promise<void>(resolve => setTimeout(resolve, 0)); tick = performance.now(); }
+    if (slice.due()) await slice.pause();
     entries.push(decodeEntry(row));
   }
   return entries;
@@ -424,9 +427,9 @@ export async function loadGuestSuggestions(calendarId: string) {
       OR json_array_length(body, '$.googleDetails.attendees') > 0
     ) ORDER BY rowid`, calendarId);
   const contacts: ContactSuggestion[] = [];
-  let tick = performance.now();
+  const slice = uiSlice();
   for (const row of rows) {
-    if (performance.now() - tick > 8) { await new Promise<void>(resolve => setTimeout(resolve, 0)); tick = performance.now(); }
+    if (slice.due()) await slice.pause();
     if (row.contacts) for (const contact of JSON.parse(row.contacts) as ContactSuggestion[]) contacts.push(contact);
     if (row.attendees) for (const guest of JSON.parse(row.attendees) as { email?: string; displayName?: string }[]) {
       if (guest.email) contacts.push({ email: guest.email, name: guest.displayName });
@@ -511,6 +514,19 @@ const chatWhere = 'profile = ? AND account = ?';
 type ChatRow = { id: number; at: number; body: string };
 const chatMessage = ({ id, at, body }: ChatRow): ChatMessage => ({ ...JSON.parse(body) as Message, id, at });
 
+async function readChatMessage(db: SQLite.SQLiteDatabase, scope: ChatScope, messageId: number) {
+  const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
+    scope.profile, scope.account, messageId);
+  return row ? chatMessage(row) : undefined;
+}
+
+/** Saves a message whose proposal was resolved. The summary that covered it is dropped, so the next one carries the outcome. */
+async function saveResolvedMessage(db: SQLite.SQLiteDatabase, scope: ChatScope, message: ChatMessage) {
+  const { id, at: _at, ...body } = message;
+  await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
+  await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);
+}
+
 export async function readChatPage(scope: ChatScope, before?: number) {
   const rows = await (await database()).getAllAsync<ChatRow>(
     `SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} ${before === undefined ? '' : 'AND id < ?'} ORDER BY id DESC LIMIT 31`,
@@ -535,25 +551,19 @@ export async function startChatTurn(scope: ChatScope, user: UserMessage) {
 export async function updateChatReply(scope: ChatScope, message: AssistantMessage & { id: number; at?: number }) {
   const { id, at: _at, ...body } = message;
   await runWrite(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
-    AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
+    AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'
+    AND coalesce(json_extract(body, '$.batch.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
 }
 
+/** Every finished message after the last summary, oldest first: the assistant decides what to fold, by size. */
 export async function chatContext(scope: ChatScope, through: number) {
   const db = await database();
   const memory = await db.getFirstAsync<ChatMemory>(`SELECT summary, through_id AS through FROM assistant_memory WHERE ${chatWhere}`,
     scope.profile, scope.account);
   const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages
-    WHERE ${chatWhere} AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete')
-    ORDER BY id DESC LIMIT ?`, scope.profile, scope.account, through, chatWindow);
-  return { recent: rows.reverse().map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
-}
-
-export async function readChatForCompaction(scope: ChatScope, after: number, before: number) {
-  const rows = await (await database()).getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages
-    WHERE ${chatWhere} AND id > ? AND id < ? AND
-      (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete') ORDER BY id LIMIT 12`,
-    scope.profile, scope.account, after, before);
-  return rows.map(chatMessage);
+    WHERE ${chatWhere} AND id > ? AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete')
+    ORDER BY id`, scope.profile, scope.account, memory?.through ?? 0, through);
+  return { recent: rows.map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
 }
 
 export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
@@ -564,9 +574,7 @@ export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
 
 export async function resolveChatProposal(scope: ChatScope, messageId: number, calendarId: string | null) {
   return writeTransaction(async db => {
-    const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
-      scope.profile, scope.account, messageId);
-    const message = row && chatMessage(row);
+    const message = await readChatMessage(db, scope, messageId);
     if (!message || message.role !== 'assistant' || message.proposal?.state !== 'pending') throw new Error('Esta proposta já foi resolvida.');
     if (calendarId !== null) {
       if (!await db.getFirstAsync('SELECT id FROM calendars WHERE id = ?', calendarId)) throw new Error('A agenda escolhida não está mais disponível.');
@@ -579,9 +587,7 @@ export async function resolveChatProposal(scope: ChatScope, messageId: number, c
     } else {
       message.proposal = { ...message.proposal, state: 'discarded' };
     }
-    const { id, at: _at, ...body } = message;
-    await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
-    await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);
+    await saveResolvedMessage(db, scope, message);
     return message;
   });
 }
@@ -605,7 +611,7 @@ async function matchAssistantEntries(db: SQLite.SQLiteDatabase, action: ActionSp
   const kind = action.kind === 'alarm' ? "= 'alarm'" : "<> 'alarm'";
   const matched: Target[] = [];
   let cursor = 0;
-  let tick = performance.now();
+  const slice = uiSlice();
   while (matched.length <= eventLimit) {
     const rows = await db.getAllAsync<ActionRow>(`${assistantSelect}
       WHERE e.rowid > ? AND json_extract(e.body, '$.kind') ${kind} ${dateCondition}
@@ -618,10 +624,7 @@ async function matchAssistantEntries(db: SQLite.SQLiteDatabase, action: ActionSp
         if (matched.length > eventLimit) break;
       }
       if (matched.length > eventLimit) break;
-      if (performance.now() - tick >= 8) {
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        tick = performance.now();
-      }
+      if (slice.due()) await slice.pause();
     }
     if (rows.length < 80) break;
     cursor = rows[rows.length - 1].rowid;
@@ -646,9 +649,7 @@ export async function loadAssistantParent(id: string) {
 
 export async function resolveAssistantAction(scope: ChatScope, messageId: number, approval: Approval | null, newId: string) {
   return writeTransaction(async db => {
-    const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
-      scope.profile, scope.account, messageId);
-    const message = row && chatMessage(row);
+    const message = await readChatMessage(db, scope, messageId);
     const action = message?.role === 'assistant' ? pendingAssistantAction(message) : undefined;
     if (!message || message.role !== 'assistant' || !action || action.state !== 'pending') throw new Error('Esta ação já foi resolvida.');
     if (!approval) {
@@ -658,9 +659,7 @@ export async function resolveAssistantAction(scope: ChatScope, messageId: number
       message.action = { ...action, state: 'confirmed', result };
     }
     delete message.proposal;
-    const { id, at: _at, ...body } = message;
-    await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
-    await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);
+    await saveResolvedMessage(db, scope, message);
     return message;
   });
 }
@@ -684,12 +683,10 @@ async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpe
     if (kind === 'alarm' && +trigger <= +now) throw new Error('O horário desta proposta já passou. Edite a proposta para escolher outro horário.');
     validateActionEntry(entry);
     // A Google agenda the Life can write to receives the commitment directly, as in the editor.
-    const google = kind === 'event' && await db.getFirstAsync(`SELECT 1 FROM calendars c JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
-      JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE c.id = ?`, entry.calendarId);
     // A create can never update an existing record, even if a proposal is replayed.
-    if (google) {
+    if (kind === 'event' && await sendsToGoogle(db, entry.calendarId)) {
       await queueCreation(db, entry);
-      return { message: `${label} salvo e enviado ao Google Agenda.`, entries: [entry] };
+      return { message: `${label} salvo no Life e na fila de envio ao Google Agenda.`, entries: [entry] };
     }
     await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
     return { message: `${label} salvo no Life.`, entries: [entry] };
@@ -743,6 +740,96 @@ async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpe
   const appliedScope = seriesAction ? { this: 'Esta ocorrência', following: 'Esta ocorrência e as seguintes', all: 'Toda a série' }[approval.scope!] : '';
   const message = operation === 'delete' ? `${label} excluído do Life.` : `${label} atualizado no Life.`;
   return { message: appliedScope ? `${message} ${appliedScope}.` : message, entries: edited ? [edited] : undefined };
+}
+
+/** Records and their revisions, for preparing an assistant batch. */
+export async function loadAssistantRecords(ids: string[]) {
+  const unique = [...new Set(ids)];
+  const records = new Map<string, BatchRecord>();
+  const db = await database();
+  // Every id is loaded, in blocks that stay far below SQLite's limit of bound values per query.
+  for (let start = 0; start < unique.length; start += 500) {
+    const block = unique.slice(start, start + 500);
+    const rows = await db.getAllAsync<ActionRow>(`${assistantSelect} WHERE e.id IN (${block.map(() => '?').join(',')})`, ...block);
+    for (const row of rows) records.set(row.id, { entry: decodeEntry(row), revision: row.revision });
+  }
+  return records;
+}
+
+/** Standalone alarms, for the assistant's searches. */
+export function loadStandaloneAlarms() {
+  return queryEntries(`${entrySelect} WHERE json_extract(e.body, '$.kind') = 'alarm' ORDER BY e.rowid`);
+}
+
+/**
+ * Applies the items of an assistant batch the user approved in the chat, each in its own savepoint: an item whose
+ * record changed since the proposal, or that fails, is reported and leaves the others intact. Commitments in a
+ * Google agenda go to the outbox only here, after the approval.
+ */
+export async function resolveAssistantBatch(scope: ChatScope, messageId: number, approved: number[] | null) {
+  return writeTransaction(async db => {
+    const message = await readChatMessage(db, scope, messageId);
+    const batch = message?.role === 'assistant' ? message.batch : undefined;
+    if (!message || message.role !== 'assistant' || !batch || batch.state !== 'pending') throw new Error('Esta proposta já foi resolvida.');
+    if (!approved) {
+      message.batch = { ...batch, state: 'denied', result: 'Proposta recusada. Nada foi alterado.' };
+    } else {
+      const chosen = new Set(approved);
+      const items = [];
+      for (const [index, item] of batch.items.entries()) {
+        if (!chosen.has(index) || item.problem) {
+          items.push({ ...item, outcome: { state: 'skipped' as const } });
+          continue;
+        }
+        await db.execAsync('SAVEPOINT assistant_item;');
+        try {
+          const message = await applyBatchItem(db, item);
+          await db.execAsync('RELEASE assistant_item;');
+          items.push({ ...item, outcome: { state: 'applied' as const, message } });
+        } catch (error) {
+          await db.execAsync('ROLLBACK TO assistant_item; RELEASE assistant_item;');
+          items.push({ ...item, outcome: { state: 'failed' as const, message: errorMessage(error, 'Falha ao salvar.') } });
+        }
+      }
+      const applied = items.filter(item => item.outcome.state === 'applied').length;
+      const failed = items.filter(item => item.outcome.state === 'failed').length;
+      message.batch = { ...batch, state: 'confirmed', items,
+        result: [`${applied} de ${items.length} ${items.length === 1 ? 'item aplicado' : 'itens aplicados'}.`, failed ? `${failed} com falha.` : ''].filter(Boolean).join(' ') };
+    }
+    await saveResolvedMessage(db, scope, message);
+    return message;
+  });
+}
+
+async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
+  if (item.operation === 'create') {
+    const entry = validateActionEntry(item.entry!);
+    if (entry.kind === 'alarm') {
+      await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, null, JSON.stringify({ ...entry, calendarId: null }));
+      return 'Despertador criado.';
+    }
+    if (!entry.calendarId || !await db.getFirstAsync('SELECT id FROM calendars WHERE id = ?', entry.calendarId)) throw new Error('A agenda não está mais disponível.');
+    if (await sendsToGoogle(db, entry.calendarId)) {
+      // E-mails stay in the Life: an approved batch never sends invitations.
+      await queueCreation(db, entry);
+      return 'Criado no Life e na fila de envio ao Google Agenda.';
+    }
+    await db.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
+    return 'Criado no Life.';
+  }
+  const current = item.targetId ? await assistantRow(db, item.targetId) : undefined;
+  if (!current || current.revision !== item.targetRevision) throw new Error('O registro mudou depois da proposta. Peça uma nova proposta.');
+  const target = decodeEntry(current);
+  if (item.operation === 'delete') {
+    if (target.googleSource || target.googlePending) throw new Error('Exclua este evento pelo Google Agenda.');
+    await db.runAsync(`DELETE FROM entries WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?)
+      AND json_extract(body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, target.id, target.id);
+    return 'Excluído do Life.';
+  }
+  const entry = validateActionEntry({ ...item.entry!, id: target.id, calendarId: target.kind === 'alarm' ? null : item.entry!.calendarId });
+  // For a Google event, writeEntry keeps every Google field and saves only the Life's own settings.
+  await writeEntry(db, entry);
+  return target.googleSource ? 'Ajustes do Life salvos. O Google Agenda não foi alterado.' : 'Atualizado no Life.';
 }
 
 export async function clearAssistantChat(scope: ChatScope) {
@@ -936,12 +1023,9 @@ export async function readGoogleEvents(source: string) {
 
 async function parseGoogleRows(rows: { body: string }[]) {
   const events: GoogleEvent[] = [];
-  let sliceStart = performance.now();
+  const slice = uiSlice();
   for (const row of rows) {
-    if (performance.now() - sliceStart >= 8) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      sliceStart = performance.now();
-    }
+    if (slice.due()) await slice.pause();
     events.push(JSON.parse(row.body) as GoogleEvent);
   }
   return events;
@@ -1036,27 +1120,32 @@ export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInv
   await writeTransaction(transaction => queueCreation(transaction, entry, addMeet, sendInvites, inviteEmail));
 }
 
+/** A calendar joined to the Google account allowed to create events in it; bind the calendar id. */
+const writableGoogleCalendar = `FROM calendars c JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
+  JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE c.id = ?`;
+
+async function sendsToGoogle(db: SQLite.SQLiteDatabase, calendarId: string | null) {
+  return !!await db.getFirstAsync(`SELECT 1 ${writableGoogleCalendar}`, calendarId);
+}
+
 async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string) {
   const body = googleCreateBody(entry, addMeet, sendInvites);
-  {
-    const source = await transaction.getFirstAsync<{ id: string; primaryEmail: string | null; writeEmail: string; meetSupported: number }>(
-      `SELECT g.id, g.primary_account_email AS primaryEmail, a.email AS writeEmail, g.meet_supported AS meetSupported FROM calendars c
-      JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
-      JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE c.id = ?`, entry.calendarId);
-    if (!source) throw new Error('Autorize o envio de eventos para esta agenda em Agendas → Google Agenda.');
-    if (entry.kind === 'away' && (!isWorkspaceAccount(source.primaryEmail) || source.primaryEmail !== source.writeEmail)) {
-      throw new Error('Envie Fora do escritório pela agenda principal da sua conta de trabalho.');
-    }
-    if (body.conferenceData && source.meetSupported !== 1) throw new Error('Esta agenda não permite criar Google Meet.');
-    if (body.attendees?.length && source.writeEmail !== inviteEmail) {
-      throw new Error('A conta de envio mudou. Reabra o compromisso e confirme o envio dos convites.');
-    }
-    const local = body.conferenceData ? { ...entry, googleMeetStatus: 'pending' } : entry;
-    await transaction.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(local));
-    await transaction.runAsync('INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)', source.id, body.id, entry.id);
-    await transaction.runAsync('INSERT INTO google_outbox (entry_id, body, invite_email) VALUES (?, ?, ?)',
-      entry.id, JSON.stringify(body), body.attendees?.length ? source.writeEmail : null);
+  const source = await transaction.getFirstAsync<{ id: string; primaryEmail: string | null; writeEmail: string; meetSupported: number }>(
+    `SELECT g.id, g.primary_account_email AS primaryEmail, a.email AS writeEmail, g.meet_supported AS meetSupported ${writableGoogleCalendar}`,
+    entry.calendarId);
+  if (!source) throw new Error('Autorize o envio de eventos para esta agenda em Agendas → Google Agenda.');
+  if (entry.kind === 'away' && (!isWorkspaceAccount(source.primaryEmail) || source.primaryEmail !== source.writeEmail)) {
+    throw new Error('Envie Fora do escritório pela agenda principal da sua conta de trabalho.');
   }
+  if (body.conferenceData && source.meetSupported !== 1) throw new Error('Esta agenda não permite criar Google Meet.');
+  if (body.attendees?.length && source.writeEmail !== inviteEmail) {
+    throw new Error('A conta de envio mudou. Reabra o compromisso e confirme o envio dos convites.');
+  }
+  const local = body.conferenceData ? { ...entry, googleMeetStatus: 'pending' } : entry;
+  await transaction.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(local));
+  await transaction.runAsync('INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)', source.id, body.id, entry.id);
+  await transaction.runAsync('INSERT INTO google_outbox (entry_id, body, invite_email) VALUES (?, ?, ?)',
+    entry.id, JSON.stringify(body), body.attendees?.length ? source.writeEmail : null);
 }
 
 export async function googleMeetTarget(entryId: string) {

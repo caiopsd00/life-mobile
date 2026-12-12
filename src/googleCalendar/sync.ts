@@ -4,6 +4,7 @@ import { addGoogleMeetConference, allowsGoogleMeet, calendarAccessRank, createGo
 import { confirmedOutOfOffice, isWorkspaceAccount, isLifeCreation } from './create';
 import { getMyGooglePhoto, mergeSuggestions, queryGooglePeople, warmGoogleContacts, type ContactSuggestion, type PeopleSource } from './people';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
+import { errorMessage } from '../text';
 
 type Credential = { email: string; accessToken: string };
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
@@ -31,7 +32,7 @@ const queue = serialQueue();
 const authorize = serialQueue();
 let automatic: Promise<GoogleSyncResult> | undefined;
 
-const errorText = (error: unknown) => error instanceof Error ? error.message : 'Não foi possível atualizar o Google Agenda.';
+const errorText = (error: unknown) => errorMessage(error, 'Não foi possível atualizar o Google Agenda.');
 const noResult: GoogleSyncResult = { changed: false, accounts: 0, problems: 0 };
 
 export function syncGoogleCalendars() {

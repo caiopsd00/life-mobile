@@ -9,6 +9,7 @@ import { categoryLabel, operationLabel, preferredCalendar, presentSelection, pre
 import { attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels, type Calendar, type Entry } from './model';
 import { recurringScopes, type RecurringScope } from './recurringEvents';
 import { loadAssistantParent, loadAssistantTargets } from './storage';
+import { errorMessage } from './text';
 import { useLocalQuery } from './useLocalQuery';
 import { Button, Card, ChoiceField, ErrorLabel, Icon, ModalHeading, ModalSurface, Txt, s, useTheme } from './ui';
 
@@ -93,7 +94,7 @@ export function AssistantActionCard({ action, calendars, disabled, confirm, deny
       next = { ...previewEdit(action, target.entry, parent, approval, DateTime.local(), calendars.find(calendar => calendar.id === target.entry.calendarId)), calendarId: selected?.id ?? target.entry.calendarId };
       approval.editSnapshot = JSON.stringify(next);
     } catch (error) {
-      issue = error instanceof Error ? error.message : 'Os dados desta alteração são inválidos.';
+      issue = errorMessage(error, 'Os dados desta alteração são inválidos.');
     }
   }
   if (managed) issue = 'Este compromisso é gerenciado pelo Google Agenda. Abra o Google para editar ou excluir.';

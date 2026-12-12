@@ -1,10 +1,13 @@
 export type ResponseDelta = { kind: 'reasoning' | 'text'; delta: string };
 
+/**
+ * Reads a streamed response of any size: only the event being received is kept in memory, so a long
+ * batch, many tool definitions or a long encrypted reasoning never need a cap.
+ */
 export async function readCompletedResponse(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void): Promise<unknown[]> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
-  let bytes = 0;
   function consume(frame: string): unknown[] | undefined {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
     if (!data || data === '[DONE]') return undefined;
@@ -24,8 +27,6 @@ export async function readCompletedResponse(body: ReadableStream<Uint8Array>, on
     while (true) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > 524_288) throw new Error('A resposta excedeu o limite desta ação. Nada foi salvo.');
       pending += decoder.decode(chunk.value, { stream: true });
       let match: RegExpExecArray | null;
       while ((match = /\r?\n\r?\n/.exec(pending))) {

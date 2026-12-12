@@ -1,6 +1,6 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { alarmCards, dismissNextRing, groupAlarmCards, quickAlarm, quickAlarmTime, setAlarmActive } from '../src/alarmList';
+import { activationNotice, alarmCards, alarmDispatchKey, dismissNextRing, groupAlarmCards, quickAlarm, quickAlarmTime, setAlarmActive } from '../src/alarmList';
 import { builtInDefaults } from '../src/creationDefaults';
 import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
@@ -79,7 +79,8 @@ it('saves a quick alarm five clock minutes ahead even across midnight', () => {
 });
 
 it('organizes the flat list into named groups and keeps ungrouped alarms available', () => {
-  const linked = { ...freshEntry('event', 'calendar', '2027-01-08'), zone, title: 'Event', mode: 'alarm' as const,
+  // Fixed times: freshEntry starts at the current clock hour, which changed the order at night.
+  const linked = { ...freshEntry('event', 'calendar', '2027-01-08'), zone, title: 'Event', startTime: '08:00', endTime: '09:00', mode: 'alarm' as const,
     alarms: [{ ...eventAlarms(alarm('clock', {}))[0], alarmGroup: 'rotina da MANHÃ' }] };
   const cards = alarmCards([alarm('without', { startTime: '13:30' }),
     alarm('grouped', { startTime: '06:30', alarmGroup: ' Rotina  da manhã ' }), linked], now);
@@ -87,4 +88,23 @@ it('organizes the flat list into named groups and keeps ungrouped alarms availab
   expect(groups.map(group => [group.title, group.data.map(card => card.entry.id)])).toEqual([
     ['Rotina da manhã', ['grouped', 'event']], ['Sem grupo', ['without']],
   ]);
+});
+
+it('avisa ao ativar em quanto tempo o despertador toca, inclusive quando o horário já passou', () => {
+  const soon = alarm('soon', { startTime: '23:30', enabled: false });
+  const on = setAlarmActive(soon, eventAlarms(soon)[0], true, now);
+  expect(activationNotice(on, eventAlarms(on)[0].id, now)).toBe('Despertador ativado · toca em 25 min');
+  const passed = alarm('passed', { startTime: '22:00', enabled: false });
+  const tomorrow = setAlarmActive(passed, eventAlarms(passed)[0], true, now);
+  expect(activationNotice(tomorrow, eventAlarms(tomorrow)[0].id, now)).toBe('Despertador ativado · toca em 22 h 55 min');
+});
+
+it('shows the next eligible firing after a notification dispenses one occurrence', () => {
+  const repeating = alarm('daily', { startTime: '23:30', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const standalone = alarm('once', { startTime: '23:40' });
+  const upcoming = alarmCards([repeating, standalone], now);
+  const dispensed = new Set(upcoming.map(card => alarmDispatchKey(card.source, card.nextAt!)));
+  const cards = alarmCards([repeating, standalone], now, new Map(), dispensed);
+  expect(cards.find(card => card.source === 'daily')).toMatchObject({ active: true, nextDay: '2027-01-08' });
+  expect(cards.find(card => card.source === 'once')).toMatchObject({ active: false, canRing: true });
 });

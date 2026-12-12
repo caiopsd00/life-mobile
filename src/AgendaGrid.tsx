@@ -211,7 +211,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   </View>), [ticks, slotHeight]);
   const shownAllDayRows = Math.max(allDayRows, reservedAllDayRows);
   const headerHeight = dayHeaderHeight + (shownAllDayRows ? shownAllDayRows * allDayRowHeight + 6 : 0);
-  const light = t.background !== '#151719';
+  const light = t.light;
 
   return <>
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
@@ -349,7 +349,7 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
             : { backgroundColor: colors.fill, borderWidth: 1, borderColor: t.background }) })}>
         <Text numberOfLines={titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
           includeFontPadding: false, textDecorationLine: done ? 'line-through' : 'none' }}>
-          {ambient && <Icon name={ambient} size={11} color={ambient ? t.text : colors.text} />}{ambient ? ' ' : ''}{title}
+          {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{title}
         </Text>
         {showTime && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
           lineHeight: cardTitleLine, includeFontPadding: false }}>{shownTime}</Text>}

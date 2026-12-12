@@ -19,7 +19,6 @@ import android.provider.Settings
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
 
@@ -27,6 +26,7 @@ internal const val ALARM = "alarm"
 internal const val REMINDER = "notification"
 internal const val FIRED = "life.alarm.FIRED"
 internal const val RESUME_RINGING = "life.alarm.RESUME"
+internal const val LOG_TAG = "LifeAlarms"
 
 // AlarmManager releases its CPU lock when onReceive returns. Hold a bounded
 // handoff until the service has started the turn and acquired its ringing lock.
@@ -59,7 +59,7 @@ internal object AlarmDiagnostics {
 
     private inline fun record(context: Context, write: (SharedPreferences) -> Unit) {
         try { write(prefs(context)) }
-        catch (error: RuntimeException) { Log.w("LifeAlarms", "Não foi possível registrar o diagnóstico.", error) }
+        catch (error: RuntimeException) { Log.w(LOG_TAG, "Não foi possível registrar o diagnóstico.", error) }
     }
 
     fun armed(context: Context, at: Long?) = record(context) { saved ->
@@ -96,7 +96,7 @@ internal object AlarmDiagnostics {
     }
 
     fun failure(context: Context, stage: String, error: Throwable) {
-        Log.w("LifeAlarms", stage, error)
+        Log.w(LOG_TAG, stage, error)
         note(context, "$stage · ${error.javaClass.simpleName}")
     }
 
@@ -273,10 +273,37 @@ internal object AlarmQueue {
         // Schedule the renewal first: a refused alarm must not leave the plan without its next refresh.
         AlarmRenewal.update(c, state.needsRenewal, state.renewalTime)
         arm(c, state, strict = true)
+        AlarmNotices.reconcile(c, state)
     }
 
     @Synchronized fun rearm(c: Context) {
-        arm(c, state(c))
+        val state = state(c)
+        arm(c, state)
+        AlarmNotices.reconcile(c, state)
+    }
+
+    @Synchronized fun deliverAlarmNotice(c: Context, reminder: JSONObject) {
+        val at = reminder.optLong("alarmAt")
+        if (at <= System.currentTimeMillis()) return
+        val id = reminder.getString("id").removeSuffix(":notice")
+        val job = state(c).pendingAlarm(id, at, snoozed = false) ?: return
+        AlarmNotices.show(c, job, reminder.optString("title"), snoozed = false)
+    }
+
+    @Synchronized fun dismissNotice(c: Context, id: String, at: Long, snoozed: Boolean) {
+        val state = state(c)
+        if (state.dismissPending(id, at, snoozed, System.currentTimeMillis())) {
+            persist(c, state)
+            arm(c, state)
+        }
+        AlarmNotices.cancel(c, id, at, snoozed)
+    }
+
+    @Synchronized fun restoreSnoozeNotices(c: Context) {
+        val saved = presentation(c)
+        for (job in state(c).snoozes(System.currentTimeMillis())) {
+            AlarmNotices.show(c, job, withPresentation(job, saved).optString("title"), snoozed = true)
+        }
     }
 
     private fun arm(c: Context, state: AlarmTurns, strict: Boolean = false) {
@@ -324,7 +351,7 @@ internal object AlarmQueue {
             } catch (error: SecurityException) {
                 if (mode == ALARM) AlarmDiagnostics.failure(c, "Agendamento", error)
                 if (strict) failure = failure ?: error
-                Log.w("LifeAlarms", "A permissão mudou ao armar o alerta.", error)
+                Log.w(LOG_TAG, "A permissão mudou ao armar o alerta.", error)
             }
         }
         failure?.let { throw it }
@@ -349,6 +376,7 @@ internal object AlarmQueue {
         if (collected || job != null) persist(c, state)
         if (job == null) { arm(c, state); return null }
         arm(c, state)
+        AlarmNotices.cancel(c, job.getString("id"), job.getLong("at"), job.optBoolean("snoozed"))
         return RingingAlarm(withPresentation(job, presentation(c)))
     }
 
@@ -361,9 +389,18 @@ internal object AlarmQueue {
 
     @Synchronized fun finish(c: Context, job: JSONObject, snooze: Boolean = false) {
         val state = state(c)
-        if (!state.finish(job, System.currentTimeMillis(), snooze)) return
+        val finished = state.finish(job, System.currentTimeMillis(), snooze) ?: return
         persist(c, state)
         arm(c, state)
+        finished.snoozed?.let { AlarmNotices.show(c, it, job.optString("title"), snoozed = true) }
+    }
+
+    @Synchronized fun dispensed(c: Context): List<Map<String, Any>> =
+        state(c).dispensed(System.currentTimeMillis()).map { mapOf("source" to it.getString("source"), "at" to it.getLong("at").toDouble()) }
+
+    @Synchronized fun restoreDispensed(c: Context, source: String) {
+        val state = state(c)
+        if (state.restoreDispensed(source, System.currentTimeMillis())) persist(c, state)
     }
 
     @Synchronized fun snoozes(c: Context): List<Map<String, Any>> =
@@ -374,6 +411,7 @@ internal object AlarmQueue {
         if (!state.cancelSnooze(source, System.currentTimeMillis())) return false
         persist(c, state)
         arm(c, state)
+        AlarmNotices.reconcile(c, state)
         return true
     }
 
@@ -407,19 +445,25 @@ class AlarmReceiver : BroadcastReceiver() {
                 AlarmDiagnostics.mark(context, "receivedAt")
             } catch (error: RuntimeException) {
                 RingStartup.release(ring)
-                Log.w("LifeAlarms", "O Android recusou a abertura do serviço de toque.", error)
+                Log.w(LOG_TAG, "O Android recusou a abertura do serviço de toque.", error)
                 AlarmDiagnostics.mark(context, "receivedAt")
                 AlarmDiagnostics.failure(context, "Abertura do serviço", error)
                 inBackground { AlarmQueue.collect(context, ALARM) }
             }
             return
         }
-        if (intent.action == FIRED && intent.getStringExtra("mode") != REMINDER) return
-        val fired = intent.action == FIRED
-        inBackground {
-            if (fired) deliverReminders(context)
-            else {
+        when (intent.action) {
+            DISMISS_UPCOMING, DISMISS_SNOOZE -> {
+                val id = intent.getStringExtra("id") ?: return
+                val at = intent.getLongExtra("at", 0L)
+                if (at <= 0L) return
+                inBackground { AlarmQueue.dismissNotice(context, id, at, snoozed = intent.action == DISMISS_SNOOZE) }
+            }
+            FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
+            else -> inBackground {
                 AlarmQueue.rearm(context)
+                if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+                    intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AlarmQueue.restoreSnoozeNotices(context)
                 if (AlarmQueue.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
             }
         }
@@ -429,7 +473,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val result = goAsync()
         worker.execute {
             try { block() }
-            catch (error: RuntimeException) { Log.e("LifeAlarms", "Falha ao processar alertas.", error) }
+            catch (error: RuntimeException) { Log.e(LOG_TAG, "Falha ao processar alertas.", error) }
             finally { result.finish() }
         }
     }
@@ -444,22 +488,19 @@ class AlarmReceiver : BroadcastReceiver() {
         val deliveredAt = Date()
         try {
             for (job in due) {
-                @Suppress("DEPRECATION")
-                val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER)) else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
-                val alarmAt = job.optLong("alarmAt")
-                val message = if (alarmAt > 0) {
-                    val formatted = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(alarmAt))
-                    b.setLargeIcon(android.graphics.drawable.Icon.createWithResource(context, context.applicationInfo.icon))
-                    "Próximo despertador · $formatted"
-                } else {
-                    val reminder = job.optJSONObject("reminder")
-                    reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { b.setSubText(it) }
-                    b.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
-                    val text = reminder?.let { agendaReminderText(it, deliveredAt, timeFormat, dateFormat) }
-                        ?: "Compromisso da agenda"
-                    b.setStyle(Notification.BigTextStyle().bigText(text))
-                    text
+                if (job.optLong("alarmAt") > 0) {
+                    AlarmQueue.deliverAlarmNotice(context, job)
+                    delivered.add(job)
+                    continue
                 }
+                @Suppress("DEPRECATION")
+                val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER))
+                    else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
+                val reminder = job.optJSONObject("reminder")
+                reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { b.setSubText(it) }
+                b.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
+                val message = reminder?.let { agendaReminderText(it, deliveredAt, timeFormat, dateFormat) } ?: "Compromisso da agenda"
+                b.setStyle(Notification.BigTextStyle().bigText(message))
                 val n = b.setSmallIcon(R.drawable.life_notification)
                     .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
                     .setContentText(message).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)

@@ -1,18 +1,21 @@
 import { randomUUID } from 'expo-crypto';
-import { AssistantActionCard, type DraftReview } from './AssistantActionCard';
+import type { DraftReview } from './AssistantActionCard';
 import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from './chatgpt/actions';
-import { DateTime } from 'luxon';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, AppState, Easing, FlatList, Image, Keyboard, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import type { Calendar, Entry } from './model';
 import { requestChat } from './chatgpt/assistant';
-import { attachmentUri, pickAttachments, removeAttachment } from './chatgpt/attachments';
+import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './chatgpt/attachments';
 import { canDictate, dictation } from './chatgpt/dictation';
-import { explainToolFailure, maxChatReply, maxChatText, pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope, type Proposal, type ToolTrace } from './chatgpt/history';
+import { pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope } from './chatgpt/history';
 import { chatGptNativeAvailable, connectChatGpt, disconnectChatGpt, readConnections, type ConnectionInfo, type Registration } from './chatgpt/session';
-import { clearAssistantChat, resolveAssistantAction, readChatPage, startChatTurn, updateChatReply } from './storage';
-import { Button, Card, ConfirmDialog, ErrorLabel, Icon, ModalCard, Section, Txt, s, useTheme, type IconName } from './ui';
+import { readAssistantLookups, saveAssistantLookups } from './chatgpt/readPreference';
+import { clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn, updateChatReply } from './storage';
+import { errorMessage } from './text';
+import { useStableCallback } from './useStableCallback';
+import { ChatBubble } from './AssistantMessage';
+import { Button, Card, ConfirmDialog, ErrorLabel, Icon, LoadState, ModalCard, Section, Toggle, Txt, s, useTheme, type IconName } from './ui';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
 
@@ -22,7 +25,10 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   const [showAccount, setShowAccount] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [lookups, setLookups] = useState(true);
   const operation = useRef<AbortController>(null);
+
+  useEffect(() => { void readAssistantLookups().then(setLookups); }, []);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +85,9 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
         if (!revoked) setError('Desconectado neste aparelho. Confira a revogação nas conexões do ChatGPT.');
       })} />}
     </ScrollView>
+    {account && <Toggle icon="search-outline" label="Permitir que o Assistente consulte minha agenda"
+      hint="Ele busca compromissos e despertadores para responder e preparar alterações. Alterar continua exigindo sua aprovação."
+      value={lookups} onChange={value => { setLookups(value); void saveAssistantLookups(value).catch(() => setError('Não consegui salvar a preferência.')); }} />}
     {busy && <>
       <Txt muted size={13}>Conclua a autorização no navegador e toque em “Voltar ao Life”.</Txt>
       <Button title="Cancelar conexão" variant="secondary" onPress={() => operation.current?.abort()} />
@@ -96,7 +105,9 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   </ScrollView>;
 }
 
-const messageOf = (error: unknown) => error instanceof Error ? error.message : 'Não foi possível concluir esta ação.';
+/** A connection with no sign of life for this long is dropped; a long answer that keeps streaming is never cut. */
+const silentLimit = 180_000;
+const messageOf = (error: unknown) => errorMessage(error, 'Não foi possível concluir esta ação.');
 const newFirst = (data: ChatMessage[], message: ChatMessage) => {
   const index = data.findIndex(item => item.id === message.id);
   if (index < 0) return [message, ...data];
@@ -123,7 +134,8 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   const [stage, setStage] = useState('Preparando contexto…');
   const [error, setError] = useState<string>();
   const [clear, setClear] = useState(false);
-  const [image, setImage] = useState<Attachment>();
+  const [viewer, setViewer] = useState<{ photos: Attachment[]; index: number }>();
+  const [preparing, setPreparing] = useState<{ done: number; total: number }>();
   const files = useRef<Attachment[]>([]);
   const alive = useRef(false);
   const pending = useRef(false);
@@ -194,7 +206,12 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
       files.current = [];
       const job = new AbortController();
       operation.current = job;
-      const timeout = setTimeout(() => job.abort(), 150_000);
+      // No limit on how long an answer takes: only a connection silent for too long is dropped. Each photo
+      // adds a few seconds before the first sign of life, while they upload.
+      const photoCount = attachments.filter(file => file.kind === 'image').length;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const watch = (ms = silentLimit) => { clearTimeout(timeout); timeout = setTimeout(() => job.abort(), ms); };
+      watch(silentLimit + photoCount * 6_000);
       let current: (ChatMessage & { role: 'assistant' }) | undefined;
       let partialReasoning = '';
       let partialText = '';
@@ -212,6 +229,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
         if (job.signal.aborted) throw new Error('Envio interrompido.');
         const result = await requestChat(scope, pair.sent.id, job.signal, progress => {
           if (!alive.current || job.signal.aborted) return;
+          watch();
           if (progress.stage === 'retry') {
             clearFrame();
             partialReasoning = '';
@@ -220,7 +238,14 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
             setStage('Tentando novamente…');
             return;
           }
-          const label = progress.stage === 'tool' ? 'Validando proposta…' : progress.stage === 'reasoning' ? 'Gerando resumo do raciocínio…' : 'Respondendo…';
+          if (progress.stage === 'step') {
+            clearFrame();
+            partialText = '';
+            if (current) publish(current);
+            setStage('Analisando os resultados…');
+            return;
+          }
+          const label = progress.stage === 'tool' ? progress.label ?? 'Preparando a proposta…' : progress.stage === 'reasoning' ? 'Pensando…' : 'Respondendo…';
           setStage(label);
           if (progress.update && current) {
             current = { ...current, ...progress.update };
@@ -228,12 +253,12 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
             publish(current);
           }
           if (progress.text) {
-            if (progress.stage === 'reasoning') partialReasoning = (partialReasoning + progress.text).slice(0, maxChatReply);
-            if (progress.stage === 'answer') partialText = (partialText + progress.text).slice(0, maxChatReply);
+            if (progress.stage === 'reasoning') partialReasoning += progress.text;
+            if (progress.stage === 'answer') partialText += progress.text;
             if (frame === undefined) frame = requestAnimationFrame(() => {
               frame = undefined;
               if (current) publish({ ...current, text: partialText,
-                reasoning: [current.reasoning, partialReasoning].filter(Boolean).join('\n\n').slice(0, maxChatReply) });
+                reasoning: [current.reasoning, partialReasoning].filter(Boolean).join('\n\n') });
             });
           }
         }, async update => {
@@ -266,10 +291,16 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   };
 
   const selectFiles = (kind: Attachment['kind']) => void run('pick', async () => {
-    const picked = await pickAttachments(kind, files.current);
-    if (!alive.current) { picked.forEach(removeAttachment); return; }
-    files.current = [...files.current, ...picked];
-    setDraftFiles(files.current);
+    try {
+      const picked = kind === 'image'
+        ? await pickPhotos((done, total) => { if (alive.current) setPreparing({ done, total }); })
+        : await pickDocuments(files.current);
+      if (!alive.current) { picked.forEach(removeAttachment); return; }
+      files.current = [...files.current, ...picked];
+      setDraftFiles(files.current);
+    } finally {
+      if (alive.current) setPreparing(undefined);
+    }
   });
 
   const sendAfterDictation = useRef(false);
@@ -294,7 +325,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
     try {
       const transcription = await dictation.dictate();
       if (!transcription || !alive.current) return;
-      const combined = [text.trimEnd(), transcription].filter(Boolean).join(' ').slice(0, maxChatText);
+      const combined = [text.trimEnd(), transcription].filter(Boolean).join(' ');
       if (sendAfterDictation.current) message = combined;
       else { setText(combined); setSpoken(true); }
     } catch (error) { if (alive.current) setError(messageOf(error)); }
@@ -325,6 +356,22 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
     });
   };
 
+  const decideBatch = (message: ChatMessage, approved: number[] | null) => {
+    if (message.role !== 'assistant' || message.batch?.state !== 'pending') return;
+    Keyboard.dismiss();
+    void run('save', async () => {
+      const resolved = await resolveAssistantBatch(scope, message.id, approved);
+      publish(resolved);
+      if (approved && resolved.role === 'assistant' && resolved.batch?.items.some(item => item.outcome?.state === 'applied')) await eventSaved();
+    });
+  };
+
+  // Stable identities let every bubble but the one being streamed skip rendering on each frame of an answer.
+  const showImage = useStableCallback((photos: Attachment[], index: number) => setViewer({ photos, index }));
+  const stableDecideAction = useStableCallback(decideAction);
+  const stableDecideBatch = useStableCallback(decideBatch);
+  const stableUpdateReview = useStableCallback(updateReview);
+
   const locked = !!busy || recording;
   return <View style={s.screen}>
     <View style={[s.between, { gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: t.border }]}>
@@ -342,23 +389,22 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
           <Icon name="create-outline" size={18} color={t.accent} /><Txt bold size={13} color={t.accent}>Nova</Txt>
         </Pressable>}
     </View>
-    {!messages ? <View style={s.body}>{error ? <><ErrorLabel message={error} /><Button title="Tentar novamente" onPress={reload} /></> :
-      <ActivityIndicator color={t.accent} />}</View> :
+    {!messages ? <LoadState error={error} retry={reload} /> :
       <FlatList ref={history} inverted data={messages} keyExtractor={item => String(item.id)} style={s.screen}
         contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled" initialNumToRender={12}
         ListEmptyComponent={<Welcome speech={speechSupported} choose={prompt => { setText(prompt); setSpoken(false); }} />}
         ListFooterComponent={hasMore ? <Button title="Ver mensagens anteriores" variant="secondary" busy={loadingMore}
           onPress={() => void loadOlder()} /> : undefined}
         renderItem={({ item }) => <ChatBubble message={item} working={workingId === item.id ? stage : undefined}
-          disabled={!!busy || recording} calendars={calendars} showImage={setImage} viewEvent={viewEvent}
-          review={reviews[item.id]} updateReview={review => updateReview(item.id, review)}
-          decideAction={approval => decideAction(item, approval)} />} />}
+          disabled={locked} calendars={calendars} showImage={showImage} viewEvent={viewEvent}
+          review={reviews[item.id]} updateReview={stableUpdateReview} decideAction={stableDecideAction} decideBatch={stableDecideBatch} />} />}
     {!!messages && <AssistantComposer text={text} files={draftFiles} error={error} sending={busy === 'send'}
       disabled={!!busy || accountMenuOpen} recording={recording} speechSupported={speechSupported}
       onText={value => { setText(value); if (!value.trim()) setSpoken(false); }}
-      attach={selectFiles} remove={file => {
-        files.current = files.current.filter(item => item.key !== file.key);
-        setDraftFiles(files.current); removeAttachment(file);
+      attach={selectFiles} preparing={preparing} remove={removed => {
+        const keys = new Set(removed.map(file => file.key));
+        files.current = files.current.filter(item => !keys.has(item.key));
+        setDraftFiles(files.current); removed.forEach(removeAttachment);
       }}
       heard={heard} level={level} dictate={() => void dictate()} sendDictation={() => void dictate(true)}
       cancelDictation={() => void dictation?.cancelDictation().catch(() => undefined)}
@@ -369,79 +415,22 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
         (await clearAssistantChat(scope)).forEach(removeAttachment);
         setMessages([]); setHasMore(false); setReviews({});
       })} />}
-    {image && <ModalCard title={image.name} icon="image-outline" close={() => setImage(undefined)}>
-      <Image source={{ uri: attachmentUri(image) }} accessibilityLabel={image.name} style={{ width: '100%', height: 360 }} resizeMode="contain" />
-    </ModalCard>}
+    {viewer && <PhotoViewer {...viewer} move={index => setViewer({ ...viewer, index })} close={() => setViewer(undefined)} />}
   </View>;
 }
 
-function ChatBubble({ message, working, disabled, calendars, showImage, viewEvent, decideAction, review, updateReview }: {
-  message: ChatMessage; working?: string; disabled: boolean; calendars: Calendar[]; showImage: (file: Attachment) => void;
-  viewEvent: (entry: Entry) => void; decideAction: (approval: Approval | null) => void;
-  review?: DraftReview; updateReview: (review?: DraftReview) => void;
-}) {
-  const t = useTheme();
-  const [expanded, setExpanded] = useState(false);
-  const [showTime, setShowTime] = useState(false);
-  const fromUser = message.role === 'user';
-  const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
-  const openTime = () => setShowTime(true);
-  const interrupted = !fromUser && message.status === 'pending' && !working;
-  const details = !fromUser && !!(message.reasoning || message.traces?.length || message.text && (message.error || interrupted));
-  const info = fromUser ? undefined : working ?? (!message.text
-    ? message.error ?? (interrupted ? 'Resposta interrompida.' : undefined)
-    : undefined);
-  const action = fromUser ? undefined : message.action ?? pendingAssistantAction(message);
-
-  const body = <>
-    {(!!message.text || !!info) && <Pressable onLongPress={openTime} accessibilityLabel={[author, message.text, info].filter(Boolean).join('. ')}
-      accessibilityActions={[{ name: 'longpress', label: 'Mostrar horário' }]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') openTime(); }}>
-      {!!message.text && (fromUser ? <Text selectable style={{ color: t.text, fontSize: 15, lineHeight: 21 }}>{message.text}</Text> : <AssistantText text={message.text} />)}
-      {!!info && <View style={[s.row, { marginTop: message.text ? 6 : 0, gap: 8 }]}>
-        {working && <Typing />}
-        <Txt muted size={13}>{info}</Txt>
-      </View>}
-    </Pressable>}
-    {fromUser ? message.attachments.map(file => file.kind === 'image' ?
-      <Pressable key={file.key} accessibilityRole="button" accessibilityLabel={`Abrir ${file.name}`}
-        onPress={() => showImage(file)} onLongPress={openTime}>
-        <Image style={{ width: 150, height: 108, borderRadius: 8 }} resizeMode="cover" source={{ uri: attachmentUri(file) }} />
-      </Pressable> : <Pressable key={file.key} onLongPress={openTime} style={s.row}>
-        <Icon name="document-outline" size={16} /><View style={{ flexShrink: 1 }}><Txt size={13}>{file.name}</Txt></View>
-      </Pressable>) : <>
-      {details && <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
-        onPress={() => setExpanded(value => !value)} style={[s.row, { minHeight: 36 }]}>
-        <Icon name={expanded ? 'chevron-down' : 'chevron-forward'} size={15} color={t.accent} />
-        <Txt size={13} bold>Detalhes da resposta</Txt>
-      </Pressable>}
-      {details && expanded && <>
-        {!!message.reasoning && <View style={{ gap: 5, padding: 8, borderLeftWidth: 1, borderColor: t.border }}>
-          <Txt size={12} bold>Resumo do raciocínio</Txt>
-          <AssistantText text={message.reasoning} muted size={12} />
-        </View>}
-        {message.traces?.map((trace, index) => <ToolLog key={`${trace.name}:${index}`} trace={trace} />)}
-        {!!message.text && <ErrorLabel message={message.error} />}
-        {!!message.text && interrupted && <Txt muted size={13}>Resposta interrompida.</Txt>}
-      </>}
-      {!!action && <AssistantActionCard action={action} calendars={calendars} disabled={disabled}
-        confirm={decideAction} deny={() => decideAction(null)} viewEvent={viewEvent} review={review} updateReview={updateReview} />}
-      {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
-    </>}
-    {showTime && <ModalCard title={author} icon="time-outline" close={() => setShowTime(false)}>
-      <Txt muted>{DateTime.fromMillis(message.at).toFormat("dd/MM/yyyy 'às' HH:mm")}</Txt>
-    </ModalCard>}
-  </>;
-  if (fromUser) return <View style={{ alignSelf: 'flex-end', maxWidth: '86%', gap: 4, alignItems: 'flex-end' }}>
-    <View style={{ backgroundColor: t.tint, paddingVertical: 10, paddingHorizontal: 14, gap: 7,
-      borderRadius: 20, borderBottomRightRadius: 6 }}>{body}</View>
-    {message.dictated && <View style={[s.row, { gap: 4, paddingRight: 6 }]}><Icon name="mic-outline" size={12} color={t.muted} /><Txt size={11} muted>Ditado</Txt></View>}
-  </View>;
-  return <View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
-    <View style={{ width: 28, height: 28, marginTop: 1, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
-      <Icon name="sparkles" size={15} color={t.accent} /></View>
-    <View style={{ flex: 1, gap: 9, paddingTop: 3 }}>{body}</View>
-  </View>;
+/** Full view of a message's photos, one at a time, with previous and next. */
+function PhotoViewer({ photos, index, move, close }: { photos: Attachment[]; index: number; move: (index: number) => void; close: () => void }) {
+  const photo = photos[index];
+  const many = photos.length > 1;
+  return <ModalCard title={many ? `Foto ${index + 1} de ${photos.length}` : 'Foto'} icon="image-outline" close={close}>
+    <Image source={{ uri: attachmentUri(photo) }} accessibilityLabel={many ? `Foto ${index + 1} de ${photos.length}` : 'Foto'}
+      style={{ width: '100%', height: 420 }} resizeMode="contain" />
+    {many && <View style={[s.row, { gap: 8 }]}>
+      <View style={{ flex: 1 }}><Button title="Anterior" icon="chevron-back" variant="secondary" disabled={index === 0} onPress={() => move(index - 1)} /></View>
+      <View style={{ flex: 1 }}><Button title="Próxima" icon="chevron-forward" variant="secondary" disabled={index === photos.length - 1} onPress={() => move(index + 1)} /></View>
+    </View>}
+  </ModalCard>;
 }
 
 const suggestions: { icon: IconName; text: string }[] = [
@@ -475,85 +464,4 @@ function Welcome({ speech, choose }: { speech: boolean; choose: (prompt: string)
         : 'Ao enviar, o ChatGPT recebe o texto, os anexos escolhidos e o contexto desta conversa.'}</Txt></View>
     </View>
   </View>;
-}
-
-/** Three dots that pulse while the answer is being written. */
-function Typing() {
-  const t = useTheme();
-  const [phase] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    const loop = Animated.loop(Animated.timing(phase, { toValue: 3, duration: 1100, easing: Easing.linear, useNativeDriver: true }));
-    loop.start();
-    return () => loop.stop();
-  }, [phase]);
-  return <View style={[s.row, { gap: 4, height: 18 }]}>{[0, 1, 2].map(index => <Animated.View key={index} style={{ width: 7, height: 7, borderRadius: 4,
-    backgroundColor: t.accent, opacity: phase.interpolate({ inputRange: [index, index + 0.5, index + 1, 3], outputRange: [0.3, 1, 0.3, 0.3], extrapolate: 'clamp' }) }} />)}</View>;
-}
-
-const bold = (text: string) => text.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
-  index % 2 ? <Text key={index} style={{ fontWeight: '700' }}>{part.slice(2, -2)}</Text> : part);
-
-/** Answer text with bold and simple lists, which is how the assistant formats its replies. */
-function AssistantText({ text, size = 15, muted }: { text: string; size?: number; muted?: boolean }) {
-  const t = useTheme();
-  const color = muted ? t.muted : t.text;
-  const blocks = text.split(/\n{2,}/);
-  return <View style={{ gap: 8 }}>{blocks.map((block, index) => {
-    const lines = block.split('\n');
-    if (lines.every(line => /^\s*(?:[-*•]|\d+[.)])\s+/.test(line))) return <View key={index} style={{ gap: 4 }}>{lines.map((line, row) => {
-      const marker = line.match(/^\s*(\d+[.)]|[-*•])\s+/)!;
-      return <View key={row} style={{ flexDirection: 'row', gap: 8, paddingLeft: 2 }}>
-        <Text style={{ color, fontSize: size, lineHeight: size * 1.45, minWidth: 12 }}>{/\d/.test(marker[1]) ? marker[1] : '•'}</Text>
-        <Text style={{ flex: 1, color, fontSize: size, lineHeight: size * 1.45 }}>{bold(line.slice(marker[0].length))}</Text>
-      </View>;
-    })}</View>;
-    return <Text key={index} selectable style={{ color, fontSize: size, lineHeight: size * 1.45 }}>{bold(block)}</Text>;
-  })}</View>;
-}
-
-const failureLabels = {
-  MISSING_FIELDS: 'Dados faltando',
-  INVALID_INPUT: 'Entrada inválida',
-  INVALID_ACTION: 'Ação inválida',
-  TOOL_RUNTIME: 'Falha interna',
-};
-
-function ToolLog({ trace }: { trace: ToolTrace }) {
-  const t = useTheme();
-  const [showFull, setShowFull] = useState(false);
-  const failure = explainToolFailure(trace);
-  const fields = trace.input && typeof trace.input === 'object' && !Array.isArray(trace.input) ? Object.entries(trace.input) : undefined;
-  const compact = fields?.filter(([, value]) => value !== null && value !== undefined);
-  const hasEmptyFields = !!fields && compact?.length !== fields.length;
-  const input = !showFull && compact ? Object.fromEntries(compact) : trace.input;
-  const json = (value: unknown) => <Text selectable style={{ fontFamily: 'monospace', fontSize: 11, color: t.text }}>
-    {JSON.stringify(value, null, 2) ?? 'Sem parâmetros'}
-  </Text>;
-  return <View style={{ borderColor: t.border, borderWidth: 1, borderRadius: 10, backgroundColor: t.input, padding: 10, gap: 6 }}>
-    <View style={s.row}>
-      <Icon name={failure ? 'alert-circle-outline' : 'checkmark-circle-outline'} size={17} color={failure ? t.danger : t.accent} />
-      <Txt size={13} bold>{failure?.code ? failureLabels[failure.code] : failure ? 'Ferramenta falhou' : 'Proposta pronta'}</Txt>
-    </View>
-    <Txt size={12} muted>{trace.name}</Txt>
-    {failure ? <ErrorLabel message={failure.message} /> : <Txt size={13}>{trace.output.message}</Txt>}
-    <Txt size={12} bold>Entrada</Txt>
-    {json(input)}
-    {hasEmptyFields && <Pressable accessibilityRole="button" onPress={() => setShowFull(value => !value)}>
-      <Txt size={12} color={t.accent}>{showFull ? 'Ocultar campos vazios' : 'Mostrar entrada completa'}</Txt>
-    </Pressable>}
-    <Txt size={12} bold>Saída</Txt>
-    {failure?.code && <Txt size={12} muted>{failure.code}</Txt>}
-    {json(trace.output)}
-  </View>;
-}
-
-function ProposalCard({ proposal, viewEvent }: { proposal: Proposal; viewEvent: (entry: Entry) => void }) {
-  const entry = proposal.entry;
-  const start = DateTime.fromISO(entry.startDay).toFormat('dd/MM/yyyy');
-  return <Card style={{ padding: 10, gap: 8 }}>
-    <Txt size={13} muted>{proposal.state === 'saved' ? 'Evento salvo no Life' : 'Proposta descartada'}</Txt>
-    <Txt bold>{entry.title}</Txt>
-    <Txt size={13}>{start} · {entry.allDay ? 'Dia inteiro' : entry.startTime}</Txt>
-    {proposal.state === 'saved' && <Button title="Ver na agenda" variant="secondary" onPress={() => viewEvent(entry)} />}
-  </Card>;
 }

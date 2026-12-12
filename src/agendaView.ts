@@ -1,14 +1,15 @@
 import type { DateTime } from 'luxon';
 import { matchesAgendaSelection, type AgendaSelection } from './agendaSelection';
 import { appearsInTimeline, dayKey, labels, occurrences, type Calendar, type Entry, type Occurrence } from './model';
+import { searchKey } from './text';
+import { uiSlice } from './uiSlice';
 
 export type ShownOccurrence = Occurrence & { calendar?: Calendar; color: string };
-const searchable = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 
 export type AgendaEntry = { entry: Entry; calendar?: Calendar };
 
 export function agendaEntryFilter(entries: Entry[], calendars: Calendar[], selection: AgendaSelection, query: string, timeline = false) {
-  const words = searchable(query).split(/\s+/).filter(Boolean);
+  const words = searchKey(query).split(/\s+/).filter(Boolean);
   const byId = new Map(calendars.map(calendar => [calendar.id, calendar]));
   const seriesById = timeline ? new Map(entries.filter(entry => entry.icalSeries).map(entry => [entry.id, entry])) : undefined;
   return (entry: Entry): AgendaEntry | undefined => {
@@ -16,7 +17,7 @@ export function agendaEntryFilter(entries: Entry[], calendars: Calendar[], selec
     const series = entry.icalParentId ? seriesById?.get(entry.icalParentId) : undefined;
     if (!matchesAgendaSelection(entry, calendar, selection) || (timeline && !appearsInTimeline(entry, series))) return;
     if (words.length) {
-      const text = searchable([entry.title, entry.description, labels[entry.kind], entry.location, entry.guests,
+      const text = searchKey([entry.title, entry.description, labels[entry.kind], entry.location, entry.guests,
         calendar?.name ?? 'Sem agenda'].join(' '));
       if (!words.every(word => text.includes(word))) return;
     }
@@ -55,13 +56,10 @@ export async function projectAgendaInSlices(entries: Entry[], calendars: Calenda
   from: DateTime, to: DateTime, query: string, color: string) {
   const show = rangeProjector(agendaEntryFilter(entries, calendars, selection, query), from, to, color);
   const items: ShownOccurrence[] = [];
-  let tick = performance.now();
+  const slice = uiSlice();
   for (const entry of entries) {
     for (const item of show(entry)) items.push(item);
-    if (performance.now() - tick >= 8) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      tick = performance.now();
-    }
+    if (slice.due()) await slice.pause();
   }
   return items.sort((a, b) => +a.start - +b.start);
 }

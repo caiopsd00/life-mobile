@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, AppState, PanResponder, Pressable, SectionList, Switch, Text, View } from 'react-native';
 import { alarms } from './alarms';
-import { alarmCards, groupAlarmCards, type AlarmCardState } from './alarmList';
+import { alarmCards, alarmDispatchKey, groupAlarmCards, type AlarmCardState } from './alarmList';
 import { nextRingLabel, waitLabel } from './alarmLabels';
 import { alarmDuration } from './AlarmSettings';
 import type { Calendar, Entry, EventAlarm } from './model';
@@ -69,13 +69,23 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
   // Keeps the same map while nothing changed, so the cards are not rebuilt on every tick.
   const setSnoozes = useCallback((next: Map<string, number>) => setSnoozesState(current =>
     current.size === next.size && [...next].every(([source, at]) => current.get(source) === at) ? current : next), []);
+  const readDispensed = useCallback(() => {
+    try { return new Set((alarms?.dispensed?.() ?? []).map(({ source, at }) => alarmDispatchKey(source, at))); } catch { return new Set<string>(); }
+  }, []);
+  const [dispensed, setDispensed] = useState(readDispensed);
+  const tick = useCallback(() => {
+    setMinute(Math.floor(Date.now() / 60_000));
+    setSnoozes(readSnoozes());
+    const next = readDispensed();
+    setDispensed(current => current.size === next.size && [...next].every(key => current.has(key)) ? current : next);
+  }, [readSnoozes, setSnoozes, readDispensed]);
   useEffect(() => {
-    const tick = () => { setMinute(Math.floor(Date.now() / 60_000)); setSnoozes(readSnoozes()); };
     const timer = setInterval(tick, 15_000);
     const listener = AppState.addEventListener('change', state => { if (state === 'active') tick(); });
-    return () => { clearInterval(timer); listener.remove(); };
-  }, [readSnoozes, setSnoozes]);
-  useEffect(() => setSnoozes(readSnoozes()), [entries, readSnoozes, setSnoozes]);
+    const focus = AppState.addEventListener('focus', tick);
+    return () => { clearInterval(timer); listener.remove(); focus.remove(); };
+  }, [tick]);
+  useEffect(() => tick(), [entries, tick]);
   const run = async (source: string, job: () => Promise<void>, failure: string) => {
     if (operation.current) return;
     operation.current = true;
@@ -93,7 +103,7 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
 
   const byId = useMemo(() => new Map(calendars.map(calendar => [calendar.id, calendar])), [calendars]);
   const now = useMemo(() => DateTime.fromMillis(minute * 60_000), [minute]);
-  const cards = useMemo(() => alarmCards(entries, now, snoozes), [entries, now, snoozes]);
+  const cards = useMemo(() => alarmCards(entries, now, snoozes, dispensed), [entries, now, snoozes, dispensed]);
   const upcoming = cards.reduce<number | undefined>((first, card) => {
     if (!(optimistic[card.source] ?? card.active)) return first;
     const at = card.snoozedUntil ?? card.nextAt;
@@ -175,7 +185,7 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
           <Text style={{ fontSize: 46, lineHeight: 54, color: on ? t.text : t.muted, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
           <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={busy || !card.canRing && !on}
             onValueChange={value => toggleAlarm(card, value)} trackColor={{ true: t.primary, false: t.border }}
-            thumbColor={on ? t.accent === t.primary ? '#f2f2f3' : t.onPrimary : undefined} />
+            thumbColor={on ? t.switchThumb : undefined} />
         </View>
         {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
       </Pressable></SwipeAlarm>;

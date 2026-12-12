@@ -5,6 +5,7 @@ import { Button, ConfirmDialog, ErrorLabel, Section, Txt, s } from './ui';
 import { connectGoogle, disconnectGoogle, googleCalendarAvailable, googleCreationAvailable, googlePeopleAvailable, setGoogleCreationPermission, setGooglePeopleAccess, syncGoogleCalendars, type GoogleSyncResult } from './googleCalendar/sync';
 import { isWorkspaceAccount } from './googleCalendar/create';
 import { listGoogleAccounts, type GoogleConnection } from './storage';
+import { errorMessage } from './text';
 
 export function GoogleCalendarSync({ revision, updated }: { revision: number; updated: () => void }) {
   const [accounts, setAccounts] = useState<GoogleConnection[]>([]);
@@ -35,7 +36,7 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
       else if (result) setFeedback(success ?? 'Google Agenda atualizado.');
       else setFeedback('A autorização do Google foi cancelada.');
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Não foi possível atualizar o Google Agenda.');
+      setError(errorMessage(error, 'Não foi possível atualizar o Google Agenda.'));
     } finally { pending.current = false; setBusy(false); }
   };
   return <ScrollView contentContainerStyle={s.body}>

@@ -6,9 +6,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cachedAlarmPickerMode, readAlarmPickerMode, saveAlarmPickerMode, type AlarmPickerMode } from './alarmPickerPreference';
 import { dayKey, weekdayLabels } from './model';
 
-// Palette adapted from BR LIFT; the local app owns its branding and navigation.
-const dark = { background: '#151719', surface: '#202327', alt: '#2b3036', text: '#f2f2f3', muted: '#aeb6bf', border: '#363d44', primary: '#cae211', onPrimary: '#11120d', accent: '#cae211', tint: '#30371b', danger: '#fb7185', input: '#181b1e' };
-const light: typeof dark = { background: '#f3f5f2', surface: '#ffffff', alt: '#e8ece5', text: '#17181a', muted: '#5c5e62', border: '#d9ded6', primary: '#cae211', onPrimary: '#11120d', accent: '#566308', tint: '#f2f6d4', danger: '#b42318', input: '#ffffff' };
+// `light` tells components that blend colors over the background which palette is active. `switchThumb` keeps the
+// knob of a switch that is on readable over the lime track.
+const dark = { light: false, switchThumb: '#f2f2f3', background: '#151719', surface: '#202327', alt: '#2b3036', text: '#f2f2f3', muted: '#aeb6bf', border: '#363d44', primary: '#cae211', onPrimary: '#11120d', accent: '#cae211', tint: '#30371b', danger: '#fb7185', input: '#181b1e' };
+const light: typeof dark = { light: true, switchThumb: '#11120d', background: '#f3f5f2', surface: '#ffffff', alt: '#e8ece5', text: '#17181a', muted: '#5c5e62', border: '#d9ded6', primary: '#cae211', onPrimary: '#11120d', accent: '#566308', tint: '#f2f6d4', danger: '#b42318', input: '#ffffff' };
 export const useTheme = () => useColorScheme() === 'light' ? light : dark;
 export type IconName = ComponentProps<typeof Ionicons>['name'];
 export const Icon = ({ name, size = 20, color }: { name: IconName; size?: number; color?: string }) => {
@@ -52,10 +53,10 @@ export function Toggle({ label, hint, value, onChange, icon }: { label: string; 
     <Icon name={icon} size={22} color={t.accent} />
     <View style={{ flex: 1, gap: 2 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
     <Switch importantForAccessibility="no-hide-descendants" value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }}
-      thumbColor={value ? t.accent === t.primary ? '#f2f2f3' : t.onPrimary : undefined} />
+      thumbColor={value ? t.switchThumb : undefined} />
   </Pressable>;
   return <View style={s.between}><View style={{ flex: 1 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
-    <Switch accessibilityLabel={label} accessibilityHint={hint} value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }} thumbColor={value ? t.accent === t.primary ? '#f2f2f3' : t.onPrimary : undefined} /></View>;
+    <Switch accessibilityLabel={label} accessibilityHint={hint} value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }} thumbColor={value ? t.switchThumb : undefined} /></View>;
 }
 /** Rows of settings in one rounded block, like the system settings app. */
 export function SettingsGroup({ children, title }: { children: ReactNode; title?: string }) {
@@ -187,6 +188,12 @@ export function ChoiceField<T extends string>({ label, value, options, change, i
 export function ErrorLabel({ message }: { message?: string }) {
   const t = useTheme();
   return message ? <Text accessibilityRole="alert" style={{ color: t.danger, fontSize: 14 }}>{message}</Text> : null;
+}
+/** What a screen shows while its data is read: a spinner, or the error with a way to try again. */
+export function LoadState({ error, retry }: { error?: string; retry: () => void }) {
+  const t = useTheme();
+  return <View style={s.body}>{error ? <><ErrorLabel message={error} /><Button title="Tentar novamente" onPress={retry} /></>
+    : <ActivityIndicator color={t.accent} />}</View>;
 }
 export function FormActions({ children, error }: { children: ReactNode; error?: string }) {
   const t = useTheme();

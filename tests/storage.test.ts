@@ -139,7 +139,7 @@ it('opens Agenda on a fresh install with an empty SQLite file from a failed laun
   expect(existsSync(join(opened.folder, 'vida.db'))).toBe(false);
 });
 
-it('limita o contexto a oito mensagens e separa o histórico por perfil e conta', async () => {
+it('manda todo o histórico desde o último resumo e separa o histórico por perfil e conta', async () => {
   const storage = await setup();
   const scope = { profile: 'owner', account: 'primary' };
   const other = { ...scope, account: 'another' };
@@ -150,14 +150,16 @@ it('limita o contexto a oito mensagens e separa o histórico por perfil e conta'
     latest = sent.id;
   }
   await storage.startChatTurn(other, { role: 'user', text: 'Outra conta do ChatGPT', attachments: [] });
-  const { recent, memory } = await storage.chatContext(scope, latest);
-  expect(recent).toHaveLength(8);
-  expect(recent.at(-1)?.text).toBe('Pedido 5');
-  const previous = await storage.readChatForCompaction(scope, memory.through, recent[0].id);
-  expect(previous.map(message => message.text)).toEqual(['Pedido 0', 'Resposta 0', 'Pedido 1']);
-  await storage.saveChatMemory(scope, { summary: 'Primeira parte', through: previous.at(-1)!.id });
+  const first = await storage.chatContext(scope, latest);
+  // No fixed window: every finished message up to the current request.
+  expect(first.recent.map(message => message.text)).toEqual(['Pedido 0', 'Resposta 0', 'Pedido 1', 'Resposta 1', 'Pedido 2', 'Resposta 2',
+    'Pedido 3', 'Resposta 3', 'Pedido 4', 'Resposta 4', 'Pedido 5']);
+  await storage.saveChatMemory(scope, { summary: 'Primeira parte', through: first.recent[2].id });
   await storage.saveChatMemory(scope, { summary: 'Resumo antigo', through: 1 });
-  expect((await storage.chatContext(scope, latest)).memory.summary).toBe('Primeira parte');
+  const after = await storage.chatContext(scope, latest);
+  expect(after.memory.summary).toBe('Primeira parte');
+  expect(after.recent[0].text).toBe('Resposta 1');
+  expect(after.recent).toHaveLength(8);
   expect((await storage.readChatPage(scope)).messages).toHaveLength(12);
   expect((await storage.readChatPage(other)).messages).toHaveLength(2);
   await storage.clearAssistantChat(scope);

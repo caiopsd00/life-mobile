@@ -1,12 +1,24 @@
 import type { AssistantAction } from './actions';
 import type { Entry } from '../model';
+import type { BatchProposal } from './batch';
 
-export const chatWindow = 8;
-export const maxChatText = 4000;
-export const maxChatReply = 5000;
-export const maxChatSummary = 5000;
+/**
+ * Nothing the user types or the model writes is cut. The conversation is kept lean the way the
+ * NexAtlas orchestrator does it: every message since the last summary goes whole, and only when the
+ * estimated size passes the trigger are the older messages folded into the summary, keeping the
+ * newest ones word for word.
+ */
+export const compactionTriggerTokens = 32_000;
+export const keepRecentTokens = 6_000;
+/** Rough size of a photo sent in high detail (the model reads up to 768 × 2048 px). */
+export const photoTokens = 1_100;
+const charactersPerToken = 4;
+export const estimateTokens = (text: string | null | undefined) => text ? Math.ceil(text.length / charactersPerToken) : 0;
+
+/** Documents go inline in the request, so their size stays bounded: 2 MB together per message. */
 export const maxAttachmentBytes = 2 * 1024 * 1024;
-export const maxAttachments = 3;
+/** Photos are reduced on the phone before they join a message. */
+export const maxPhotoBytes = 2 * 1024 * 1024;
 
 export type ChatScope = { profile: string; account: string };
 export type Attachment = { key: string; name: string; mime: string; kind: 'image' | 'file'; size: number };
@@ -18,7 +30,7 @@ export type Proposal = { entry: Entry; state: 'pending' | 'saved' | 'discarded' 
 export type UserMessage = { role: 'user'; text: string; attachments: Attachment[]; dictated?: boolean };
 export type AssistantMessage = {
   role: 'assistant'; text: string; status: 'pending' | 'complete' | 'error';
-  reasoning?: string; traces?: ToolTrace[]; proposal?: Proposal; action?: AssistantAction; error?: string;
+  reasoning?: string; traces?: ToolTrace[]; proposal?: Proposal; action?: AssistantAction; batch?: BatchProposal; error?: string;
 };
 export function pendingAssistantAction(message: AssistantMessage): AssistantAction | undefined {
   if (message.action) return message.action.state === 'pending' ? message.action : undefined;
@@ -42,8 +54,11 @@ export function explainToolFailure(trace: ToolTrace): { code?: ToolFailureCode; 
 
 export function contextText(message: Message): string {
   if (message.role === 'user') {
-    const names = message.attachments.map(attachment => attachment.name);
-    return [message.text, names.length ? `Anexos desta mensagem: ${names.join(', ')}` : ''].filter(Boolean).join('\n');
+    const photos = message.attachments.filter(attachment => attachment.kind === 'image').length;
+    const documents = message.attachments.filter(attachment => attachment.kind === 'file').map(attachment => attachment.name);
+    return [message.text,
+      photos ? `Fotos desta mensagem: ${photos}${photos > 1 ? ', na ordem em que o usuário escolheu' : ''}.` : '',
+      documents.length ? `Arquivos desta mensagem: ${documents.join(', ')}` : ''].filter(Boolean).join('\n');
   }
   const proposal = message.proposal;
   const outcome = proposal ? [
@@ -54,9 +69,18 @@ export function contextText(message: Message): string {
   const actionStatus = action ? `Estado da ação no Life: ${{
     pending: 'aguardando confirmação', confirmed: 'confirmada e executada', denied: 'negada pelo usuário',
   }[action.state]}.` : '';
+  const batch = message.batch;
+  const batchStatus = batch ? [`Proposta em lote no Life: ${{
+    pending: 'aguardando aprovação do usuário', confirmed: batch.result ?? 'aprovada', denied: 'recusada pelo usuário; nada foi alterado',
+  }[batch.state]}`, ...batch.items.map(item => {
+    const entry = item.entry ?? item.before;
+    const label = `${{ create: 'criar', edit: 'editar', delete: 'excluir' }[item.operation]} ${entry ? `“${entry.title}” ${entry.startDay} ${entry.startTime}` : item.targetId ?? ''}`;
+    const state = item.problem ? `bloqueado: ${item.problem}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}` }[item.outcome.state] : '';
+    return `- ${label}${state ? ` (${state})` : ''}`;
+  })].join('\n') : '';
   const failures = message.traces?.flatMap(trace => {
     const failure = explainToolFailure(trace);
     return failure ? [`Resultado da ferramenta ${trace.name} no Life: ${failure.message}`] : [];
   }) ?? [];
-  return [message.text, outcome, actionStatus, ...failures].filter(Boolean).join('\n');
+  return [message.text, outcome, actionStatus, batchStatus, ...failures].filter(Boolean).join('\n');
 }

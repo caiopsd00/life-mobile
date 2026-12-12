@@ -1,42 +1,71 @@
 import { useEffect, useState } from 'react';
-import { Image, Keyboard, Pressable, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { attachmentUri } from './chatgpt/attachments';
-import { maxAttachments, maxChatText, type Attachment } from './chatgpt/history';
+import { type Attachment } from './chatgpt/history';
 import { Button, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from './ui';
 
 type Props = {
   text: string; files: Attachment[]; error?: string; disabled: boolean;
   sending: boolean; recording: boolean; speechSupported: boolean;
   onText: (text: string) => void; attach: (kind: Attachment['kind']) => void;
-  remove: (file: Attachment) => void; dictate: () => void; cancelDictation: () => void;
+  /** Photos being reduced after the picker closed. */
+  preparing?: { done: number; total: number };
+  remove: (files: Attachment[]) => void; dictate: () => void; cancelDictation: () => void;
   /** Words recognized so far and the voice level (0 to 1) while dictating. */
   heard: string; level: number; sendDictation: () => void;
   send: () => void; stop: () => void;
 };
 
-export function AssistantComposer({ text, files, error, disabled, sending, recording, speechSupported, onText, attach,
+export function AssistantComposer({ text, files, error, disabled, sending, recording, speechSupported, onText, attach, preparing,
   remove, dictate, cancelDictation, heard, level, sendDictation, send, stop }: Props) {
   const t = useTheme();
   const [showSources, setShowSources] = useState(false);
   const [focused, setFocused] = useState(false);
   const canSend = !disabled && (!!text.trim() || files.length > 0);
+  const photos = files.filter(file => file.kind === 'image');
+  const documents = files.filter(file => file.kind === 'file');
   return <View style={{ paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, gap: 6, backgroundColor: t.background }}>
     <ErrorLabel message={error} />
     <View style={{ borderRadius: 25, borderWidth: 1, borderColor: focused ? t.accent : t.border,
       backgroundColor: t.surface, padding: 6, gap: 6 }}>
-      {!!files.length && <View style={[s.wrap, { paddingHorizontal: 4, paddingTop: 3, gap: 6 }]}>
-        {files.map(file => <View key={file.key} style={[s.row, { flexGrow: 1, minWidth: 95, maxWidth: '100%',
+      {!!preparing && <View style={[s.row, { paddingHorizontal: 10, paddingTop: 6 }]} accessibilityLiveRegion="polite">
+        <ActivityIndicator size="small" color={t.accent} />
+        <Txt size={13} muted>{preparing.total > 1 ? `Preparando fotos ${preparing.done} de ${preparing.total}…` : 'Preparando a foto…'}</Txt>
+      </View>}
+      {photos.length > 0 && <View style={{ gap: 4, paddingTop: 3 }}>
+        <View style={[s.row, { paddingHorizontal: 8, justifyContent: 'space-between' }]}>
+          <Txt size={12} muted>{photos.length === 1 ? '1 foto' : `${photos.length} fotos`}</Txt>
+          {photos.length > 1 && <Pressable accessibilityRole="button" accessibilityLabel="Remover todas as fotos" disabled={disabled || recording}
+            onPress={() => remove(photos)} hitSlop={10} style={{ paddingVertical: 4, paddingHorizontal: 4 }}>
+            <Txt size={12} bold color={disabled || recording ? t.muted : t.accent}>Remover todas</Txt>
+          </Pressable>}
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ gap: 6, paddingHorizontal: 4, paddingTop: 6, paddingRight: 10 }}>
+          {photos.map((file, index) => <View key={file.key}>
+            <Image source={{ uri: attachmentUri(file) }} resizeMode="cover" accessibilityLabel={`Foto ${index + 1}`}
+              style={{ height: 60, width: 60, borderRadius: 10, backgroundColor: t.alt }} />
+            <Pressable accessibilityRole="button" accessibilityLabel={`Remover a foto ${index + 1}`} disabled={disabled || recording}
+              onPress={() => remove([file])} hitSlop={8}
+              style={{ position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11,
+                backgroundColor: t.text, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: t.surface }}>
+              <Icon name="close" size={12} color={t.surface} />
+            </Pressable>
+          </View>)}
+        </ScrollView>
+      </View>}
+      {!!documents.length && <View style={[s.wrap, { paddingHorizontal: 4, paddingTop: 3, gap: 6 }]}>
+        {documents.map(file => <View key={file.key} style={[s.row, { flexGrow: 1, minWidth: 95, maxWidth: '100%',
           backgroundColor: t.alt, borderRadius: 12, paddingLeft: 6, gap: 5 }]}>
-          {file.kind === 'image' ? <Image source={{ uri: attachmentUri(file) }} resizeMode="cover" style={{ height: 30, width: 30, borderRadius: 6 }} />
-            : <Icon name="document-text-outline" size={17} color={t.muted} />}
+          <Icon name="document-text-outline" size={17} color={t.muted} />
           <View style={{ flex: 1 }}><Txt size={12} lines={1}>{file.name}</Txt></View>
-          <RoundControl icon="close" label={`Remover ${file.name}`} disabled={disabled || recording} onPress={() => remove(file)} size={42} />
+          <RoundControl icon="close" label={`Remover ${file.name}`} disabled={disabled || recording} onPress={() => remove([file])} size={42} />
         </View>)}
       </View>}
       {recording ? <DictationControls typed={text} heard={heard} level={level} finish={dictate} send={sendDictation} cancel={cancelDictation} /> : <View style={[s.row, { alignItems: 'flex-end', gap: 4 }]}>
-        <RoundControl icon="add" label="Adicionar foto ou arquivo" disabled={disabled || files.length >= maxAttachments}
+        <RoundControl icon="add" label="Adicionar foto ou arquivo" disabled={disabled}
           onPress={() => { Keyboard.dismiss(); setShowSources(true); }} filled />
-        <TextInput multiline maxLength={maxChatText} value={text} onChangeText={onText}
+        <TextInput multiline value={text} onChangeText={onText}
           editable={!disabled} placeholder="Mensagem para o Assistente" placeholderTextColor={t.muted}
           accessibilityLabel="Mensagem para o Assistente" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           style={{ flex: 1, minHeight: 44, maxHeight: 112, fontSize: 15, paddingTop: 11, paddingBottom: 9,
@@ -50,8 +79,12 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
       </View>}
     </View>
     {showSources && <ModalCard title="Adicionar à mensagem" icon="attach-outline" close={() => setShowSources(false)}>
-      <Button title="Fotos" variant="secondary" icon="image-outline" onPress={() => { setShowSources(false); attach('image'); }} />
-      <Button title="Arquivos" variant="secondary" icon="folder-open-outline" onPress={() => { setShowSources(false); attach('file'); }} />
+      <Button title="Fotos" variant="secondary" icon="image-outline"
+        onPress={() => { setShowSources(false); attach('image'); }} />
+      <Txt size={12} muted>Fotos recentes, prints e câmera. Escolha quantas quiser.</Txt>
+      <Button title="Arquivos" variant="secondary" icon="folder-open-outline"
+        onPress={() => { setShowSources(false); attach('file'); }} />
+      <Txt size={12} muted>PDF, texto ou Office, quantos quiser, até 2 MB juntos.</Txt>
     </ModalCard>}
   </View>;
 }

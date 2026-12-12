@@ -5,6 +5,7 @@ import { guestEmails, isGuestEmail, matchGuestSuggestions, mergeSuggestions, typ
 import type { GoogleEventDetails } from './googleCalendar/projection';
 import { googlePeopleAvailable, searchGooglePeople, setGooglePeopleAccess } from './googleCalendar/sync';
 import { listGoogleAccounts } from './storage';
+import { errorMessage } from './text';
 import { alarmDuration } from './AlarmSettings';
 import { Button, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
 
@@ -75,7 +76,7 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
       void searchGooglePeople(account, query, controller.signal).then(people => {
         if (!controller.signal.aborted) setRemote({ query, account, people });
       }).catch(error => {
-        if (!controller.signal.aborted) setProblem(error instanceof Error ? error.message : 'Busca indisponível.');
+        if (!controller.signal.aborted) setProblem(errorMessage(error, 'Busca indisponível.'));
       }).finally(() => {
         if (!controller.signal.aborted) setSearching(false);
       });
@@ -113,7 +114,7 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
     try {
       if (await setGooglePeopleAccess(account, 'contacts', true)) setPermission({ account, enabled: true });
     } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Não foi possível autorizar seus contatos.');
+      setProblem(errorMessage(error, 'Não foi possível autorizar seus contatos.'));
     } finally {
       setAuthorizing(false);
     }

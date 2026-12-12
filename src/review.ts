@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { matchesAgendaSelection, type AgendaSelection } from './agendaSelection';
 import { nextOccurrence, occurrenceStatusKey, type Calendar, type Entry } from './model';
+import { uiSlice } from './uiSlice';
 
 type ReviewOccurrence = {
   occurrenceEntryId: string; occurrenceDay: string; statusKey?: string;
@@ -45,15 +46,12 @@ export function buildReviewQueue(entries: Entry[], calendars: Calendar[], select
 export async function reviewFromPages(pages: AsyncIterable<{ entry: Entry; seriesId: string }[]>, calendars: Calendar[],
   selection: AgendaSelection, now: DateTime, signal: AbortSignal) {
   const queue = reviewAccumulator(calendars, selection, now);
-  let tick = performance.now();
+  const slice = uiSlice();
   for await (const page of pages) {
     for (const { entry, seriesId } of page) {
       if (signal.aborted) return undefined;
       queue.add(entry, seriesId);
-      if (performance.now() - tick >= 8) {
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        tick = performance.now();
-      }
+      if (slice.due()) await slice.pause();
     }
   }
   return queue.items();

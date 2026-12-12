@@ -2,15 +2,18 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { requestChat } from '../src/chatgpt/assistant';
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), getAccess: vi.fn(), context: vi.fn(), older: vi.fn(), saveMemory: vi.fn(),
+  fetch: vi.fn(), getAccess: vi.fn(), context: vi.fn(), saveMemory: vi.fn(),
 }));
 
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-fixture' }));
 vi.mock('../src/storage', () => ({
-  chatContext: mocks.context, readChatForCompaction: mocks.older, saveChatMemory: mocks.saveMemory,
+  chatContext: mocks.context, saveChatMemory: mocks.saveMemory,
+  loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
+  loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
 vi.mock('../src/chatgpt/attachments', () => ({ encodeAttachment: vi.fn() }));
+vi.mock('../src/chatgpt/readPreference', () => ({ readAssistantLookups: async () => true }));
 vi.mock('../src/chatgpt/session', () => ({ getAccess: mocks.getAccess, resource: 'https://api.openai.com/v1' }));
 
 const scope = { profile: 'profile', account: 'account' };
@@ -29,30 +32,57 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.getAccess.mockResolvedValue('token-fixture');
   mocks.context.mockResolvedValue({ recent: [input], memory: { summary: '', through: 0 } });
-  mocks.older.mockResolvedValue([]);
+});
+
+// Older messages large enough to pass the compaction trigger (about 36 thousand estimated tokens).
+const long = [
+  { role: 'user', text: 'a'.repeat(72_000), attachments: [], id: 1, at: 1 },
+  { role: 'assistant', text: 'b'.repeat(72_000), status: 'complete', id: 2, at: 1 },
+];
+
+it('não resume uma conversa pequena: manda tudo inteiro numa só chamada', async () => {
+  mocks.fetch.mockResolvedValueOnce(completed(message('Resposta')));
+  await expect(request()).resolves.toMatchObject({ text: 'Resposta' });
+  expect(bodies()).toHaveLength(1);
+  expect(mocks.saveMemory).not.toHaveBeenCalled();
 });
 
 it('usa Luna em low só no resumo e mantém Sol em high nas ferramentas', async () => {
-  mocks.older.mockResolvedValueOnce([{ ...input, id: 1 }]);
+  mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
   mocks.fetch.mockResolvedValueOnce(completed(message('Resumo')))
-    .mockResolvedValueOnce(completed({ type: 'function_call', name: 'create_alarm', call_id: 'alarm', arguments: '{"startTime":"08:00"}' }))
-    .mockResolvedValueOnce(completed(message('Confira a proposta.')));
-  await expect(request()).resolves.toMatchObject({ action: { operation: 'create', kind: 'alarm', state: 'pending' } });
+    .mockResolvedValueOnce(completed({ type: 'function_call', name: 'create_alarms', call_id: 'alarm', arguments: '{"items":[{"startTime":"08:00"}]}' }));
+  await expect(request()).resolves.toMatchObject({ batch: { state: 'pending', items: [{ operation: 'create', kind: 'alarm' }] } });
+  // A ready proposal ends the turn without a second Sol call.
   expect(bodies()).toMatchObject([
     { model: 'gpt-6-luna', reasoning: { effort: 'low' } },
-    { model: 'gpt-6.2-sol', reasoning: { effort: 'high' } },
-    { model: 'gpt-6.2-sol', reasoning: { effort: 'high' } },
+    { model: 'gpt-6.2-sol', reasoning: { effort: 'high' }, parallel_tool_calls: true },
   ]);
   expect(bodies()[0].tools).toBeUndefined();
+  expect(bodies()[0].max_output_tokens).toBeUndefined();
+  expect(bodies()[1].max_output_tokens).toBeUndefined();
+  // The summary replaces the older messages; the newest one goes word for word.
+  expect(mocks.saveMemory).toHaveBeenCalledWith(scope, { summary: 'Resumo', through: 2 });
+  expect(JSON.stringify(bodies()[1].input)).toContain('Resumo das mensagens anteriores:\\nResumo');
+  expect(JSON.stringify(bodies()[1].input)).not.toContain('a'.repeat(100));
 });
 
-it('não repete a compactação com Luna low quando o modelo falta e conserva a memória', async () => {
-  mocks.older.mockResolvedValueOnce([{ ...input, id: 1 }]);
-  mocks.fetch.mockImplementation(async () => Response.json({ error: { code: 'model_not_found' } }, { status: 404 }));
-  await expect(request()).rejects.toThrow(/GPT-6 Luna/);
-  expect(bodies()).toHaveLength(1);
-  for (const body of bodies()) expect(body).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'low' } });
+it('quando o resumo falha, segue com o histórico inteiro em vez de derrubar o pedido', async () => {
+  mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code: 'model_not_found' } }, { status: 404 }))
+    .mockResolvedValueOnce(completed(message('Resposta')));
+  await expect(request()).resolves.toMatchObject({ text: 'Resposta' });
+  expect(bodies()).toHaveLength(2);
+  expect(bodies()[0]).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'low' } });
+  expect(bodies()[1]).toMatchObject({ model: 'gpt-6.2-sol' });
+  expect(JSON.stringify(bodies()[1].input)).toContain('a'.repeat(72_000));
   expect(mocks.saveMemory).not.toHaveBeenCalled();
+});
+
+it('não insiste quando o resumo esbarra no limite de uso do ChatGPT', async () => {
+  mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 }));
+  await expect(request()).rejects.toThrow(/limitou o uso/);
+  expect(bodies()).toHaveLength(1);
 });
 
 it('repete a inferência uma vez quando o streaming falha, mantendo a mesma requisição', async () => {

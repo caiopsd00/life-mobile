@@ -4,6 +4,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import { alarmPauseWindow, alarmSource, dayKey, effectiveMode, entryAlerts, eventAlarms, planEntryAlerts, reminderCalendarLabel, type AlertJob, type Entry, type AlarmPauseWindow } from './model';
 import { loadAlarmEntries, loadOverview } from './storage';
+import { uiSlice } from './uiSlice';
 
 export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
 export type AlarmDiagnostics = {
@@ -28,6 +29,8 @@ export const alarms = requireOptionalNativeModule<{
   /** Snoozes waiting to ring again, by alarm source. */
   snoozes?: () => { source: string; at: number }[];
   cancelSnooze?: (source: string) => Promise<boolean>;
+  dispensed?: () => { source: string; at: number }[];
+  restoreDispensed?: (source: string) => Promise<void>;
 }>('LifeAlarms');
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
@@ -62,16 +65,13 @@ export function configureAlerts() {
     const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
     const pauses: Record<string, AlarmPauseWindow> = Object.create(null);
     const signatures: Record<string, string> = Object.create(null);
-    let sliceStart = performance.now();
+    const slice = uiSlice();
     const jobs: AlertJob[] = [];
     let replenishAt: number | undefined;
     const activeSources: string[] = [];
     const audibleSources: string[] = [];
     for (const entry of entries) {
-      if (performance.now() - sliceStart >= 8) {
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        sliceStart = performance.now();
-      }
+      if (slice.due()) await slice.pause();
       const calendar = entry.calendarId === null ? undefined : calendarById.get(entry.calendarId);
       if (!entry.enabled || (entry.calendarId !== null && !calendar)) continue;
       const mode = effectiveMode(entry, calendar);

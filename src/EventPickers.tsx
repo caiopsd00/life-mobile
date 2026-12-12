@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { colors, frequencies, weekdayLabels, type Entry, type Frequency } from './model';
-import { Button, Chip, ChoiceField, DateField, ErrorLabel, Field, ModalCard, Txt, s } from './ui';
+import { Button, Chip, ChoiceField, DateField, ErrorLabel, Field, ModalCard, s } from './ui';
 
 type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until'>;
 type RepeatChoice = Frequency | 'imported' | 'custom';

@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { alarmPauseFor, alarmSource, alarmTitle, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, freshEntry, nextAlarmFiring, scheduleStandaloneAlarm,
   type AlarmPause, type Calendar, type Entry, type EventAlarm } from './model';
-import { repeatLabel } from './alarmLabels';
+import { repeatLabel, waitLabel } from './alarmLabels';
 import type { AlarmDefaults } from './creationDefaults';
 
 /** How far ahead the next ring can be dismissed from the list. */
@@ -46,6 +46,13 @@ function pauseLabel(pause: AlarmPause | undefined, now: DateTime) {
 }
 
 /** The entry as switching this alarm on or off saves it. Switching on always leaves a next ring when one exists. */
+/** The short notice shown after switching an alarm on: when it rings next, counted from now. */
+export function activationNotice(entry: Entry, alarmId: string, now: DateTime = DateTime.local()) {
+  const alarms = eventAlarms(entry);
+  const next = nextAlarmFiring(entry, now, alarms.find(item => item.id === alarmId) ?? alarms[0]);
+  return next ? `Despertador ativado · toca ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Despertador ativado';
+}
+
 export function setAlarmActive(entry: Entry, alarm: EventAlarm, active: boolean, now: DateTime = DateTime.local()): Entry {
   const today = dayKey(now.setZone(entry.zone));
   // A pause that already started would keep the alarm silent after the user switched it on.
@@ -69,12 +76,18 @@ export function dismissNextRing(entry: Entry, alarm: EventAlarm, day: string): E
   return { ...entry, alarms: eventAlarms(entry).map(item => item.id === alarm.id ? { ...item, alarmSkipDay: day } : item) };
 }
 
-export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap<string, number> = new Map()): AlarmCardState[] {
+export const alarmDispatchKey = (source: string, at: number) => `${source}:${at}`;
+
+export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap<string, number> = new Map(),
+  dispensed: ReadonlySet<string> = new Set()): AlarmCardState[] {
   const cards = entries.flatMap(entry => eventAlarms(entry).map((alarm): AlarmCardState => {
     const standalone = entry.kind === 'alarm';
     const source = alarmSource(entry, alarm);
     const saved = entry.enabled && (standalone || alarm.alarmEnabled !== false);
-    const next = saved ? nextAlarmFiring(entry, now, alarm) : undefined;
+    let next = saved ? nextAlarmFiring(entry, now, alarm) : undefined;
+    while (next && dispensed.has(alarmDispatchKey(source, next.at))) {
+      next = nextAlarmFiring(entry, DateTime.fromMillis(next.at), alarm);
+    }
     const switchedOn = setAlarmActive(entry, alarm, true, now);
     const would = next ?? nextAlarmFiring(switchedOn, now, eventAlarms(switchedOn).find(item => item.id === alarm.id) ?? alarm);
     const snoozedUntil = saved ? snoozes.get(source) : undefined;

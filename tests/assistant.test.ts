@@ -41,15 +41,23 @@ describe('ferramentas de agenda e despertador', () => {
     } });
   });
 
-  it('registra só os dois CRUDs, com objetos estritos', () => {
+  it('oferece consultas, lotes e as edições de ocorrência, com objetos estritos em todos os níveis', () => {
     const tools = responseTools[0].tools;
     expect(tools.map(t => t.name)).toEqual([
-      'create_event', 'edit_event', 'delete_event', 'view_event', 'create_alarm', 'edit_alarm', 'delete_alarm', 'view_alarm',
+      'list_calendars', 'search', 'free_time', 'create_events', 'create_alarms', 'update_events', 'update_alarms', 'delete_records',
+      'edit_event', 'delete_event',
     ]);
-    for (const t of tools) {
-      expect(t.parameters.additionalProperties).toBe(false);
-      expect(t.parameters.required).toEqual(Object.keys(t.parameters.properties));
-    }
+    const strict = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(strict);
+      if (!node || typeof node !== 'object') return;
+      const value = node as { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
+      if (value.properties) {
+        expect(value.additionalProperties).toBe(false);
+        expect(value.required).toEqual(Object.keys(value.properties));
+      }
+      Object.values(node).forEach(strict);
+    };
+    for (const t of tools) strict(t.parameters);
   });
 
   it('pede campos básicos ausentes e preenche os padrões do compromisso', async () => {
@@ -83,6 +91,12 @@ describe('stream do ChatGPT', () => {
   it('lê apenas o resultado final e preserva caracteres quebrados entre blocos', async () => {
     const output = [call({ ...args, title: 'Reunião de revisão' })];
     expect(await readCompletedResponse(stream(`: keep-alive\n\ndata: {"type":"response.output_item.done"}\n\n${completed(output)}`, 1))).toEqual(output);
+  });
+  it('aceita uma resposta longa, com muitos eventos parciais, acima de 1 MB', async () => {
+    const output = [call(args, 'create_alarms')];
+    const piece = `data: ${JSON.stringify({ type: 'response.function_call_arguments.delta', delta: 'x'.repeat(200) })}\n\n`;
+    const text = piece.repeat(Math.ceil(1_500_000 / piece.length)) + completed(output);
+    expect(await readCompletedResponse(stream(text, 65_536))).toEqual(output);
   });
   it('rejeita item parcial, falha do provedor e final sem estado completo', async () => {
     await expect(readCompletedResponse(stream(`data: ${JSON.stringify({ type: 'response.output_item.done', item: call() })}\n\n`))).rejects.toThrow(/antes da resposta/);

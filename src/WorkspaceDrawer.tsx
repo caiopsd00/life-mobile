@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Keyboard, PanResponder, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
-import { s, useTheme } from './ui';
+import { Icon, Txt, s, useTheme, type IconName } from './ui';
 
 const swipeEdge = 28;
 
@@ -80,3 +80,13 @@ const styles = StyleSheet.create({
   panel: { position: 'absolute', left: 0, top: 0, bottom: 0, padding: 15, borderRightWidth: 1,
     borderTopRightRadius: 24, borderBottomRightRadius: 24, overflow: 'hidden' },
 });
+
+/** One entry of the side menu. */
+export function DrawerItem({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+    android_ripple={{ color: t.tint }} style={[s.row, { minHeight: 53, gap: 12, paddingHorizontal: 10, borderRadius: 13, overflow: 'hidden' }]}>
+    <Icon name={icon} size={22} color={t.accent} />
+    <View style={s.screen}><Txt bold>{label}</Txt></View>
+  </Pressable>;
+}

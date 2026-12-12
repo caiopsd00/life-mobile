@@ -7,8 +7,6 @@ import { z } from 'zod';
 
 const issuer = 'https://auth.openai.com';
 export const resource = 'https://api.openai.com/v1';
-export const usageUrl = 'https://chatgpt.com/#settings/usage';
-export const connectionsUrl = 'https://chatgpt.com/#settings/ConnectedApps';
 const grant = 'chatgpt.tokens.use.direct';
 const localNative = requireOptionalNativeModule<{
   prepareLogin(state: string): Promise<string>;

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { ActionValidation, alarmFields, categoryLabel, eventFields, makeAction, operationLabel, scopeField, selectorFields,
   type ActionSpec, type AssistantAction, type Category, type Operation } from './actions';
 import type { ToolTrace } from './history';
+import { freeTimeFields, searchFields } from './agenda-read';
+import { batchSchemas, type BatchTool } from './batch';
 
 const definitions = [
   { name: 'create_event', kind: 'event', operation: 'create', schema: z.strictObject(eventFields),
@@ -13,7 +15,7 @@ const definitions = [
   { name: 'delete_event', kind: 'event', operation: 'delete', schema: z.strictObject({ ...selectorFields, recurrenceScope: scopeField }),
     description: 'Propõe excluir um compromisso local. Informe nome ou data do original. Para recorrência, informe o escopo se o usuário o indicou.' },
   { name: 'view_event', kind: 'event', operation: 'view', schema: z.strictObject(selectorFields),
-    description: 'Propõe mostrar compromissos no próprio Life, por nome, data ou período de até 31 dias. A consulta ocorre somente depois da confirmação.' },
+    description: 'Propõe mostrar compromissos no próprio Life, por nome, data ou período. A consulta ocorre somente depois da confirmação.' },
   { name: 'create_alarm', kind: 'alarm', operation: 'create', schema: z.strictObject(alarmFields),
     description: 'Propõe um despertador avulso. Horário obrigatório. Sem data específica, use o próximo horário válido. Informe dias ISO se o usuário pedir repetição.' },
   { name: 'edit_alarm', kind: 'alarm', operation: 'edit', schema: z.strictObject({ ...selectorFields, ...alarmFields }),
@@ -29,21 +31,72 @@ const registry = definitions.map(definition => ({
   validator: tool((value) => value, { name: definition.name, description: definition.description, schema: definition.schema }),
 }));
 
-// The provider requires every property in a strict function schema; null
-// represents an absent field. The LangChain/Zod schema validates the input again locally.
+/** Single-record tools still offered: they choose which occurrences of a series change. */
+const singleTools = ['edit_event', 'delete_event'] as const;
+const singleDescriptions: Record<(typeof singleTools)[number], string> = {
+  edit_event: 'Propõe alterar UMA ocorrência ou parte de uma série de compromissos (escopo this, following ou all). Para mudar registros inteiros, inclusive vários, prefira update_events com os ids de life.search.',
+  delete_event: 'Propõe excluir UMA ocorrência ou parte de uma série (escopo this, following ou all). Para excluir registros inteiros, prefira delete_records com os ids de life.search.',
+};
+
+export const readTools = {
+  list_calendars: { schema: z.strictObject({}),
+    description: 'Lista as agendas (nome, origem, se recebe compromissos, se envia ao Google, preferencial, Fora do escritório) e os padrões do usuário para compromissos e despertadores novos. Somente leitura, sem aprovação.' },
+  search: { schema: z.strictObject(searchFields),
+    description: 'Busca compromissos e despertadores no Life por texto e por campos (período, agenda, horário, dia da semana, ligado, status, recorrência). Devolve ids, ocorrências e detalhes completos, em páginas (limit e offset). Somente leitura, sem aprovação. Use antes de editar ou excluir, e para responder perguntas sobre a agenda. Filtre pelo que a pergunta precisa em vez de listar tudo.' },
+  free_time: { schema: z.strictObject(freeTimeFields),
+    description: 'Encontra intervalos livres entre compromissos ocupados num período, dentro de um horário diário. Somente leitura. Peça só os dias de que precisa.' },
+} as const;
+export type ReadTool = keyof typeof readTools;
+
+const writeDescriptions: Record<BatchTool, string> = {
+  create_events: 'Propõe criar um ou vários compromissos, todos numa chamada, por exemplo a partir de um print ou de uma lista. Envie null nos campos desconhecidos; o Life completa com os padrões do usuário. outOfOffice true cria um Fora do escritório. Nada é salvo nem enviado ao Google sem aprovação no chat.',
+  create_alarms: 'Propõe criar um ou vários despertadores avulsos, todos numa chamada, por exemplo copiando os de um print do app de relógio. Horário obrigatório; weekdays [] toca uma vez no próximo horário válido. Campos null usam os padrões do usuário. Exige aprovação no chat.',
+  update_events: 'Propõe alterar campos de um ou vários compromissos pelos ids de life.search. Preencha só os campos que mudam; null preserva. Em séries, muda a série inteira. Em eventos do Google, só alertas, status, cor e modalidade. Exige aprovação no chat.',
+  update_alarms: 'Propõe alterar campos de um ou vários despertadores pelos ids de life.search: ligar, desligar, horário, dias, som, vibração, soneca, tempo de toque, aumento gradual, grupo e pausa. null preserva. Exige aprovação no chat.',
+  delete_records: 'Propõe excluir registros inteiros (compromissos ou despertadores) pelos ids de life.search. Séries são excluídas inteiras. Eventos do Google não podem ser excluídos pelo Life. Exige aprovação no chat.',
+};
+
+// The provider requires every property of a strict schema, at every level; null represents an absent field.
+// The Zod schemas validate the input again locally.
+function strictParameters(schema: z.ZodType) {
+  const json = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>;
+  const clean = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(clean);
+    if (!node || typeof node !== 'object') return node;
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (['format', 'pattern', 'minimum', 'maximum', 'minLength', 'maxLength', 'maxItems', 'minItems', '$schema'].includes(key)) continue;
+      result[key] = clean(value);
+    }
+    if (result.properties && typeof result.properties === 'object') {
+      result.required = Object.keys(result.properties);
+      result.additionalProperties = false;
+    }
+    return result;
+  };
+  const { properties = {} } = clean(json) as { properties?: Record<string, unknown> };
+  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
+}
+
+const offered = [
+  ...Object.entries(readTools).map(([name, { schema, description }]) => ({ name, description, schema })),
+  ...(Object.keys(batchSchemas) as BatchTool[]).map(name => ({ name, description: writeDescriptions[name], schema: batchSchemas[name] as z.ZodType })),
+  ...singleTools.map(name => ({ name, description: singleDescriptions[name], schema: registry.find(item => item.name === name)!.validator.schema as z.ZodType })),
+];
+
 export const responseTools = [{
-  type: 'namespace', name: 'life', description: 'Propostas de compromisso e despertador que exigem confirmação local.',
-  tools: registry.map(({ validator: { name, description, schema } }) => {
-    const { properties } = z.toJSONSchema(schema, { io: 'input' });
-    const supported = JSON.parse(JSON.stringify(properties, (key, value) =>
-      ['format', 'pattern', 'minimum', 'maximum', 'minLength', 'maxLength', 'maxItems'].includes(key) ? undefined : value));
-    return { type: 'function', name, description, strict: true,
-      parameters: { type: 'object', properties: supported, required: Object.keys(supported), additionalProperties: false } };
-  }),
+  type: 'namespace', name: 'life', description: 'Consultas à agenda do Life e propostas de alteração que exigem aprovação do usuário no chat.',
+  tools: offered.map(({ name, description, schema }) => ({ type: 'function', name, description, strict: true, parameters: strictParameters(schema) })),
 }];
 
-export const toolName = (name: unknown) => typeof name === 'string'
-  ? registry.find(item => name === item.name || name === `life.${item.name}`)?.name : undefined;
+export type ToolKind = { name: string; type: 'read'; tool: ReadTool } | { name: string; type: 'batch'; tool: BatchTool } | { name: string; type: 'single'; tool: string };
+export function toolKind(name: unknown): ToolKind | undefined {
+  if (typeof name !== 'string') return;
+  const bare = name.startsWith('life.') ? name.slice(5) : name;
+  if (bare in readTools) return { name: bare, type: 'read', tool: bare as ReadTool };
+  if (bare in batchSchemas) return { name: bare, type: 'batch', tool: bare as BatchTool };
+  if ((singleTools as readonly string[]).includes(bare)) return { name: bare, type: 'single', tool: bare };
+}
 
 export async function prepareToolAction(name: string, value: unknown, id: string, now: DateTime): Promise<ActionSpec> {
   const registered = registry.find(item => item.name === name);
@@ -51,7 +104,7 @@ export async function prepareToolAction(name: string, value: unknown, id: string
   const parsed = registered.validator.schema.safeParse(value);
   if (!parsed.success) {
     const fieldNames = parsed.error.issues.flatMap(issue => issue.path.length ? [String(issue.path[0])] : []);
-    const fields = [...new Set(fieldNames)].slice(0, 4);
+    const fields = [...new Set(fieldNames)];
     throw new ActionValidation(fields.length ? `A ferramenta recebeu valores inválidos nos campos: ${fields.join(', ')}.` :
       'A ferramenta recebeu dados fora do formato esperado. Reformule o pedido e tente novamente.', [], 'INVALID_INPUT');
   }

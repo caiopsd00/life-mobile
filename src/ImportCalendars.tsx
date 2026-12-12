@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { maxCalendarFileSize, parseCalendarFile, supportedCalendarFile, type CalendarImportResult, type ImportedCalendar } from './calendarImport';
 import { Button, ErrorLabel, Section, Txt, s } from './ui';
+import { errorMessage } from './text';
 
 const totalEntries = (cal: ImportedCalendar) => cal.groups.reduce((total, entries) => total + entries.length, 0);
 
@@ -22,7 +23,7 @@ export function ImportCalendars({ save, viewCalendars }: {
     pending.current = true;
     setBusy(true); setError(undefined);
     try { await action(); }
-    catch (error) { setError(error instanceof Error ? error.message : 'Não foi possível importar suas agendas.'); }
+    catch (error) { setError(errorMessage(error, 'Não foi possível importar suas agendas.')); }
     finally { pending.current = false; setBusy(false); }
   };
   const choose = () => void run(async () => {

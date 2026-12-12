@@ -4,6 +4,7 @@ import { calendarEventId, readCalendarComponents } from '../calendarImport';
 import { isLifeCreation, type GoogleCreationLink } from './create';
 import { isIcalZone } from '../icalSchedule';
 import { maxNotificationAdvance, type Entry } from '../model';
+import { uiSlice } from '../uiSlice';
 import { googleMeetStatus, googleVideoLink, type GoogleCalendar, type GoogleDate, type GoogleEvent, type GoogleReminder } from './api';
 
 export function mergeGoogleEvents(previous: GoogleEvent[], changes: GoogleEvent[]) {
@@ -209,7 +210,7 @@ export async function projectGoogleCalendarInBatches(source: GoogleCalendar, eve
 
   const projection = projectGoogleCalendar(source, []);
   let batch: GoogleEvent[] = [];
-  let sliceStart = performance.now();
+  const slice = uiSlice();
   for (const group of groups.values()) {
     batch = batch.concat(group);
     if (batch.length < 24) continue;
@@ -217,10 +218,7 @@ export async function projectGoogleCalendarInBatches(source: GoogleCalendar, eve
     for (const entry of result.entries) projection.entries.push(entry);
     projection.ignored += result.ignored;
     batch = [];
-    if (performance.now() - sliceStart >= 8) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      sliceStart = performance.now();
-    }
+    if (slice.due()) await slice.pause();
   }
   if (batch.length) {
     const result = projectGoogleCalendar(source, batch, links, colors, byId);

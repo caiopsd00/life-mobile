@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import type { AgendaEntry, ShownOccurrence } from './agendaView';
 import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from './model';
+import { uiSlice } from './uiSlice';
 
 export const timelineScales = { hours: 'Horas', days: 'Dias', months: 'Mês' } as const;
 export type TimelineScale = keyof typeof timelineScales;
@@ -58,13 +59,10 @@ export function timelineStart(items: AgendaEntry[], statuses: EventStatus[], now
 
 export async function timelineStartInSlices(items: AgendaEntry[], statuses: EventStatus[], now: DateTime) {
   const anchor = timelineAnchor(statuses, now);
-  let tick = performance.now();
+  const slice = uiSlice();
   for (const { entry } of items) {
     anchor.consider(entry);
-    if (performance.now() - tick >= 8) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      tick = performance.now();
-    }
+    if (slice.due()) await slice.pause();
   }
   return anchor.current();
 }
@@ -104,13 +102,10 @@ export function projectTimeline(items: AgendaEntry[], boundaries: DateTime[], st
 export async function projectTimelineInSlices(items: AgendaEntry[], boundaries: DateTime[], statuses: EventStatus[], accent: string) {
   const project = timelineProjector(boundaries, statuses, accent);
   const visible: ShownOccurrence[] = [];
-  let tick = performance.now();
+  const slice = uiSlice();
   for (const candidate of items) {
     for (const item of project(candidate)) visible.push(item);
-    if (performance.now() - tick >= 8) {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      tick = performance.now();
-    }
+    if (slice.due()) await slice.pause();
   }
   return visible.sort((a, b) => +a.start - +b.start);
 }

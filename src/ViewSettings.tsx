@@ -15,7 +15,6 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   page: SettingsView; settings: DisplaySettings; calendars: Calendar[]; hasUnassigned: boolean;
   apply: (next: DisplaySettings, calendars: ReadonlyMap<string, boolean>) => Promise<void>; close: () => void;
 }) {
-  const t = useTheme();
   const { height } = useWindowDimensions();
   const [draft, setDraft] = useState(settings);
   const [calendarDraft, setCalendarDraft] = useState(() => new Map(calendars.map(c => [c.id, c.visible])));

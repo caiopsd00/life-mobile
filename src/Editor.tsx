@@ -6,9 +6,9 @@ import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings
 import { alarmGroupName } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
-import { alarmPauseFor, alarmTitle, attendanceFor, canCreateIn, changeEntryAlert, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
-  modes, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry,
-  type Attendance, type Calendar, type Entry, type EventAlarm, type EventStatus, type Mode } from './model';
+import { alarmPauseFor, alarmTitle, attendanceFor, canCreateIn, changeEntryAlert, colorNames, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, labels, maxNotificationAdvance,
+  newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, nextAlarmTime, scheduleStandaloneAlarm, standaloneWeekdays, validateEntry,
+  type Attendance, type Calendar, type Entry, type EventAlarm, type EventStatus } from './model';
 import { reviewedProposal, type ProposalEdit } from './chatgpt/actions';
 import { calendarOrigin } from './CalendarList';
 import { editImportedTiming } from './icalSchedule';
@@ -17,26 +17,27 @@ import { occurrenceDraft, recurringOccurrence, recurringScopes, type RecurringAc
 import { guestEmails, isGuestEmail, rememberGuests, type ContactSuggestion } from './googleCalendar/people';
 import { applyGoogleReminders, localGoogleEventSettings } from './googleCalendar/projection';
 import { loadGuestSuggestions } from './storage';
+import { errorMessage } from './text';
 import { useLocalQuery } from './useLocalQuery';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
 import { Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, DurationField, Field, FormActions, Icon, IconButton, ModalCard, RadioRow, Section, SettingsGroup, TimeField, Toggle, Txt, s, useTheme } from './ui';
 
 const noGuests: ContactSuggestion[] = [];
-export const modeOptions = Object.keys(modes) as Mode[];
 const kinds = ['event', 'away'] as const;
 const modalities: { id: Attendance; label: string }[] = [{ id: 'inPerson', label: 'Presencial' }, { id: 'online', label: 'Online' }];
+const visibilities = [{ id: 'default', label: 'Padrão' }, { id: 'private', label: 'Privado' }, { id: 'public', label: 'Público' }] as const;
 const statusOptions = (Object.keys(eventStatuses) as EventStatus[]).map(id => ({ id, label: eventStatuses[id] }));
 
 export function Colors({ value, change, inheritLabel }: { value: string; change: (color: string) => void; inheritLabel?: string }) {
   const t = useTheme();
   return <View style={s.wrap}>
     {inheritLabel && <Chip text={inheritLabel} selected={!value} onPress={() => change('')} />}
-    {colors.map((c, i) => <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: c === value }} accessibilityLabel={`Cor ${['lima', 'azul', 'coral', 'lilás', 'verde', 'âmbar', 'ciano', 'rosa'][i]}`}
+    {colors.map((c, i) => <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: c === value }} accessibilityLabel={`Cor ${colorNames[i]}`}
       onPress={() => change(c)} style={{ width: 38, height: 38, borderRadius: 19, borderWidth: 3, borderColor: c === value ? t.text : t.alt, backgroundColor: c }} />)}
   </View>;
 }
 
-const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Não foi possível salvar.';
+const saveError = (error: unknown) => errorMessage(error, 'Não foi possível salvar.');
 /** The open editor answers the Android back button first, so unsaved changes are not lost by accident. */
 export const editorBack: { current?: () => boolean } = {};
 
@@ -89,15 +90,16 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const [keepImportedRepeat, setKeepImportedRepeat] = useState(proposal?.keepImportedRepeat ?? !!series.icalSeries);
   const [confirmation, setConfirmation] = useState<{ action: 'save' | 'delete'; scope: RecurringScope; entry?: Entry }>();
   const newOutOfOffice = !proposal && !existing && edited.kind === 'away';
-  const nexCalendar = edited.kind === 'away' ? preferredOutOfOfficeCalendar(calendars) : undefined;
+  const outOfOfficeCalendar = edited.kind === 'away' ? preferredOutOfOfficeCalendar(calendars) : undefined;
   const managedDraft = { ...original, ...localGoogleEventSettings(edited) };
   const draft = managed ? managedDraft.googleDetails && !managedDraft.googleAlertOverride
     ? applyGoogleReminders(managedDraft, managedDraft.googleDetails) : managedDraft :
-    newOutOfOffice && edited.calendarId === null ? { ...edited, calendarId: nexCalendar?.id ?? null } : edited;
+    newOutOfOffice && edited.calendarId === null ? { ...edited, calendarId: outOfOfficeCalendar?.id ?? null } : edited;
   const isAlarm = draft.kind === 'alarm'; const calendar = calendars.find(c => c.id === draft.calendarId);
   // Holidays, read-only Google agendas and imported copies do not receive commitments; an existing one keeps its own agenda.
   const pickerCalendars = calendars.filter(c => canCreateIn(c) || c.id === original.calendarId);
-  const outOfOfficeFixed = draft.kind === 'away' && !!calendars.find(c => c.outOfOffice) && draft.calendarId === calendars.find(c => c.outOfOffice)?.id;
+  const markedOutOfOffice = calendars.find(c => c.outOfOffice);
+  const outOfOfficeFixed = draft.kind === 'away' && !!markedOutOfOffice && draft.calendarId === markedOutOfOffice.id;
   const guestCalendar = advanced && !managed && draft.kind === 'event' ? draft.calendarId ?? undefined : undefined;
   const { value: localGuestSuggestions } = useLocalQuery(guestCalendar, revision,
     () => loadGuestSuggestions(guestCalendar!));
@@ -124,7 +126,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const requestMeet = async () => {
     setBusy(true); setError(undefined);
     try { await createMeet?.(draft.id); }
-    catch (error) { setError(errorMessage(error)); }
+    catch (error) { setError(saveError(error)); }
     finally { setBusy(false); }
   };
   const update = <K extends keyof Entry>(key: K, value: Entry[K]) => set(d => ({
@@ -197,7 +199,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         const entry = reviewedProposal(original, { entry: normalized, keepImportedRepeat });
         proposal.apply({ entry, keepImportedRepeat });
         close();
-      } catch (failure) { setError(errorMessage(failure)); }
+      } catch (failure) { setError(saveError(failure)); }
       return;
     }
     if (send && !invite && normalized.kind === 'event' && normalized.guests.trim()) {
@@ -218,7 +220,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       const adjusted = original.icalSeries && !keepImportedRepeat ? { ...normalized, icalSchedule: undefined, icalSeries: undefined } :
         !managed ? editImportedTiming(original, normalized) : normalized;
       await (send ? publish?.(adjusted, canPublishMeet && addMeet, !!invite?.sender, invite?.sender) : save?.(adjusted)); close();
-    } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
+    } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   const latest = useRef({ edited, guestQuery, busy });
   latest.current = { edited, guestQuery, busy };
@@ -241,7 +243,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       await changeRecurring?.({ series, original, occurrence: selected, scope, edited: entry, keepImportedRepeat,
         newId: entry && scope !== 'all' ? randomUUID() : undefined });
       close();
-    } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
+    } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   const deleteRecord = () => {
     if (scoped) {
@@ -394,7 +396,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           <Field label="Participantes no Life" value={draft.guests} editable={false} />}
         <Field label="Link da videoconferência" value={draft.meeting} editable={!managed} keyboardType="url" autoCapitalize="none" onChangeText={v => update('meeting', v)} />
         {!managed && <>{!newOutOfOffice && <Toggle label="Ocupado" value={draft.busy} onChange={v => update('busy', v)} />}
-        <Txt size={13} bold>Visibilidade</Txt><View style={s.wrap}>{(['default', 'private', 'public'] as const).map((v, i) => <Chip key={v} text={['Padrão', 'Privado', 'Público'][i]} selected={draft.visibility === v} onPress={() => update('visibility', v)} />)}</View>
+        <Txt size={13} bold>Visibilidade</Txt><View style={s.wrap}>{visibilities.map(({ id, label }) => <Chip key={id} text={label} selected={draft.visibility === id} onPress={() => update('visibility', id)} />)}</View>
         {!proposal && <Txt muted size={12}>Essas opções também são usadas ao enviar o evento ao Google Agenda.</Txt>}</>}
       </>}
     </Section>}
@@ -427,12 +429,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     description={draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.'}
     close={() => setPrompt(undefined)} confirm={() => {
       setBusy(true); setError(undefined);
-      void cancelPublish?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+      void cancelPublish?.(draft.id).then(close, failure => { setError(saveError(failure)); setBusy(false); });
     }} />}
   {prompt === 'delete' && <ConfirmDialog title="Excluir este registro?" description="A exclusão cancela os alertas futuros desse registro."
     confirmLabel="Excluir" danger icon="trash-outline" close={() => setPrompt(undefined)} confirm={() => {
       setBusy(true); setError(undefined);
-      void remove?.(draft.id).then(close, failure => { setError(errorMessage(failure)); setBusy(false); });
+      void remove?.(draft.id).then(close, failure => { setError(saveError(failure)); setBusy(false); });
     }} />}
   {inviteConfirmation && <ModalCard title="Enviar convites pelo Google Agenda?" icon="send-outline" close={() => setInviteConfirmation(undefined)}>
     <Txt size={13} muted>Agenda · {inviteConfirmation.calendar}</Txt>
@@ -480,7 +482,7 @@ export function CalendarEditor({ original, calendars, useCount, existing, save, 
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const action = async (run: () => Promise<void>) => {
     setBusy(true); setError(undefined);
-    try { await run(); close(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
+    try { await run(); close(); } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   return <View style={s.screen}><ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
     <Section title="Dados da agenda"><Field label="Nome" value={draft.name} onChangeText={name => set(d => ({ ...d, name }))} maxLength={60} />

@@ -1,8 +1,8 @@
 import { randomUUID } from 'expo-crypto';
 import { StatusBar } from 'expo-status-bar';
 import { DateTime } from 'luxon';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, TextInput, View, useColorScheme } from 'react-native';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { agendaGridCache } from './agendaQueries';
 import { AlarmList } from './AlarmListView';
@@ -13,21 +13,22 @@ import { matchesAlarmSelection } from './agendaSelection';
 import { CalendarEditor, EntryEditor, editorBack } from './Editor';
 import { createMeetForGoogleEvent, googleCalendarAvailable, sendQueuedGoogleCreation, stopGoogleCreation, syncGoogleCalendars } from './googleCalendar/sync';
 import { Avatar, ProfilePhotoButton } from './ProfileAvatar';
-import { WorkspaceDrawer } from './WorkspaceDrawer';
+import { DrawerItem, WorkspaceDrawer } from './WorkspaceDrawer';
+import { Brand } from './Brand';
+import { ExitDialog, Profile } from './Profile';
+import { SignIn } from './SignIn';
 import { readProfilePhoto, type ProfilePhoto } from './profilePhoto';
-import { PasswordWorker } from './PasswordWorker';
-import type { DerivePassword } from './passwordCrypto';
 import { alarms, configureAlerts } from './alarms';
 import * as auth from './auth';
-import { changeEntryAlert, colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm } from './model';
+import { alarmSource, changeEntryAlert, colors, dayKey, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry } from './model';
 import { CalendarList } from './CalendarList';
 import { reviewFromPages, moveReview, updateReviewQueue, type ReviewItem, type ReviewPosition } from './review';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
-import { dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
+import { activationNotice, dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
 import { waitLabel } from './alarmLabels';
 import { creationDefaults } from './creationDefaults';
-import { Button, Card, Chip, ErrorLabel, Field, FormActions, Icon, IconButton, ModalCard, Section, SettingRow, SettingsGroup, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
+import { Button, Card, Chip, ErrorLabel, FormActions, Icon, IconButton, LoadState, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
 
 const Agenda = lazy(() => import('./Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./Timeline').then(module => ({ default: module.Timeline })));
@@ -55,14 +56,6 @@ type CalendarTab = (typeof calendarTabs)[number]['id'];
 type EditorState = { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean } | { type: 'calendar'; value: Calendar };
 type ReviewSession = ReviewPosition & { key: symbol; items: ReviewItem[] | null };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
-
-function Brand({ large = false, title = 'Life' }: { large?: boolean; title?: string }) {
-  const size = large ? 54 : 32;
-  return <View style={[s.row, { gap: large ? 10 : 9 }]}>
-    <Image source={require('../assets/life-icon.png')} style={{ width: size, height: size, borderRadius: size * 0.24 }} accessible={false} />
-    <View style={{ flexShrink: 1 }}><Txt bold size={large ? 36 : 20} lines={1} header>{title}</Txt></View>
-  </View>;
-}
 
 export default function App() {
   const scheme = useColorScheme();
@@ -98,82 +91,6 @@ function Root() {
       : session === 'active' && account ? <Workspace account={account} accountChanged={setAccount} leave={leave} />
       : <SignIn account={account} autoBiometric={session === 'locked'} enter={enter} />}</AndroidPermissions>
   </SafeAreaView>;
-}
-
-function SignIn({ account, autoBiometric, enter }: {
-  account: auth.Account | null; autoBiometric: boolean; enter: (account: auth.Account) => Promise<void>;
-}) {
-  const t = useTheme(); const [name, setName] = useState(''); const [email, setEmail] = useState(account?.email ?? '');
-  const [password, setPassword] = useState(''); const [visible, setVisible] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
-  const passwordWorker = useRef<DerivePassword>(null);
-  const emailField = useRef<ComponentRef<typeof TextInput>>(null);
-  const passwordField = useRef<ComponentRef<typeof TextInput>>(null);
-  const pending = useRef(false);
-  const attemptedAutomaticBiometric = useRef(false);
-  // Open the local database while the user types, so the agenda is ready sooner.
-  useEffect(() => { if (account) void db.prepareDatabase().catch(() => undefined); }, [account]);
-  const run = useCallback(async (verify: () => Promise<auth.Account | null>) => {
-    if (pending.current) return;
-    pending.current = true;
-    attemptedAutomaticBiometric.current = true;
-    setBusy(true); setError(undefined);
-    try {
-      const verified = await verify();
-      if (verified) await enter(verified);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Não foi possível entrar.');
-    } finally {
-      pending.current = false; setBusy(false);
-    }
-  }, [enter]);
-  const enterWithDigital = useCallback(() => {
-    if (account?.biometric) void run(async () => await auth.unlockBiometric(account) ? account : null);
-  }, [account, run]);
-  const submit = () => void run(async () => {
-    const derive = passwordWorker.current;
-    if (!derive) throw new Error('Não foi possível iniciar a verificação da senha. Tente novamente.');
-    if (!account) return auth.register(name, email, password, derive);
-    if (!await auth.authenticate(account, email, password, derive)) throw new Error('E-mail ou senha incorretos.');
-    return account;
-  });
-  useEffect(() => {
-    if (!autoBiometric || !account?.biometric || attemptedAutomaticBiometric.current) return;
-    let frame: number | undefined;
-    const requestPrompt = () => {
-      if (frame !== undefined || attemptedAutomaticBiometric.current) return;
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        if (!attemptedAutomaticBiometric.current && (!AppState.currentState || AppState.currentState === 'active')) enterWithDigital();
-      });
-    };
-    if (!AppState.currentState || AppState.currentState === 'active') requestPrompt();
-    const listener = AppState.addEventListener('change', state => { if (state === 'active') requestPrompt(); });
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      listener.remove();
-    };
-  }, [account?.biometric, autoBiometric, enterWithDigital]);
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.body, { flexGrow: 1, justifyContent: 'center', paddingVertical: 24, alignItems: 'stretch' }]}>
-    <View style={{ width: '100%', maxWidth: 470, alignSelf: 'center', gap: 17 }}>
-      <PasswordWorker ref={passwordWorker} />
-      <Brand large /><View style={{ gap: 4 }}><Txt bold size={29}>{account ? 'Bem-vindo de volta' : 'Crie sua conta local'}</Txt><Txt muted>Compromissos, rotinas e despertadores em um só lugar.</Txt></View>
-      <Card style={{ borderTopColor: t.accent, borderTopWidth: 3 }}>
-        {!account && <Field label="Seu nome" value={name} onChangeText={setName} maxLength={80} autoComplete="name" textContentType="name"
-          returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => emailField.current?.focus()} />}
-        <Field ref={emailField} label="E-mail" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" maxLength={254}
-          autoComplete="email" textContentType="username" returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => passwordField.current?.focus()} />
-        <Field ref={passwordField} label="Senha" value={password} onChangeText={setPassword} secureTextEntry={!visible} autoCapitalize="none" autoCorrect={false} maxLength={256}
-          autoComplete={account ? 'current-password' : 'new-password'} textContentType={account ? 'password' : 'newPassword'} returnKeyType="go" onSubmitEditing={submit} />
-        <Pressable accessibilityRole="button" onPress={() => setVisible(v => !v)} hitSlop={12} style={{ alignSelf: 'flex-start' }}>
-          <Txt size={13} bold color={t.accent}>{visible ? 'Ocultar senha' : 'Mostrar senha'}</Txt></Pressable>
-        <ErrorLabel message={error} />
-        <Button title={account ? 'Entrar' : 'Criar conta'} onPress={submit} busy={busy} />
-        {busy && <Txt muted size={13}>{account ? 'Verificando seu acesso neste aparelho…' : 'Criando sua conta neste aparelho…'}</Txt>}
-        {account?.biometric && <Button title="Entrar com digital" variant="secondary" icon="finger-print" onPress={enterWithDigital} busy={busy} />}
-      </Card>
-      <Txt size={12} muted>Conta e dados neste aparelho. O e-mail identifica seu perfil; não é enviado. Sem recuperação de senha pela internet.</Txt>
-    </View>
-  </ScrollView>;
 }
 
 function Workspace({ account, accountChanged, leave }: {
@@ -437,21 +354,25 @@ function Workspace({ account, accountChanged, leave }: {
       setQuickBusy(false);
     }
   };
+  /** Re-reads the agenda and sends the new plan of alerts to Android in the background. */
+  const rearmInBackground = () => void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
   const removeAlarm = async (card: AlarmCardState) => {
     const removed = await db.removeAlarmCard(card.entry.id, card.alarm.id);
     setAlarmNotice({ text: 'Alarme excluído', undo: async () => {
       await db.restoreAlarmCard(removed);
-      void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
+      rearmInBackground();
     } });
-    void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
+    rearmInBackground();
   };
+  /** Sends the commitments waiting in the Google outbox; a failure leaves them there for the next sync. */
+  const sendGoogleOutbox = () => void sendQueuedGoogleCreation().then(result => {
+    if (result.changed) refresh();
+    setGoogleRevision(value => value + 1);
+  }).catch(() => undefined);
   const publish = async (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string) => {
     await db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail);
     refresh();
-    void sendQueuedGoogleCreation().then(result => {
-      if (result.changed) refresh();
-      setGoogleRevision(value => value + 1);
-    }).catch(() => { /* The saved event remains in the local outbox. */ });
+    sendGoogleOutbox();
   };
   const createMeet = async (id: string) => {
     await createMeetForGoogleEvent(id, randomUUID());
@@ -518,9 +439,7 @@ function Workspace({ account, accountChanged, leave }: {
         <Txt muted size={13}>{review.passed} de {review.items.length} percorridos · {review.items.length - review.passed} restantes</Txt>
         {reviewItem?.at.isValid && <Txt muted size={12}>Início · {reviewItem.at.toLocal().toFormat(reviewItem.allDay ? 'dd/MM/yyyy' : "dd/MM/yyyy 'às' HH:mm")}</Txt>}
       </View>
-      {reviewItem && !context.value ? <View style={s.body}>{context.error ? <>
-        <ErrorLabel message={context.error} /><Button title="Tentar novamente" onPress={context.retry} />
-      </> : <ActivityIndicator color={t.accent} />}</View> : reviewEntry ?
+      {reviewItem && !context.value ? <LoadState error={context.error} retry={context.retry} /> : reviewEntry ?
         <EntryEditor key={`${reviewEntry.id}:${reviewItem?.occurrenceDay}`} alarmDefaults={eventAlarmDefaults} original={reviewEntry} parent={entryParent} calendars={data.calendars} revision={revision} existing
         occurrence={reviewItem?.occurrenceDay} occurrenceStatus={reviewItem?.statusKey} timelineDefault={entryParent?.includeInTimeline}
         review={{ previous: review.index > 0 ? () => stepReview(-1) : undefined, skip: () => stepReview(1) }}
@@ -534,9 +453,7 @@ function Workspace({ account, accountChanged, leave }: {
         </View></FormActions>
       </>}
     </> : editor ? editor.type === 'entry' ?
-      !context.value && !editor.alreadySaved ? <View style={s.body}>{context.error ? <>
-        <ErrorLabel message={context.error} /><Button title="Tentar novamente" onPress={context.retry} />
-      </> : <ActivityIndicator color={t.accent} />}</View> : <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={managedEditorEntry ?? editor.value} occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
+      !context.value && !editor.alreadySaved ? <LoadState error={context.error} retry={context.retry} /> : <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={managedEditorEntry ?? editor.value} occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
         parent={entryParent}
         changeRecurring={async action => {
           await write(() => db.changeRecurringEvent(action));
@@ -552,9 +469,7 @@ function Workspace({ account, accountChanged, leave }: {
             eventStatus(editor.value, editor.occurrenceStatus) !== 'done') setTimelinePosition(undefined);
         }} remove={id => write(() => db.deleteEntry(id))}
         publish={publish} createMeet={createMeet} cancelPublish={id => write(() => stopGoogleCreation(id))} /> :
-      count.value === undefined ? <View style={s.body}>{count.error ? <>
-        <ErrorLabel message={count.error} /><Button title="Tentar novamente" onPress={count.retry} />
-      </> : <ActivityIndicator color={t.accent} />}</View> : <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
+      count.value === undefined ? <LoadState error={count.error} retry={count.retry} /> : <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
         calendars={data.calendars} close={() => setEditor(undefined)} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />
       : <View style={s.screen}>
         <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
@@ -565,10 +480,16 @@ function Workspace({ account, accountChanged, leave }: {
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} remove={removeAlarm}
             open={(entry, alarmId) => setEditor({ type: 'entry', value: entry, alarmId })} report={setAlarmError}
-            setActive={(entry, alarm, active) => write(() => db.saveEntry(setAlarmActive(entry, alarm, active)))}
+            setActive={(entry, alarm, active) => write(async () => {
+              const updated = setAlarmActive(entry, alarm, active);
+              await db.saveEntry(updated);
+              if (active) {
+                await alarms?.restoreDispensed?.(alarmSource(updated, alarm));
+                setAlarmNotice({ text: activationNotice(updated, alarm.id) });
+              }
+            })}
             dismiss={(entry, alarm, day) => write(() => db.saveEntry(dismissNextRing(entry, alarm, day)))} /> :
-            <View style={s.body}>{alarmList.error ? <><ErrorLabel message={alarmList.error} /><Button title="Tentar novamente" onPress={alarmList.retry} /></>
-              : <ActivityIndicator color={t.accent} />}</View>)}
+            <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <View style={s.screen}>
             <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomColor: t.border, borderBottomWidth: 1 }]}>
               {calendarTabs.map(({ id, label }) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: calendarTab === id }}
@@ -597,20 +518,17 @@ function Workspace({ account, accountChanged, leave }: {
             eventSaved={async () => {
               void scheduleAlerts(await readLocal(), alarmRevision);
               // Commitments the assistant saved in a Google agenda wait in the outbox.
-              void sendQueuedGoogleCreation().then(result => {
-                if (result.changed) refresh();
-                setGoogleRevision(value => value + 1);
-              }).catch(() => { /* The saved event remains in the local outbox. */ });
+              sendGoogleOutbox();
             }}
             viewEvent={event => { select(event.startDay); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={openExit} photo={profilePhoto} />}
         </Suspense>
-          {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
-            style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
-              backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
-            <Icon name="add" color={t.onPrimary} size={27} />
-          </Pressable>}
-        </View>)}
+        {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
+          style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
+            backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
+          <Icon name="add" color={t.onPrimary} size={27} />
+        </Pressable>}
+      </View>)}
         {!review && !editor && !(assistantVisible && assistantKeyboard) && <View accessibilityRole="tablist"
           style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           {primary.map(p => <Pressable key={p} accessibilityRole="tab" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
@@ -638,114 +556,4 @@ function Workspace({ account, accountChanged, leave }: {
     {exitOpen && <ExitDialog close={() => setExitOpen(false)} leave={leave} />}
   </KeyboardAvoidingView>
   </WorkspaceDrawer>;
-}
-
-function DrawerItem({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-  const t = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-    android_ripple={{ color: t.tint }} style={[s.row, { minHeight: 53, gap: 12, paddingHorizontal: 10, borderRadius: 13, overflow: 'hidden' }]}>
-    <Icon name={icon} size={22} color={t.accent} />
-    <View style={s.screen}><Txt bold>{label}</Txt></View>
-  </Pressable>;
-}
-
-function ExitDialog({ close, leave }: {
-  close: () => void; leave: (status: 'locked' | 'signedOut') => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const changing = useRef(false);
-  const cancel = () => { if (!changing.current) close(); };
-  const choose = async (status: 'locked' | 'signedOut') => {
-    if (changing.current) return;
-    changing.current = true;
-    setBusy(true); setError(undefined);
-    try { await leave(status); }
-    catch { setError('Não consegui atualizar o acesso ao Life. Tente novamente.'); }
-    finally { changing.current = false; setBusy(false); }
-  };
-  return <ModalCard title="Bloquear ou sair?" icon="log-out-outline" close={cancel} dismissible={!busy}>
-    <SettingsGroup>
-      <SettingRow icon="lock-closed-outline" label="Bloquear app" hint="Protege o Life. Use sua digital ou senha para desbloquear."
-        onPress={busy ? undefined : () => void choose('locked')} />
-      <SettingRow icon="log-out-outline" label="Sair da conta" hint="Encerra a sessão neste aparelho. Seus dados ficam salvos."
-        onPress={busy ? undefined : () => void choose('signedOut')} />
-    </SettingsGroup>
-    <ErrorLabel message={error} />
-    <Button title="Cancelar" variant="secondary" onPress={cancel} busy={busy} />
-  </ModalCard>;
-}
-
-function Profile({ account, accountChanged, openExit, photo }: {
-  account: auth.Account; accountChanged: (a: auth.Account) => void; openExit: () => void; photo?: ProfilePhoto;
-}) {
-  const [name, setName] = useState(account.name);
-  const [error, setError] = useState<string>(); const [feedback, setFeedback] = useState<string>();
-  const [checkingPassword, setCheckingPassword] = useState(false); const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState<'profile' | 'link' | 'unlink'>();
-  const pending = useRef(false);
-  const passwordWorker = useRef<DerivePassword>(null);
-
-  const run = async (action: NonNullable<typeof busy>, job: () => Promise<auth.Account>, success: string) => {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(action); setError(undefined); setFeedback(undefined);
-    try { accountChanged(await job()); setFeedback(success); }
-    catch (error) { setError(error instanceof Error ? error.message : 'Não foi possível atualizar o perfil.'); }
-    finally { pending.current = false; setBusy(undefined); }
-  };
-  const chooseFingerprint = () => {
-    if (pending.current) return;
-    setError(undefined); setFeedback(undefined);
-    if (!auth.biometricAvailable()) { setError('Cadastre sua digital nas configurações do Android.'); return; }
-    setCheckingPassword(true);
-  };
-  const link = () => {
-    if (pending.current) return;
-    if (!password) { setError('Informe a senha do Life para vincular sua digital.'); return; }
-    const derive = passwordWorker.current;
-    if (!derive) { setError('Não foi possível iniciar a verificação da senha. Tente novamente.'); return; }
-    Keyboard.dismiss();
-    void run('link', async () => {
-      setPassword('');
-      const next = await auth.linkBiometric(account, password, derive);
-      setCheckingPassword(false);
-      return next;
-    }, 'Na tela de login, toque em Entrar com digital.');
-  };
-  const cancel = () => {
-    if (pending.current) return;
-    setPassword(''); setCheckingPassword(false); setError(undefined);
-  };
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
-    <PasswordWorker ref={passwordWorker} />
-    <Section title="Meu perfil">
-      <View style={[s.row, { gap: 12 }]}>
-        <Avatar size={56} photo={photo} />
-        <View style={s.screen}><Txt bold size={18}>{account.name}</Txt></View>
-      </View>
-    </Section>
-    <Section title="Seus dados">
-      <Field label="Nome" value={name} onChangeText={setName} maxLength={80} /><Txt muted size={13}>{account.email}</Txt>
-      <Button title="Salvar perfil" busy={busy === 'profile'} onPress={() => void run('profile', () => auth.renameAccount(account, name), 'Perfil atualizado.')} />
-    </Section>
-    <Section title="Acesso ao app">
-      {checkingPassword ? <>
-        <Field label="Senha do Life" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false}
-          maxLength={256} editable={!busy} onSubmitEditing={link} />
-        <Txt muted size={12}>Confirme sua senha. Em seguida, use o leitor de digital quando o Android pedir.</Txt>
-        <Button title="Confirmar e ler digital" icon="finger-print" busy={busy === 'link'} onPress={link} />
-        <Button title="Cancelar" variant="secondary" onPress={cancel} />
-      </> : <>
-        {account.biometric && <Txt>Digital vinculada neste aparelho.</Txt>}
-        <Button title={account.biometric ? 'Vincular digital novamente' : 'Vincular minha digital'} variant="secondary" icon="finger-print" onPress={chooseFingerprint} />
-        {account.biometric && <Button title="Desativar digital" variant="secondary" busy={busy === 'unlink'}
-          onPress={() => void run('unlink', () => auth.unlinkBiometric(account), 'Desbloqueio por digital desativado.')} />}
-      </>}
-      <Txt muted size={12}>O Android autoriza as biometrias cadastradas no aparelho. Você também pode continuar entrando com sua senha.</Txt>
-      <Button title="Sair" variant="secondary" icon="log-out-outline" onPress={() => { if (!pending.current) openExit(); }} />
-    </Section>
-    <ErrorLabel message={error} />{feedback && <Txt>{feedback}</Txt>}
-    <Txt muted size={12}>O Life funciona offline. Desinstalar ou apagar os dados do app remove a agenda local.</Txt>
-  </ScrollView>;
 }

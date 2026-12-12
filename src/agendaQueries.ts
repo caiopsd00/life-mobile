@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import type { AgendaSelection } from './agendaSelection';
-import { createAgendaDayCache, projectAgendaInSlices, type ShownOccurrence } from './agendaView';
+import { createAgendaDayCache, projectAgendaInSlices } from './agendaView';
 import { dayKey, type Calendar, type Entry } from './model';
 import { loadEntriesBetween, readAgendaGridBlock, saveAgendaGridBlock } from './storage';
 

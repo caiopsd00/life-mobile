@@ -22,6 +22,8 @@ internal fun objects(array: JSONArray) = (0 until array.length()).mapNotNull(arr
 internal fun inPause(at: Long, pause: JSONObject?) = pause != null &&
     at >= pause.optLong("startAt", Long.MIN_VALUE) && at < pause.optLong("endBefore", Long.MAX_VALUE)
 
+internal data class AlarmFinish(val snoozed: JSONObject?)
+
 internal class AlarmTurns(json: JSONObject = JSONObject()) {
     var jobs = objects(json.optJSONArray("jobs") ?: JSONArray())
         private set
@@ -40,7 +42,10 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         first.getString("id") == second.getString("id") && first.getLong("at") == second.getLong("at")
 
     fun replace(incoming: List<JSONObject>, newSignatures: JSONObject, newPauses: JSONObject, generatedAt: Long, renewAt: Long) {
-        handled = handled.filter { it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L }
+        handled = handled.filter {
+            it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L ||
+                (it.optBoolean("dispensed") && it.getLong("at") > generatedAt)
+        }
         val preserve = jobs.filter { job ->
             val source = job.getString("source")
             val signature = job.optString("signature", signatures.optString(source))
@@ -123,10 +128,38 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return true
     }
 
-    fun finish(job: JSONObject, now: Long, snooze: Boolean): Boolean {
-        val current = jobs.firstOrNull { it.optBoolean(AWAITING) && sameOccurrence(it, job) } ?: return false
+    fun pendingAlarm(id: String, at: Long, snoozed: Boolean): JSONObject? = jobs.firstOrNull {
+        it.optString("mode") == ALARM && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) &&
+            it.optString("id") == id && it.optLong("at") == at && it.optBoolean("snoozed") == snoozed
+    }
+
+    fun dismissPending(id: String, at: Long, snoozed: Boolean, now: Long): Boolean {
+        val job = pendingAlarm(id, at, snoozed) ?: return false
+        jobs = jobs.filterNot { it === job }
+        if (!snoozed) {
+            // A schedule refresh may still contain this occurrence. Remember its
+            // exact identity without changing the repeating alarm or its settings.
+            handled = handled + handledEntry(job, now).put("dispensed", true).put("source", job.getString("source"))
+        }
+        return true
+    }
+
+    fun dispensed(now: Long) = handled.filter { it.optBoolean("dispensed") && it.getLong("at") > now }
+
+    fun restoreDispensed(source: String, now: Long): Boolean {
+        val restored = dispensed(now).filter { it.optString("source") == source }
+        if (restored.isEmpty()) return false
+        handled = handled.filterNot { it in restored }
+        return true
+    }
+
+    private fun handledEntry(job: JSONObject, now: Long) =
+        JSONObject().put("id", job.getString("id")).put("at", job.getLong("at")).put("handledAt", now)
+
+    fun finish(job: JSONObject, now: Long, snooze: Boolean): AlarmFinish? {
+        val current = jobs.firstOrNull { it.optBoolean(AWAITING) && sameOccurrence(it, job) } ?: return null
         jobs = jobs.filterNot { it === current }
-        handled = handled + JSONObject().put("id", current.getString("id")).put("at", current.getLong("at")).put("handledAt", now)
+        handled = handled + handledEntry(current, now)
         if (snooze) {
             val alarm = RingingAlarm(current)
             val at = alarm.snoozeAt(now)
@@ -134,16 +167,18 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             val signature = current.optString("signature")
             val valid = signatures.has(source) && (signature.isEmpty() || signatures.optString(source) == signature)
             if (valid && !inPause(at, pauses.optJSONObject(source))) {
-                jobs = jobs + JSONObject(current.toString()).apply {
+                val delayed = JSONObject(current.toString()).apply {
                     remove(AWAITING)
                     remove(RING_UNTIL)
-                remove(PRESENTED)
+                    remove(PRESENTED)
                     put("id", "${alarm.id.substringBefore(":snooze:")}:snooze:$now")
                     put("at", at)
                     put("snoozed", true)
                 }
+                jobs = jobs + delayed
+                return AlarmFinish(delayed)
             }
         }
-        return true
+        return AlarmFinish(null)
     }
 }

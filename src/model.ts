@@ -79,6 +79,8 @@ export type AlertJob = { id: string; source: string; at: number; title: string; 
   toneUri?: string; alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails };
 
 export const colors = ['#cae211', '#60a5fa', '#f28e82', '#c4a1ff', '#4ade80', '#fbbf24', '#67e8f9', '#f49dc2'];
+/** Spoken names of `colors`, in the same order, for screen readers. */
+export const colorNames = ['lima', 'azul', 'coral', 'lilás', 'verde', 'âmbar', 'ciano', 'rosa'];
 export const labels: Record<Kind, string> = { event: 'Evento', task: 'Tarefa', away: 'Fora do escritório', birthday: 'Aniversário', alarm: 'Despertador' };
 export const modes: Record<Mode, string> = { silent: 'Só visível', notification: 'Notificar', alarm: 'Despertar' };
 export const frequencies: Record<Frequency, string> = { none: 'Não se repete', daily: 'Diariamente', weekly: 'Semanalmente', monthly: 'Mensalmente', yearly: 'Anualmente' };

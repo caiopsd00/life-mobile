@@ -5,6 +5,7 @@ import { attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAl
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { guestEmails, isGuestEmail } from '../googleCalendar/people';
 import { occurrenceDraft, recurringOccurrence, type RecurringScope } from '../recurringEvents';
+import { searchKey } from '../text';
 
 const optional = <T extends z.ZodType>(schema: T) => schema.nullable().optional();
 const day = z.string().refine(isDay, 'Informe uma data válida em AAAA-MM-DD.');
@@ -17,15 +18,15 @@ export const selectorFields = {
   targetDay: optional(day.describe('Data do registro ou da ocorrência existente.')),
   throughDay: optional(day.describe('Último dia da consulta, incluído. Somente para visualizar.')),
   targetTime: optional(clock.describe('Hora inicial do registro existente.')),
-  targetCalendar: optional(z.string().trim().min(1).max(140).describe('Nome da agenda de origem, se informado.')),
+  targetCalendar: optional(z.string().trim().min(1).describe('Nome da agenda de origem, se informado.')),
 };
 export const eventFields = {
   title: optional(title), startDay: optional(day), endDay: optional(day), startTime: optional(clock), endTime: optional(clock),
   durationMinutes: optional(int(1, 10_080).describe('Duração em minutos, alternativa ao horário de término.')),
-  allDay: optional(z.boolean()), calendar: optional(z.string().trim().min(1).max(140).describe('Nome da agenda de destino.')),
-  location: optional(z.string().trim().max(200)), description: optional(z.string().trim().max(1800)),
-  guests: optional(z.string().trim().max(500).describe('E-mails informados, separados por vírgula. Cadastro local.')),
-  meeting: optional(z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(500)])),
+  allDay: optional(z.boolean()), calendar: optional(z.string().trim().min(1).describe('Nome da agenda de destino.')),
+  location: optional(z.string().trim()), description: optional(z.string().trim()),
+  guests: optional(z.string().trim().describe('E-mails informados, separados por vírgula. Cadastro local.')),
+  meeting: optional(z.union([z.literal(''), z.url({ protocol: /^https?$/ })])),
   frequency: optional(z.enum(['none', 'daily', 'weekly', 'monthly', 'yearly'])),
   interval: optional(int(1, 365)), weekdays: optional(z.array(int(1, 7)).max(7).describe('Dias ISO, 1 segunda e 7 domingo.')),
   until: optional(z.union([z.literal(''), day]).describe('Último dia da recorrência; string vazia remove o limite.')),
@@ -67,6 +68,12 @@ export class ActionValidation extends Error {
     readonly code: 'MISSING_FIELDS' | 'INVALID_INPUT' | 'INVALID_ACTION' = missing.length ? 'MISSING_FIELDS' : 'INVALID_ACTION') {
     super(message);
   }
+}
+
+/** The message for input a schema refused: it names the fields, never their values. */
+export function invalidInputMessage(issues: readonly { path: readonly PropertyKey[] }[]) {
+  const fields = [...new Set(issues.map(issue => issue.path.filter(part => typeof part === 'string').pop()).filter(Boolean))];
+  return fields.length ? `Valores inválidos nos campos: ${fields.join(', ')}.` : 'Os dados não seguem o formato esperado.';
 }
 
 export const categoryLabel = { event: 'compromisso', alarm: 'despertador' };
@@ -199,7 +206,7 @@ export function makeAction(kind: Category, operation: Operation, input: Record<s
     if (selector.throughDay && !selector.targetDay) invalid('Informe a data inicial da consulta.');
     if (selector.throughDay && selector.targetDay) {
       const span = DateTime.fromISO(selector.throughDay).diff(DateTime.fromISO(selector.targetDay), 'days').days;
-      if (span < 0 || span > 30) invalid('Informe um período de até 31 dias com término posterior ou igual ao início.');
+      if (span < 0) invalid('Informe um período com término posterior ou igual ao início.');
     }
     return { kind, operation, selector, ...(operation === 'edit' ? { changes } : {}), ...(scope ? { scope } : {}) };
   }
@@ -221,11 +228,9 @@ export function makeAction(kind: Category, operation: Operation, input: Record<s
   return { kind, operation, selector: {}, changes, entry };
 }
 
-const normalized = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
-
 export function matchesTarget(entry: Entry, calendar: string | null, selector: Selector) {
-  return (!selector.targetTitle || normalized(entry.title).includes(normalized(selector.targetTitle))) &&
-    (!selector.targetCalendar || normalized(calendar ?? '') === normalized(selector.targetCalendar));
+  return (!selector.targetTitle || searchKey(entry.title).includes(searchKey(selector.targetTitle))) &&
+    (!selector.targetCalendar || searchKey(calendar ?? '') === searchKey(selector.targetCalendar));
 }
 
 export function targetOccurrences(entry: Entry, selector: Selector): { day: string; time: string; occurrenceDay?: string; occurrenceKey?: string; detail: Entry }[] {
@@ -250,14 +255,14 @@ export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | u
 
 export function preferredCalendar(calendars: Calendar[], hint?: string | null) {
   if (hint) {
-    const name = normalized(hint);
-    return calendars.find(calendar => normalized(calendar.name) === name || normalized(calendar.googlePrimaryAccount ?? '') === name);
+    const name = searchKey(hint);
+    return calendars.find(calendar => searchKey(calendar.name) === name || searchKey(calendar.googlePrimaryAccount ?? '') === name);
   }
   const chosen = calendars.find(calendar => calendar.preferred);
   if (chosen) return chosen;
   const visible = calendars.filter(calendar => calendar.visible);
   return visible.find(calendar => calendar.googlePrimaryAccount && !isWorkspaceAccount(calendar.googlePrimaryAccount))
-    ?? visible.find(calendar => normalized(calendar.name) === 'pessoal')
+    ?? visible.find(calendar => searchKey(calendar.name) === 'pessoal')
     ?? visible.find(calendar => !calendar.googleSource)
     ?? (visible.length === 1 ? visible[0] : undefined);
 }

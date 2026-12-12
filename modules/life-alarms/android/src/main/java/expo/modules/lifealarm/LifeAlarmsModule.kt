@@ -53,6 +53,8 @@ class LifeAlarmsModule : Module() {
         Function("status") { AlarmQueue.status(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
+        Function("dispensed") { AlarmQueue.dispensed(context) }
+        AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
         AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
             AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())
