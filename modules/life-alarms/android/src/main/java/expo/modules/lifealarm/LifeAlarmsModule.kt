@@ -59,6 +59,7 @@ class LifeAlarmsModule : Module() {
         Function("quickAlarms") { AlarmQueue.quickRequests(context) }
         AsyncFunction("acknowledgeQuickAlarms") { keys: List<String> -> AlarmQueue.acknowledgeQuickAlarms(context, keys) }
         AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
+        AsyncFunction("postponeAlarm") { source: String, at: Double, minutes: Int -> AlarmQueue.postpone(context, source, at.toLong(), minutes) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
         AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
             AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())

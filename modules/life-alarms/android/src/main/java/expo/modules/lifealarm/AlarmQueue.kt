@@ -398,12 +398,29 @@ internal object AlarmQueue {
         return finished
     }
 
-    /** The volume key: snoozes the ringing alarm and the queued ones with the standard sound. */
-    @Synchronized fun snoozeAll(c: Context, job: JSONObject): List<AlarmFinish> {
+    /** Snoozes the ringing alarm and the queued ones: the volume keys leave those with their own tone, [everyTone] does not. */
+    @Synchronized fun snoozeAll(c: Context, job: JSONObject, everyTone: Boolean): List<AlarmFinish> {
         val state = state(c)
-        val finished = state.snoozeAll(job, System.currentTimeMillis())
-        if (finished.isNotEmpty()) settle(c, state)
-        return finished
+        val finished = state.snoozeAll(job, System.currentTimeMillis(), everyTone)
+        if (finished.isEmpty()) return finished
+        settle(c, state)
+        val saved = presentation(c)
+        return finished.map { turn -> turn.copy(job = turn.job?.let { withPresentation(it, saved) }) }
+    }
+
+    /** How many alarms are in the queue, counting the one that rings. */
+    @Synchronized fun queued(c: Context) = state(c).waiting(ALARM).size
+
+    /** When each snoozed alarm returns. */
+    @Synchronized fun returns(c: Context): Map<String, Long> =
+        state(c).snoozes(System.currentTimeMillis()).filter { !it.has(POSTPONED) }.associate { it.getString("source") to it.getLong("at") }
+
+    /** Postpones an upcoming alarm from its notification or from the app. */
+    @Synchronized fun postpone(c: Context, source: String, at: Long, minutes: Int): Boolean {
+        val state = state(c)
+        state.postpone(source, at, minutes, System.currentTimeMillis()) ?: return false
+        settle(c, state)
+        return true
     }
 
     private fun settle(c: Context, state: AlarmTurns) {
@@ -467,7 +484,13 @@ internal object AlarmQueue {
     }
 
     @Synchronized fun snoozes(c: Context): List<Map<String, Any>> =
-        state(c).snoozes(System.currentTimeMillis()).map { mapOf("source" to it.getString("source"), "at" to it.getLong("at").toDouble()) }
+        state(c).snoozes(System.currentTimeMillis()).map { job ->
+            buildMap {
+                put("source", job.getString("source"))
+                put("at", job.getLong("at").toDouble())
+                if (job.has(POSTPONED)) put(POSTPONED, job.getLong(POSTPONED).toDouble())
+            }
+        }
 
     @Synchronized fun cancelSnooze(c: Context, source: String): Boolean {
         val state = state(c)
@@ -526,6 +549,12 @@ class AlarmReceiver : BroadcastReceiver() {
             EXTEND_SNOOZE -> {
                 val minutes = intent.getIntExtra("minutes", 0)
                 if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, minutes) }
+            }
+            POSTPONE_ALARM -> {
+                val source = intent.getStringExtra("source") ?: return
+                val at = intent.getLongExtra("at", 0L)
+                val minutes = intent.getIntExtra("minutes", 0)
+                inBackground { AlarmQueue.postpone(context, source, at, minutes) }
             }
             FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
             NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }

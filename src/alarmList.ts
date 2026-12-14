@@ -7,6 +7,23 @@ import type { AlarmDefaults } from './creationDefaults';
 /** How far ahead the next ring can be dismissed from the list. */
 export const dismissWindow = 12 * 3_600_000;
 
+/** How much later the app offers to ring an upcoming alarm. */
+export const postponeChoices = [30, 60, 120, 180, 240, 360];
+
+/** "às 10:00", or "amanhã às 01:00" when the new time falls on another day. */
+export function postponedLabel(at: number, minutes: number, now: DateTime) {
+  const ring = DateTime.fromMillis(at + minutes * 60_000).setZone(now.zone);
+  const day = relativeDay(ring, now);
+  return `${day === 'Hoje' ? '' : `${day.toLowerCase()} `}às ${ring.toFormat('HH:mm')}`;
+}
+
+/** An alarm waiting to ring again. `postponedFrom`: the original time of one the user postponed before it rang. */
+export type Snooze = { source: string; at: number; postponedFrom?: number };
+
+/** The next return of each alarm. */
+export const snoozesBySource = (snoozes: Snooze[]) =>
+  new Map([...snoozes].sort((a, b) => b.at - a.at).map(snooze => [snooze.source, snooze]));
+
 export type AlarmCardState = {
   entry: Entry; alarm: EventAlarm; source: string; title: string;
   /** HH:mm shown on the card; also the sort key, so the list keeps clock order whether on or off. */
@@ -15,7 +32,7 @@ export type AlarmCardState = {
   active: boolean;
   /** Switching it on would make it ring (a past commitment cannot). */
   canRing: boolean;
-  nextAt?: number; nextDay?: string; snoozedUntil?: number;
+  nextAt?: number; nextDay?: string; snoozedUntil?: number; postponedFrom?: number;
   /** "Todos os dias", "Dias úteis", "Amanhã"… */
   dayLabel: string;
   /** "Retomar sábado" while a longer pause holds the alarm. */
@@ -112,7 +129,7 @@ export function dismissedCards(entries: Entry[], records: Dismissal[], now: Date
   });
 }
 
-export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap<string, number> = new Map(),
+export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap<string, Snooze> = new Map(),
   dispensed: ReadonlySet<string> = new Set()): AlarmCardState[] {
   const cards = entries.flatMap(entry => eventAlarms(entry).flatMap((alarm): AlarmCardState[] => {
     const standalone = entry.kind === 'alarm';
@@ -124,7 +141,8 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     }
     const switchedOn = setAlarmActive(entry, alarm, true, now);
     const would = next ?? nextAlarmFiring(switchedOn, now, eventAlarms(switchedOn).find(item => item.id === alarm.id) ?? alarm);
-    const snoozedUntil = saved ? snoozes.get(source) : undefined;
+    const snooze = saved ? snoozes.get(source) : undefined;
+    const snoozedUntil = snooze?.at;
     const shown = would ? DateTime.fromMillis(would.at).setZone(now.zone) : undefined;
     const time = shown?.toFormat('HH:mm') ?? (!standalone && entry.allDay ? alarm.alarmTime : entry.startTime);
     const [hours, minutes] = time.split(':').map(Number);
@@ -135,7 +153,7 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     if (!standalone && would === undefined && snoozedUntil === undefined) return [];
     return [{
       entry, alarm, source, title: alarmTitle(entry, alarm), time, minuteOfDay: hours * 60 + minutes,
-      active, canRing: would !== undefined, nextAt: next?.at, nextDay: next?.day, snoozedUntil,
+      active, canRing: would !== undefined, nextAt: next?.at, nextDay: next?.day, snoozedUntil, postponedFrom: snooze?.postponedFrom,
       dayLabel: repeating && standalone ? repeatLabel(entry) : shown ? relativeDay(shown, now) : repeatLabel(entry),
       pauseLabel: saved ? pauseLabel(alarmPauseFor(standalone ? { ...alarm, kind: 'alarm', skipDay: entry.skipDay, alarmPause: entry.alarmPause } : alarm), now) : undefined,
       dismissible: active && snoozedUntil === undefined && next !== undefined && next.at - +now <= dismissWindow,

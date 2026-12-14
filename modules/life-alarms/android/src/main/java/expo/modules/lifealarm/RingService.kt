@@ -35,6 +35,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.TextUtils
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -44,25 +45,26 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextClock
 import android.widget.TextView
-import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val DISMISS = "life.alarm.DISMISS"
 private const val SNOOZE = "life.alarm.SNOOZE"
 /** The volume keys: snooze the ringing alarm and the queued ones with the standard sound together. */
 private const val SNOOZE_ALL = "life.alarm.SNOOZE_ALL"
+/**
+ * The gesture on the screen, left and then up, or the notification's "Soneca All": every queued alarm snoozes,
+ * also those with their own tone.
+ */
+private const val SNOOZE_QUEUE = "life.alarm.SNOOZE_QUEUE"
 private const val OPEN_FULL_SCREEN = "life.alarm.FULL_SCREEN"
 private const val OPEN_FROM_NOTIFICATION = "life.alarm.OPEN"
 private const val OPEN_DIRECTLY = "life.alarm.DIRECT"
 private const val EXTRA_ALARM_ID = "alarm_id"
 private const val EXTRA_MINUTES = "minutes"
-/** The ring notification's "Mais tempo" swaps its buttons for longer snoozes; "Voltar" brings the others back. */
-private const val MORE_TIME = "life.alarm.MORE_TIME"
-private const val LESS_TIME = "life.alarm.LESS_TIME"
-/** Opens the alarm screen with the longer snoozes already showing. */
-private const val OPEN_LONG_SNOOZE = "life.alarm.OPEN_LONG_SNOOZE"
+private const val RING_GROUP = "life.group.ringing"
 /** Longer snoozes offered on the alarm screen, and the limits of its − and + stepper. */
 private val longSnoozes = listOf(15, 20, 30, 45, 60, 90)
 private const val MAX_LONG_SNOOZE = 12 * 60
@@ -77,6 +79,20 @@ private object RingScreen {
     var lastShownKey: String? = null
     /** Set just before the queue empties after the user's own action, for the screen's closing message. */
     var closing: Pair<String, String>? = null
+    /**
+     * What happened to each alarm of the queue. Once several snooze together the list waits for the user's OK, even if
+     * other alarms ring first; otherwise it goes away with the queue.
+     */
+    val outcomes = mutableListOf<TurnOutcome>()
+    var mustConfirm = false
+    /** Whether the alarm screen is open on the display. */
+    var visible = false
+    var summary: QueueSummary? = null
+    fun confirmed() {
+        outcomes.clear()
+        mustConfirm = false
+        summary = null
+    }
     val listeners = mutableSetOf<(RingingAlarm?) -> Unit>()
     var alarm: RingingAlarm? = null
         set(value) {
@@ -142,7 +158,8 @@ class RingService : Service() {
     // After the user snoozes or dismisses one alarm, the rest of the queue only vibrates until it empties.
     private var quietQueue = false
     private var ringNotificationId = 0
-    private var moreTime = false
+    /** Whether the notification on screen offers to snooze the whole queue. */
+    private var offersQueue = false
 
     @Suppress("DEPRECATION")
     private fun vibrator(): Vibrator? = if (Build.VERSION.SDK_INT >= 31) getSystemService(VibratorManager::class.java).defaultVibrator else getSystemService(Vibrator::class.java)
@@ -153,6 +170,8 @@ class RingService : Service() {
         AlarmDiagnostics.recordCrashes(this)
         AlarmQueue.ensureChannels(this)
     }
+
+    private fun queueWaits() = runCatching { AlarmQueue.queued(this) }.getOrDefault(1) > 1
 
     private fun ringNotification(alarm: RingingAlarm): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE
@@ -168,16 +187,12 @@ class RingService : Service() {
         }.toBundle() else null
         val automatic = PendingIntent.getActivity(this, 0, displayIntent(OPEN_FULL_SCREEN), flags, launchOptions)
         val tapped = PendingIntent.getActivity(this, 0, displayIntent(OPEN_FROM_NOTIFICATION), flags)
-        fun service(action: String, minutes: Int? = null): PendingIntent {
-            val intent = ringAction(this, action, alarm)
-            // Each length is its own button: PendingIntent identity ignores extras.
-            if (minutes != null) intent.putExtra(EXTRA_MINUTES, minutes).setData(intent.data!!.buildUpon().appendPath(minutes.toString()).build())
-            return PendingIntent.getService(this, 0, intent, flags)
-        }
+        fun service(action: String) = PendingIntent.getService(this, 0, ringAction(this, action, alarm), flags)
         val standard = alarm.job.optInt("snooze", 10).coerceIn(1, 24 * 60 - 1)
-        // Android allows three buttons and no picker inside a notification, so longer snoozes take their place.
-        val actions = if (moreTime) listOf("+30 min" to service(SNOOZE, 30), "+1 h" to service(SNOOZE, 60), "Voltar" to service(LESS_TIME))
-            else listOf("Soneca" to service(SNOOZE), "Mais tempo" to service(MORE_TIME), "Desativar" to service(DISMISS))
+        // Longer snoozes are on the notification of the alarm once snoozed. With a single alarm, "all" would repeat "Soneca".
+        offersQueue = queueWaits()
+        val actions = listOfNotNull("Soneca" to service(SNOOZE), if (offersQueue) "Soneca All" to service(SNOOZE_QUEUE) else null,
+            "Desativar" to service(DISMISS))
         // Three buttons leave no room for the length, so the text carries it.
         val length = "soneca de ${snoozeLength(standard).replace(" minutos", " min")}"
         val text = if (alarm.title.isBlank()) length.replaceFirstChar { it.uppercase() } else "${alarm.title} · $length"
@@ -186,6 +201,10 @@ class RingService : Service() {
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, AlarmQueue.channel(this, ALARM))
                 else Notification.Builder(this).setPriority(Notification.PRIORITY_MAX)
             if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            // With the alarm screen open, a banner would only cover it: the notification waits in the shade.
+            if (RingScreen.visible && Build.VERSION.SDK_INT >= 26) {
+                builder.setGroup(RING_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            }
             return builder.setSmallIcon(R.drawable.life_notification).setContentTitle("Despertador · Life")
                 .setFullScreenIntent(automatic, true).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(tapped)
                 .apply { for ((label, intent) in actions) addAction(Notification.Action.Builder(null, label, intent).build()) }
@@ -312,11 +331,16 @@ class RingService : Service() {
     private fun startNext(closing: Pair<String, String>? = null) {
         var next = AlarmQueue.next(this)
         while (next != null && next.job.getLong(RING_UNTIL) <= System.currentTimeMillis()) {
-            AlarmQueue.finish(this, next.job, snooze = true)
+            AlarmQueue.finish(this, next.job, snooze = true)?.let { record(next) }
             next = AlarmQueue.next(this)
         }
         if (next == null) {
             quietQueue = false
+            if (RingScreen.mustConfirm) {
+                val clock = android.text.format.DateFormat.getTimeFormat(this)
+                RingScreen.summary = runCatching { queueSummary(RingScreen.outcomes, AlarmQueue.returns(this)) { clock.format(Date(it)) } }.getOrNull()
+            }
+            if (RingScreen.summary == null) RingScreen.confirmed()
             RingScreen.closing = closing
             RingScreen.alarm = null
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -325,9 +349,12 @@ class RingService : Service() {
         }
         val alarm = next
         current = alarm
-        moreTime = false
         AlarmDiagnostics.beginTurn(this, alarm.commandKey)
         RingScreen.closing = null
+        RingScreen.summary = null
+        // A list the user never confirmed must not mix with the alarms of another day.
+        RingScreen.outcomes.removeAll { it.at < System.currentTimeMillis() - DISMISSAL_KEEP }
+        if (RingScreen.outcomes.isEmpty()) RingScreen.mustConfirm = false
         RingScreen.alarm = alarm
         val remaining = (alarm.job.getLong(RING_UNTIL) - System.currentTimeMillis()).coerceAtLeast(1)
         wakeLock = getSystemService(PowerManager::class.java)
@@ -435,12 +462,19 @@ class RingService : Service() {
         }
     }
 
-    /** The volume keys: every queued alarm with the standard sound snoozes now; one with its own tone stays. */
-    private fun snoozeQueue(alarm: RingingAlarm) {
-        if (customTone(alarm.job)) return
+    private fun record(alarm: RingingAlarm, snoozed: Boolean = true) {
+        RingScreen.outcomes += TurnOutcome(alarm.job.getString("source"), alarm.title, snoozed, System.currentTimeMillis())
+    }
+
+    /**
+     * Every queued alarm snoozes now. With the volume keys, one with its own tone stays; the gesture on the screen
+     * ([everyTone]) snoozes it too.
+     */
+    private fun snoozeQueue(alarm: RingingAlarm, everyTone: Boolean) {
+        if (!everyTone && customTone(alarm.job)) return
         stopSignals()
         val finished = try {
-            AlarmQueue.snoozeAll(this, alarm.job)
+            AlarmQueue.snoozeAll(this, alarm.job, everyTone)
         } catch (error: RuntimeException) {
             Log.e(LOG_TAG, "Não foi possível pôr a fila em soneca. A fila será recuperada.", error)
             current = null
@@ -450,10 +484,12 @@ class RingService : Service() {
         }
         current = null
         quietQueue = true
-        val name = if (finished.size > 1) "${finished.size} despertadores" else alarm.title
+        for (turn in finished) turn.job?.let { record(RingingAlarm(it)) }
+        // Snoozed from the notification there is no alarm screen to confirm on: the notice of each snooze shows its time.
+        if (finished.size > 1 && RingScreen.visible) RingScreen.mustConfirm = true
         val closing = runCatching {
             val clock = android.text.format.DateFormat.getTimeFormat(this)
-            closingMessage(name, true, finished.firstOrNull { it.snoozed != null } ?: finished.firstOrNull()) { clock.format(Date(it)) }
+            closingMessage(alarm.title, true, finished.firstOrNull()) { clock.format(Date(it)) }
         }.getOrNull()
         startNext(closing)
     }
@@ -473,6 +509,7 @@ class RingService : Service() {
             return
         }
         current = null
+        if (finished != null) record(alarm, snoozed)
         if (byUser) quietQueue = true
         val closing = if (!byUser) null else runCatching {
             val clock = android.text.format.DateFormat.getTimeFormat(this)
@@ -501,30 +538,26 @@ class RingService : Service() {
                 AlarmDiagnostics.mark(this, "serviceAt")
             }
             when (intent?.action) {
-                MORE_TIME, LESS_TIME -> {
-                    val alarm = current
-                    if (alarm != null && alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
-                        moreTime = intent.action == MORE_TIME
-                        AlarmQueue.notify(this).notify(ringNotificationId, ringNotification(alarm))
-                        // On the lock screen the lengths open over it, without unlocking. The swapped buttons stay
-                        // underneath, for when Android does not let the screen open.
-                        if (moreTime && getSystemService(KeyguardManager::class.java).isKeyguardLocked && AlarmQueue.canOpenOverApps(this)) {
-                            runCatching { startActivity(screenIntent(this, OPEN_LONG_SNOOZE, alarm)) }
-                                .onFailure { AlarmDiagnostics.failure(this, "Abertura dos tempos de soneca", it) }
-                        }
-                    } else if (alarm == null) startNext()
-                }
-                SNOOZE, DISMISS, SNOOZE_ALL -> {
+                SNOOZE, DISMISS, SNOOZE_ALL, SNOOZE_QUEUE -> {
                     val key = intent.getStringExtra(EXTRA_ALARM_ID)
                     val alarm = current ?: AlarmQueue.next(this)
                     if (alarm != null && alarm.commandKey == key) {
-                        if (intent.action == SNOOZE_ALL) snoozeQueue(alarm)
+                        if (intent.action == SNOOZE_ALL || intent.action == SNOOZE_QUEUE) {
+                            snoozeQueue(alarm, everyTone = intent.action == SNOOZE_QUEUE)
+                        }
                         else finishTurn(alarm, snoozed = intent.action == SNOOZE, byUser = true,
                             chosen = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it in 1..MAX_LONG_SNOOZE })
                     } else if (current == null) startNext()
                 }
                 else -> if (current == null) startNext()
-                    else if (intent?.action == RESUME_RINGING) AlarmQueue.collect(this, ALARM)
+                    else if (intent?.action == RESUME_RINGING) {
+                        AlarmQueue.collect(this, ALARM)
+                        // Another alarm joined the one that rings: its notification now offers to snooze them all.
+                        val alarm = current
+                        if (alarm != null && !offersQueue && queueWaits()) {
+                            AlarmQueue.notify(this).notify(ringNotificationId, ringNotification(alarm))
+                        }
+                    }
             }
             return START_STICKY
         } catch (error: RuntimeException) {
@@ -553,9 +586,7 @@ class RingService : Service() {
 
 class RingActivity : Activity() {
     private lateinit var title: TextView
-    private lateinit var date: TextView
     private lateinit var slider: AlarmSlider
-    private lateinit var hint: TextView
     private lateinit var content: View
     private lateinit var longPanel: View
     private lateinit var longValue: TextView
@@ -564,6 +595,9 @@ class RingActivity : Activity() {
     private lateinit var closingPanel: LinearLayout
     private lateinit var closingHeadline: TextView
     private lateinit var closingDetail: TextView
+    private lateinit var closingList: LinearLayout
+    private lateinit var closingScroll: View
+    private lateinit var closingConfirm: View
     private val closer = Handler(Looper.getMainLooper())
     private var closingShown = false
     private var displayed: RingingAlarm? = null
@@ -574,8 +608,11 @@ class RingActivity : Activity() {
         if (alarm == null) {
             val message = RingScreen.closing
             RingScreen.closing = null
+            val summary = RingScreen.summary
             when {
                 closingShown -> Unit
+                // Waits for the OK even if the screen was opened again meanwhile.
+                summary != null -> showSummary(summary)
                 message != null && wasShowing -> showClosing(message)
                 else -> finish()
             }
@@ -584,12 +621,14 @@ class RingActivity : Activity() {
             if (hasWindowFocus()) recordFocus(alarm)
             title.text = alarm.title
             title.visibility = if (alarm.title.isBlank()) View.GONE else View.VISIBLE
-            date.text = DateFormat.getDateInstance(DateFormat.FULL).format(Date()).replaceFirstChar { it.uppercase() }
             val snooze = alarm.job.optInt("snooze", 10).coerceIn(1, 24 * 60 - 1)
             val snoozeText = if (snooze % 60 == 0) "${snooze / 60} h" else if (snooze > 60) "${snooze / 60} h ${snooze % 60} min" else "$snooze min"
-            hint.text = "Deslize para a esquerda para soneca de $snoozeText ou para a direita para desativar" +
-                if (customTone(alarm.job)) ". Os botões de volume não agem neste despertador." else ""
+            // Only for screen readers: on the screen, the labels of the slider are enough.
+            slider.contentDescription = "Deslize para a esquerda para soneca de $snoozeText ou para a direita para desativar." +
+                if (customTone(alarm.job)) " Os botões de volume não agem neste despertador." else ""
             slider.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
+            slider.onSnoozeAll = { startService(ringAction(this, SNOOZE_QUEUE, alarm)) }
+            slider.queued = { runCatching { AlarmQueue.queued(this) }.getOrDefault(1) }
             slider.onDismiss = { startService(ringAction(this, DISMISS, alarm)) }
             if (changed) {
                 slider.reset()
@@ -617,32 +656,18 @@ class RingActivity : Activity() {
         window.statusBarColor = backdrop
         window.navigationBarColor = backdrop
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            addView(ImageView(this@RingActivity).apply {
-                setImageResource(applicationInfo.icon)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(dp(26), dp(26)))
-            addView(TextView(this@RingActivity).apply {
-                text = "Despertador"
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(lime)
-                setPadding(dp(8), 0, 0, 0)
-            })
+        // Waking eyes must find the time and the name at once: the screen has no other text besides the actions.
+        val logo = ImageView(this).apply {
+            setImageResource(applicationInfo.icon)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        date = TextView(this).apply {
-            textSize = 17f
-            gravity = Gravity.CENTER
-            setTextColor(muted)
-        }
-        // The current time is the largest element on the screen, as on a bedside clock.
+        // Sized by the screen, not by the font setting, so it stays large and never overflows.
+        val clockSize = resources.displayMetrics.run { min(widthPixels, heightPixels) } * 0.26f
         val clock = TextClock(this).apply {
             format24Hour = "HH:mm"
             format12Hour = "h:mm"
-            textSize = 104f
-            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, clockSize)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             letterSpacing = -0.02f
             includeFontPadding = false
             gravity = Gravity.CENTER
@@ -668,43 +693,39 @@ class RingActivity : Activity() {
             addView(meridiem, LinearLayout.LayoutParams(-2, -2))
         }
         title = TextView(this).apply {
-            textSize = 32f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = 38f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.rgb(236, 238, 240))
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(40), 0, 0)
         }
         slider = AlarmSlider(this)
-        hint = TextView(this).apply {
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTextColor(muted)
-            setPadding(dp(8), dp(14), dp(8), 0)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
 
-        // Date, time and name sit a little higher and the slider a little lower, so the screen breathes.
+        // Time and name sit a little higher and the slider a little lower, so the screen breathes.
         val main = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(date, LinearLayout.LayoutParams(-1, -2))
             addView(time, LinearLayout.LayoutParams(-1, -2))
             addView(title, LinearLayout.LayoutParams(-1, -2))
         }
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            // The slider draws its upward track above its own bounds.
+            clipChildren = false
             addView(slider, LinearLayout.LayoutParams(-1, -2))
-            addView(hint, LinearLayout.LayoutParams(-1, -2))
-            addView(pill("Soneca mais longa…", lime, Color.rgb(28, 32, 20), Color.rgb(74, 81, 54)) { showLongSnooze() },
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+            addView(pill("Soneca mais longa", lime, Color.rgb(28, 32, 20), Color.rgb(74, 81, 54)) { showLongSnooze() }.apply {
+                textSize = 20f
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(28), dp(24), dp(28))
-            addView(header, LinearLayout.LayoutParams(-1, -2))
+            clipChildren = false
+            addView(logo, LinearLayout.LayoutParams(dp(26), dp(26)).apply { gravity = Gravity.CENTER_HORIZONTAL })
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.8f))
             addView(main, LinearLayout.LayoutParams(-1, -2))
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.6f).apply { topMargin = dp(48) })
@@ -726,6 +747,20 @@ class RingActivity : Activity() {
             setTextColor(muted)
             setPadding(0, dp(10), 0, 0)
         }
+        closingList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        closingScroll = ScrollView(this).apply {
+            isFillViewport = true
+            visibility = View.GONE
+            addView(closingList)
+        }
+        closingConfirm = pill("OK", backdrop, lime, null) { confirmSummary() }.apply {
+            textSize = 22f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            visibility = View.GONE
+        }
         // The closing message covers the screen and takes the touches, so the slider cannot act twice.
         closingPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -740,6 +775,9 @@ class RingActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { bottomMargin = dp(18) })
             addView(closingHeadline, LinearLayout.LayoutParams(-1, -2))
             addView(closingDetail, LinearLayout.LayoutParams(-1, -2))
+            // With the list, the alarms take the middle of the screen and the OK stays in reach at the bottom.
+            addView(closingScroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(20); bottomMargin = dp(20) })
+            addView(closingConfirm, LinearLayout.LayoutParams(-1, -2))
         }
         longPanel = longSnoozePanel(lime, muted)
         val scroll = ScrollView(this).apply {
@@ -780,7 +818,19 @@ class RingActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        RingScreen.visible = true
         attach(intent)
+    }
+
+    /** A closing screen no longer shows the next alarm, so its notification must open a new one. */
+    override fun finish() {
+        RingScreen.visible = false
+        super.finish()
+    }
+
+    override fun onStop() {
+        RingScreen.visible = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -798,11 +848,6 @@ class RingActivity : Activity() {
         if (key == alarm.commandKey) when (intent.action) {
             OPEN_FULL_SCREEN -> AlarmDiagnostics.markOnce(this, key, "automaticScreenAt")
             OPEN_DIRECTLY -> AlarmDiagnostics.markOnce(this, key, "directScreenAt")
-            OPEN_LONG_SNOOZE -> {
-                showLongSnooze()
-                // Returning to this screen later must not open the lengths again.
-                intent.action = OPEN_FROM_NOTIFICATION
-            }
         }
         if (live == null) {
             // A system launch can restore this activity before the sticky
@@ -937,6 +982,7 @@ class RingActivity : Activity() {
     @Deprecated("Android 13 and later use closeLengths")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (closingConfirm.visibility == View.VISIBLE) return
         if (longPanel.visibility == View.VISIBLE) hideLongSnooze() else super.onBackPressed()
     }
 
@@ -968,9 +1014,63 @@ class RingActivity : Activity() {
         closer.postDelayed({ closingPanel.animate().alpha(0f).setDuration(300).withEndAction { finish() }.start() }, 1_700L)
     }
 
+    /** The list of the alarms that snoozed together. It stays until the user's OK, so none goes unnoticed. */
+    private fun showSummary(summary: QueueSummary) {
+        closingShown = true
+        // Nothing rings anymore: the screen may turn off by itself, and the list is still there when it turns on.
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideLongSnooze()
+        closingHeadline.text = summary.headline
+        closingDetail.visibility = View.GONE
+        closingList.removeAllViews()
+        for ((name, outcome) in summary.lines) closingList.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+            addView(TextView(this@RingActivity).apply {
+                text = name
+                textSize = 24f
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(TextView(this@RingActivity).apply {
+                text = outcome
+                textSize = 19f
+                gravity = Gravity.CENTER
+                setTextColor(Color.rgb(156, 163, 172))
+            }, LinearLayout.LayoutParams(-1, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
+        closingScroll.visibility = View.VISIBLE
+        closingConfirm.visibility = View.VISIBLE
+        closingPanel.setPadding(dp(32), dp(56), dp(32), dp(72))
+        if (Build.VERSION.SDK_INT >= 33) waitForOk?.let {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
+        }
+        closingPanel.alpha = 0f
+        closingPanel.visibility = View.VISIBLE
+        content.animate().alpha(0f).setDuration(350).start()
+        closingPanel.animate().alpha(1f).setDuration(350).start()
+    }
+
+    /** The list leaves only with the OK: going back does nothing. */
+    private val waitForOk by lazy { if (Build.VERSION.SDK_INT >= 33) android.window.OnBackInvokedCallback { } else null }
+
+    private fun confirmSummary() {
+        RingScreen.confirmed()
+        finish()
+    }
+
     /** Another alarm started during the confirmation: show it instead. */
     private fun hideClosing() {
         closingShown = false
+        if (Build.VERSION.SDK_INT >= 33) waitForOk?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        closingDetail.visibility = View.VISIBLE
+        closingScroll.visibility = View.GONE
+        closingConfirm.visibility = View.GONE
+        closingPanel.setPadding(dp(32), 0, dp(32), 0)
         closer.removeCallbacksAndMessages(null)
         closingPanel.animate().cancel()
         content.animate().cancel()

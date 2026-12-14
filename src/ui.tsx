@@ -35,10 +35,10 @@ export function Button({ title, onPress, variant = 'primary', icon, busy, disabl
 export function IconButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={4} onPress={onPress} style={s.iconButton}><Icon name={icon} /></Pressable>;
 }
-export function Chip({ text, selected, onPress }: { text: string; selected?: boolean; onPress: () => void }) {
+export function Chip({ text, label, selected, onPress }: { text: string; label?: string; selected?: boolean; onPress: () => void }) {
   const t = useTheme();
   // The chip is 38dp tall; the slop gives it a 48dp touch target.
-  return <Pressable accessibilityRole="button" accessibilityState={{ selected: !!selected }} onPress={onPress} hitSlop={{ top: 5, bottom: 5 }}
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!selected }} onPress={onPress} hitSlop={{ top: 5, bottom: 5 }}
     style={[s.chip, { backgroundColor: selected ? t.primary : t.alt, borderColor: selected ? t.primary : t.border }]}><Txt size={12} bold color={selected ? t.onPrimary : t.text}>{text}</Txt></Pressable>;
 }
 export function Field({ label, ...rest }: TextInputProps & { label: string; ref?: Ref<ComponentRef<typeof TextInput>> }) {

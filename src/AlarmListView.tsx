@@ -2,11 +2,12 @@ import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, AppState, FlatList, PanResponder, Pressable, SectionList, Switch, Text, View } from 'react-native';
 import { alarms } from './alarms';
-import { alarmCards, alarmDispatchKey, dismissedCards, groupAlarmCards, type AlarmCardState, type Dismissal } from './alarmList';
+import { alarmCards, alarmDispatchKey, dismissedCards, groupAlarmCards, snoozesBySource, type AlarmCardState, type Dismissal, type Snooze } from './alarmList';
 import { nextRingLabel, waitLabel } from './alarmLabels';
 import { alarmDuration } from './AlarmSettings';
 import type { Calendar, Entry, EventAlarm } from './model';
-import { Card, ConfirmDialog, Icon, Txt, s, useTheme } from './ui';
+import { PostponeDialog } from './PostponeAlarm';
+import { Card, Chip, ConfirmDialog, Icon, Txt, s, useTheme } from './ui';
 
 function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove: () => Promise<void>; children: ReactNode }) {
   const t = useTheme();
@@ -49,7 +50,7 @@ function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove:
 
 export type AlarmTab = 'all' | 'groups' | 'dismissed';
 
-export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, setActive, dismiss, remove, report }: {
+export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, setActive, dismiss, undoPostpone, remove, report }: {
   entries: Entry[];
   /** Every alarm, also outside the screen filters, to name the dismissed ones. */
   allEntries: Entry[];
@@ -60,22 +61,25 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   remove: (card: AlarmCardState) => Promise<void>; open: (entry: Entry, alarmId: string) => void;
   setActive: (entry: Entry, alarm: EventAlarm, active: boolean) => Promise<void>;
   dismiss: (entry: Entry, alarm: EventAlarm, day: string) => Promise<void>;
+  /** Cancels a postponed ring; the alarm goes back to its own time when it is still ahead. */
+  undoPostpone: (source: string) => Promise<void>;
   report: (error: string) => void;
 }) {
   const t = useTheme(); const [sending, setSending] = useState<string>();
   const operation = useRef(false);
   const [snoozeToStop, setSnoozeToStop] = useState<AlarmCardState>();
+  const [toPostpone, setToPostpone] = useState<AlarmCardState>();
   // The switch moves at once; the saved value replaces it when the list reloads.
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
   useEffect(() => setOptimistic({}), [entries]);
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60_000));
   const readSnoozes = useCallback(() => {
-    try { return new Map<string, number>((alarms?.snoozes?.() ?? []).map(item => [item.source, item.at])); } catch { return new Map<string, number>(); }
+    try { return snoozesBySource(alarms?.snoozes?.() ?? []); } catch { return new Map<string, Snooze>(); }
   }, []);
   const [snoozes, setSnoozesState] = useState(readSnoozes);
   // Keeps the same map while nothing changed, so the cards are not rebuilt on every tick.
-  const setSnoozes = useCallback((next: Map<string, number>) => setSnoozesState(current =>
-    current.size === next.size && [...next].every(([source, at]) => current.get(source) === at) ? current : next), []);
+  const setSnoozes = useCallback((next: Map<string, Snooze>) => setSnoozesState(current =>
+    current.size === next.size && [...next].every(([source, snooze]) => current.get(source)?.at === snooze.at) ? current : next), []);
   const readDispensed = useCallback(() => {
     try { return new Set((alarms?.dispensed?.() ?? []).map(({ source, at }) => alarmDispatchKey(source, at))); } catch { return new Set<string>(); }
   }, []);
@@ -216,7 +220,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
         !card.canRing && 'O compromisso já passou',
       ].filter(Boolean).join(' · ');
-      const status = on ? card.snoozedUntil ? `em soneca até ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}`
+      const waiting = card.postponedFrom === undefined ? 'Em soneca até' : 'Adiado para';
+      const status = on ? card.snoozedUntil ? `${waiting.toLowerCase()} ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}`
         : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
       const removeCard = () => run(source, () => remove(card), 'Não foi possível excluir o despertador.');
       return <SwipeAlarm disabled={!!sending} remove={removeCard}><Pressable accessibilityRole="button"
@@ -230,12 +235,9 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
           {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
           <Txt size={13} bold color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt>
           <View style={{ flex: 1, minWidth: 0 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
-          {on && card.snoozedUntil !== undefined ? <Pressable accessibilityRole="button" accessibilityLabel={`Em soneca até ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}. Toque para parar a soneca.`}
+          {on && card.snoozedUntil !== undefined ? <Pressable accessibilityRole="button" accessibilityLabel={`${waiting} ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}. Toque para ${card.postponedFrom === undefined ? 'parar a soneca' : 'cancelar o adiamento'}.`}
             onPress={() => setSnoozeToStop(card)} hitSlop={10} disabled={busy}>
-            <Txt size={13} bold color={t.text}>Em soneca até {DateTime.fromMillis(card.snoozedUntil).toFormat(DateTime.fromMillis(card.snoozedUntil).hasSame(now, 'day') ? 'HH:mm' : "ccc', 'HH:mm", { locale: 'pt-BR' })}</Txt>
-          </Pressable> : on && card.dismissible && card.nextDay ? <Pressable accessibilityRole="button" accessibilityLabel={`Dispensar o próximo toque de ${title}`}
-            onPress={() => void run(source, () => dismiss(entry, alarm, card.nextDay!), 'Não foi possível dispensar o despertador.')} hitSlop={10} disabled={busy}>
-            <Txt size={13} bold color={t.text}>Dispensar</Txt>
+            <Txt size={13} bold color={t.text}>{waiting} {DateTime.fromMillis(card.snoozedUntil).toFormat(DateTime.fromMillis(card.snoozedUntil).hasSame(now, 'day') ? 'HH:mm' : "ccc', 'HH:mm", { locale: 'pt-BR' })}</Txt>
           </Pressable> : null}
         </View>
         <View style={s.between}>
@@ -245,9 +247,22 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
             thumbColor={on ? t.switchThumb : undefined} />
         </View>
         {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
+        {on && (card.dismissible || card.snoozedUntil !== undefined) && <View style={[s.wrap, { paddingTop: 4 }]}>
+          {!!alarms?.postponeAlarm && <Chip text="Adiar" label={`Adiar o próximo toque de ${title}`} onPress={() => setToPostpone(card)} />}
+          {card.dismissible && card.nextDay && <Chip text="Dispensar" label={`Dispensar o próximo toque de ${title}`}
+            onPress={() => void run(source, () => dismiss(entry, alarm, card.nextDay!), 'Não foi possível dispensar o despertador.')} />}
+        </View>}
       </Pressable></SwipeAlarm>;
     }} />}
-    {snoozeToStop && <ConfirmDialog title="Parar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
+    {toPostpone && <PostponeDialog title={toPostpone.title} source={toPostpone.source} at={(toPostpone.snoozedUntil ?? toPostpone.nextAt)!}
+      snoozed={toPostpone.snoozedUntil !== undefined && toPostpone.postponedFrom === undefined} close={() => setToPostpone(undefined)} done={tick} />}
+    {snoozeToStop?.postponedFrom !== undefined && <ConfirmDialog title="Cancelar o adiamento?"
+      description={snoozeToStop.postponedFrom > Date.now()
+        ? `${snoozeToStop.title} volta a tocar às ${DateTime.fromMillis(snoozeToStop.postponedFrom).toFormat('HH:mm')}.`
+        : `O horário normal já passou: ${snoozeToStop.title} não vai mais tocar desta vez.`}
+      cancelLabel="Manter adiado" confirmLabel="Cancelar adiamento" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
+      confirm={() => void run(snoozeToStop.source, () => undoPostpone(snoozeToStop.source), 'Não foi possível cancelar o adiamento.')} />}
+    {snoozeToStop && snoozeToStop.postponedFrom === undefined && <ConfirmDialog title="Parar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
       cancelLabel="Manter soneca" confirmLabel="Parar soneca" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
       confirm={() => void run(snoozeToStop.source, async () => {
         await alarms?.cancelSnooze?.(snoozeToStop.source);

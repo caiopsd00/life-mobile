@@ -1,6 +1,6 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { activationNotice, alarmCards, alarmDispatchKey, dismissedCards, dismissNextRing, groupAlarmCards, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive } from '../src/alarmList';
+import { activationNotice, alarmCards, alarmDispatchKey, dismissedCards, dismissNextRing, groupAlarmCards, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
 import { builtInDefaults } from '../src/creationDefaults';
 import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
@@ -56,8 +56,18 @@ it('permite dispensar só o próximo toque e mostra a soneca pendente', () => {
   const once = alarm('agora', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:06' });
   expect(dismissNextRing(once, eventAlarms(once)[0], '2027-01-07').enabled).toBe(false);
   const snoozed = alarmCards([alarm('soneca', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:00' })], now,
-    new Map([['soneca', +now.plus({ minutes: 12 })]]))[0];
+    snoozesBySource([{ source: 'soneca', at: +now.plus({ minutes: 12 }) }]))[0];
   expect(snoozed).toMatchObject({ active: true, dismissible: false });
+});
+
+it('mostra o despertador adiado com o novo horário e mantém o seguinte no horário normal', () => {
+  const daily = alarm('remedio', { startTime: '06:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const from = alarmCards([daily], now)[0].nextAt!;
+  expect(postponedLabel(from, 180, now)).toBe('amanhã às 09:00');
+  expect(postponedLabel(+now, 30, now)).toBe('às 23:35');
+  const [card] = alarmCards([daily], now, snoozesBySource([{ source: 'remedio', at: from + 180 * 60_000, postponedFrom: from }]),
+    new Set([alarmDispatchKey('remedio', from)]));
+  expect(card).toMatchObject({ active: true, dismissible: false, snoozedUntil: from + 180 * 60_000, postponedFrom: from, nextDay: '2027-01-09' });
 });
 
 it('tira da lista o despertador de um compromisso único que já passou e o mostra de novo se o compromisso se repetir', () => {

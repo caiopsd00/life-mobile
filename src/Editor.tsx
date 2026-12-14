@@ -3,7 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings';
-import { alarmGroupName } from './alarmList';
+import { alarmGroupName, dismissWindow } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
 import { alarmPauseFor, defaultGuestPermissions, alarmTitle, attendanceFor, canCreateIn, changeEntryAlert, colorNames, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, timelineTitleOptions, eventStatuses, frequencies, labels, maxNotificationAdvance,
@@ -19,7 +19,8 @@ import { applyGoogleReminders, entryEditBlock } from './googleCalendar/projectio
 import { editableGoogleFields, editReachesGoogle, googleAllDayOffsets, googleColorId, googleEventColors, googleGuestEmails, googleGuestPermissions, googleReminderLimit, localGoogleEventSettings, selfAttendee } from './googleCalendar/update';
 import { loadGuestSuggestions } from './storage';
 import { errorMessage } from './text';
-import { snoozedUntil } from './alarms';
+import { pendingSnooze } from './alarms';
+import { PostponeButton } from './PostponeAlarm';
 import { useUnsavedChanges } from './editorBack';
 import { useLocalQuery } from './useLocalQuery';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
@@ -192,7 +193,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const orderedNotificationOffsets = [...new Set(notificationOffsets)].sort((a, b) => a - b);
   const alarmNow = DateTime.local();
   // Until edited, a snoozed alarm says when it rings again.
-  const snooze = isAlarm && existing && !proposal && edited === initial ? snoozedUntil(original.id) : undefined;
+  const savedAlarm = isAlarm && existing && !proposal && edited === initial;
+  const snooze = savedAlarm ? pendingSnooze(original.id) : undefined;
+  const [, refreshRing] = useState(0);
+  const upcomingRing = snooze?.at ?? (savedAlarm && original.enabled ? nextAlarmFiring(original, alarmNow)?.at : undefined);
   // What the alarm will do once saved: saving switches it on and moves a past one-time alarm forward.
   const nextRing = isAlarm ? (nextAlarmFiring({ ...draft, enabled: true }, alarmNow)
     ?? nextAlarmFiring(scheduleStandaloneAlarm({ ...draft, enabled: true }, alarmNow), alarmNow))?.at : undefined;
@@ -436,8 +440,11 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       <View style={[s.between, { paddingHorizontal: 4 }]}>
         <View style={{ flex: 1, gap: 2 }}>
           <Txt bold>Próximo alarme</Txt>
-          <Txt muted size={13}>{snooze ? `Em soneca · ${nextRingLabel(DateTime.fromMillis(snooze), DateTime.local())}`
+          <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Adiado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
+          {upcomingRing !== undefined && (snooze || upcomingRing - +alarmNow <= dismissWindow) &&
+            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing} snoozed={!!snooze && !snooze.postponedFrom}
+              done={() => refreshRing(value => value + 1)} />}
         </View>
         <Txt muted size={13}>{repeatLabel(draft)}</Txt>
       </View>

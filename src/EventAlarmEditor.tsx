@@ -3,10 +3,11 @@ import { useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { AlarmControls } from './AlarmSettings';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
-import { saveEventAlarm } from './alarmList';
-import { snoozedUntil } from './alarms';
+import { dismissWindow, saveEventAlarm } from './alarmList';
+import { pendingSnooze } from './alarms';
 import { useUnsavedChanges } from './editorBack';
-import { alarmSource, eventAlarms, nextAlarmFiring, validateAlarmSettings, type Calendar, type Entry, type EventAlarm } from './model';
+import { alarmSource, alarmTitle, eventAlarms, nextAlarmFiring, validateAlarmSettings, type Calendar, type Entry, type EventAlarm } from './model';
+import { PostponeButton } from './PostponeAlarm';
 import { errorMessage } from './text';
 import { Button, ConfirmDialog, FormActions, SettingRow, SettingsGroup, Txt, s, useTheme } from './ui';
 
@@ -21,6 +22,7 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmRemoval, setConfirmRemoval] = useState(false);
+  const [, refreshRing] = useState(0);
   const alarm = edited ?? saved;
   const draft = saveEventAlarm(entry, alarm);
   const { leave, ask, dialog } = useUnsavedChanges({ saving: busy, close, what: 'despertador',
@@ -28,8 +30,9 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
   const now = DateTime.local();
   const next = nextAlarmFiring(draft, now, eventAlarms(draft).find(item => item.id === alarm.id));
   // Until edited, a snoozed alarm says when it rings again.
-  const snooze = edited ? undefined : snoozedUntil(alarmSource(entry, alarm));
-  const ring = snooze ?? next?.at;
+  const source = alarmSource(entry, alarm);
+  const snooze = edited ? undefined : pendingSnooze(source);
+  const ring = snooze?.at ?? next?.at;
   const at = ring === undefined ? undefined : DateTime.fromMillis(ring);
   const run = async (job: () => Promise<void>, failure: string) => {
     setBusy(true); setError(undefined);
@@ -51,8 +54,11 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
     <ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
       <View style={{ alignItems: 'center', gap: 2, paddingVertical: 10 }}>
         {at && <Text style={{ fontSize: 58, lineHeight: 68, fontWeight: '700', color: t.text }}>{at.toFormat('HH:mm')}</Text>}
-        <Txt bold>{at ? `${snooze ? 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
+        <Txt bold>{at ? `${snooze ? snooze.postponedFrom ? 'Adiado · ' : 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
         <Txt muted size={13}>{repeatLabel(entry)}</Txt>
+        {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false && ring - +now <= dismissWindow) &&
+          <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring} snoozed={!!snooze && !snooze.postponedFrom}
+            done={() => refreshRing(value => value + 1)} />}
       </View>
       <SettingsGroup title="Compromisso">
         <SettingRow icon="calendar-outline" label={entry.title} hint={when} onPress={openLink}

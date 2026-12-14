@@ -17,6 +17,7 @@ import java.util.Date
 internal const val DISMISS_UPCOMING = "life.alarm.DISMISS_UPCOMING"
 internal const val DISMISS_SNOOZE = "life.alarm.DISMISS_SNOOZE"
 internal const val EXTEND_SNOOZE = "life.alarm.EXTEND_SNOOZE"
+internal const val POSTPONE_ALARM = "life.alarm.POSTPONE"
 
 internal object AlarmNotices {
     private const val PREFIX = "life-alarm-notice:"
@@ -42,6 +43,17 @@ internal object AlarmNotices {
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
+    /** "+1 h" and "+3 h": only this occurrence of the alarm rings later, counted from its own time. */
+    private fun postponeAction(context: Context, job: JSONObject, hours: Int): PendingIntent {
+        val source = job.getString("source")
+        val at = job.getLong("at")
+        val intent = Intent(context, AlarmReceiver::class.java).setAction(POSTPONE_ALARM)
+            .setData(Uri.Builder().scheme("life-alarm").authority("postpone").appendPath(source).appendPath(at.toString())
+                .appendPath(hours.toString()).build())
+            .putExtra("source", source).putExtra("at", at).putExtra("minutes", hours * 60)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+
     fun show(context: Context, job: JSONObject, title: String, snoozed: Boolean) {
         val at = job.getLong("at")
         val remaining = at - System.currentTimeMillis()
@@ -49,7 +61,8 @@ internal object AlarmNotices {
         if (remaining <= 0 || !manager.areNotificationsEnabled()) return
         val id = job.getString("id")
         val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at))
-        val text = if (snoozed) "Em soneca até $time" else "Próximo despertador · $time"
+        val postponed = job.has(POSTPONED)
+        val text = if (postponed) "Adiado para $time" else if (snoozed) "Em soneca até $time" else "Próximo despertador · $time"
         try {
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= 26) {
@@ -70,11 +83,13 @@ internal object AlarmNotices {
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(true)
                 .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag(id, at, snoozed)))
                 .apply {
-                    if (snoozed) for (minutes in listOf(30, 60)) {
+                    if (!snoozed || postponed) for (hours in listOf(1, 3)) {
+                        addAction(Notification.Action.Builder(null, "+$hours h", postponeAction(context, job, hours)).build())
+                    } else for (minutes in listOf(30, 60)) {
                         addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes)).build())
                     }
                 }
-                .addAction(Notification.Action.Builder(null, if (snoozed) "Desativar" else "Dispensar alarme",
+                .addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
                     dismissAction(context, id, at, snoozed)).build())
                 .build()
             manager.notify(tag(id, at, snoozed), ID, notification)

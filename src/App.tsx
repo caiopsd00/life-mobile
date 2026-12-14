@@ -546,6 +546,10 @@ function Workspace({ account, accountChanged, leave }: {
                 setAlarmNotice({ text: activationNotice(updated, alarm.id) });
               }
             })}
+            undoPostpone={source => write(async () => {
+              await alarms?.cancelSnooze?.(source);
+              await alarms?.restoreDispensed?.(source);
+            })}
             dismiss={(entry, alarm, day) => write(() => db.saveEntry(dismissNextRing(entry, alarm, day)))} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <View style={s.screen}>

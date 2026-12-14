@@ -4,7 +4,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import { alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel,
   type AlertJob, type Entry, type AlarmPauseWindow, type QuickAlarm } from './model';
-import { quickAlarmEntry, type QuickAlarmRequest } from './alarmList';
+import { quickAlarmEntry, snoozesBySource, type QuickAlarmRequest, type Snooze } from './alarmList';
 import { creationDefaults, type AlarmDefaults } from './creationDefaults';
 import { loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from './storage';
 import { uiSlice } from './uiSlice';
@@ -30,7 +30,9 @@ export const alarms = requireOptionalNativeModule<{
   requestOverlay: () => Promise<boolean | void>;
   openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
   /** Snoozes waiting to ring again, by alarm source. */
-  snoozes?: () => { source: string; at: number }[];
+  snoozes?: () => Snooze[];
+  /** Postpones the ring at this time, or every snooze together; false when it no longer waits or falls in a pause. */
+  postponeAlarm?: (source: string, at: number, minutes: number) => Promise<boolean>;
   cancelSnooze?: (source: string) => Promise<boolean>;
   dispensed?: () => { source: string; at: number }[];
   /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
@@ -43,9 +45,9 @@ export const alarms = requireOptionalNativeModule<{
   takeOpenedAlarm?: () => string | null;
 }>('LifeAlarms');
 
-/** When a snoozed alarm rings again. */
-export function snoozedUntil(source: string) {
-  try { return alarms?.snoozes?.().find(item => item.source === source && item.at > Date.now())?.at; } catch { return undefined; }
+/** The snooze or postponed ring an alarm waits for. */
+export function pendingSnooze(source: string) {
+  try { return snoozesBySource((alarms?.snoozes?.() ?? []).filter(item => item.at > Date.now())).get(source); } catch { return undefined; }
 }
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
