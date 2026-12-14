@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { z } from 'zod';
 import { attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, freshEntry, isDay, isTime, maxAlarmAdvance,
-  maxNotificationAdvance, maxSnooze, occurrences, scheduleStandaloneAlarm, validateEntry, type Calendar, type Entry } from '../model';
+  maxNotificationAdvance, maxRampSeconds, maxSnooze, newEventAlarm, occurrences, scheduleStandaloneAlarm, validateEntry, type Calendar, type Entry, type EventAlarm } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { guestEmails, isGuestEmail } from '../googleCalendar/people';
 import { occurrenceDraft, recurringOccurrence, type RecurringScope } from '../recurringEvents';
@@ -45,6 +45,45 @@ export const alarmFields = {
   alarmNoticeOffset: optional(int(-1, maxAlarmAdvance).describe('Minutos de aviso antes do toque. -1 desativa esse aviso.')),
   skipDay: optional(z.union([z.literal(''), day])),
 };
+/** One alarm of a commitment, as update_events sets the whole list. */
+export const eventAlarmFields = {
+  offset: int(0, maxAlarmAdvance).describe('Minutos antes do início do compromisso.'),
+  time: optional(clock.describe('Só em compromissos de dia inteiro: horário do toque.')),
+  text: optional(z.string().trim().max(140).describe('Texto mostrado no toque.')),
+  enabled: optional(z.boolean().describe('false deixa este despertador desligado.')),
+  sound: optional(z.enum(['default', 'silent'])), vibrate: optional(z.boolean()), snooze: optional(int(1, maxSnooze)),
+  ringMinutes: optional(int(1, 1439)), rampSeconds: optional(int(0, maxRampSeconds).describe('Aumento gradual do volume, em segundos.')),
+  noticeOffset: optional(int(-1, maxAlarmAdvance).describe('Minutos de aviso antes do toque. -1 desativa esse aviso.')),
+  copyFrom: optional(z.string().min(1).describe('Id de um despertador avulso de search. Copia o nome (como texto), o som e o toque escolhido, a vibração, a soneca, o tempo de toque, o aumento gradual e o aviso. Os campos informados aqui prevalecem.')),
+};
+export const eventAlarmsField = optional(z.array(z.strictObject(eventAlarmFields)).max(10)
+  .describe('Lista completa dos despertadores do compromisso, que substitui a atual e liga o despertar. [] desliga o despertar. null preserva. Campos null usam os padrões do usuário.'));
+export type EventAlarmInput = z.infer<z.ZodObject<typeof eventAlarmFields>>;
+
+/**
+ * A commitment with exactly these alarms. An alarm at an offset the commitment already had keeps its identity, so what
+ * the phone scheduled for it carries over; a standalone alarm named in copyFrom lends its settings.
+ */
+export function withEventAlarms(entry: Entry, list: EventAlarmInput[], options: {
+  calendar?: Calendar; defaults: Partial<EventAlarm>; newId: () => string; source: (id: string) => Entry | undefined;
+}) {
+  if (!list.length) return changeEntryAlert(entry, options.calendar, 'alarm', false);
+  const current = entry.alarms ?? [];
+  const alarms = list.map(({ offset, time, text, enabled, sound, vibrate, snooze, ringMinutes, rampSeconds, noticeOffset, copyFrom }, index) => {
+    const lent = copyFrom ? options.source(copyFrom) : undefined;
+    if (copyFrom && lent?.kind !== 'alarm') invalid(`Não encontrei o despertador avulso ${copyFrom}. Busque de novo.`);
+    if (time != null && !entry.allDay) invalid('O horário do despertador só vale em compromissos de dia inteiro; use offset.');
+    const kept = current.find(alarm => alarm.alarmOffset === offset && !list.slice(0, index).some(item => item.offset === offset));
+    const copied: Partial<EventAlarm> = lent ? { text: lent.title, sound: lent.sound, alarmTone: lent.alarmTone, vibrate: lent.vibrate,
+      snooze: lent.snooze, ringMinutes: lent.ringMinutes, rampSeconds: lent.rampSeconds, alarmNoticeOffset: lent.alarmNoticeOffset } : {};
+    const chosen = Object.fromEntries(Object.entries({ alarmTime: time, text, alarmEnabled: enabled, sound, vibrate, snooze, ringMinutes, rampSeconds,
+      alarmNoticeOffset: noticeOffset === -1 ? null : noticeOffset }).filter(([, value]) => value != null));
+    return { ...newEventAlarm(kept?.id ?? options.newId(), { ...options.defaults, alarmTime: entry.alarmTime }), ...copied, ...chosen,
+      alarmOffset: offset } as EventAlarm;
+  });
+  return { ...changeEntryAlert(entry, options.calendar, 'alarm', true), alarms, alarmOffset: alarms[0].alarmOffset };
+}
+
 export const scopeField = optional(z.enum(['this', 'following', 'all']));
 const eventObject = z.strictObject(eventFields);
 const alarmObject = z.strictObject(alarmFields);

@@ -1,12 +1,7 @@
 import { attendanceFor, hasAlarm, type Calendar, type Entry } from './model';
 
-export const agendaGroups = [
-  { id: 'alarm', name: 'Despertador' },
-  { id: 'inPerson', name: 'Presencial' },
-] as const;
-
-export type AgendaGroups = Record<(typeof agendaGroups)[number]['id'], boolean>;
-export type AgendaSelection = AgendaGroups & { unassigned: boolean };
+/** What a screen shows besides its agendas: standalone alarms, in-person commitments of hidden agendas and those in no agenda. */
+export type AgendaSelection = { alarm: boolean; inPerson: boolean; unassigned: boolean };
 
 export function matchesAlarmSelection(entry: Entry, calendar: Calendar | undefined, unassigned: boolean, standalone: boolean) {
   if (!hasAlarm(entry, calendar)) return false;
@@ -16,8 +11,6 @@ export function matchesAlarmSelection(entry: Entry, calendar: Calendar | undefin
 
 export function matchesAgendaSelection(entry: Entry, calendar: Calendar | undefined, selection: AgendaSelection) {
   if (entry.kind === 'alarm') return selection.alarm && hasAlarm(entry, calendar);
-  const selectedCalendar = entry.calendarId === null ? selection.unassigned : !!calendar?.visible;
-  return selectedCalendar
-    || (selection.alarm && hasAlarm(entry, calendar))
+  return (entry.calendarId === null ? selection.unassigned : !!calendar?.visible)
     || (selection.inPerson && attendanceFor(entry) === 'inPerson');
 }

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   advanceGoogleSource: vi.fn(), noteGoogleSync: vi.fn(), listGoogleCreationLinks: vi.fn(),
   setGoogleWriteDestination: vi.fn(), listGoogleCreateJobs: vi.fn(),
   authorizeCreate: vi.fn(), createGoogleEvent: vi.fn(), startGoogleCreation: vi.fn(), completeGoogleCreation: vi.fn(), noteGoogleCreationProblem: vi.fn(),
+  listGooglePushJobs: vi.fn(), patchGoogleEvent: vi.fn(), completeGooglePush: vi.fn(), noteGooglePushProblem: vi.fn(),
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
@@ -21,11 +22,12 @@ vi.mock('../src/storage', () => ({
   listGoogleCreationLinks: mocks.listGoogleCreationLinks, setGoogleWriteDestination: mocks.setGoogleWriteDestination,
   listGoogleCreateJobs: mocks.listGoogleCreateJobs,
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
+  listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
 }));
 vi.mock('../src/googleCalendar/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
   listGoogleCalendars: mocks.listGoogleCalendars, listGoogleChanges: mocks.listGoogleChanges,
-  createGoogleEvent: mocks.createGoogleEvent,
+  createGoogleEvent: mocks.createGoogleEvent, patchGoogleEvent: mocks.patchGoogleEvent,
 }));
 
 const first = 'first@example.com';
@@ -41,6 +43,7 @@ beforeEach(() => {
   mocks.listGoogleSources.mockResolvedValue([source]);
   mocks.listGoogleCreationLinks.mockResolvedValue([]);
   mocks.listGoogleCreateJobs.mockResolvedValue([]);
+  mocks.listGooglePushJobs.mockResolvedValue([]);
   mocks.listGoogleChanges.mockResolvedValue({ items: [], full: true, nextSyncToken: 'second-cursor' });
 });
 
@@ -114,6 +117,28 @@ it('mantém o bloqueio pendente se a única credencial for de alguém com acesso
   expect(mocks.noteGoogleCreationProblem).toHaveBeenCalledWith('away', expect.stringContaining('agenda principal'), false);
   expect(mocks.startGoogleCreation).not.toHaveBeenCalled();
   expect(mocks.createGoogleEvent).not.toHaveBeenCalled();
+});
+
+it('envia ao Google as notificações e a cor mudadas no Life e só bloqueia o que o Google recusou', async () => {
+  const { GoogleCalendarHttpError } = await import('../src/googleCalendar/api');
+  const changed = { entryId: 'changed', eventId: 'event-a', body: { reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] }, colorId: '11' }, notify: true };
+  const refused = { entryId: 'refused', eventId: 'event-b', body: { colorId: null } };
+  const later = { entryId: 'later', eventId: 'event-c', body: { colorId: '2' } };
+  mocks.listGoogleAccounts.mockResolvedValue([{ email: first, canCreate: 1 }]);
+  mocks.listGoogleCalendars.mockResolvedValue({ items: [{ id: source.id, accessRole: 'owner' }] });
+  mocks.listGooglePushJobs.mockResolvedValue([changed, refused, later]);
+  mocks.authorizeCreate.mockResolvedValue({ email: first, accessToken: 'write-token' });
+  mocks.patchGoogleEvent.mockResolvedValueOnce({ id: 'event-a', colorId: '11' })
+    .mockRejectedValueOnce(new GoogleCalendarHttpError(400)).mockRejectedValueOnce(new Error('Sem internet'));
+
+  await expect(syncGoogleCalendars()).resolves.toMatchObject({ changed: true, problems: 1 });
+  expect(mocks.patchGoogleEvent.mock.calls).toEqual([
+    ['write-token', source.id, 'event-a', changed.body, true], ['write-token', source.id, 'event-b', refused.body, undefined], ['write-token', source.id, 'event-c', later.body, undefined],
+  ]);
+  expect(mocks.completeGooglePush).toHaveBeenCalledWith(source.id, changed, { id: 'event-a', colorId: '11' });
+  expect(mocks.noteGooglePushProblem.mock.calls).toEqual([
+    ['refused', expect.stringContaining('recusou'), true], ['later', 'Sem internet', false],
+  ]);
 });
 
 it('keeps an offline calendar if the account list cannot be fetched', async () => {

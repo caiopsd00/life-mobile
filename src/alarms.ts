@@ -2,8 +2,11 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
-import { alarmPauseWindow, alarmSource, dayKey, effectiveMode, entryAlerts, eventAlarms, planEntryAlerts, reminderCalendarLabel, type AlertJob, type Entry, type AlarmPauseWindow } from './model';
-import { loadAlarmEntries, loadOverview } from './storage';
+import { alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel,
+  type AlertJob, type Entry, type AlarmPauseWindow, type QuickAlarm } from './model';
+import { quickAlarmEntry, type QuickAlarmRequest } from './alarmList';
+import { creationDefaults, type AlarmDefaults } from './creationDefaults';
+import { loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from './storage';
 import { uiSlice } from './uiSlice';
 
 export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
@@ -30,8 +33,20 @@ export const alarms = requireOptionalNativeModule<{
   snoozes?: () => { source: string; at: number }[];
   cancelSnooze?: (source: string) => Promise<boolean>;
   dispensed?: () => { source: string; at: number }[];
+  /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
+  dismissals?: () => { source: string; at: number; dismissedAt: number; how: string }[];
   restoreDispensed?: (source: string) => Promise<void>;
+  /** Alarms created with the buttons of event notifications, not yet saved in the agenda. */
+  quickAlarms?: () => QuickAlarmRequest[];
+  acknowledgeQuickAlarms?: (keys: string[]) => Promise<void>;
+  /** The source of the alarm whose notification the user tapped, once for each tap. */
+  takeOpenedAlarm?: () => string | null;
 }>('LifeAlarms');
+
+/** When a snoozed alarm rings again. */
+export function snoozedUntil(source: string) {
+  try { return alarms?.snoozes?.().find(item => item.source === source && item.at > Date.now())?.at; } catch { return undefined; }
+}
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
 
@@ -54,14 +69,43 @@ const planned = new WeakMap<Entry, {
   plan: ReturnType<typeof planEntryAlerts>;
 }>();
 
+let quickAlarmsSaved = false;
+/** Whether alarms created on notifications were saved in the agenda since the last call, so the screen reloads them. */
+export function takeQuickAlarmsSaved() {
+  const saved = quickAlarmsSaved;
+  quickAlarmsSaved = false;
+  return saved;
+}
+
+/** Saves the alarms created on event notifications as one-time alarms; resolves to the requests now in the agenda. */
+async function saveQuickAlarms(defaults: AlarmDefaults, now: DateTime) {
+  const saved: string[] = [];
+  for (const request of alarms?.quickAlarms?.() ?? []) {
+    if (!(await loadEntryContext(quickAlarmId(request.key))).entry) {
+      const entry = quickAlarmEntry(request, (await loadEntryContext(request.event)).entry?.title, defaults, now);
+      if (!entry) continue;
+      await saveEntry(entry);
+      quickAlarmsSaved = true;
+    }
+    saved.push(request.key);
+  }
+  return saved;
+}
+
 export function configureAlerts() {
   const native = alarms;
   if (!native) return Promise.resolve(null);
   const update = queue.then(async () => {
     const now = DateTime.local();
+    const defaults = creationDefaults((await loadDisplaySettings())?.defaults).alarm;
+    const fromNotifications = await saveQuickAlarms(defaults, now);
     const overview = await loadOverview();
     const entries = await loadAlarmEntries(overview, dayKey(now.minus({ days: 2 })));
     const { calendars } = overview;
+    // Alarms snoozed together share one snooze; when their snoozes differ, the app's default decides.
+    const groupSnooze = defaults.snooze;
+    const quickAlarm: QuickAlarm = { sound: defaults.sound === 'gentle' ? 'default' : defaults.sound, toneUri: defaults.alarmTone?.uri,
+      vibrate: defaults.vibrate, snooze: defaults.snooze, ringMinutes: defaults.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(defaults), groupSnooze };
     const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
     const pauses: Record<string, AlarmPauseWindow> = Object.create(null);
     const signatures: Record<string, string> = Object.create(null);
@@ -84,7 +128,9 @@ export function configureAlerts() {
         cached = { mode, calendarLabel, zone: now.zoneName, from: +now, until, plan };
         planned.set(entry, cached);
       }
-      for (const job of cached.plan.jobs) jobs.push(job);
+      for (const job of cached.plan.jobs) {
+        jobs.push(job.mode === 'alarm' ? { ...job, groupSnooze } : job.reminder && !job.reminder.allDay ? { ...job, quickAlarm } : job);
+      }
       if (cached.plan.replenishAt !== undefined) replenishAt = Math.min(replenishAt ?? Infinity, cached.plan.replenishAt);
       // Invalidate queued turns/snoozes when the occurrence was removed or moved.
       // Keep the signature stable when only the title or visual settings change.
@@ -117,13 +163,29 @@ export function configureAlerts() {
     }
     jobs.sort((a, b) => a.at - b.at);
     if (native.replacePlan) {
-      return native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0);
+      const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0);
+      // From here on the plan just sent rings them, so Android drops its own copies.
+      if (fromNotifications.length) await native.acknowledgeQuickAlarms?.(fromNotifications);
+      return status;
     }
     if (native.replaceWithPauses) return native.replaceWithPauses(JSON.stringify(jobs), activeSources, JSON.stringify(pauses));
     return native.replace?.(JSON.stringify(jobs.filter(job => job.mode !== 'alarm' || job.sound !== 'silent')), audibleSources) ?? null;
   });
   queue = update.catch(() => null);
   return update;
+}
+
+/** The alarm of a tapped notification, read from the whole agenda: the filters of the list do not matter. */
+export async function loadAlarm(source: string) {
+  const { entryId, alarmId } = alarmOfSource(source);
+  let { entry } = await loadEntryContext(entryId);
+  if (!entry && source.startsWith(quickSource)) {
+    // Created on an event notification, it enters the agenda with the next plan.
+    await configureAlerts();
+    ({ entry } = await loadEntryContext(entryId));
+  }
+  const alarm = entry && eventAlarms(entry).find(item => item.id === alarmId);
+  return entry && alarm && { entry, alarm };
 }
 
 export async function renewAlerts({ request }: { request: string }) {

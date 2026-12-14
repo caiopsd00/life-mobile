@@ -1,12 +1,16 @@
 import { DateTime } from 'luxon';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Animated, AppState, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type NativeScrollEvent } from 'react-native';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
+import { Animated, AppState, PanResponder, Pressable, ScrollView, StyleSheet, Text, Vibration, View, useWindowDimensions, type NativeScrollEvent, type ViewStyle } from 'react-native';
 import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaDisplayItems, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaStartOffset,
   agendaRecentering, blendColor, currentMinute, presentCalendarGrid, readableText, type AgendaStep } from './agendaLayout';
 import type { AgendaDayCache, ShownOccurrence } from './agendaView';
 import { blockStart } from './agendaQueries';
-import { dayKey, occurrenceStatusKey, type Entry } from './model';
-import { Chip, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from './ui';
+import { dayKey, occurrenceStatusKey, repeats, type Entry } from './model';
+import { recurringScopes, type RecurringScope } from './recurringEvents';
+import { guestEmails } from './googleCalendar/people';
+import { googleGuestEmails } from './googleCalendar/update';
+import { entryEditBlock } from './googleCalendar/projection';
+import { Button, Chip, ErrorLabel, Icon, ModalCard, RadioRow, Txt, s, useTheme, type IconName } from './ui';
 
 const gutter = 46;
 const horizontalCardGap = 2;
@@ -16,6 +20,21 @@ const cardTitlePadding = 3;
 const dayHeaderHeight = 58;
 const allDayRowHeight = 24;
 const maxAllDayRows = 2;
+const holdToDrag = 450;
+const dragSnapMinutes = 15;
+
+/** Moves a commitment dragged in the grid by `shift` milliseconds; a series says which occurrences move. */
+export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) => Promise<void>;
+
+/** The guests Google would e-mail about moving a Google event: everyone but the account that sends. */
+const moveAudience = (item: ShownOccurrence) => !item.entry.googleSource ? [] : guestEmails(googleGuestEmails(item.entry.googleDetails?.attendees).join(','))
+  .filter(email => email.toLowerCase() !== item.calendar?.googleWriteAccount?.toLowerCase());
+type Drop = { item: ShownOccurrence; days: number; minutes: number };
+type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void };
+
+/** Only timed commitments the Life can change move by dragging; a Google guest without permission to modify cannot. */
+const draggable = (item: ShownOccurrence) => !item.entry.allDay && item.entry.kind !== 'birthday' && item.entry.kind !== 'alarm'
+  && (!item.entry.googleSource || !!item.calendar?.googleWritable && !entryEditBlock(item.entry, item.calendar));
 
 /** Out of office, focus time and working location sit behind the day, as calendar apps show them. */
 function ambientIcon(item: ShownOccurrence): IconName | undefined {
@@ -63,9 +82,9 @@ function useLocalClock() {
   return now;
 }
 
-export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, onVisiblePeriod }: {
+export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, move, onVisiblePeriod }: {
   day: string; revision: number; cache: AgendaDayCache; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
-  open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void;
+  open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent;
   onVisiblePeriod: (from: string, to: string, selected: string) => void;
 }) {
   const t = useTheme();
@@ -99,6 +118,11 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const [openedPile, setOpenedPile] = useState<ShownOccurrence[]>();
+  // While a card is held and dragged, the grid stops scrolling and its day sits above the others.
+  const [draggedDay, setDraggedDay] = useState<number>();
+  const [scopeFor, setScopeFor] = useState<{ drop: Drop; scope: RecurringScope }>();
+  const [notifyFor, setNotifyFor] = useState<{ drop: Drop; scope?: RecurringScope }>();
+  const [moveError, setMoveError] = useState<string>();
   const [, updateCache] = useState(0);
   const bottomPadding = Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
   const ticks = useMemo(() => Array.from({ length: 1440 / step }, (_, index) => index * step), [step]);
@@ -169,8 +193,23 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
     horizontal.current?.scrollTo({ x, animated: false });
     scrollX.setValue(x);
   }, [origin, scrollX]);
-  const actions = useRef({ open, add });
-  actions.current = { open, add };
+  const actions = useRef({ open, add, move });
+  actions.current = { open, add, move };
+  const applyMove = useCallback((drop: Drop, scope?: RecurringScope, notify?: boolean) => {
+    const { item, days, minutes } = drop;
+    setMoveError(undefined);
+    // As Google Agenda does, moving an event with guests asks whether to e-mail them.
+    if (notify === undefined && moveAudience(item).length) { setNotifyFor({ drop, scope }); return; }
+    const shift = +item.start.toLocal().plus({ days, minutes }) - +item.start;
+    void actions.current.move({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, shift, scope, notify)
+      .catch((error: unknown) => setMoveError(error instanceof Error && error.message ? error.message : 'Não foi possível mover o compromisso.'));
+  }, []);
+  const drag = useMemo<DragControl>(() => ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
+    drop: next => {
+      // A series asks, as calendar apps do, which occurrences move.
+      if (repeats(next.item.entry) || next.item.entry.icalParentId) setScopeFor({ drop: next, scope: 'this' });
+      else applyMove(next);
+    } }), [columnWidth, hourHeight, applyMove]);
   const openEvent = useCallback((item: ShownOccurrence) => actions.current.open(item.entry, item.day, occurrenceStatusKey(item)), []);
   const addEvent = useCallback((day: string, time: string) => actions.current.add(day, time), []);
   const updateVisible = useCallback((x: number) => {
@@ -214,11 +253,13 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const light = t.light;
 
   return <>
+    {moveError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message={moveError} />
+      <Chip text="Fechar" onPress={() => setMoveError(undefined)} /></View>}
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
       <Chip text="Tentar novamente" onPress={() => retryLoad(v => v + 1)} /></View>}
     <Animated.ScrollView ref={horizontal} horizontal nestedScrollEnabled style={s.screen} showsHorizontalScrollIndicator={false}
       contentOffset={initialOffset} overScrollMode="never" bounces={false} decelerationRate={0} removeClippedSubviews={false}
-      scrollEventThrottle={16} onScroll={onHorizontalScroll}
+      scrollEventThrottle={16} onScroll={onHorizontalScroll} scrollEnabled={draggedDay === undefined}
       onContentSizeChange={contentWidth => {
         if (horizontallyFocused.current || contentWidth <= width || !horizontal.current) return;
         horizontallyFocused.current = true;
@@ -265,6 +306,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
           })}
         </View>
         <ScrollView ref={vertical} nestedScrollEnabled removeClippedSubviews={false} contentContainerStyle={{ paddingBottom: bottomPadding }}
+          scrollEnabled={draggedDay === undefined}
           onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
           onContentSizeChange={(_, height) => setContentHeight(height)}
           onScrollBeginDrag={() => { verticallyFocused.current = true; }}>
@@ -274,11 +316,31 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
             </Animated.View>
             {columns.map(({ day, index, list }) => <DayHours key={+day} stamp={+day} left={gutter + index * columnWidth}
               width={columnWidth} height={height} hourHeight={hourHeight} slotHeight={slotHeight} ticks={ticks} list={list}
-              minute={currentMinute(now, day)} openEvent={openEvent} add={addEvent} setOpenedPile={setOpenedPile} light={light} />)}
+              minute={currentMinute(now, day)} openEvent={openEvent} add={addEvent} setOpenedPile={setOpenedPile} light={light}
+              drag={drag} lifted={draggedDay === +day} />)}
           </View>
         </ScrollView>
       </View>
     </Animated.ScrollView>
+    {scopeFor && <ModalCard title="Mover evento recorrente" icon="repeat-outline" close={() => setScopeFor(undefined)}>
+      <View accessibilityRole="radiogroup">
+        {recurringScopes.map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}
+          choose={() => setScopeFor({ ...scopeFor, scope: option.id })} />)}
+      </View>
+      <View style={s.wrap}>
+        <Button title="Cancelar" variant="secondary" style={{ flex: 1 }} onPress={() => setScopeFor(undefined)} />
+        <Button title="Mover" style={{ flex: 1 }} onPress={() => { setScopeFor(undefined); applyMove(scopeFor.drop, scopeFor.scope); }} />
+      </View>
+    </ModalCard>}
+    {notifyFor && <ModalCard title="Enviar e-mail aos participantes?" icon="mail-outline" close={() => setNotifyFor(undefined)}>
+      <Txt size={13} muted>O Google Agenda pode avisar os participantes sobre o novo horário.</Txt>
+      <ScrollView style={{ maxHeight: 150 }} contentContainerStyle={{ gap: 4 }}>
+        {moveAudience(notifyFor.drop.item).map(email => <Txt key={email} size={14}>{email}</Txt>)}
+      </ScrollView>
+      <Button title="Enviar" icon="send-outline" onPress={() => { setNotifyFor(undefined); applyMove(notifyFor.drop, notifyFor.scope, true); }} />
+      <Button title="Não enviar" variant="secondary" onPress={() => { setNotifyFor(undefined); applyMove(notifyFor.drop, notifyFor.scope, false); }} />
+      <Button title="Voltar" variant="secondary" onPress={() => setNotifyFor(undefined)} />
+    </ModalCard>}
     {openedPile && <ModalCard title={openedPile[0].entry.allDay ? 'Compromissos de dia inteiro' : 'Compromissos próximos'}
       icon="calendar-outline" close={() => setOpenedPile(undefined)}>
       <ScrollView style={{ maxHeight: 340 }}>
@@ -296,10 +358,11 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   </>;
 }
 
-const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light }: {
+const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
   add: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
+  drag: DragControl; lifted: boolean;
 }) {
   const t = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -321,7 +384,8 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
       borderTopWidth: 1, borderLeftWidth: 1, opacity: time % 60 === 0 ? 1 : 0.55 }} />)}
   </View>, [ticks, slotHeight, t.border]);
 
-  return <View style={{ position: 'absolute', top: 0, left, width, height, backgroundColor: minute !== undefined ? t.surface : t.background }}>
+  return <View style={{ position: 'absolute', top: 0, left, width, height, backgroundColor: minute !== undefined ? t.surface : t.background,
+    zIndex: lifted ? 10 : 0, elevation: lifted ? 10 : 0 }}>
     <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
       accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
       onPress={event => {
@@ -340,20 +404,22 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
       const rows = Math.max(1, Math.floor((cardHeight - 2 * cardTitlePadding) / lineHeight));
       const showTime = rows >= 2 && cardWidth >= 54;
       const titleRows = Math.max(1, showTime ? rows - 1 : rows);
-      return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${title}, ${time}${done ? ', concluído' : ''}`}
-        onPress={() => openEvent(item)} style={({ pressed }) => ({ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
+      return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', concluído' : ''}`} open={openEvent}
+        drag={draggable(item) ? drag : undefined} stamp={stamp} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
           width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
-          paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: (done ? 0.5 : 1) * (pressed ? 0.75 : 1),
+          paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: done ? 0.5 : 1,
           justifyContent: rows === 1 ? 'center' : 'flex-start',
           ...(ambient ? { backgroundColor: `${item.color}2e`, borderLeftWidth: 3, borderColor: item.color }
-            : { backgroundColor: colors.fill, borderWidth: 1, borderColor: t.background }) })}>
-        <Text numberOfLines={titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
-          includeFontPadding: false, textDecorationLine: done ? 'line-through' : 'none' }}>
-          {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{title}
-        </Text>
-        {showTime && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
-          lineHeight: cardTitleLine, includeFontPadding: false }}>{shownTime}</Text>}
-      </Pressable>;
+            : { backgroundColor: colors.fill, borderWidth: 1, borderColor: t.background }) }}>
+        {moved => <>
+          <Text numberOfLines={moved ? 1 : titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
+            includeFontPadding: false, textDecorationLine: done ? 'line-through' : 'none' }}>
+            {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{title}
+          </Text>
+          {(showTime || moved) && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
+            lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal' }}>{moved ?? shownTime}</Text>}
+        </>}
+      </DraggableCard>;
     })}
     {piles.map(({ at, left, width: pileWidth, hidden, items }) => <Pressable key={at} accessibilityRole="button"
       accessibilityLabel={`Ver ${items.length} compromissos sobrepostos`}
@@ -368,3 +434,84 @@ const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight
     </View>}
   </View>;
 });
+
+/**
+ * A card that opens on a tap and, held for a moment, can be dragged to another time or day, as in calendar apps.
+ * Before the hold completes, moving the finger scrolls the grid as usual.
+ */
+function DraggableCard({ item, label, style, open, drag, stamp, children }: {
+  item: ShownOccurrence; label: string; style: ViewStyle; open: (item: ShownOccurrence) => void; drag?: DragControl; stamp: number;
+  children: (moved?: string) => ReactNode;
+}) {
+  const t = useTheme();
+  const [pressed, setPressed] = useState(false);
+  const [moved, setMoved] = useState<{ days: number; minutes: number }>();
+  const props = useRef({ item, open, drag, stamp });
+  props.current = { item, open, drag, stamp };
+  const gesture = useRef({ timer: undefined as ReturnType<typeof setTimeout> | undefined, active: false, travelled: false, days: 0, minutes: 0 });
+  useEffect(() => () => clearTimeout(gesture.current.timer), []);
+  const responder = useMemo(() => {
+    const finish = (released: boolean) => {
+      const current = gesture.current;
+      clearTimeout(current.timer);
+      setPressed(false);
+      const { item, open, drag } = props.current;
+      if (current.active) {
+        current.active = false;
+        setMoved(undefined);
+        drag?.end();
+        if (released && (current.days || current.minutes)) drag?.drop({ item, days: current.days, minutes: current.minutes });
+      } else if (released && !current.travelled) {
+        open(item);
+      }
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      // Until the hold completes, the grid may still take the touch to scroll.
+      onShouldBlockNativeResponder: () => false,
+      onPanResponderTerminationRequest: () => !gesture.current.active,
+      onPanResponderGrant: () => {
+        const current = gesture.current;
+        Object.assign(current, { active: false, travelled: false, days: 0, minutes: 0 });
+        setPressed(true);
+        if (!props.current.drag) return;
+        current.timer = setTimeout(() => {
+          if (current.travelled) return;
+          current.active = true;
+          Vibration.vibrate(20);
+          props.current.drag?.start(props.current.stamp);
+          setMoved({ days: 0, minutes: 0 });
+        }, holdToDrag);
+      },
+      onPanResponderMove: (_, { dx, dy }) => {
+        const current = gesture.current;
+        const drag = props.current.drag;
+        if (!current.active || !drag) {
+          if (Math.abs(dx) > 8 || Math.abs(dy) > 8) { current.travelled = true; clearTimeout(current.timer); setPressed(false); }
+          return;
+        }
+        const days = Math.round(dx / drag.columnWidth);
+        const minutes = Math.round(dy / drag.hourHeight * 60 / dragSnapMinutes) * dragSnapMinutes;
+        if (days === current.days && minutes === current.minutes) return;
+        Object.assign(current, { days, minutes });
+        setMoved({ days, minutes });
+      },
+      onPanResponderRelease: () => finish(true),
+      onPanResponderTerminate: () => finish(false),
+    });
+  }, []);
+  const target = moved && (() => {
+    const start = item.start.toLocal().plus(moved);
+    const end = item.end.toLocal().plus(moved);
+    return `${moved.days ? `${start.setLocale('pt-BR').toFormat('ccc dd/MM')} · ` : ''}${start.toFormat('HH:mm')} – ${end.toFormat('HH:mm')}`;
+  })();
+  return <View {...responder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={label}
+    accessibilityHint={drag ? 'Toque para abrir. Segure e arraste para mudar o horário ou o dia.' : undefined}
+    accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => open(item)}
+    style={[style, { opacity: (Number(style.opacity ?? 1)) * (pressed && !moved ? 0.75 : 1) }, moved && {
+      transform: [{ translateX: moved.days * (drag?.columnWidth ?? 0) }, { translateY: moved.minutes / 60 * (drag?.hourHeight ?? 0) }],
+      zIndex: 20, elevation: 8, opacity: 0.92, borderWidth: 2, borderColor: t.accent,
+    }]}>
+    {children(target)}
+  </View>;
+}

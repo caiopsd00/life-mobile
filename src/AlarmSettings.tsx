@@ -36,7 +36,7 @@ export function AlarmControls({ entry, alarm, standalone, change, nameRow }: {
   return <>
     {!standalone && <>
       <AlarmTextField title={entry.title} value={alarm.text ?? ''} change={v => update('text', v)} />
-      {entry.allDay && <TimeField clock label="Hora do despertador" value={alarm.alarmTime} change={v => update('alarmTime', v)} />}
+      {entry.allDay && <TimeField label="Hora do despertador" value={alarm.alarmTime} change={v => update('alarmTime', v)} />}
       <DurationField label="Antecedência" value={alarm.alarmOffset ?? 0} max={maxAlarmAdvance} withDays change={v => update('alarmOffset', v)}
         preview={(minutes, openedAt) => {
           const at = nextAlarmTime(entry, DateTime.fromMillis(openedAt), minutes, alarm);

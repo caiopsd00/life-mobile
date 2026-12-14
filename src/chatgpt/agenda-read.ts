@@ -2,7 +2,8 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import type { CreationDefaults } from '../creationDefaults';
 import { alarmPauseFor, attendanceFor, canCreateIn, dayKey, entryAlerts, eventStatus, isDay, isTime, nextAlarmFiring, occurrences,
-  repeats, type Calendar, type Entry } from '../model';
+  repeats, type Calendar, type Entry, type EventAlarm } from '../model';
+import { guestEmails } from '../googleCalendar/people';
 import { searchKey } from '../text';
 
 /**
@@ -28,6 +29,8 @@ export const searchFields = {
   status: optional(z.enum(['pending', 'inProgress', 'done'])),
   recurring: optional(z.boolean().describe('Somente registros que se repetem (true) ou únicos (false).')),
   withAlarm: optional(z.boolean().describe('Compromissos que tocam como despertador (true) ou não (false).')),
+  withGuests: optional(z.boolean().describe('Compromissos com outros participantes além do usuário (true) ou sem nenhum (false). Salas de reunião não contam.')),
+  guestDomain: optional(z.string().trim().min(1).describe('Somente compromissos com pelo menos um participante deste domínio de e-mail, sem contar o usuário. Ex.: empresa.com.')),
   withDescription: optional(z.boolean().describe('Inclui a descrição completa dos compromissos. Peça só quando precisar dela; sem isso, a descrição vem apenas quando o texto buscado aparece nela.')),
   limit: optional(z.number().int().min(1).describe('Resultados por página. Padrão 50. Peça mais só se for usar todos.')),
   offset: optional(z.number().int().min(0).describe('Quantos resultados pular, para ler a página seguinte. Padrão 0.')),
@@ -85,6 +88,23 @@ export function describeCalendars(calendars: Calendar[], defaults: CreationDefau
 
 type Lookup = { events: Entry[]; alarms: Entry[]; calendars: Calendar[] };
 
+/**
+ * The other people of a commitment, never the user nor meeting rooms: Google's guests and the e-mails typed in the Life.
+ * The user is Google's "self" guest, or the address of the agenda's own Google account.
+ */
+export function otherGuests(entry: Entry, calendar?: Calendar) {
+  const own = calendar?.googleSource?.includes('@') ? calendar.googleSource.toLowerCase() : undefined;
+  const google = (entry.googleDetails?.attendees ?? []).flatMap(item => item.email && !item.self && !item.resource ? [item.email] : []);
+  return [...new Set([...google, ...guestEmails(entry.guests ?? '')].map(email => email.trim().toLowerCase()))].filter(email => email !== own);
+}
+/** What the assistant learns about the other people: how many and their e-mail domains, never the addresses. */
+const guestSummary = (emails: string[]) => ({ count: emails.length, domains: [...new Set(emails.map(email => email.split('@')[1]))].sort() });
+/** An alarm of a commitment, in the fields update_events takes back. */
+const alarmSummary = (alarm: EventAlarm) => ({ offset: alarm.alarmOffset ?? null, time: alarm.alarmTime, text: alarm.text ?? null,
+  enabled: alarm.alarmEnabled !== false, sound: alarm.sound, vibrate: alarm.vibrate, snooze: alarm.snooze, ringMinutes: alarm.ringMinutes ?? null,
+  rampSeconds: alarm.rampSeconds ?? 0, noticeOffset: alarm.alarmNoticeOffset ?? null });
+const domainOf = (text: string) => text.trim().toLowerCase().replace(/^.*@/, '');
+
 export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
   const kind = input.kind ?? 'all';
   const limit = input.limit ?? 50;
@@ -108,6 +128,9 @@ export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
       const alerts = entryAlerts(entry, calendar);
       if (input.withAlarm != null && alerts.alarm !== input.withAlarm) continue;
       if (!matchesWords(terms, [entry.title, entry.location, entry.description, calendar?.name ?? ''])) continue;
+      const guests = otherGuests(entry, calendar);
+      if (input.withGuests != null && (guests.length > 0) !== input.withGuests) continue;
+      if (input.guestDomain && !guests.some(email => email.endsWith(`@${domainOf(input.guestDomain!)}`))) continue;
       for (const occurrence of occurrences(entry, start, end)) {
         const startAt = occurrence.start.setZone(now.zone);
         const startTime = entry.allDay ? '00:00' : startAt.toFormat('HH:mm');
@@ -127,6 +150,8 @@ export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
           ...(repeats(entry) ? { recurring: true } : {}), ...(entry.icalParentId ? { seriesId: entry.icalParentId } : {}),
           ...(status !== 'pending' ? { status } : {}),
           alerts: { notify: alerts.notification, wake: alerts.alarm },
+          ...(guests.length ? { guests: guestSummary(guests) } : {}),
+          ...(entry.alarms?.length ? { alarms: entry.alarms.map(alarmSummary) } : {}),
           online: attendanceFor(entry) === 'online',
           ...(entry.googleSource ? { google: 'título e horário mudam só no Google Agenda' } : {}),
           ...(entry.googlePending ? { google: 'aguardando envio ao Google' } : {}),

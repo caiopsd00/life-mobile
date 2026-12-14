@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { alarmPauseFor, alarmSource, alarmTitle, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, freshEntry, nextAlarmFiring, scheduleStandaloneAlarm,
+import { alarmPauseFor, alarmSource, alarmTitle, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, freshEntry, nextAlarmFiring, quickAlarmId, scheduleStandaloneAlarm,
   type AlarmPause, type Calendar, type Entry, type EventAlarm } from './model';
 import { repeatLabel, waitLabel } from './alarmLabels';
 import type { AlarmDefaults } from './creationDefaults';
@@ -70,6 +70,11 @@ export function setAlarmActive(entry: Entry, alarm: EventAlarm, active: boolean,
   };
 }
 
+/** Saves one alarm of a commitment and nothing else in it. As with a clock alarm, saving switches it on. */
+export function saveEventAlarm(entry: Entry, alarm: EventAlarm): Entry {
+  return { ...entry, alarms: eventAlarms(entry).map(item => item.id !== alarm.id ? item : { ...alarm, alarmEnabled: true }) };
+}
+
 /** Skips only the next ring; a one-time alarm simply switches off. */
 export function dismissNextRing(entry: Entry, alarm: EventAlarm, day: string): Entry {
   if (entry.kind === 'alarm') return entry.frequency === 'none' ? { ...entry, enabled: false } : { ...entry, skipDay: day };
@@ -78,9 +83,38 @@ export function dismissNextRing(entry: Entry, alarm: EventAlarm, day: string): E
 
 export const alarmDispatchKey = (source: string, at: number) => `${source}:${at}`;
 
+/** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. */
+export type Dismissal = { source: string; at: number; dismissedAt: number; how: string };
+export type DismissedCard = Dismissal & { key: string; title: string; when: string; detail: string; entry?: Entry; alarm?: EventAlarm };
+const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada' };
+
+/** "07:03", "Ontem, 23:10" or "12/12, 08:00"; inside a sentence, "às 07:03", "ontem às 23:10"… */
+function clockLabel(at: DateTime, now: DateTime, inSentence = false) {
+  const days = Math.round(now.startOf('day').diff(at.startOf('day'), 'days').days);
+  const time = at.toFormat('HH:mm');
+  const day = days === 0 ? '' : days === 1 ? 'Ontem' : at.toFormat('dd/MM');
+  if (inSentence) return `${day ? `${day.toLowerCase()} ` : ''}às ${time}`;
+  return day ? `${day}, ${time}` : time;
+}
+
+/** The recently dismissed alarms, newest first, named after the alarm when it still exists. */
+export function dismissedCards(entries: Entry[], records: Dismissal[], now: DateTime): DismissedCard[] {
+  const bySource = new Map(entries.flatMap(entry => eventAlarms(entry).map(alarm => [alarmSource(entry, alarm), { entry, alarm }] as const)));
+  return [...records].sort((a, b) => b.dismissedAt - a.dismissedAt).map(record => {
+    const found = bySource.get(record.source);
+    const due = DateTime.fromMillis(record.at).setZone(now.zone);
+    return {
+      ...record, ...found, key: `${record.source}:${record.at}:${record.dismissedAt}`,
+      title: found ? alarmTitle(found.entry, found.alarm) : record.source.startsWith('quick:') ? 'Despertador de um evento' : 'Despertador excluído',
+      when: clockLabel(DateTime.fromMillis(record.dismissedAt).setZone(now.zone), now),
+      detail: `${dismissalHow[record.how] ?? 'Desativado'} · ${record.how === 'upcoming' ? 'tocaria' : 'tocou'} ${clockLabel(due, now, true)}`,
+    };
+  });
+}
+
 export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap<string, number> = new Map(),
   dispensed: ReadonlySet<string> = new Set()): AlarmCardState[] {
-  const cards = entries.flatMap(entry => eventAlarms(entry).map((alarm): AlarmCardState => {
+  const cards = entries.flatMap(entry => eventAlarms(entry).flatMap((alarm): AlarmCardState[] => {
     const standalone = entry.kind === 'alarm';
     const source = alarmSource(entry, alarm);
     const saved = entry.enabled && (standalone || alarm.alarmEnabled !== false);
@@ -96,13 +130,16 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     const [hours, minutes] = time.split(':').map(Number);
     const repeating = entry.frequency !== 'none' || !!entry.icalSeries;
     const active = saved && (next !== undefined || snoozedUntil !== undefined);
-    return {
+    // A commitment's alarm that will never ring again (a single event that has passed) leaves the list; it stays in the
+    // event and comes back if the event repeats or the alarm moves to the future. A clock alarm stays, as in clock apps.
+    if (!standalone && would === undefined && snoozedUntil === undefined) return [];
+    return [{
       entry, alarm, source, title: alarmTitle(entry, alarm), time, minuteOfDay: hours * 60 + minutes,
       active, canRing: would !== undefined, nextAt: next?.at, nextDay: next?.day, snoozedUntil,
       dayLabel: repeating && standalone ? repeatLabel(entry) : shown ? relativeDay(shown, now) : repeatLabel(entry),
       pauseLabel: saved ? pauseLabel(alarmPauseFor(standalone ? { ...alarm, kind: 'alarm', skipDay: entry.skipDay, alarmPause: entry.alarmPause } : alarm), now) : undefined,
       dismissible: active && snoozedUntil === undefined && next !== undefined && next.at - +now <= dismissWindow,
-    };
+    }];
   }));
   return cards.sort((a, b) => a.minuteOfDay - b.minuteOfDay || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source));
 }
@@ -111,12 +148,25 @@ export function quickAlarmTime(now = DateTime.local()) {
   return now.plus({ minutes: 5 }).toFormat('HH:mm');
 }
 
-export function quickAlarm(id: string, time: string, defaults: AlarmDefaults, now = DateTime.local()): Entry {
+export function quickAlarm(id: string, time: string, defaults: AlarmDefaults, now: DateTime = DateTime.local()): Entry {
   const base = freshEntry(id, null, dayKey(now), 'alarm');
   return scheduleStandaloneAlarm({
     ...base, ...defaults, zone: now.zoneName ?? base.zone, title: defaultAlarmTitle,
     startTime: time, endTime: time, alarmTime: time, enabled: true,
   }, now);
+}
+
+/** An alarm created with a button of an event notification, waiting for the app to save it. */
+export type QuickAlarmRequest = { key: string; event: string; start: number; minutes: number; at: number };
+
+/**
+ * The one-time alarm, named after the event, for a notification button. Nothing when it is about to ring or already
+ * rang: Android's own queue finishes it.
+ */
+export function quickAlarmEntry(request: QuickAlarmRequest, title: string | undefined, defaults: AlarmDefaults, now: DateTime = DateTime.local()): Entry | undefined {
+  if (request.at <= +now + 2 * 60_000) return undefined;
+  const at = DateTime.fromMillis(request.at).setZone(now.zone);
+  return { ...quickAlarm(quickAlarmId(request.key), at.toFormat('HH:mm'), defaults, at.minus({ minutes: 1 })), title: title?.trim() || 'Compromisso' };
 }
 
 export const alarmGroupName = (name?: string) => name?.trim().replace(/\s+/g, ' ') ?? '';

@@ -20,7 +20,7 @@ type StoredSet = { entries: Record<string, Entry>; slots: {
 }[] };
 
 export function agendaGridCache(calendars: Calendar[], selection: AgendaSelection, query: string, color: string, profile?: string) {
-  const filter = JSON.stringify([1, profile, selection.alarm, selection.inPerson, selection.unassigned, color,
+  const filter = JSON.stringify([2, profile, selection.alarm, selection.inPerson, selection.unassigned, color,
     calendars.map(calendar => [calendar.id, calendar.color, calendar.mode, calendar.visible])]);
   const byId = new Map(calendars.map(calendar => [calendar.id, calendar]));
   return createAgendaDayCache(async (start, end, revision) => {

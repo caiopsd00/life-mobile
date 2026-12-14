@@ -114,11 +114,12 @@ it('sincroniza todos os avisos de tela, os detalhes de participantes e múltiplo
   expect(alertJobs([entry], [projected.calendar], DateTime.fromISO('2027-03-01T00:00Z'))).toHaveLength(4);
   expect(projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: false } }]).entries[0].mode).toBe('silent');
   const inherited = projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: true } }]).entries[0];
-  expect(inherited.offsets).toEqual([30]);
-  expect(keepLocalGooglePreferences(inherited, entry).offsets).toEqual([30]);
+  // A reminder 30 minutes before an all-day event is 1 day before at 23:30, as Google Agenda shows it.
+  expect(inherited).toMatchObject({ offsets: [1440], notificationTime: '23:30' });
+  expect(keepLocalGooglePreferences(inherited, entry).offsets).toEqual([1440]);
   expect(keepLocalGooglePreferences(inherited, { ...entry, mode: 'silent', offsets: [], googleAlertOverride: true }).mode).toBe('silent');
   expect(keepLocalGooglePreferences(inherited, { ...entry, mode: 'alarm', alarms: [], googleAlertOverride: false }))
-    .toMatchObject({ mode: 'alarm', notifyWithAlarm: true, offsets: [30] });
+    .toMatchObject({ mode: 'alarm', notifyWithAlarm: true, offsets: [1440] });
   expect(keepLocalGooglePreferences(inherited, { ...entry, googleDetails: undefined, mode: 'silent', offsets: [], notificationTime: undefined }).offsets)
-    .toEqual([30]);
+    .toEqual([1440]);
 });

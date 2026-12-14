@@ -67,6 +67,22 @@ export async function timelineStartInSlices(items: AgendaEntry[], statuses: Even
   return anchor.current();
 }
 
+/**
+ * Where a row's bar leaves the screen as the Timeline scrolls sideways: scrolled to `leftFrom` or further, the whole
+ * bar is to the left; scrolled to `rightUntil` or less, the whole bar is to the right.
+ */
+export const offscreenRanges = (left: number, barWidth: number, viewport: number) => ({ leftFrom: left + barWidth, rightUntil: left - viewport });
+
+/** The side a row's bar is on when none of it is on screen. */
+export function offscreenSide(left: number, barWidth: number, scroll: number, viewport: number): 'left' | 'right' | undefined {
+  const { leftFrom, rightUntil } = offscreenRanges(left, barWidth, viewport);
+  return scroll >= leftFrom ? 'left' : scroll <= rightUntil ? 'right' : undefined;
+}
+
+/** Where to scroll so a bar's start shows near the left edge, without passing the ends of the Timeline. */
+export const barScrollTarget = (left: number, contentWidth: number, viewport: number, margin = 16) =>
+  Math.max(0, Math.min(left - margin, contentWidth - viewport));
+
 export const columnCounts: Record<TimelineScale, number> = { hours: 48, days: 31, months: 12 };
 
 export function timelineBoundaries(first: DateTime, scale: TimelineScale): DateTime[] {

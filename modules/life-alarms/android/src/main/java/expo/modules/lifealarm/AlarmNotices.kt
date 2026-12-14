@@ -16,6 +16,7 @@ import java.util.Date
 
 internal const val DISMISS_UPCOMING = "life.alarm.DISMISS_UPCOMING"
 internal const val DISMISS_SNOOZE = "life.alarm.DISMISS_SNOOZE"
+internal const val EXTEND_SNOOZE = "life.alarm.EXTEND_SNOOZE"
 
 internal object AlarmNotices {
     private const val PREFIX = "life-alarm-notice:"
@@ -30,6 +31,14 @@ internal object AlarmNotices {
             // PendingIntent ignores extras for equality. Bind each button to a single turn.
             .setData(Uri.Builder().scheme("life-alarm").authority("notice").appendPath(id).appendPath(at.toString()).build())
             .putExtra("id", id).putExtra("at", at)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** "+30 min" and "+60 min": all waiting snoozes return later, together, without opening the app. */
+    private fun extendAction(context: Context, minutes: Int): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).setAction(EXTEND_SNOOZE)
+            .setData(Uri.Builder().scheme("life-alarm").authority("extend").appendPath(minutes.toString()).build())
+            .putExtra("minutes", minutes)
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
@@ -52,17 +61,24 @@ internal object AlarmNotices {
                 } else AlarmQueue.channel(context, REMINDER)
                 Notification.Builder(context, channel).setTimeoutAfter(remaining)
             } else Notification.Builder(context).apply { if (!snoozed) setDefaults(Notification.DEFAULT_ALL) }
-            val notification = builder.setSmallIcon(R.drawable.life_notification)
+            val notification = NoticeGroups.join(context, builder, if (snoozed) NoticeGroup.SNOOZED else NoticeGroup.UPCOMING)
+                .setSmallIcon(R.drawable.life_notification)
                 .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
                 .setContentTitle(title.ifBlank { "Despertador" }).setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
                 .setCategory(if (snoozed) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setContentIntent(AlarmQueue.launch(context))
+                .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag(id, at, snoozed)))
+                .apply {
+                    if (snoozed) for (minutes in listOf(30, 60)) {
+                        addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes)).build())
+                    }
+                }
                 .addAction(Notification.Action.Builder(null, if (snoozed) "Desativar" else "Dispensar alarme",
                     dismissAction(context, id, at, snoozed)).build())
                 .build()
             manager.notify(tag(id, at, snoozed), ID, notification)
+            NoticeGroups.sync(context)
         } catch (error: RuntimeException) {
             // A blocked notification must not interrupt the native ringing queue.
             Log.w(LOG_TAG, "Não foi possível mostrar o aviso do despertador.", error)
@@ -71,16 +87,18 @@ internal object AlarmNotices {
 
     fun cancel(context: Context, id: String, at: Long, snoozed: Boolean) {
         AlarmQueue.notify(context).cancel(tag(id, at, snoozed), ID)
+        NoticeGroups.sync(context)
     }
 
     fun reconcile(context: Context, state: AlarmTurns) {
         val manager = AlarmQueue.notify(context)
         val posted = manager.activeNotifications.filter { it.tag?.startsWith(PREFIX) == true }
-        if (posted.isEmpty()) return
+        if (posted.isEmpty()) return NoticeGroups.sync(context)
         val now = System.currentTimeMillis()
         val valid = state.jobs.asSequence()
             .filter { it.optString("mode") == ALARM && !it.optBoolean(AWAITING) && it.getLong("at") > now }
             .map { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) }.toHashSet()
         for (notice in posted) if (notice.tag !in valid) manager.cancel(notice.tag, notice.id)
+        NoticeGroups.sync(context)
     }
 }

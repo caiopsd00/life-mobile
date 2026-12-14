@@ -3,106 +3,52 @@ import type { DraftReview } from './AssistantActionCard';
 import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from './chatgpt/actions';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
+import { AppState, FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import type { Calendar, Entry } from './model';
 import { requestChat } from './chatgpt/assistant';
 import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './chatgpt/attachments';
 import { canDictate, dictation } from './chatgpt/dictation';
 import { pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope } from './chatgpt/history';
-import { chatGptNativeAvailable, connectChatGpt, disconnectChatGpt, readConnections, type ConnectionInfo, type Registration } from './chatgpt/session';
-import { readAssistantLookups, saveAssistantLookups } from './chatgpt/readPreference';
-import { clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn, updateChatReply } from './storage';
+import { effortLabel, formatCost, openRouterAccount, readApiKey, readSettings, removeApiKey, saveSettings, shortModel, type AssistantSettings } from './chatgpt/openrouter';
+import { AssistantSettingsModal, KeySetup } from './AssistantSettings';
+import { chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn, updateChatReply } from './storage';
 import { errorMessage } from './text';
 import { useStableCallback } from './useStableCallback';
 import { ChatBubble } from './AssistantMessage';
-import { Button, Card, ConfirmDialog, ErrorLabel, Icon, LoadState, ModalCard, Section, Toggle, Txt, s, useTheme, type IconName } from './ui';
+import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme, type IconName } from './ui';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
 
 export function Assistant({ profile, ...chatProps }: ChatProps & { profile: string }) {
-  const t = useTheme();
-  const [connection, setConnection] = useState<ConnectionInfo>();
-  const [showAccount, setShowAccount] = useState(false);
+  const [hasKey, setHasKey] = useState<boolean>();
+  const [settings, setSettings] = useState<AssistantSettings>();
+  const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [lookups, setLookups] = useState(true);
-  const operation = useRef<AbortController>(null);
-
-  useEffect(() => { void readAssistantLookups().then(setLookups); }, []);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void readConnections(profile).then(state => { if (active) setConnection(state); }, () => {
-      if (active) setError('Não consegui abrir a conexão com o ChatGPT.');
-    });
-    return () => { active = false; operation.current?.abort(); };
-  }, [profile]);
+    setError(undefined);
+    void Promise.all([readApiKey(profile), readSettings(profile)]).then(([key, saved]) => {
+      if (active) { setHasKey(!!key); setSettings(saved); }
+    }, () => { if (active) setError('Não consegui abrir as configurações do Assistente.'); });
+    return () => { active = false; };
+  }, [profile, attempt]);
 
-  const run = async (work: (signal: AbortSignal) => Promise<void>) => {
-    if (operation.current) return;
-    const job = new AbortController();
-    operation.current = job;
-    setBusy(true); setError(undefined);
-    try {
-      await work(job.signal);
-      if (!job.signal.aborted) {
-        const state = await readConnections(profile);
-        if (!job.signal.aborted) { setConnection(state); setShowAccount(false); }
-      }
-    } catch (error) {
-      if (!job.signal.aborted) setError(messageOf(error));
-    } finally {
-      operation.current = null;
-      setBusy(false);
-    }
-  };
-
-  const connect = (account?: Registration) => void run(signal => connectChatGpt(profile, account, signal));
-  if (!chatGptNativeAvailable) return <View style={s.body}><Section title="Assistente do Life"><Txt muted>O chat requer o APK do Life.</Txt></Section></View>;
-  const account = connection?.active;
-  const accountControls = <>
-    {!account && <View style={{ gap: 6 }}>
-      <View style={{ width: 52, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
-        <Icon name="sparkles" size={26} color={t.accent} /></View>
-      <Txt bold size={20} header>Assistente do Life</Txt>
-      <Txt muted>Conecte sua conta do ChatGPT para criar, encontrar e ajustar compromissos e despertadores conversando.</Txt>
-    </View>}
-    {account && <View style={[s.row, { gap: 12, padding: 12, borderRadius: 16, backgroundColor: t.alt }]}>
-      <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
-        <Txt bold color={t.accent}>{(account.email || 'C').slice(0, 1).toUpperCase()}</Txt></View>
-      <View style={{ flex: 1, gap: 2 }}><Txt bold lines={1}>{account.email || 'Conta conectada'}</Txt>
-        <View style={[s.row, { gap: 5 }]}><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#4ade80' }} />
-          <Txt muted size={12}>Conectada · uso pela franquia do plano</Txt></View></View>
-    </View>}
-    <ScrollView style={{ maxHeight: 240 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8 }}>
-      {connection?.saved.filter(item => item.id !== account?.id).map((item, index) =>
-        <Button key={item.id} title={`Reconectar ${item.email || `conta ${index + 1}`}`} variant="secondary" disabled={busy} onPress={() => connect(item)} />)}
-      {account && <Button title="Renovar autorização" icon="refresh-outline" variant="secondary" disabled={busy} onPress={() => connect(account)} />}
-      <Button title={connection?.saved.length ? 'Conectar outra conta' : 'Entrar com ChatGPT'} icon={connection?.saved.length ? 'person-add-outline' : 'log-in-outline'}
-        busy={busy} onPress={() => connect()} />
-      {account && <Button title="Desconectar" icon="log-out-outline" variant="danger" disabled={busy} onPress={() => void run(async () => {
-        const revoked = await disconnectChatGpt(profile);
-        if (!revoked) setError('Desconectado neste aparelho. Confira a revogação nas conexões do ChatGPT.');
-      })} />}
-    </ScrollView>
-    {account && <Toggle icon="search-outline" label="Permitir que o Assistente consulte minha agenda"
-      hint="Ele busca compromissos e despertadores para responder e preparar alterações. Alterar continua exigindo sua aprovação."
-      value={lookups} onChange={value => { setLookups(value); void saveAssistantLookups(value).catch(() => setError('Não consegui salvar a preferência.')); }} />}
-    {busy && <>
-      <Txt muted size={13}>Conclua a autorização no navegador e toque em “Voltar ao Life”.</Txt>
-      <Button title="Cancelar conexão" variant="secondary" onPress={() => operation.current?.abort()} />
-    </>}
-    <ErrorLabel message={error} />
-  </>;
-
-  return account ? <View style={s.screen}>
-    <Chat key={`${profile}:${account.id}`} scope={{ profile, account: account.id }} accountLabel={account.email} {...chatProps}
-      openAccount={() => setShowAccount(true)} accountMenuOpen={showAccount} />
-    {showAccount && <ModalCard title="Conta do ChatGPT" icon="person-circle-outline" dismissible={!busy}
-      close={() => { if (!operation.current) setShowAccount(false); }}>{accountControls}</ModalCard>}
-  </View> : <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
-    {connection || error ? <Card>{accountControls}</Card> : <ActivityIndicator color={t.accent} />}
+  if (hasKey === undefined || !settings) return <LoadState error={error} retry={() => setAttempt(value => value + 1)} />;
+  if (!hasKey) return <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+    <Card><KeySetup profile={profile} saved={() => setHasKey(true)} /></Card>
   </ScrollView>;
+  const change = (next: AssistantSettings) => {
+    setSettings(next);
+    void saveSettings(profile, next).catch(() => setError('Não consegui salvar a escolha do modelo.'));
+  };
+  return <View style={s.screen}>
+    <Chat key={profile} scope={{ profile, account: openRouterAccount }} settings={settings} {...chatProps}
+      openSettings={() => setShowSettings(true)} settingsOpen={showSettings} />
+    {showSettings && <AssistantSettingsModal profile={profile} settings={settings} change={change} close={() => setShowSettings(false)}
+      removeKey={async () => { await removeApiKey(profile); setShowSettings(false); setHasKey(false); }} />}
+  </View>;
 }
 
 /** A connection with no sign of life for this long is dropped; a long answer that keeps streaming is never cut. */
@@ -114,8 +60,8 @@ const newFirst = (data: ChatMessage[], message: ChatMessage) => {
   return data.map(item => item.id === message.id ? message : item);
 };
 
-function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccount, accountMenuOpen }: ChatProps & {
-  scope: ChatScope; accountLabel: string; openAccount: () => void; accountMenuOpen: boolean;
+function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings, settingsOpen }: ChatProps & {
+  scope: ChatScope; settings: AssistantSettings; openSettings: () => void; settingsOpen: boolean;
 }) {
   const t = useTheme();
   const [messages, setMessages] = useState<ChatMessage[]>();
@@ -136,6 +82,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   const [clear, setClear] = useState(false);
   const [viewer, setViewer] = useState<{ photos: Attachment[]; index: number }>();
   const [preparing, setPreparing] = useState<{ done: number; total: number }>();
+  const [spent, setSpent] = useState<{ total: number; unknown: number }>();
   const files = useRef<Attachment[]>([]);
   const alive = useRef(false);
   const pending = useRef(false);
@@ -145,8 +92,10 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   const pageLoading = useRef(false);
   const { profile, account } = scope;
 
+  const readCost = () => void chatCost({ profile, account }).then(cost => { if (alive.current) setSpent(cost); }, () => undefined);
   const reload = () => {
     setError(undefined);
+    readCost();
     void readChatPage({ profile, account }).then(page => {
       if (!alive.current) return;
       setMessages(page.messages); setHasMore(page.hasMore);
@@ -286,6 +235,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
         operation.current = null;
         clearTimeout(timeout);
         if (alive.current) setWorkingId(undefined);
+        readCost();
       }
     });
   };
@@ -373,33 +323,43 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
   const stableUpdateReview = useStableCallback(updateReview);
 
   const locked = !!busy || recording;
+  const modelEffort = settings.chat.effort ? effortLabel[settings.chat.effort] : 'Padrão do modelo';
   return <View style={s.screen}>
     <View style={[s.between, { gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: t.border }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Conta do ChatGPT, ${accountLabel || 'conectada'}`} accessibilityHint="Renovar, trocar ou desconectar a conta"
-        disabled={locked} onPress={openAccount} android_ripple={{ color: t.tint }}
-        style={[s.row, { flexShrink: 1, gap: 8, minHeight: 40, paddingLeft: 4, paddingRight: 12, borderRadius: 20, backgroundColor: t.alt, opacity: locked ? 0.6 : 1 }]}>
-        <View style={{ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
-          <Txt bold size={13} color={t.accent}>{(accountLabel || 'C').slice(0, 1).toUpperCase()}</Txt></View>
-        <View style={{ flexShrink: 1 }}><Txt bold size={13} lines={1}>{accountLabel || 'ChatGPT conectado'}</Txt></View>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Modelo ${shortModel(settings.chat.id)}, raciocínio ${modelEffort}`}
+        accessibilityHint="Trocar o modelo, o nível de raciocínio ou a chave" disabled={locked} onPress={openSettings} android_ripple={{ color: t.tint }}
+        style={[s.row, { flexShrink: 1, gap: 8, minHeight: 40, paddingLeft: 6, paddingRight: 12, borderRadius: 20, backgroundColor: t.alt, opacity: locked ? 0.6 : 1 }]}>
+        <View style={{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
+          <Icon name="sparkles" size={15} color={t.accent} /></View>
+        <View style={{ flexShrink: 1 }}><Txt bold size={13} lines={1}>{shortModel(settings.chat.id)}</Txt>
+          <Txt muted size={11} lines={1}>{modelEffort}</Txt></View>
         <Icon name="chevron-down" size={14} color={t.muted} />
       </Pressable>
+      {!!spent && (spent.total > 0 || spent.unknown > 0) && <View accessible accessibilityLabel={`Custo desta conversa: ${formatCost(spent.total)}${spent.unknown ? ', parcial' : ''}`}
+        style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+        <Txt bold size={13}>{formatCost(spent.total)}</Txt>
+        <Txt muted size={11}>{spent.unknown ? 'conversa · parcial' : 'nesta conversa'}</Txt>
+      </View>}
       {!!messages?.length && !locked && !loadingMore &&
         <Pressable accessibilityRole="button" accessibilityLabel="Nova conversa" onPress={() => setClear(true)} android_ripple={{ color: t.tint }}
           style={[s.row, { gap: 6, minHeight: 40, paddingHorizontal: 12, borderRadius: 20 }]}>
           <Icon name="create-outline" size={18} color={t.accent} /><Txt bold size={13} color={t.accent}>Nova</Txt>
         </Pressable>}
     </View>
-    {!messages ? <LoadState error={error} retry={reload} /> :
+    {!messages ? <LoadState error={error} retry={reload} /> : !messages.length && !hasMore ?
+      // The welcome stays out of the inverted chat list, which would draw it upside down.
+      <ScrollView style={s.screen} contentContainerStyle={{ padding: 12 }} keyboardShouldPersistTaps="handled">
+        <Welcome speech={speechSupported} choose={prompt => { setText(prompt); setSpoken(false); }} />
+      </ScrollView> :
       <FlatList ref={history} inverted data={messages} keyExtractor={item => String(item.id)} style={s.screen}
         contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled" initialNumToRender={12}
-        ListEmptyComponent={<Welcome speech={speechSupported} choose={prompt => { setText(prompt); setSpoken(false); }} />}
         ListFooterComponent={hasMore ? <Button title="Ver mensagens anteriores" variant="secondary" busy={loadingMore}
           onPress={() => void loadOlder()} /> : undefined}
         renderItem={({ item }) => <ChatBubble message={item} working={workingId === item.id ? stage : undefined}
           disabled={locked} calendars={calendars} showImage={showImage} viewEvent={viewEvent}
           review={reviews[item.id]} updateReview={stableUpdateReview} decideAction={stableDecideAction} decideBatch={stableDecideBatch} />} />}
     {!!messages && <AssistantComposer text={text} files={draftFiles} error={error} sending={busy === 'send'}
-      disabled={!!busy || accountMenuOpen} recording={recording} speechSupported={speechSupported}
+      disabled={!!busy || settingsOpen} recording={recording} speechSupported={speechSupported}
       onText={value => { setText(value); if (!value.trim()) setSpoken(false); }}
       attach={selectFiles} preparing={preparing} remove={removed => {
         const keys = new Set(removed.map(file => file.key));
@@ -413,7 +373,7 @@ function Chat({ scope, accountLabel, calendars, eventSaved, viewEvent, openAccou
       description="O histórico, os anexos e o resumo desta conversa serão apagados do aparelho. Eventos já salvos continuam na agenda."
       close={() => setClear(false)} confirm={() => void run('clear', async () => {
         (await clearAssistantChat(scope)).forEach(removeAttachment);
-        setMessages([]); setHasMore(false); setReviews({});
+        setMessages([]); setHasMore(false); setReviews({}); setSpent({ total: 0, unknown: 0 });
       })} />}
     {viewer && <PhotoViewer {...viewer} move={index => setViewer({ ...viewer, index })} close={() => setViewer(undefined)} />}
   </View>;
@@ -461,7 +421,7 @@ function Welcome({ speech, choose }: { speech: boolean; choose: (prompt: string)
     <View style={[s.row, { gap: 6 }]}>
       <Icon name={speech ? 'mic-outline' : 'lock-closed-outline'} size={14} color={t.muted} />
       <View style={{ flex: 1 }}><Txt muted size={12}>{speech ? 'Toque no microfone para falar. O áudio é transcrito no próprio aparelho.'
-        : 'Ao enviar, o ChatGPT recebe o texto, os anexos escolhidos e o contexto desta conversa.'}</Txt></View>
+        : 'Ao enviar, o modelo escolhido recebe, pelo OpenRouter, o texto, os anexos e o contexto desta conversa.'}</Txt></View>
     </View>
   </View>;
 }

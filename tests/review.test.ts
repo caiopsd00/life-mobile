@@ -14,7 +14,7 @@ const event = (id: string, startDay: string, data: Partial<Entry> = {}): Entry =
   ...freshEntry(id, calendar.id, startDay), title: id, zone, startDay, endDay: startDay, startTime: '09:00', endTime: '10:00', ...data,
 });
 
-it('combina seleções e só inclui um alarme avulso quando Despertador está selecionado', () => {
+it('combina seleções e só inclui um alarme avulso quando Despertadores avulsos está selecionado', () => {
   const regular = event('event', '2027-01-05', { includeInTimeline: true, attendance: 'online' });
   const alarm = event('alarm', '2027-01-05', { kind: 'alarm', calendarId: null, enabled: false });
   const hidden = { ...calendar, visible: false };
@@ -22,7 +22,7 @@ it('combina seleções e só inclui um alarme avulso quando Despertador está se
   expect(matchesAgendaSelection(regular, hidden, { ...selection, inPerson: true })).toBe(false);
   expect(matchesAgendaSelection({ ...regular, attendance: 'inPerson' }, hidden, { ...selection, inPerson: true })).toBe(true);
   expect(matchesAgendaSelection(regular, hidden, { ...selection, alarm: true })).toBe(false);
-  expect(matchesAgendaSelection({ ...regular, mode: 'alarm' }, hidden, { ...selection, alarm: true })).toBe(true);
+  expect(matchesAgendaSelection({ ...regular, mode: 'alarm' }, hidden, { ...selection, alarm: true })).toBe(false);
   expect(matchesAgendaSelection(alarm, undefined, { ...selection, unassigned: true, inPerson: true })).toBe(false);
   expect(matchesAgendaSelection(alarm, undefined, { ...selection, alarm: true })).toBe(true);
 });

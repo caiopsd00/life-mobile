@@ -1,8 +1,10 @@
+import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { freshEntry, type Calendar } from '../src/model';
 import { addGoogleMeetConference, createGoogleEvent, type GoogleEvent } from '../src/googleCalendar/api';
 import { confirmedOutOfOffice, googleCreateBody, isLifeCreation, isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../src/googleCalendar/create';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
+import { googleAllDayOffsets } from '../src/googleCalendar/update';
 
 const entry = {
   ...freshEntry('life-local', 'calendar', '2028-04-05'), title: 'Novo evento',
@@ -24,11 +26,25 @@ it('creates a repeatable ID, preserves all-day dates and recurrence, and keeps p
   expect(event.start).toEqual({ date: '2028-04-05' });
   expect(event.end).toEqual({ date: '2028-04-07' });
   expect(event.recurrence).toEqual(['RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=WE,FR;UNTIL=20280531']);
-  expect(event.reminders).toEqual({ useDefault: false });
+  expect(event.reminders).toEqual({ useDefault: false, overrides: [] });
   expect(event).not.toHaveProperty('attendees');
   expect(event).not.toHaveProperty('attachments');
   expect(event).not.toHaveProperty('hangoutLink');
   expect(event).not.toHaveProperty('conferenceData');
+});
+
+it('leva as notificações e a cor do Life ao Google e recusa o que o Google não guarda', async () => {
+  const timed = { ...entry, allDay: false, frequency: 'none' as const, weekdays: [], until: '', startTime: '10:00', endTime: '11:00',
+    endDay: entry.startDay, mode: 'notification' as const, offsets: [10, 60], color: '#dc2127' };
+  expect(googleCreateBody(timed)).toMatchObject({ colorId: '11',
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }, { method: 'popup', minutes: 60 }] } });
+  expect(googleCreateBody({ ...timed, color: '#cae211' })).not.toHaveProperty('colorId');
+  expect(() => googleCreateBody({ ...timed, offsets: [0, 5, 10, 15, 20, 25] })).toThrow(/até 5 notificações/);
+  // An all-day event starts at midnight: "1 day before at 09:00" is 900 minutes; "on the day at 09:00" cannot reach Google.
+  const day = { ...timed, allDay: true, endDay: timed.startDay, notificationTime: '09:00', offsets: [1440] };
+  expect(googleCreateBody(day).reminders).toEqual({ useDefault: false, overrides: [{ method: 'popup', minutes: 900 }] });
+  expect(() => googleCreateBody({ ...day, offsets: [0] })).toThrow(/meia-noite/);
+  expect(googleAllDayOffsets({ ...day, offsets: [0, 2880] })).toEqual([1440, 2880]);
 });
 
 it('requests a unique Google Meet only when opted in and projects the finished video link', async () => {
@@ -161,4 +177,117 @@ it('restricts Workspace automation to the configured domain', () => {
   expect(isWorkspaceAccount('owner@outside.corp.example.com')).toBe(false);
   vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', '');
   expect(isWorkspaceAccount('owner@corp.example.com')).toBe(false);
+});
+
+it('acha no Google a ocorrência pelo início original quando o id calculado não existe', async () => {
+  const { patchGoogleEvent } = await import('../src/googleCalendar/api');
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ error: { errors: [{ reason: 'notFound' }] } }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ items: [{ id: 'series_r1' }] }))
+    .mockResolvedValueOnce(Response.json({ id: 'series_r1', summary: 'Só hoje' }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(patchGoogleEvent('token', 'work', 'series_20350303T130000Z', { summary: 'Só hoje' })).resolves.toMatchObject({ id: 'series_r1' });
+  expect(String(fetch.mock.calls[1][0])).toContain('/events/series/instances?originalStart=2035-03-03T13%3A00%3A00Z');
+  expect(String(fetch.mock.calls[2][0])).toContain('/events/series_r1?');
+});
+
+it('avisa os participantes só quando pedido, ao excluir e ao alterar, e aceita evento já excluído', async () => {
+  const { deleteGoogleEvent, moveGoogleEvent, patchGoogleEvent } = await import('../src/googleCalendar/api');
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(new Response(null, { status: 410 }))
+    .mockResolvedValueOnce(Response.json({ id: 'once' })).mockResolvedValueOnce(Response.json({ id: 'once' }));
+  vi.stubGlobal('fetch', fetch);
+  await deleteGoogleEvent('token', 'work', 'once');
+  await deleteGoogleEvent('token', 'work', 'once', true);
+  await patchGoogleEvent('token', 'work', 'once', { attendees: [{ email: 'guest@example.com' }] }, true);
+  expect(fetch.mock.calls[0][0]).toBe('https://www.googleapis.com/calendar/v3/calendars/work/events/once?sendUpdates=none');
+  expect(fetch.mock.calls[0][1].method).toBe('DELETE');
+  expect(fetch.mock.calls[1][0]).toContain('sendUpdates=all');
+  expect(new URL(fetch.mock.calls[2][0]).searchParams.get('sendUpdates')).toBe('all');
+  // Moving to another agenda is Google's own move, quiet unless asked.
+  await moveGoogleEvent('token', 'work', 'once', 'home@example.com');
+  const moved = new URL(fetch.mock.calls[3][0]);
+  expect([moved.pathname, moved.searchParams.get('destination'), moved.searchParams.get('sendUpdates'), fetch.mock.calls[3][1].method])
+    .toEqual(['/calendar/v3/calendars/work/events/once/move', 'home@example.com', 'none', 'POST']);
+});
+
+it('cria no Google com avisos por e-mail, convidados opcionais, permissões e repetição por vezes ou dia da semana', async () => {
+  const { countedUntil, monthlyWeekOptions, occurrences } = await import('../src/model');
+  const { repeatLabel } = await import('../src/alarmLabels');
+  const timed = { ...entry, allDay: false, frequency: 'none' as const, weekdays: [], until: '', startTime: '10:00', endTime: '11:00', endDay: entry.startDay };
+  const invited = googleCreateBody({ ...timed, guests: 'ana@example.com, bia@example.com', optionalGuests: ['BIA@example.com'],
+    guestPermissions: { modify: true, invite: false, seeList: true }, emailReminders: [1440] }, false, true);
+  expect(invited).toMatchObject({ attendees: [{ email: 'ana@example.com' }, { email: 'bia@example.com', optional: true }],
+    guestsCanModify: true, guestsCanInviteOthers: false, reminders: { overrides: [{ method: 'email', minutes: 1440 }] } });
+  expect(invited).not.toHaveProperty('guestsCanSeeOtherGuests');
+  // 2028-04-12 is the 2nd Wednesday of April; five times ends on the 2nd Wednesday of August.
+  const monthly = { ...timed, startDay: '2028-04-12', endDay: '2028-04-12', frequency: 'monthly' as const, interval: 1, monthlyWeek: 2, count: 5 };
+  expect(googleCreateBody(monthly).recurrence).toEqual(['RRULE:FREQ=MONTHLY;INTERVAL=1;BYDAY=2WE;COUNT=5']);
+  const until = countedUntil(monthly)!;
+  expect(until).toBe('2028-08-09');
+  expect(occurrences({ ...monthly, until }, DateTime.fromISO('2028-04-01'), DateTime.fromISO('2029-01-01')).map(item => item.day))
+    .toEqual(['2028-04-12', '2028-05-10', '2028-06-14', '2028-07-12', '2028-08-09']);
+  expect(repeatLabel(monthly)).toBe('Mensalmente · na 2ª quarta · 5 vezes');
+  expect(monthlyWeekOptions('2028-04-26')).toEqual([4, -1]);
+});
+
+it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcionais, permissões e a resposta a um convite', async () => {
+  const { stageGoogleEdit } = await import('../src/googleCalendar/update');
+  const prior = { ...freshEntry('g', 'calendar', '2028-04-12'), title: 'Reunião', endDay: '2028-04-12', zone: 'America/Sao_Paulo',
+    startTime: '10:00', endTime: '11:00', googleSource: 'work', googleEventId: 'ev', meeting: 'https://meet.google.com/abc', googleAlertOverride: false,
+    googleDetails: { reminders: [{ method: 'email', minutes: 60 }], usesDefaultReminders: false,
+      attendees: [{ email: 'me@example.com', organizer: true }, { email: 'ana@example.com', responseStatus: 'accepted' }] } };
+  const { entry, pushed } = stageGoogleEdit(prior, { ...prior, busy: false, visibility: 'private', meeting: '', emailReminders: [60, 1440],
+    optionalGuests: ['ana@example.com'], guestPermissions: { modify: true, invite: true, seeList: true } }, { writable: true, defaults: [] });
+  expect(pushed).toBe(true);
+  expect(entry.googlePush).toEqual({
+    fields: { transparency: 'transparent', visibility: 'private', conferenceData: null, guestsCanModify: true,
+      attendees: [{ email: 'me@example.com', organizer: true }, { email: 'ana@example.com', responseStatus: 'accepted', optional: true }] },
+    reminders: { useDefault: false, overrides: [{ method: 'email', minutes: 60 }, { method: 'email', minutes: 1440 }] },
+  });
+  // A guest's answer goes alone, so Google changes only it, and reaches the organizer.
+  const invitation = { ...prior, googleDetails: { ...prior.googleDetails, organizer: { email: 'boss@example.com' },
+    attendees: [{ email: 'boss@example.com', organizer: true }, { email: 'me@example.com', responseStatus: 'needsAction' }] } };
+  expect(stageGoogleEdit(invitation, { ...invitation, googleResponse: { status: 'declined', comment: 'Viajando', email: 'ME@example.com' } },
+    { writable: true, defaults: [] }).entry.googlePush).toEqual({ notify: true,
+    fields: { attendees: [{ email: 'me@example.com', responseStatus: 'declined', comment: 'Viajando' }], attendeesOmitted: true } });
+});
+
+it('segue as permissões do Google: convidado sem permissão e evento travado não mudam título nem horário', async () => {
+  const { googleEditBlock, googleEventEditable } = await import('../src/googleCalendar/projection');
+  const { stageGoogleEdit } = await import('../src/googleCalendar/update');
+  const owners = ['eu@empresa.com', 'eu@empresa.com'];
+  const guest = { organizer: { email: 'Chefe@Empresa.com', displayName: 'Chefe' } };
+  expect(googleEventEditable(undefined, owners)).toBe(true);
+  expect(googleEventEditable({ organizer: { email: 'EU@empresa.com' } }, owners)).toBe(true);
+  expect(googleEventEditable({ organizer: { email: 'time@group.calendar.google.com', self: true } }, owners)).toBe(true);
+  expect(googleEventEditable({ ...guest, guestsCanModify: true }, owners)).toBe(true);
+  expect(googleEditBlock(guest, owners)).toMatch(/só quem organiza este evento \(Chefe\)/);
+  expect(googleEditBlock({ organizer: { email: 'eu@empresa.com' }, locked: true }, owners)).toMatch(/travou/);
+  const prior = { ...freshEntry('g', 'calendar', '2028-04-12'), title: 'Daily', endDay: '2028-04-12', zone: 'America/Sao_Paulo',
+    startTime: '10:00', endTime: '11:00', googleSource: 'work', googleEventId: 'ev', googleAlertOverride: false,
+    googleDetails: { reminders: [], usesDefaultReminders: true, ...guest } };
+  const blocked = googleEditBlock(guest, owners);
+  expect(() => stageGoogleEdit(prior, { ...prior, startTime: '11:00', endTime: '12:00' }, { writable: true, defaults: [], blocked })).toThrow(/só quem organiza/);
+  // The user's own notifications still go to Google.
+  expect(stageGoogleEdit(prior, { ...prior, emailReminders: [60] }, { writable: true, defaults: [], blocked }).entry.googlePush)
+    .toEqual({ reminders: { useDefault: false, overrides: [{ method: 'email', minutes: 60 }] } });
+});
+
+it('troca os participantes do Google mantendo as respostas de quem fica, o organizador e as salas', async () => {
+  const { googleGuestList } = await import('../src/googleCalendar/update');
+  const current = [{ email: 'me@example.com', organizer: true }, { email: 'Ana@example.com', responseStatus: 'accepted' },
+    { email: 'bia@example.com' }, { email: 'sala@resource.calendar.google.com', resource: true }];
+  expect(googleGuestList(current, ['ana@example.com', 'bia@example.com'])).toBeUndefined();
+  expect(googleGuestList(current, ['ana@example.com', 'caio@example.com'])).toEqual([current[0], current[3], current[1], { email: 'caio@example.com' }]);
+});
+
+it('cria a parte nova de uma série dividida com os convidados sem convidá-los de novo', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ id: 'next' }));
+  vi.stubGlobal('fetch', fetch);
+  const body = { ...googleCreateBody({ ...freshEntry('next', 'work', '2035-03-05'), title: 'Rotina' }),
+    attendees: [{ email: 'guest@example.com' }], quietGuests: true as const };
+  await createGoogleEvent('token', 'work', body);
+  const [url, request] = fetch.mock.calls[0];
+  expect(new URL(url).searchParams.get('sendUpdates')).toBe('none');
+  expect(JSON.parse(request.body)).not.toHaveProperty('quietGuests');
 });

@@ -10,7 +10,7 @@ import type { BatchProposal } from './batch';
  */
 export const compactionTriggerTokens = 32_000;
 export const keepRecentTokens = 6_000;
-/** Rough size of a photo sent in high detail (the model reads up to 768 × 2048 px). */
+/** Rough size of a photo sent in high detail (the models read up to about 768 × 2048 px). */
 export const photoTokens = 1_100;
 const charactersPerToken = 4;
 export const estimateTokens = (text: string | null | undefined) => text ? Math.ceil(text.length / charactersPerToken) : 0;
@@ -28,9 +28,27 @@ export type ToolTrace = { name: string; input: unknown; output: { ok: boolean; m
 } } };
 export type Proposal = { entry: Entry; state: 'pending' | 'saved' | 'discarded' };
 export type UserMessage = { role: 'user'; text: string; attachments: Attachment[]; dictated?: boolean };
+/** Tokens and price of one model call, as OpenRouter reports them; cost is null when it did not say. */
+export type Usage = { prompt: number; completion: number; cached: number; cacheWrite: number; reasoning: number; cost: number | null };
+/** What an answer cost: every model call of the turn, plus the summary of older messages when one was made. */
+export type MessageCost = {
+  model: string; effort: string | null; provider?: string; steps: number; usage: Usage; total: number | null;
+  compaction?: { model: string; cost: number | null };
+};
+export const emptyUsage: Usage = { prompt: 0, completion: 0, cached: 0, cacheWrite: 0, reasoning: 0, cost: 0 };
+/** Adds two calls. A call without a reported price makes the total unknown instead of silently lower. */
+export function addUsage(total: Usage, step: Usage | undefined): Usage {
+  if (!step) return { ...total, cost: null };
+  return {
+    prompt: total.prompt + step.prompt, completion: total.completion + step.completion, cached: total.cached + step.cached,
+    cacheWrite: total.cacheWrite + step.cacheWrite, reasoning: total.reasoning + step.reasoning,
+    cost: total.cost === null || step.cost === null ? null : total.cost + step.cost,
+  };
+}
 export type AssistantMessage = {
   role: 'assistant'; text: string; status: 'pending' | 'complete' | 'error';
   reasoning?: string; traces?: ToolTrace[]; proposal?: Proposal; action?: AssistantAction; batch?: BatchProposal; error?: string;
+  cost?: MessageCost;
 };
 export function pendingAssistantAction(message: AssistantMessage): AssistantAction | undefined {
   if (message.action) return message.action.state === 'pending' ? message.action : undefined;

@@ -11,7 +11,12 @@ export const recurringScopes = [
   { id: 'all', label: 'Todos os eventos' },
 ] as const;
 
-export type RecurringScope = (typeof recurringScopes)[number]['id'];
+/** "This event until…": the opened occurrence and every one after it through a chosen day; the rest of the series stays. */
+export const rangeScope = { id: 'until', label: 'Este evento até…' } as const;
+/** Most occurrences one "this event until…" change takes: in Google each one is its own change. */
+export const maxRangeOccurrences = 100;
+
+export type RecurringScope = (typeof recurringScopes)[number]['id'] | typeof rangeScope.id;
 export type RecurringAction = {
   series: Entry;
   original: Entry;
@@ -20,6 +25,10 @@ export type RecurringAction = {
   edited?: Entry;
   keepImportedRepeat?: boolean;
   newId?: string;
+  /** Deleting part of a Google series: whether Google e-mails the guests. */
+  notify?: boolean;
+  /** "This event until…": the last day reached, included. */
+  untilDay?: string;
 };
 
 const dates = (entry: Entry): RecurrenceDates => ({
@@ -48,6 +57,14 @@ export function recurringOccurrence(entry: Entry, day?: string, statusKey?: stri
   return nextOccurrence(entry, now) ?? nextOccurrence(entry, DateTime.fromISO('0001-01-01', { zone }));
 }
 
+/** A timed commitment moved by `shift` milliseconds, keeping its duration, as when dragged in the Agenda. */
+export function shiftEntry(entry: Entry, shift: number): Entry {
+  const move = (day: string, time: string) => DateTime.fromISO(`${day}T${time}`, { zone: entry.zone }).plus({ milliseconds: shift });
+  const start = move(entry.startDay, entry.startTime);
+  const end = move(entry.endDay, entry.endTime);
+  return { ...entry, startDay: dayKey(start), startTime: timeText(start), endDay: dayKey(end), endTime: timeText(end) };
+}
+
 export function occurrenceDraft(entry: Entry, occurrence?: Occurrence, parent?: Entry): Entry {
   const draft = parent ? { ...entry, ...recurrenceFields(parent) } : entry;
   if (!occurrence) return draft;
@@ -66,7 +83,7 @@ const changedRule = (original: Entry, edited: Entry, keepImportedRepeat: boolean
   original.icalSeries ? !keepImportedRepeat : JSON.stringify(recurrenceFields(original)) !== JSON.stringify(recurrenceFields(edited));
 
 function singleEvent(edited: Entry, series: Entry, id: string, point: RecurrencePoint, key?: string): Entry {
-  return { ...edited, id, frequency: 'none', interval: 1, weekdays: [], until: '', skipDay: '',
+  return { ...edited, id, frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, skipDay: '',
     icalSchedule: undefined, icalSeries: undefined, icalParentId: series.id, recurrenceId: point,
     recurrenceShift: undefined, recurrenceRange: undefined, status: eventStatus(edited, key), occurrenceStatuses: undefined,
     completed: [] };
@@ -143,13 +160,30 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
     return { updates, deletes };
   }
 
+  if (scope === 'until') {
+    const items = recurringRange(action, children);
+    const edit = edited && rangeEdit(reference, edited);
+    if (edit && !edit.changed) return { updates, deletes };
+    if (edited && !newId) throw new Error('Não foi possível criar as ocorrências editadas.');
+    const drawn = items.filter(item => !item.child).map(item => item.point);
+    if (drawn.length) updates.push({ ...series, recurrenceRange: { ...series.recurrenceRange,
+      excluded: [...new Set([...(series.recurrenceRange?.excluded ?? []), ...drawn])] } });
+    items.forEach((item, index) => {
+      if (!edit) item.child && deletes.push(item.child.id);
+      else if (item.child) updates.push(editImportedTiming(item.child, edit.apply(item.child)));
+      else updates.push(singleEvent(edit.apply(item.draft), series, `${newId}-${index}`, item.point, occurrenceStatusKey(item.occurrence!)));
+    });
+    return { updates, deletes };
+  }
+
   const following = scope === 'following';
   if (edited && following && !newId) throw new Error('Não foi possível criar o trecho seguinte da série.');
   if (following && cut === undefined) throw new Error('Abra a ocorrência a partir da qual quer alterar a série.');
   const afterCut = (point: RecurrencePoint) => cut === undefined || pointTime(point) >= pointTime(cut);
   const selectedChildren = following ? children.filter(entry => afterCut(childPoint(entry))) : children;
   if (following) {
-    updates.push({ ...series, recurrenceRange: {
+    // A count no longer describes either part; each keeps the date of its last occurrence.
+    updates.push({ ...series, count: undefined, recurrenceRange: {
       ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => !afterCut(point)),
     } });
   }
@@ -161,7 +195,9 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   const range = following ? {
     ...series.recurrenceRange, from: cut, excluded: series.recurrenceRange?.excluded?.filter(afterCut),
   } : series.recurrenceRange;
-  const { next, newRule, changedTiming } = moveSeries(series, { ...draft, id, recurrenceRange: range }, reference, keepImportedRepeat, following);
+  const moved = moveSeries(series, { ...draft, id, recurrenceRange: range }, reference, keepImportedRepeat, following);
+  const { newRule, changedTiming } = moved;
+  const next = following && moved.next.count === series.count ? { ...moved.next, count: undefined } : moved.next;
   updates.push(next);
   const settings = Object.fromEntries(Object.entries(changes).filter(([key]) => !occurrenceFields.has(key)));
   for (const item of selectedChildren) {
@@ -176,6 +212,60 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
       includeInTimeline: moved.includeInTimeline ?? next.includeInTimeline });
   }
   return { updates, deletes };
+}
+
+export type RangeItem = { point: RecurrencePoint; draft: Entry; occurrence?: Occurrence; child?: Entry };
+
+/**
+ * The occurrences "this event until…" reaches, in order: from the opened one through the chosen day, both the ones
+ * the series still draws and the ones already kept apart as exceptions.
+ */
+export function recurringRange(action: RecurringAction, children: Entry[]): RangeItem[] {
+  const { series, original, occurrence, untilDay } = action;
+  const child = series.id !== original.id;
+  const cut = child ? childPoint(original) : occurrence && recurrencePointFor(occurrence);
+  if (cut === undefined) throw new Error('Abra a ocorrência a partir da qual quer alterar a série.');
+  const firstDay = occurrenceDraft(original, occurrence, child ? series : undefined).startDay;
+  if (!untilDay) throw new Error('Escolha até que dia vale a mudança.');
+  if (untilDay < firstDay) throw new Error('Escolha um dia igual ou depois desta ocorrência.');
+  const zone = series.allDay ? DateTime.local().zone : series.zone;
+  const from = DateTime.fromISO(firstDay, { zone }).minus({ days: 1 });
+  const to = DateTime.fromISO(untilDay, { zone }).plus({ days: 1 });
+  const after = (point: RecurrencePoint) => pointTime(point) >= pointTime(cut);
+  const taken = new Set(children.map(entry => pointTime(childPoint(entry))));
+  const drawn = occurrences(series, from, to).flatMap(item => {
+    const point = recurrencePointFor(item);
+    return after(point) && item.day <= untilDay && !taken.has(pointTime(point)) ? [{ point, occurrence: item, draft: occurrenceDraft(series, item) }] : [];
+  });
+  const kept = children.flatMap(entry => after(childPoint(entry)) && entry.startDay <= untilDay ? [{ point: childPoint(entry), child: entry, draft: entry }] : []);
+  return [...drawn, ...kept].sort((a, b) => pointTime(a.point) - pointTime(b.point));
+}
+
+// What each occurrence keeps as its own: its date, its place in the series, its status and its link to Google.
+const rangeOwnFields = new Set(['id', 'startDay', 'endDay', 'startTime', 'endTime', 'frequency', 'interval', 'weekdays', 'until', 'count',
+  'monthlyWeek', 'skipDay', 'status', 'occurrenceStatuses', 'completed', 'icalSchedule', 'icalSeries', 'icalParentId', 'recurrenceId',
+  'recurrenceRange', 'recurrenceShift', 'googleEventId', 'googlePush', 'googlePending']);
+
+/**
+ * The change made to the opened occurrence, ready for each occurrence of "this event until…": the fields that changed,
+ * and the start and end moved by the same amount of wall-clock time.
+ */
+export function rangeEdit(reference: Entry, edited: Entry) {
+  if (edited.allDay !== reference.allDay || edited.zone !== reference.zone) {
+    throw new Error('Para mudar dia inteiro ou fuso horário, escolha Este evento, Este e os eventos seguintes ou Todos os eventos.');
+  }
+  const keys = new Set([...Object.keys(reference), ...Object.keys(edited)]);
+  const changes = Object.fromEntries([...keys].filter(key => !rangeOwnFields.has(key)
+    && JSON.stringify(edited[key as keyof Entry]) !== JSON.stringify(reference[key as keyof Entry])).map(key => [key, edited[key as keyof Entry]]));
+  const startDelta = +wallStart(edited) - +wallStart(reference);
+  const endDelta = +wallEnd(edited) - +wallEnd(reference);
+  const apply = (draft: Entry): Entry => {
+    const start = wallStart(draft).plus({ milliseconds: startDelta });
+    const end = wallEnd(draft).plus({ milliseconds: endDelta, days: draft.allDay ? -1 : 0 });
+    return { ...draft, ...changes, startDay: dayKey(start), endDay: dayKey(end),
+      startTime: draft.allDay ? draft.startTime : timeText(start), endTime: draft.allDay ? draft.endTime : timeText(end) };
+  };
+  return { apply, changed: !!Object.keys(changes).length || !!startDelta || !!endDelta };
 }
 
 function childPoint(entry: Entry): RecurrencePoint {

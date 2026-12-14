@@ -3,9 +3,10 @@ import { DateTime } from 'luxon';
 import { calendarEventId, readCalendarComponents } from '../calendarImport';
 import { isLifeCreation, type GoogleCreationLink } from './create';
 import { isIcalZone } from '../icalSchedule';
-import { maxNotificationAdvance, type Entry } from '../model';
+import { maxNotificationAdvance, type Calendar, type Entry } from '../model';
 import { uiSlice } from '../uiSlice';
 import { googleMeetStatus, googleVideoLink, type GoogleCalendar, type GoogleDate, type GoogleEvent, type GoogleReminder } from './api';
+import { editableGoogleFields, localGoogleEventSettings } from './update';
 
 export function mergeGoogleEvents(previous: GoogleEvent[], changes: GoogleEvent[]) {
   const events = new Map(previous.map(event => [event.id, event]));
@@ -116,7 +117,8 @@ function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, cale
   return new ICAL.Component(ICAL.parse(component.toString()));
 }
 
-export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'organizer' | 'creator' | 'attachments' | 'htmlLink' | 'eventType' | 'outOfOfficeProperties'> & {
+export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'organizer' | 'creator' | 'attachments' | 'htmlLink' | 'eventType' | 'outOfOfficeProperties'
+  | 'guestsCanModify' | 'guestsCanInviteOthers' | 'guestsCanSeeOtherGuests' | 'locked'> & {
   reminders: GoogleReminder[];
   usesDefaultReminders: boolean;
   color?: string;
@@ -124,7 +126,36 @@ export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitt
   conference?: NonNullable<GoogleEvent['conferenceData']>['entryPoints'];
 };
 
-function eventDetails(event: GoogleEvent, calendar: GoogleCalendar, master: GoogleEvent | undefined, colors: Record<string, { background?: string }>): GoogleEventDetails {
+/**
+ * Whether the user may change the event's own fields (title, description, place, date, time and repetition), as Google
+ * Agenda allows: when this agenda organizes the event, or when its organizer let guests modify it. A locked copy changes
+ * nothing. `owners` are this agenda's addresses (its Google id and the account that writes to it), compared with the
+ * organizer when Google did not say whether the organizer is this agenda.
+ */
+export function googleEventEditable(details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined,
+  owners: (string | null | undefined)[]) {
+  if (!details || details.locked) return !details?.locked;
+  if (details.guestsCanModify || details.organizer?.self) return true;
+  const organizer = details.organizer?.email?.toLowerCase();
+  return !organizer || owners.some(owner => owner?.toLowerCase() === organizer);
+}
+
+/** Why the event's own fields cannot change, in the words the Life shows; nothing when they can. */
+export function googleEditBlock(details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined,
+  owners: (string | null | undefined)[]) {
+  if (googleEventEditable(details, owners)) return undefined;
+  if (details?.locked) return 'O Google Agenda travou este evento: título, data, horário, local, descrição e repetição não mudam.';
+  const organizer = details?.organizer?.displayName || details?.organizer?.email;
+  return `No Google Agenda, só quem organiza este evento${organizer ? ` (${organizer})` : ''} muda título, data, horário, local, descrição, `
+    + 'repetição, disponibilidade, visibilidade e videochamada. Você muda sua resposta, as notificações, a cor e as preferências do Life.';
+}
+
+/** The same, for a commitment of a Google agenda: compared with the agenda's id and the account that writes to it. */
+export const entryEditBlock = (entry: Pick<Entry, 'googleDetails' | 'googleSource'>, calendar?: Pick<Calendar, 'googleWriteAccount' | 'googleSource'>) =>
+  entry.googleSource ? googleEditBlock(entry.googleDetails, [calendar?.googleWriteAccount, calendar?.googleSource ?? entry.googleSource]) : undefined;
+
+export function googleEventDetails(event: GoogleEvent, calendar: Pick<GoogleCalendar, 'defaultReminders'>, master: GoogleEvent | undefined,
+  colors: Record<string, { background?: string }>): GoogleEventDetails {
   const ownReminders = event.reminders ?? master?.reminders;
   const usesDefaultReminders = ownReminders?.useDefault !== false;
   const reminders = (usesDefaultReminders ? calendar.defaultReminders : ownReminders?.overrides) ?? [];
@@ -139,18 +170,29 @@ function eventDetails(event: GoogleEvent, calendar: GoogleCalendar, master: Goog
     organizer: event.organizer ?? master?.organizer, creator: event.creator ?? master?.creator,
     attachments: event.attachments ?? master?.attachments, htmlLink: event.htmlLink,
     eventType: event.eventType ?? master?.eventType, outOfOfficeProperties: event.outOfOfficeProperties ?? master?.outOfOfficeProperties,
+    guestsCanModify: event.guestsCanModify ?? master?.guestsCanModify, guestsCanInviteOthers: event.guestsCanInviteOthers ?? master?.guestsCanInviteOthers,
+    guestsCanSeeOtherGuests: event.guestsCanSeeOtherGuests ?? master?.guestsCanSeeOtherGuests,
+    ...(event.locked ?? master?.locked ? { locked: true } : {}),
     colorId, ...(color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}),
     conference: event.conferenceData?.entryPoints ?? master?.conferenceData?.entryPoints,
   };
 }
 
-export function googleNotificationSettings(details?: GoogleEventDetails): Pick<Entry, 'mode' | 'offsets' | 'notifyWithAlarm' | 'notificationTime'> {
-  const offsets = [...new Set((details?.reminders ?? []).flatMap(item => item.method === 'popup' ? [item.minutes!] : []))].sort((a, b) => a - b);
-  return { mode: offsets.length ? 'notification' : 'silent', offsets, notifyWithAlarm: false, notificationTime: '00:00' };
+/**
+ * The Life's notifications for Google's popup reminders. An all-day event's reminders count back from midnight;
+ * when they share a time of day, the Life shows them as days before at that time (900 minutes is 1 day before at
+ * 09:00), as Google Agenda does. Both forms ring at the same moment.
+ */
+export function googleNotificationSettings(details: GoogleEventDetails | undefined, allDay = false): Pick<Entry, 'mode' | 'offsets' | 'notifyWithAlarm' | 'notificationTime'> {
+  const minutes = [...new Set((details?.reminders ?? []).flatMap(item => item.method === 'popup' ? [item.minutes!] : []))].sort((a, b) => a - b);
+  const clocks = new Set(minutes.map(value => (1440 - value % 1440) % 1440));
+  const clock = allDay && clocks.size === 1 ? [...clocks][0] : 0;
+  const notificationTime = `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`;
+  return { mode: minutes.length ? 'notification' : 'silent', offsets: minutes.map(value => value + clock), notifyWithAlarm: false, notificationTime };
 }
 
 export function applyGoogleReminders(entry: Entry, details?: GoogleEventDetails): Entry {
-  const settings = googleNotificationSettings(details);
+  const settings = googleNotificationSettings(details, entry.allDay);
   return { ...entry, ...settings, ...(entry.mode === 'alarm' ? {
     mode: 'alarm', notifyWithAlarm: settings.mode === 'notification',
   } : {}) };
@@ -177,8 +219,8 @@ export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEven
     const remote = byComponent.get(component);
     if (!remote) return entry;
     const master = remote.recurringEventId ? byId.get(remote.recurringEventId) : undefined;
-    const googleDetails = eventDetails(remote, source, master, colors);
-    return { ...entry, ...googleNotificationSettings(googleDetails), googleDetails, googleEventId: remote.id, googleMeetStatus: googleMeetStatus(remote) };
+    const googleDetails = googleEventDetails(remote, source, master, colors);
+    return { ...entry, ...googleNotificationSettings(googleDetails, entry.allDay), googleDetails, googleEventId: remote.id, googleMeetStatus: googleMeetStatus(remote) };
   });
   const localIds = new Map<string, string>();
   for (const link of links) {
@@ -228,17 +270,6 @@ export async function projectGoogleCalendarInBatches(source: GoogleCalendar, eve
   return projection;
 }
 
-export function localGoogleEventSettings(entry: Entry) {
-  return {
-    mode: entry.mode, offsets: entry.offsets, googleAlertOverride: entry.googleAlertOverride, alarmTime: entry.alarmTime,
-    sound: entry.sound, alarmTone: entry.alarmTone, alarmPause: entry.alarmPause, alarms: entry.alarms, alarmNoticeOffset: entry.alarmNoticeOffset,
-    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, color: entry.color,
-    status: entry.status, occurrenceStatuses: entry.occurrenceStatuses,
-    attendance: entry.attendance, includeInTimeline: entry.includeInTimeline, notificationTime: entry.notificationTime,
-    alarmOffset: entry.alarmOffset, notifyWithAlarm: entry.notifyWithAlarm, alarmEnabled: entry.alarmEnabled, alarmSkipDay: entry.alarmSkipDay, skipDay: entry.skipDay,
-  };
-}
-
 export function keepLocalGooglePreferences(entry: Entry, prior: Entry): Entry {
   const preferences = localGoogleEventSettings(prior);
   const hadLegacyAlert = prior.mode !== 'silent' || !!prior.offsets.length || !!prior.notificationTime || !!prior.notifyWithAlarm;
@@ -247,6 +278,16 @@ export function keepLocalGooglePreferences(entry: Entry, prior: Entry): Entry {
   const savedDetails = prior.googleDetails;
   const googleDetails = details?.colorId && !details.color && savedDetails?.colorId === details.colorId
     ? { ...details, color: savedDetails.color } : details;
-  const merged = { ...entry, ...preferences, googleDetails, googleAlertOverride: override };
-  return !override && entry.googleDetails ? applyGoogleReminders(merged, entry.googleDetails) : merged;
+  // A change still on its way to Google keeps what the user chose until Google confirms it.
+  const pending = prior.googlePush;
+  const shown = pending && googleDetails && savedDetails ? { ...googleDetails,
+    ...(pending.reminders ? { reminders: savedDetails.reminders, usesDefaultReminders: savedDetails.usesDefaultReminders } : {}),
+    ...(pending.colorId !== undefined ? { colorId: savedDetails.colorId, color: savedDetails.color } : {}),
+    ...(pending.fields?.attendees ? { attendees: savedDetails.attendees } : {}),
+  } : googleDetails;
+  // A color picked from Google's palette is Google's color; once Google has it, the event follows Google again.
+  const color = preferences.color && preferences.color.toLowerCase() === shown?.color?.toLowerCase() && !pending ? '' : preferences.color;
+  const merged = { ...entry, ...preferences, ...(pending?.fields ? editableGoogleFields(prior) : {}), color, googleDetails: shown,
+    googleAlertOverride: override, ...(pending ? { googlePush: pending } : {}) };
+  return !override && !pending?.reminders && shown ? applyGoogleReminders(merged, shown) : merged;
 }

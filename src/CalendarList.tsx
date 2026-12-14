@@ -151,7 +151,6 @@ function CalendarRow({ calendar, lifted, open, handle, position, moveUp, moveDow
   const badges: { icon: IconName; label: string }[] = [
     ...(calendar.preferred && canCreateIn(calendar) ? [{ icon: 'star' as const, label: 'Preferencial' }] : []),
     ...(calendar.outOfOffice ? [{ icon: 'briefcase-outline' as const, label: 'Fora do escritório' }] : []),
-    ...(!calendar.visible ? [{ icon: 'eye-off-outline' as const, label: 'Oculta' }] : []),
   ];
   const actions = [...(moveUp ? [{ name: 'moveUp', label: 'Mover para cima' }] : []), ...(moveDown ? [{ name: 'moveDown', label: 'Mover para baixo' }] : [])];
   return <View style={[s.row, { height: rowHeight, gap: 0, borderRadius: 16, borderWidth: 1, overflow: 'hidden',
@@ -160,9 +159,9 @@ function CalendarRow({ calendar, lifted, open, handle, position, moveUp, moveDow
       accessibilityHint="Abre as configurações da agenda" accessibilityActions={actions}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'moveUp') moveUp?.(); else moveDown?.(); }}
       onPress={open} android_ripple={{ color: t.tint }} style={[s.row, { flex: 1, height: '100%', paddingLeft: 14, gap: 12 }]}>
-      <View style={{ width: 6, alignSelf: 'stretch', marginVertical: 14, borderRadius: 3, backgroundColor: calendar.color, opacity: calendar.visible ? 1 : 0.4 }} />
+      <View style={{ width: 6, alignSelf: 'stretch', marginVertical: 14, borderRadius: 3, backgroundColor: calendar.color }} />
       <View style={{ flex: 1, gap: 3 }}>
-        <Txt bold size={16} lines={1} muted={!calendar.visible}>{calendar.name}</Txt>
+        <Txt bold size={16} lines={1}>{calendar.name}</Txt>
         <View style={[s.row, { gap: 8 }]}>
           <View style={{ flexShrink: 1 }}><Txt size={12} muted lines={1}>{calendarOrigin(calendar)}</Txt></View>
           {badges.map(badge => <Icon key={badge.label} name={badge.icon} size={13} color={badge.icon === 'star' ? t.accent : t.muted} />)}

@@ -53,6 +53,18 @@ it('lets consecutive appointments touch without overlapping at any scale', () =>
   }
 });
 
+it('não divide a largura com um compromisso curto que só parece encostar por causa da altura mínima', () => {
+  // Focus 11:30–13:00, Vet 12:45–13:00 drawn over it, lunch 13:00–14:00 right after: lunch keeps the whole width.
+  const hour = 72;
+  const focus = { start: 11.5 * hour, end: 13 * hour };
+  const vet = { start: 12.75 * hour, end: 13 * hour };
+  const lunch = { start: 13 * hour, end: 14 * hour };
+  const shown = agendaDisplayItems([focus, vet, lunch], 24 * hour, 26, 2);
+  expect(shown.find(item => item.actual.start === vet.start)!.end).toBeGreaterThan(lunch.start);
+  const { cards } = presentCalendarGrid(shown, 227, { nearStart: 36 });
+  expect(cards.find(card => card.item.actual.start === lunch.start)).toMatchObject({ left: 0, width: 227 });
+});
+
 it('reserves a line for short appointments without changing their time or clipping them at midnight', () => {
   const day = DateTime.fromISO('2026-12-08', { zone: 'America/Sao_Paulo' });
   const short = { start: day.plus({ hours: 23, minutes: 58 }), end: day.plus({ hours: 23, minutes: 59 }) };
@@ -68,7 +80,7 @@ it('reserves a line for short appointments without changing their time or clippi
     const overlapping = agendaDisplayItems([agendaCardBounds(previous, day, scale), real], dayHeight, 18, 2);
     const laid = presentCalendarGrid(overlapping, 104);
     expect(laid.piles).toEqual([]);
-    expect(laid.cards.map(card => ({ start: card.item.start, end: card.item.end }))).toEqual(overlapping);
+    expect(laid.cards.map(card => ({ start: card.item.start, end: card.item.end }))).toEqual(overlapping.map(({ start, end }) => ({ start, end })));
 
     const twoAdjacent = agendaDisplayItems([{ start: 30, end: 33 }, { start: 33, end: 65 }], dayHeight, 18, 2);
     expect(twoAdjacent[0].end).toBe(twoAdjacent[1].start);

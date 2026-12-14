@@ -3,7 +3,7 @@ import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { parseCalendarFile } from '../src/calendarImport';
 import { alertJobs, freshEntry, nextOccurrence, occurrences, occurrenceStatusKey, type Entry } from '../src/model';
-import { occurrenceDraft, planRecurringChange, recurringOccurrence, type RecurringAction } from '../src/recurringEvents';
+import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/recurringEvents';
 
 const at = (date: string) => DateTime.fromISO(date, { zone: 'UTC' });
 const projection = (entries: Entry[], from = '2027-01-01', to = '2027-01-09') =>
@@ -19,6 +19,24 @@ const change = (series: Entry, fields: Omit<RecurringAction, 'series' | 'origina
   planRecurringChange({ series, original: series, ...fields }, children);
 
 describe('escopo de edição de eventos recorrentes', () => {
+  it('muda ou exclui "este evento até" o dia escolhido, inclusive o que já foi mudado à parte, e mantém o resto da série', () => {
+    const series = diary({ until: '2027-01-06' });
+    const fourth = recurringOccurrence(series, '2027-01-04')!;
+    const kept = change(series, { scope: 'this', occurrence: fourth, edited: { ...occurrenceDraft(series, fourth), title: 'Já mudada' }, newId: 'kept' }).updates;
+    const [master, apart] = [kept.find(entry => entry.id === 'series')!, kept.find(entry => entry.id === 'kept')!];
+    const third = recurringOccurrence(master, '2027-01-03')!;
+    const range = { series: master, original: master, occurrence: third, untilDay: '2027-01-05' };
+    const edited = { ...occurrenceDraft(master, third), title: 'Viagem', startTime: '10:00', endTime: '11:30' };
+    const { updates } = planRecurringChange({ ...range, scope: 'until', edited, newId: 'range' }, [apart]);
+    expect(projection(updates)).toEqual([
+      ['02 09:00', 'Rotina'], ['03 10:00', 'Viagem'], ['04 10:00', 'Viagem'], ['05 10:00', 'Viagem'], ['06 09:00', 'Rotina']]);
+    expect(updates.find(entry => entry.id === 'kept')).toMatchObject({ endTime: '11:30' });
+    const removed = planRecurringChange({ ...range, scope: 'until' }, [apart]);
+    expect(removed.deletes).toEqual(['kept']);
+    expect(projection(removed.updates)).toEqual([['02 09:00', 'Rotina'], ['06 09:00', 'Rotina']]);
+    expect(() => planRecurringChange({ ...range, scope: 'until', untilDay: '2027-01-02' }, [])).toThrow(/igual ou depois/);
+  });
+
   it('move e renomeia só a ocorrência escolhida e também move seu alerta', () => {
     const series = diary({ mode: 'notification', offsets: [15] });
     const occurrence = recurringOccurrence(series, '2027-01-03')!;
@@ -107,4 +125,10 @@ END:VCALENDAR`));
     const moved = recurringOccurrence(edited, '2027-01-04')!;
     expect(edited.occurrenceStatuses?.[occurrenceStatusKey(moved)!]).toBe('done');
   });
+});
+
+it('move um compromisso arrastado mantendo a duração, inclusive para outro dia', () => {
+  const visit: Entry = { ...freshEntry('visit', 'local', '2035-03-01'), zone: 'America/Sao_Paulo', endDay: '2035-03-01', startTime: '22:30', endTime: '23:30' };
+  expect(shiftEntry(visit, 45 * 60_000)).toMatchObject({ startDay: '2035-03-01', startTime: '23:15', endDay: '2035-03-02', endTime: '00:15' });
+  expect(shiftEntry(visit, -2 * 86_400_000)).toMatchObject({ startDay: '2035-02-27', startTime: '22:30', endDay: '2035-02-27', endTime: '23:30' });
 });

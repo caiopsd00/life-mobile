@@ -8,16 +8,19 @@ import type { BatchItem, BatchRecord } from './chatgpt/batch';
 import { pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
 import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
-import { agendaSteps, defaultDisplaySettings, type DisplaySettings } from './agendaLayout';
+import { agendaSteps, defaultDisplaySettings, withScreenFilters, type DisplaySettings } from './agendaLayout';
 import { importedTimingChanged, moveImportedException } from './icalSchedule';
 import { calendarEventId, type CalendarImportResult, type ImportedCalendar } from './calendarImport';
-import { planRecurringChange, recurringOccurrence, type RecurringAction } from './recurringEvents';
-import { dayKey, legacyEntry, repeats, validateEntry, type Calendar, type Entry } from './model';
+import { maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, recurringOccurrence, recurringRange, type RecurringAction } from './recurringEvents';
+import { afterSeriesEnd, continuedFrom, endedBefore, googleInstanceId, googleOccurrenceEntryId } from './googleCalendar/recurring';
+import { dayKey, eventStatus, legacyEntry, occurrences, occurrenceStatusKey, recurrencePointFor, repeats, validateEntry, type Calendar, type Entry, type Occurrence, type RecurrencePoint } from './model';
 import { errorMessage } from './text';
 import { uiSlice } from './uiSlice';
-import { googleMeetStatus, googleVideoLink, type GoogleEvent, type GoogleReminder } from './googleCalendar/api';
+import { calendarCanEdit, googleMeetStatus, googleVideoLink, type GoogleEvent, type GoogleReminder } from './googleCalendar/api';
 import type { PeopleSource } from './googleCalendar/people';
-import { keepLocalGooglePreferences, localGoogleEventSettings } from './googleCalendar/projection';
+import { applyGoogleReminders, googleEditBlock, googleEventDetails, keepLocalGooglePreferences, projectGoogleCalendar } from './googleCalendar/projection';
+import { googleSchedule } from './googleCalendar/schedule';
+import { creationDifference, editableGoogleFields, editReachesGoogle, effectiveReminders, googleFieldChanges, googleGuestEmails, googleGuestList, googleGuestPermissions, googleColorPalette, permissionFields, pushBody, stageGoogleEdit, withCurrentSyncFields, type GooglePush, type GooglePushJob } from './googleCalendar/update';
 import { confirmedOutOfOffice, googleCreateBody, isWorkspaceAccount, isLifeCreation, type GoogleCreateBody, type GoogleCreateJob, type GoogleCreationLink } from './googleCalendar/create';
 
 const databaseName = 'life.db';
@@ -213,6 +216,10 @@ async function migrate(db: SQLite.SQLiteDatabase) {
       await db.execAsync('PRAGMA user_version = 15;');
     });
   }
+  if (!version || version < 16) {
+    // Reads every Google event again to learn who may change it: the organizer's own copy and Google's lock.
+    await db.execAsync('UPDATE google_sources SET sync_token = NULL; PRAGMA user_version = 16;');
+  }
 }
 
 let writer: ReturnType<typeof openWriter> | undefined;
@@ -267,7 +274,7 @@ function runWrite(sql: string, ...params: SQLite.SQLiteBindValue[]) {
   return write(db => db.runAsync(sql, ...params));
 }
 
-type CalendarRow = { body: string; writable: number | null; meetSupported: number | null; primaryEmail: string | null; writeEmail: string | null; readEmail: string | null };
+type CalendarRow = { body: string; writable: number | null; meetSupported: number | null; primaryEmail: string | null; writeEmail: string | null; readEmail: string | null; rank: number | null };
 type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; revision: number };
 type Overview = { calendars: Calendar[]; revision: number };
 let lastCalendarRows: CalendarRow[] = [];
@@ -277,7 +284,7 @@ export async function loadOverview(): Promise<Overview> {
   const db = await database();
   const revision = (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'agenda_entry_changes'"))?.seq ?? 0;
   const calendarRows = await db.getAllAsync<CalendarRow>(`SELECT c.body, a.can_create AS writable, g.meet_supported AS meetSupported,
-    g.primary_account_email AS primaryEmail, a.email AS writeEmail, r.email AS readEmail FROM calendars c
+    g.primary_account_email AS primaryEmail, a.email AS writeEmail, r.email AS readEmail, g.rank AS rank FROM calendars c
     LEFT JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
     LEFT JOIN google_accounts a ON a.email = g.write_email
     LEFT JOIN google_accounts r ON r.email = g.account_email
@@ -285,10 +292,10 @@ export async function loadOverview(): Promise<Overview> {
   const calendars = lastCalendars && calendarRows.length === lastCalendarRows.length && calendarRows.every(
     (row, index) => row.body === lastCalendarRows[index].body && row.writable === lastCalendarRows[index].writable
       && row.meetSupported === lastCalendarRows[index].meetSupported && row.primaryEmail === lastCalendarRows[index].primaryEmail && row.writeEmail === lastCalendarRows[index].writeEmail
-      && row.readEmail === lastCalendarRows[index].readEmail,
+      && row.readEmail === lastCalendarRows[index].readEmail && row.rank === lastCalendarRows[index].rank,
   ) ? lastCalendars : calendarRows.map(row => ({
     ...JSON.parse(row.body) as Calendar, googleWritable: row.writable === 1,
-    googleMeetSupported: row.writable === 1 && row.meetSupported === 1,
+    googleEditor: calendarCanEdit(row.rank ?? 0), googleMeetSupported: row.writable === 1 && row.meetSupported === 1,
     googleReadAccount: row.readEmail ?? undefined, googleWriteAccount: row.writeEmail ?? undefined,
     googlePrimaryAccount: row.primaryEmail ?? undefined,
     googlePrimaryWritable: row.writable === 1 && row.primaryEmail !== null && row.writeEmail === row.primaryEmail,
@@ -457,7 +464,7 @@ export async function* reviewEntryPages(earliest: string) {
 }
 export async function saveCalendar(c: Calendar) {
   const { googleWritable: _writable, googlePrimaryAccount: _primary, googlePrimaryWritable: _primaryWritable, googleMeetSupported: _meetSupported,
-    googleReadAccount: _readAccount, googleWriteAccount: _writeAccount, ...calendar } = c;
+    googleReadAccount: _readAccount, googleWriteAccount: _writeAccount, googleEditor: _editor, ...calendar } = c;
   await writeTransaction(async transaction => {
     // Only one agenda receives new commitments first, and only one receives Fora do escritório.
     for (const flag of ['preferred', 'outOfOffice'] as const) {
@@ -485,8 +492,10 @@ export async function savePreferredCalendar(id: string | null) {
     if (id) await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.preferred', json('true')) WHERE id = ?", id);
   });
 }
-export async function saveEntry(e: Entry, original?: Entry) {
-  if (original?.icalSeries && !e.googleSource && !e.googlePending && (!e.icalSeries || importedTimingChanged(original, e) || original.calendarId !== e.calendarId)) {
+/** Saves a record; for a Google event, resolves to whether a change now waits to be sent to Google. */
+export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
+  if (e.googleSource || e.googlePending) return writeTransaction(db => writeEntry(db, e));
+  if (original?.icalSeries && (!e.icalSeries || importedTimingChanged(original, e) || original.calendarId !== e.calendarId)) {
     return writeTransaction(async transaction => {
       await writeEntry(transaction, e);
       const children = await transaction.getAllAsync<{ body: string }>("SELECT body FROM entries WHERE json_extract(body, '$.icalParentId') = ? AND json_extract(body, '$.googleSource') IS NULL", e.id);
@@ -496,19 +505,83 @@ export async function saveEntry(e: Entry, original?: Entry) {
         else await writeEntry(transaction, { ...child, icalParentId: undefined,
           includeInTimeline: child.includeInTimeline ?? original.includeInTimeline });
       }
+      return false;
     });
   }
   return write(db => writeEntry(db, e));
 }
 
+const changedInSync = () => new Error('O evento mudou na sincronização. Volte à agenda e abra o evento de novo.');
+
 async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {
-  const saved = e.googleSource || e.googlePending
-    ? await db.runAsync(`UPDATE entries SET body = json_patch(body, ?) WHERE id = ? AND
-      (json_extract(body, '$.googleSource') IS NOT NULL OR EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id))`,
-      JSON.stringify(localGoogleEventSettings(e)), e.id)
-    : await db.runAsync(`INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body
-      WHERE json_extract(entries.body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, e.id, e.calendarId, JSON.stringify(e));
-  if (!saved.changes) throw new Error('O evento mudou na sincronização. Volte à agenda e abra o evento de novo.');
+  if (e.googleSource || e.googlePending) return writeGoogleEntry(db, e);
+  const saved = await db.runAsync(`INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body
+    WHERE json_extract(entries.body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`, e.id, e.calendarId, JSON.stringify(e));
+  if (!saved.changes) throw changedInSync();
+  return false;
+}
+
+/** The stored copy of a Google event, with its series for an exception. */
+async function storedGoogleEvent(db: SQLite.SQLiteDatabase, sourceId: string | null, eventId?: string) {
+  if (!sourceId || !eventId) return {};
+  const read = async (id: string) => {
+    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM google_events WHERE source_id = ? AND event_id = ?', sourceId, id);
+    return row ? JSON.parse(row.body) as GoogleEvent : undefined;
+  };
+  const remote = await read(eventId);
+  return { remote, master: remote?.recurringEventId ? await read(remote.recurringEventId) : undefined };
+}
+
+/** The entry as the stored copy of its Google event shows it, with the series it belongs to. */
+async function projectStoredGoogleEntry(db: SQLite.SQLiteDatabase, entry: Entry, defaults: GoogleReminder[]) {
+  const sourceId = entry.googleSource;
+  const { remote } = await storedGoogleEvent(db, sourceId ?? null, entry.googleEventId);
+  if (!sourceId || !remote) return;
+  const root = remote.recurringEventId ?? remote.id;
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
+    AND (event_id IN (?, ?) OR json_extract(body, '$.recurringEventId') = ?)`, sourceId, remote.id, root, root);
+  const links = await db.getAllAsync<GoogleCreationLink>('SELECT remote_id AS remoteId, entry_id AS entryId, confirmed FROM google_creations WHERE source_id = ?', sourceId);
+  const projection = projectGoogleCalendar({ id: sourceId, timeZone: entry.zone, defaultReminders: defaults },
+    rows.map(row => JSON.parse(row.body) as GoogleEvent), links, googleColorPalette);
+  return projection.entries.find(item => item.id === entry.id);
+}
+
+/**
+ * Saves the Life's settings of a Google event. Notifications and color changed in an agenda the Life can write
+ * to wait on the entry to be sent to Google; for a creation still in the outbox, they go with the creation.
+ */
+async function writeGoogleEntry(db: SQLite.SQLiteDatabase, e: Entry) {
+  const row = await db.getFirstAsync<{ body: string; outbox: string | null; sourceId: string | null; writable: number | null; defaults: string | null;
+    sender: string | null }>(`
+    SELECT e.body, o.body AS outbox, g.id AS sourceId, a.can_create AS writable, g.reminder_defaults AS defaults, g.write_email AS sender FROM entries e
+    LEFT JOIN google_outbox o ON o.entry_id = e.id
+    LEFT JOIN google_sources g ON g.id = json_extract(e.body, '$.googleSource')
+    LEFT JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1
+    WHERE e.id = ? AND (json_extract(e.body, '$.googleSource') IS NOT NULL OR o.entry_id IS NOT NULL)`, e.id);
+  if (!row) throw changedInSync();
+  const prior = JSON.parse(row.body) as Entry;
+  if (row.outbox !== null) {
+    // A creation still on its way takes everything the user changed, as if it had been created that way.
+    const staged = stageGoogleEdit(prior, e, { writable: false, defaults: [] }).entry;
+    const entry = { ...staged, ...editableGoogleFields(e) };
+    const invalid = validateEntry(entry);
+    if (invalid) throw new Error(invalid);
+    const { recurrence: _recurrence, ...request } = JSON.parse(row.outbox) as GoogleCreateBody;
+    const { start, end, recurrence } = googleSchedule(entry, entry.allDay && entry.kind !== 'away');
+    const body = withCurrentSyncFields({ ...request, summary: entry.title, description: entry.description, location: entry.location,
+      start, end, ...(recurrence ? { recurrence } : {}) }, { ...entry, googleAlertOverride: false });
+    await db.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify(entry), e.id);
+    await db.runAsync('UPDATE google_outbox SET body = ? WHERE entry_id = ?', JSON.stringify(body), e.id);
+    return false;
+  }
+  const { remote, master } = await storedGoogleEvent(db, row.sourceId, prior.googleEventId);
+  const defaults = row.defaults ? JSON.parse(row.defaults) as GoogleReminder[] : [];
+  const blocked = googleEditBlock(remote || master ? { organizer: remote?.organizer ?? master?.organizer,
+    guestsCanModify: remote?.guestsCanModify ?? master?.guestsCanModify, locked: remote?.locked ?? master?.locked } : prior.googleDetails,
+  [row.sender, row.sourceId]);
+  const { entry, pushed } = stageGoogleEdit(prior, e, { writable: row.writable === 1, defaults, remote, master, blocked });
+  await db.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify(entry), e.id);
+  return pushed;
 }
 const chatWhere = 'profile = ? AND account = ?';
 type ChatRow = { id: number; at: number; body: string };
@@ -564,6 +637,15 @@ export async function chatContext(scope: ChatScope, through: number) {
     WHERE ${chatWhere} AND id > ? AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete')
     ORDER BY id`, scope.profile, scope.account, memory?.through ?? 0, through);
   return { recent: rows.map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
+}
+
+/** What the conversation has cost so far, and how many answers came without a price from the provider. */
+export async function chatCost(scope: ChatScope) {
+  const row = await (await database()).getFirstAsync<{ total: number | null; unknown: number | null }>(`SELECT
+    sum(json_extract(body, '$.cost.total')) AS total,
+    sum(json_type(body, '$.cost') IS NOT NULL AND json_type(body, '$.cost.total') = 'null') AS unknown
+    FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
+  return { total: row?.total ?? 0, unknown: row?.unknown ?? 0 };
 }
 
 export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
@@ -737,7 +819,7 @@ async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpe
   } else {
     await db.runAsync('DELETE FROM entries WHERE id = ?', target.id);
   }
-  const appliedScope = seriesAction ? { this: 'Esta ocorrência', following: 'Esta ocorrência e as seguintes', all: 'Toda a série' }[approval.scope!] : '';
+  const appliedScope = seriesAction ? { this: 'Esta ocorrência', following: 'Esta ocorrência e as seguintes', all: 'Toda a série', until: 'Esta ocorrência até o dia escolhido' }[approval.scope!] : '';
   const message = operation === 'delete' ? `${label} excluído do Life.` : `${label} atualizado no Life.`;
   return { message: appliedScope ? `${message} ${appliedScope}.` : message, entries: edited ? [edited] : undefined };
 }
@@ -827,9 +909,10 @@ async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
     return 'Excluído do Life.';
   }
   const entry = validateActionEntry({ ...item.entry!, id: target.id, calendarId: target.kind === 'alarm' ? null : item.entry!.calendarId });
-  // For a Google event, writeEntry keeps every Google field and saves only the Life's own settings.
-  await writeEntry(db, entry);
-  return target.googleSource ? 'Ajustes do Life salvos. O Google Agenda não foi alterado.' : 'Atualizado no Life.';
+  // For a Google event, writeEntry keeps the fields only Google changes; notifications and color go to Google.
+  const pushed = await writeEntry(db, entry);
+  if (!target.googleSource) return 'Atualizado no Life.';
+  return pushed ? 'Salvo no Life e na fila de envio ao Google Agenda.' : 'Ajustes do Life salvos. O Google Agenda não precisou mudar.';
 }
 
 export async function clearAssistantChat(scope: ChatScope) {
@@ -843,19 +926,23 @@ export async function clearAssistantChat(scope: ChatScope) {
 }
 
 export async function loadDisplaySettings(): Promise<DisplaySettings | undefined> {
-  const row = await (await database()).getFirstAsync<{ body: string }>('SELECT body FROM display_settings WHERE id = 1');
-  if (!row) return;
-  const settings = JSON.parse(row.body) as DisplaySettings;
+  const db = await database();
+  const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM display_settings WHERE id = 1');
+  const saved = row ? JSON.parse(row.body) as DisplaySettings : undefined;
+  // Before, hiding an agenda hid it on every screen; those agendas start hidden on each screen.
+  const hidden = saved?.screens ? [] : (await db.getAllAsync<{ id: string }>("SELECT id FROM calendars WHERE json_extract(body, '$.visible') = 0")).map(item => item.id);
+  if (!saved && !hidden.length) return;
+  const { screens: _screens, ...base } = defaultDisplaySettings;
+  const settings = withScreenFilters(saved ?? base as DisplaySettings, hidden);
   const step = agendaSteps.find(option => option === settings.agenda.step) ?? defaultDisplaySettings.agenda.step;
   return { ...settings, agenda: { ...settings.agenda, step } };
 }
 
-export async function saveDisplaySettings(settings: DisplaySettings, changes: ReadonlyMap<string, boolean>) {
+export async function saveDisplaySettings(settings: DisplaySettings) {
   await writeTransaction(async transaction => {
     await transaction.runAsync('INSERT INTO display_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body', JSON.stringify(settings));
-    for (const [id, visible] of changes) {
-      await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.visible', json(?)) WHERE id = ?", JSON.stringify(visible), id);
-    }
+    // The screens keep their own filters now; an agenda is no longer hidden for all of them at once.
+    await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.visible', json('true')) WHERE json_extract(body, '$.visible') = 0");
   });
 }
 
@@ -902,9 +989,351 @@ export async function deleteEntry(id: string) {
   await runWrite("DELETE FROM entries WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?) AND json_extract(body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)", id, id);
 }
 
-export async function changeRecurringEvent(action: RecurringAction) {
-  await writeTransaction(transaction => applyRecurringMutation(transaction, action));
+/**
+ * What deleting a Google event takes, decided in the Life before asking Google: the whole event or series, one
+ * occurrence, or a series that ends before the chosen occurrence (its rule then goes to Google instead).
+ */
+export type GoogleDeletion = { sourceId: string; email: string; entryId: string; eventId: string;
+  scope: 'event' | 'all' | 'this' | 'following'; seriesId?: string; seriesEventId?: string; cut?: RecurrencePoint; recurrence?: string[] };
+
+const pointMs = (point: RecurrencePoint) => typeof point === 'number' ? point : +DateTime.fromISO(point, { zone: 'utc' });
+const googleStartMs = (when?: { date?: string | null; dateTime?: string | null }) =>
+  when?.dateTime ? +DateTime.fromISO(when.dateTime) : when?.date ? +DateTime.fromISO(when.date, { zone: 'utc' }) : undefined;
+
+export async function planGoogleDeletion(entryId: string, action?: RecurringAction): Promise<GoogleDeletion> {
+  const db = await database();
+  const row = await db.getFirstAsync<{ body: string }>(`SELECT body FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') IS NOT NULL`, entryId);
+  if (!row) throw changedInSync();
+  const entry = legacyEntry(JSON.parse(row.body) as Entry);
+  const series = action?.series ?? entry;
+  const source = await db.getFirstAsync<{ email: string }>(`SELECT a.email FROM google_sources g
+    JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE g.id = ?`, series.googleSource!);
+  if (!source) throw new Error('Esta agenda do Google não recebe alterações do Life. Exclua o evento pelo Google Agenda.');
+  const base = { sourceId: series.googleSource!, email: source.email, entryId };
+  const child = !!action && action.original.id !== series.id;
+  if (!action || child && action.scope === 'this') return { ...base, eventId: entry.googleEventId!, scope: 'event' };
+  const all = { ...base, eventId: series.googleEventId!, scope: 'all' as const, seriesId: series.id };
+  if (action.scope === 'all') return all;
+  const cut = child ? action.original.recurrenceId : action.occurrence && recurrencePointFor(action.occurrence);
+  if (cut === undefined) throw new Error('Abra a ocorrência que você quer excluir.');
+  const seriesPart = { ...base, seriesId: series.id, seriesEventId: series.googleEventId!, cut };
+  if (action.scope === 'this') return { ...seriesPart, eventId: googleInstanceId(series.googleEventId!, cut), scope: 'this' };
+  // From the first occurrence on, the whole series goes.
+  if (pointMs(cut) <= pointMs(seriesStart(series))) return all;
+  const { remote } = await storedGoogleEvent(db, series.googleSource!, series.googleEventId);
+  if (!remote?.recurrence?.length) throw changedInSync();
+  return { ...seriesPart, eventId: series.googleEventId!, scope: 'following', recurrence: endedBefore(remote.recurrence, cut) };
 }
+
+/**
+ * Deleting "this event until…" in Google: one deletion per occurrence, as "this event" in Google Agenda, so the series
+ * keeps its identity and the occurrences after the chosen day stay as they are.
+ */
+export async function planGoogleRangeDeletion(action: RecurringAction): Promise<GoogleDeletion[]> {
+  const db = await database();
+  const { series } = action;
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM entries WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?)
+    AND json_extract(body, '$.googleSource') = ?`, series.id, series.id, series.googleSource!);
+  const entries = rows.map(row => legacyEntry(JSON.parse(row.body) as Entry));
+  if (JSON.stringify(entries.find(entry => entry.id === series.id)) !== JSON.stringify(series)) throw changedInSync();
+  const source = await db.getFirstAsync<{ email: string }>(`SELECT a.email FROM google_sources g
+    JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE g.id = ?`, series.googleSource!);
+  if (!source) throw new Error('Esta agenda do Google não recebe alterações do Life. Exclua o evento pelo Google Agenda.');
+  const items = recurringRange(action, entries.filter(entry => entry.id !== series.id));
+  if (!items.length) throw new Error('Nenhuma ocorrência neste período.');
+  if (items.length > maxRangeOccurrences) throw new Error(`Escolha um período com até ${maxRangeOccurrences} ocorrências. Este tem ${items.length}.`);
+  const base = { sourceId: series.googleSource!, email: source.email };
+  return items.map(item => item.child
+    ? { ...base, entryId: item.child.id, eventId: item.child.googleEventId!, scope: 'event' as const }
+    : { ...base, entryId: series.id, eventId: googleInstanceId(series.googleEventId!, item.point), scope: 'this' as const,
+      seriesId: series.id, seriesEventId: series.googleEventId!, cut: item.point });
+}
+
+export type GoogleMove = { entryId: string; sourceId: string; eventId: string; destination: string; email: string };
+
+/**
+ * What moving a Google event to another agenda needs: both agendas written by the same Google account, as Google
+ * requires, and no change of the event still on its way to Google. A series moves whole.
+ */
+export async function planGoogleMove(entryId: string, calendarId: string): Promise<GoogleMove> {
+  const db = await database();
+  const row = await db.getFirstAsync<{ body: string }>(`SELECT body FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') IS NOT NULL`, entryId);
+  if (!row) throw changedInSync();
+  const entry = legacyEntry(JSON.parse(row.body) as Entry);
+  if (entry.icalParentId) throw new Error('A agenda de uma série muda para a série inteira. Abra a série e escolha Todos os eventos.');
+  if (entry.googlePush) throw new Error('Espere as alterações deste evento chegarem ao Google antes de mudar a agenda.');
+  const target = await db.getFirstAsync<{ body: string }>('SELECT body FROM calendars WHERE id = ?', calendarId);
+  const destination = target && (JSON.parse(target.body) as Calendar).googleSource;
+  const accounts = await db.getAllAsync<{ id: string; email: string | null }>(`SELECT g.id, a.email FROM google_sources g
+    LEFT JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1 WHERE g.id IN (?, ?)`, entry.googleSource!, destination ?? '');
+  const from = accounts.find(item => item.id === entry.googleSource)?.email;
+  const to = accounts.find(item => item.id === destination)?.email;
+  if (!destination || !from || from !== to) throw new Error('Escolha uma agenda do Google que receba envios pela mesma conta desta agenda.');
+  return { entryId, sourceId: entry.googleSource!, eventId: entry.googleEventId!, destination, email: from };
+}
+
+/**
+ * After Google moved an event to another agenda: the entry and Google's stored copy follow it, so the next sync of
+ * either agenda keeps the Life's own settings (alarms, timeline, status) instead of replacing the entry.
+ */
+export async function finishGoogleMove(move: GoogleMove) {
+  await writeTransaction(async transaction => {
+    const calendar = await transaction.getFirstAsync<{ id: string }>("SELECT id FROM calendars WHERE json_extract(body, '$.googleSource') = ?", move.destination);
+    if (!calendar) throw changedInSync();
+    const rows = await transaction.getAllAsync<{ id: string; body: string }>(`SELECT id, body FROM entries
+      WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?) AND json_extract(body, '$.googleSource') = ?`, move.entryId, move.entryId, move.sourceId);
+    for (const row of rows) {
+      const moved = { ...JSON.parse(row.body) as Entry, googleSource: move.destination, calendarId: calendar.id };
+      await transaction.runAsync('UPDATE entries SET calendar_id = ?, body = ? WHERE id = ?', calendar.id, JSON.stringify(moved), row.id);
+    }
+    const family = `(event_id = ? OR json_extract(body, '$.recurringEventId') = ?)`;
+    await transaction.runAsync(`DELETE FROM google_events WHERE source_id = ? AND ${family}`, move.destination, move.eventId, move.eventId);
+    await transaction.runAsync(`UPDATE google_events SET source_id = ? WHERE source_id = ? AND ${family}`, move.destination, move.sourceId, move.eventId, move.eventId);
+    // The destination's sync finds the event under this entry, as it does for an event the Life created.
+    await transaction.runAsync(`INSERT INTO google_creations (source_id, remote_id, entry_id, confirmed) VALUES (?, ?, ?, 1)
+      ON CONFLICT(entry_id) DO UPDATE SET source_id = excluded.source_id, remote_id = excluded.remote_id, confirmed = 1`,
+    move.destination, move.eventId, move.entryId);
+  });
+}
+
+/** Occurrences of a series kept apart in Google that start after the series now ends. */
+export async function strandedGoogleExceptions(sourceId: string, series: GoogleEvent) {
+  const rows = await (await database()).getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
+    AND json_extract(body, '$.recurringEventId') = ? AND coalesce(json_extract(body, '$.status'), '') <> 'cancelled'`, sourceId, series.id);
+  return rows.map(row => JSON.parse(row.body) as GoogleEvent)
+    .filter(event => afterSeriesEnd(series.recurrence, event.originalStartTime)).map(event => event.id);
+}
+
+/** Records occurrences just deleted in Google as cancelled, so the series does not show them again. */
+export async function cancelStoredGoogleOccurrences(sourceId: string, eventIds: string[]) {
+  await writeTransaction(async transaction => {
+    for (const eventId of eventIds) {
+      const stored = await transaction.getFirstAsync<{ body: string }>('SELECT body FROM google_events WHERE source_id = ? AND event_id = ?', sourceId, eventId);
+      if (!stored) continue;
+      await transaction.runAsync('UPDATE google_events SET body = ? WHERE source_id = ? AND event_id = ?',
+        JSON.stringify({ ...JSON.parse(stored.body) as GoogleEvent, status: 'cancelled' }), sourceId, eventId);
+      await transaction.runAsync(`DELETE FROM entries WHERE json_extract(body, '$.googleSource') = ? AND json_extract(body, '$.googleEventId') = ?`, sourceId, eventId);
+    }
+  });
+}
+
+/** Takes out of the Life what Google has just deleted, so it does not come back before the next sync. */
+export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent) {
+  await writeTransaction(async transaction => {
+    const { sourceId, eventId, seriesId, seriesEventId, cut } = plan;
+    if (plan.scope === 'event') {
+      await transaction.runAsync('DELETE FROM entries WHERE id = ?', plan.entryId);
+      await transaction.runAsync('DELETE FROM google_creations WHERE entry_id = ?', plan.entryId);
+      const stored = await transaction.getFirstAsync<{ body: string }>('SELECT body FROM google_events WHERE source_id = ? AND event_id = ?', sourceId, eventId);
+      const remote = stored ? JSON.parse(stored.body) as GoogleEvent : undefined;
+      // An occurrence kept apart stays as cancelled, or the series would show it again.
+      if (remote?.recurringEventId) {
+        await transaction.runAsync('UPDATE google_events SET body = ? WHERE source_id = ? AND event_id = ?',
+          JSON.stringify({ ...remote, status: 'cancelled' }), sourceId, eventId);
+      } else {
+        await transaction.runAsync('DELETE FROM google_events WHERE source_id = ? AND event_id = ?', sourceId, eventId);
+      }
+      return;
+    }
+    if (plan.scope === 'all') {
+      await transaction.runAsync(`DELETE FROM entries WHERE id = ? OR json_extract(body, '$.icalParentId') = ?`, seriesId!, seriesId!);
+      await transaction.runAsync('DELETE FROM google_creations WHERE entry_id = ?', seriesId!);
+      await transaction.runAsync(`DELETE FROM google_events WHERE source_id = ? AND (event_id = ? OR json_extract(body, '$.recurringEventId') = ?)`,
+        sourceId, eventId, eventId);
+      return;
+    }
+    const row = await transaction.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', seriesId!);
+    if (!row) return;
+    const series = legacyEntry(JSON.parse(row.body) as Entry);
+    if (plan.scope === 'this') {
+      const excluded = [...new Set([...(series.recurrenceRange?.excluded ?? []), cut!])];
+      await transaction.runAsync('UPDATE entries SET body = ? WHERE id = ?',
+        JSON.stringify({ ...series, recurrenceRange: { ...series.recurrenceRange, excluded } }), seriesId!);
+      const originalStartTime = typeof cut === 'number' ? { dateTime: DateTime.fromMillis(cut, { zone: 'utc' }).toISO()! } : { date: cut! };
+      await transaction.runAsync(`INSERT INTO google_events VALUES (?, ?, ?) ON CONFLICT(source_id, event_id) DO UPDATE SET body = excluded.body`,
+        sourceId, eventId, JSON.stringify({ id: eventId, recurringEventId: seriesEventId, originalStartTime, status: 'cancelled' }));
+      return;
+    }
+    // This and following: the series ends before the occurrence, with the exceptions after it.
+    const from = pointMs(cut!);
+    await transaction.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify({ ...series, recurrenceRange: {
+      ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => pointMs(point) < from) } }), seriesId!);
+    const children = await transaction.getAllAsync<{ id: string; point: RecurrencePoint | null }>(`SELECT id,
+      json_extract(body, '$.recurrenceId') AS point FROM entries WHERE json_extract(body, '$.icalParentId') = ?`, seriesId!);
+    for (const item of children) if (item.point !== null && pointMs(item.point) >= from) await transaction.runAsync('DELETE FROM entries WHERE id = ?', item.id);
+    if (event) await transaction.runAsync('UPDATE google_events SET body = ? WHERE source_id = ? AND event_id = ?', JSON.stringify(event), sourceId, eventId);
+    const exceptions = await transaction.getAllAsync<{ id: string; body: string }>(`SELECT event_id AS id, body FROM google_events
+      WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`, sourceId, seriesEventId!);
+    for (const item of exceptions) {
+      const start = googleStartMs((JSON.parse(item.body) as GoogleEvent).originalStartTime);
+      if (start !== undefined && start >= from) await transaction.runAsync('DELETE FROM google_events WHERE source_id = ? AND event_id = ?', sourceId, item.id);
+    }
+  });
+}
+
+/** Applies a change to a series or to some of its occurrences; returns whether something waits to be sent to Google. */
+export async function changeRecurringEvent(action: RecurringAction) {
+  if (action.series.googleSource) return writeTransaction(transaction => changeGoogleSeries(transaction, action));
+  await writeTransaction(transaction => applyRecurringMutation(transaction, action));
+  return false;
+}
+
+/**
+ * A change to a Google series, made as Google Agenda makes it. "This event" turns the occurrence into an exception
+ * of the series; "this and following" ends the series before the occurrence and creates a new one from it;
+ * "all events" changes the series itself.
+ */
+async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: RecurringAction) {
+  const { series, original, occurrence, scope, edited, keepImportedRepeat = true } = action;
+  if (!edited) throw new Error('Exclua eventos do Google pelo Google Agenda.');
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM entries WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?)
+    AND json_extract(body, '$.googleSource') = ?`, series.id, series.id, series.googleSource!);
+  const entries = rows.map(row => legacyEntry(JSON.parse(row.body) as Entry));
+  const master = entries.find(entry => entry.id === series.id);
+  const opened = entries.find(entry => entry.id === original.id);
+  if (JSON.stringify(master) !== JSON.stringify(series) || JSON.stringify(opened) !== JSON.stringify(original)) throw changedInSync();
+  const source = await db.getFirstAsync<{ writable: number | null; defaults: string | null; sender: string | null }>(`SELECT a.can_create AS writable,
+    g.reminder_defaults AS defaults, g.write_email AS sender FROM google_sources g LEFT JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1
+    WHERE g.id = ?`, series.googleSource!);
+  if (source?.writable !== 1) throw new Error('Esta agenda do Google não recebe alterações do Life.');
+  const { remote: seriesEvent } = await storedGoogleEvent(db, series.googleSource!, series.googleEventId);
+  if (!seriesEvent) throw changedInSync();
+  // A guest's copy, or a locked one, keeps the series' own fields as Google keeps them.
+  const blocked = googleEditBlock(seriesEvent, [source.sender, series.googleSource]);
+  const opening = occurrenceDraft(original, occurrence, original.id !== series.id ? series : undefined);
+  if (blocked && googleFieldChanges(opening, { ...opening, ...editableGoogleFields(edited) })) throw new Error(blocked);
+  const children = entries.filter(entry => entry.id !== series.id);
+  const child = original.id !== series.id;
+  const defaults = source.defaults ? JSON.parse(source.defaults) as GoogleReminder[] : [];
+  // An occurrence the series draws becomes an exception of it, as "this event" in Google Agenda.
+  const exception = async (cut: RecurrencePoint, drawn: Occurrence | undefined, edit: Entry) => {
+    const id = googleOccurrenceEntryId(series.calendarId!, seriesEvent, cut);
+    const key = drawn && occurrenceStatusKey(drawn);
+    const single = (entry: Entry): Entry => ({ ...entry, id, frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined,
+      monthlyWeek: undefined, skipDay: '', icalSchedule: undefined, icalSeries: undefined, icalParentId: series.id, recurrenceId: cut,
+      recurrenceShift: undefined, recurrenceRange: undefined, status: eventStatus(entry, key), occurrenceStatuses: undefined, completed: [],
+      googleEventId: googleInstanceId(seriesEvent.id, cut), googlePush: undefined });
+    const { entry, pushed } = stageGoogleEdit(single(occurrenceDraft(series, drawn)), single(edit), { writable: true, defaults, remote: seriesEvent, blocked });
+    if (!pushed) throw new Error('Numa ocorrência de uma série do Google, mude título, data, horário, local, descrição, notificações ou cor. As preferências do Life valem para todos os eventos.');
+    const saved = await db.runAsync('INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING', entry.id, entry.calendarId, JSON.stringify(entry));
+    if (!saved.changes) throw changedInSync();
+  };
+  // The series stops showing those occurrences; the next sync brings Google's version of all of them.
+  const exclude = (points: RecurrencePoint[]) => db.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify({ ...series,
+    recurrenceRange: { ...series.recurrenceRange, excluded: [...new Set([...(series.recurrenceRange?.excluded ?? []), ...points])] } }), series.id);
+
+  if (scope === 'until') {
+    // Google has no such choice: each occurrence changes on its own, as "this event" would, and the series stays one.
+    const items = recurringRange(action, children);
+    if (items.length > maxRangeOccurrences) throw new Error(`Escolha um período com até ${maxRangeOccurrences} ocorrências. Este tem ${items.length}.`);
+    const reference = occurrenceDraft(original, occurrence, child ? series : undefined);
+    // A change that exists only in the Life (alarms, Timeline, status) changes the series, as "this and following" does.
+    if (!editReachesGoogle(reference, edited, true)) {
+      const next = planRecurringChange({ ...action, scope: 'all', newId: undefined }, children).updates.find(entry => entry.id === series.id);
+      return next ? writeGoogleEntry(db, next) : false;
+    }
+    const { apply, changed } = rangeEdit(reference, edited);
+    if (!changed) return false;
+    for (const item of items) {
+      if (item.child) await writeGoogleEntry(db, apply(item.child));
+      else await exception(item.point, item.occurrence, apply(item.draft));
+    }
+    const drawn = items.filter(item => !item.child).map(item => item.point);
+    if (drawn.length) await exclude(drawn);
+    return true;
+  }
+
+  if (scope === 'this' && child) {
+    // An occurrence Google already keeps apart changes on its own.
+    return writeGoogleEntry(db, { ...edited, frequency: original.frequency, interval: original.interval, weekdays: original.weekdays, until: original.until });
+  }
+  // From the first occurrence, "this and following" is the whole series, and a change that exists only in the Life
+  // (alarms, Timeline, status) does not split the series in Google: both change the series itself.
+  const point = child ? original.recurrenceId : occurrence && recurrencePointFor(occurrence);
+  const fromStart = scope === 'following' && point !== undefined && pointMs(point) <= pointMs(seriesStart(series));
+  const lifeOnly = scope === 'following' && !editReachesGoogle(occurrenceDraft(original, occurrence, child ? series : undefined), edited, true);
+  // A guest cannot split the organizer's series: "this and following" then changes the user's settings on all of it.
+  if (scope === 'all' || fromStart || lifeOnly || blocked && scope === 'following') {
+    const next = planRecurringChange({ ...action, scope: 'all', newId: undefined }, children).updates.find(entry => entry.id === series.id);
+    return next ? writeGoogleEntry(db, next) : false;
+  }
+
+  const cut: RecurrencePoint | undefined = child ? original.recurrenceId : occurrence && recurrencePointFor(occurrence);
+  if (cut === undefined) throw new Error('Abra a ocorrência que você quer alterar.');
+  if (scope === 'this') {
+    await exception(cut, occurrence, edited);
+    await exclude([cut]);
+    return true;
+  }
+
+  if (!action.newId) throw new Error('Não foi possível criar o trecho seguinte da série.');
+  const plan = planRecurringChange(action, children);
+  const ended = plan.updates.find(entry => entry.id === series.id);
+  const next = plan.updates.find(entry => entry.id === action.newId);
+  if (!ended || !next) return false;
+  // The series ends before the occurrence, in the Life now and in Google next; its exceptions after it end with it.
+  const { problem: _problem, blocked: _blocked, ...pending } = series.googlePush ?? {};
+  const recurrence = endedBefore(seriesEvent.recurrence ?? [], cut);
+  await db.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify({ ...ended,
+    googlePush: { ...pending, fields: { ...pending.fields, recurrence }, ...(edited.googleNotify ? { notify: true } : {}) } }), series.id);
+  const afterCut = (point?: RecurrencePoint) => point !== undefined && (typeof point === 'number' ? point : +DateTime.fromISO(point))
+    >= (typeof cut === 'number' ? cut : +DateTime.fromISO(cut));
+  for (const item of children) if (afterCut(item.recurrenceId)) await db.runAsync('DELETE FROM entries WHERE id = ?', item.id);
+  // From the occurrence on, a new Google series with the changes, created by the Life.
+  const reference = { ...next, ...occurrenceDates(edited) };
+  const newRule = series.icalSeries ? !keepImportedRepeat : false;
+  const { googleSource: _source, googleEventId: _event, googleDetails: _details, googlePush: _push, googleCreated: _created,
+    googleMeetStatus: _meet, icalParentId: _parent, recurrenceId: _point, ...creation } = next;
+  const schedule = googleSchedule(reference);
+  // The new part keeps the series' Google color, unless another one was chosen now.
+  const colorId = edited.googleColorChoice !== undefined ? edited.googleColorChoice ?? undefined : seriesEvent.colorId;
+  // A series that ends after a number of occurrences keeps only the ones left after the cut.
+  const cutStart = typeof cut === 'number' ? DateTime.fromMillis(cut) : DateTime.fromISO(cut, { zone: series.zone });
+  // Occurrences Google keeps apart as exceptions still count, as they do in Google's rule.
+  const before = occurrences({ ...series, recurrenceRange: undefined },
+    DateTime.fromISO(series.startDay, { zone: series.zone }).minus({ days: 1 }), cutStart).length
+    + children.filter(item => item.recurrenceId !== undefined && !afterCut(item.recurrenceId)).length;
+  // Google's e-mail reminders go on too, unless the edit chose others.
+  const emailReminders = creation.emailReminders ?? effectiveReminders(seriesEvent.reminders, source.defaults ? JSON.parse(source.defaults) as GoogleReminder[] : [])
+    .flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
+  await queueCreation(db, { ...creation, googleAlertOverride: false, emailReminders }, false, false, source.sender ?? undefined, {
+    start: schedule.start, end: schedule.end, recurrence: newRule ? schedule.recurrence ?? [] : continuedFrom(seriesEvent.recurrence ?? [], before), ...(colorId ? { colorId } : {}),
+    ...carriedOver(seriesEvent, edited),
+  });
+  return true;
+}
+
+/** When the series starts: its first occurrence. */
+const seriesStart = (series: Entry): RecurrencePoint =>
+  series.allDay ? series.startDay : +DateTime.fromISO(`${series.startDay}T${series.startTime}`, { zone: series.zone });
+
+/**
+ * What the new part of a split series keeps from Google, as Google Agenda does: guests (not invited again), the video
+ * call, attachments, visibility and availability. A partial guest list is not copied, so nobody is dropped by mistake.
+ */
+function carriedOver(event: GoogleEvent, edited: Entry): Partial<GoogleCreateBody> {
+  // Guests changed in this edit go to the new part; they are e-mailed only if the user chose to.
+  const chosen = edited.googleGuests !== undefined || edited.optionalGuests !== undefined
+    ? googleGuestList(event.attendees, guestEmails(edited.googleGuests ?? googleGuestEmails(event.attendees).join(',')), edited.optionalGuests) ?? event.attendees
+    : event.attendees;
+  const attendees = !event.attendeesOmitted ? chosen?.flatMap(({ email, displayName, optional, resource, responseStatus, comment }) =>
+    email ? [{ email, displayName, optional, resource, responseStatus, comment }] : []) : undefined;
+  const { conferenceSolution, entryPoints } = event.conferenceData ?? {};
+  const attachments = event.attachments?.filter(item => item.fileUrl);
+  return {
+    ...(attendees?.length ? { attendees, ...(edited.googleNotify ? {} : { quietGuests: true as const }) } : {}),
+    // A call removed in this edit stays out.
+    ...(edited.meeting && conferenceSolution?.key?.type && entryPoints?.length ? { conferenceData: { conferenceSolution, entryPoints } } : {}),
+    ...(attachments?.length ? { attachments } : {}),
+    // Availability and visibility as the edit leaves them; Google's "confidential" has no other form in the Life.
+    visibility: event.visibility === 'confidential' && edited.visibility === 'private' ? 'confidential' : edited.visibility,
+    transparency: edited.busy ? 'opaque' : 'transparent',
+    ...permissionFields({ modify: false, invite: true, seeList: true }, edited.guestPermissions ?? googleGuestPermissions(event)),
+  };
+}
+
+const occurrenceDates = (entry: Entry) => ({ startDay: entry.startDay, endDay: entry.endDay, startTime: entry.startTime,
+  endTime: entry.endTime, allDay: entry.allDay, zone: entry.zone });
 
 async function applyRecurringMutation(transaction: SQLite.SQLiteDatabase, action: RecurringAction) {
   const rows = await transaction.getAllAsync<{ body: string }>(`SELECT body FROM entries
@@ -1116,8 +1545,9 @@ export async function setGoogleWriteDestination(sourceId: string, email: string 
   return !!result.changes;
 }
 
-export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string) {
-  await writeTransaction(transaction => queueCreation(transaction, entry, addMeet, sendInvites, inviteEmail));
+/** `quiet` adds the guests to the Google event without e-mailing them, as "Don't send" in Google Agenda. */
+export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string, quiet = false) {
+  await writeTransaction(transaction => queueCreation(transaction, entry, addMeet, sendInvites, inviteEmail, quiet ? { quietGuests: true } : undefined));
 }
 
 /** A calendar joined to the Google account allowed to create events in it; bind the calendar id. */
@@ -1128,8 +1558,10 @@ async function sendsToGoogle(db: SQLite.SQLiteDatabase, calendarId: string | nul
   return !!await db.getFirstAsync(`SELECT 1 ${writableGoogleCalendar}`, calendarId);
 }
 
-async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string) {
-  const body = googleCreateBody(entry, addMeet, sendInvites);
+async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string,
+  schedule?: Partial<GoogleCreateBody>) {
+  // A series continued from a Google series keeps Google's own rule and starts at the chosen occurrence.
+  const body = { ...googleCreateBody(entry, addMeet, sendInvites), ...schedule };
   const source = await transaction.getFirstAsync<{ id: string; primaryEmail: string | null; writeEmail: string; meetSupported: number }>(
     `SELECT g.id, g.primary_account_email AS primaryEmail, a.email AS writeEmail, g.meet_supported AS meetSupported ${writableGoogleCalendar}`,
     entry.calendarId);
@@ -1137,13 +1569,21 @@ async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, a
   if (entry.kind === 'away' && (!isWorkspaceAccount(source.primaryEmail) || source.primaryEmail !== source.writeEmail)) {
     throw new Error('Envie Fora do escritório pela agenda principal da sua conta de trabalho.');
   }
-  if (body.conferenceData && source.meetSupported !== 1) throw new Error('Esta agenda não permite criar Google Meet.');
-  if (body.attendees?.length && source.writeEmail !== inviteEmail) {
+  // Only a new video call needs Meet; a series split in the Life keeps the call it already has.
+  if (body.conferenceData?.createRequest && source.meetSupported !== 1) throw new Error('Esta agenda não permite criar Google Meet.');
+  // Invitations need the confirmed sender; guests carried over from a split series are not invited again.
+  if (body.attendees?.length && !body.quietGuests && source.writeEmail !== inviteEmail) {
     throw new Error('A conta de envio mudou. Reabra o compromisso e confirme o envio dos convites.');
   }
-  const local = body.conferenceData ? { ...entry, googleMeetStatus: 'pending' } : entry;
-  await transaction.runAsync('INSERT INTO entries VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(local));
-  await transaction.runAsync('INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)', source.id, body.id, entry.id);
+  // The notifications go with the event, so afterwards they follow Google; an out-of-office block keeps them in the Life.
+  const local = { ...entry, googleAlertOverride: entry.kind === 'away', ...(body.conferenceData ? { googleMeetStatus: 'pending' as const } : {}) };
+  // A commitment kept only in the Life inside a Google agenda becomes this creation; a Google event never does.
+  const saved = await transaction.runAsync(`INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body
+    WHERE json_extract(entries.body, '$.googleSource') IS NULL AND NOT EXISTS (SELECT 1 FROM google_outbox WHERE entry_id = entries.id)`,
+    entry.id, entry.calendarId, JSON.stringify(local));
+  if (!saved.changes) throw changedInSync();
+  await transaction.runAsync(`INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)
+    ON CONFLICT(entry_id) DO UPDATE SET source_id = excluded.source_id, remote_id = excluded.remote_id WHERE google_creations.confirmed = 0`, source.id, body.id, entry.id);
   await transaction.runAsync('INSERT INTO google_outbox (entry_id, body, invite_email) VALUES (?, ?, ?)',
     entry.id, JSON.stringify(body), body.attendees?.length ? source.writeEmail : null);
 }
@@ -1224,18 +1664,83 @@ export async function completeGoogleCreation(job: GoogleCreateJob, event: Google
   if (!projected.calendarId) throw new Error('O evento sincronizado precisa de uma agenda Google.');
   const calendarId = projected.calendarId;
   await writeTransaction(async transaction => {
-    const row = await transaction.getFirstAsync<{ body: string }>('SELECT e.body FROM entries e JOIN google_outbox o ON o.entry_id = e.id WHERE e.id = ?', job.entryId);
+    const row = await transaction.getFirstAsync<{ body: string; request: string; defaults: string | null }>(`SELECT e.body, o.body AS request,
+      g.reminder_defaults AS defaults FROM entries e JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN google_sources g ON g.id = ? WHERE e.id = ?`,
+      job.sourceId, job.entryId);
     if (!row) return;
-    const next = adoptGoogleEntry(projected, JSON.parse(row.body) as Entry);
+    // Notifications or a color changed while the creation was on its way still have to reach Google.
+    const difference = creationDifference(event, JSON.parse(row.request) as GoogleCreateBody, row.defaults ? JSON.parse(row.defaults) as GoogleReminder[] : []);
+    const local = JSON.parse(row.body) as Entry;
+    const next = adoptGoogleEntry(projected, difference ? { ...local, googlePush: difference } : local);
     await transaction.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify(next), job.entryId);
     await transaction.runAsync('INSERT INTO google_events VALUES (?, ?, ?) ON CONFLICT(source_id, event_id) DO UPDATE SET body = excluded.body', job.sourceId, event.id, JSON.stringify(event));
     await confirmCreation(transaction, job.sourceId, calendarId, event);
   });
 }
 
+/** Changes of Google events waiting to be sent through the given agenda. */
+export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJob[]> {
+  const rows = await (await database()).getAllAsync<{ id: string; eventId: string | null; push: string }>(`SELECT id,
+    json_extract(body, '$.googleEventId') AS eventId, json_extract(body, '$.googlePush') AS push FROM entries
+    WHERE json_extract(body, '$.googleSource') = ? AND json_type(body, '$.googlePush') = 'object'
+      AND coalesce(json_extract(body, '$.googlePush.blocked'), 0) = 0 ORDER BY rowid`, sourceId);
+  return rows.flatMap(row => {
+    const push = JSON.parse(row.push) as GooglePush;
+    return row.eventId ? [{ entryId: row.id, eventId: row.eventId, body: pushBody(push), ...(push.notify ? { notify: true } : {}) }] : [];
+  });
+}
+
+/** Records the event Google returned and ends the pending change, unless the user changed it again meanwhile. */
+export async function completeGooglePush(sourceId: string, job: GooglePushJob, event: GoogleEvent) {
+  await writeTransaction(async transaction => {
+    // An occurrence changed on its own is new to the stored copy: Google returns it as an exception of the series.
+    await transaction.runAsync(`INSERT INTO google_events VALUES (?, ?, ?) ON CONFLICT(source_id, event_id) DO UPDATE SET body = excluded.body`,
+      sourceId, event.id, JSON.stringify(event));
+    const row = await transaction.getFirstAsync<{ body: string }>(`SELECT body FROM entries WHERE id = ?
+      AND json_extract(body, '$.googleSource') = ? AND json_extract(body, '$.googleEventId') = ?`, job.entryId, sourceId, job.eventId);
+    if (!row) return;
+    const { googlePush, ...stored } = JSON.parse(row.body) as Entry;
+    const entry = { ...stored, googleEventId: event.id };
+    if (!googlePush || JSON.stringify(pushBody(googlePush)) !== JSON.stringify(job.body)) return;
+    // The entry now shows the event as Google returned it, with the Life's own settings.
+    const projected = await projectStoredGoogleEntry(transaction, entry, await sourceDefaults(transaction, sourceId));
+    const confirmed = projected ? keepLocalGooglePreferences(projected, entry) : entry;
+    await transaction.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify(confirmed), job.entryId);
+  });
+}
+
+async function sourceDefaults(db: SQLite.SQLiteDatabase, sourceId: string) {
+  const row = await db.getFirstAsync<{ defaults: string | null }>('SELECT reminder_defaults AS defaults FROM google_sources WHERE id = ?', sourceId);
+  return row?.defaults ? JSON.parse(row.defaults) as GoogleReminder[] : [];
+}
+
+export async function noteGooglePushProblem(entryId: string, problem: string, blocked: boolean) {
+  await runWrite(`UPDATE entries SET body = json_set(body, '$.googlePush.problem', ?, '$.googlePush.blocked', json(?))
+    WHERE id = ? AND json_type(body, '$.googlePush') = 'object'`, problem, blocked ? 'true' : 'false', entryId);
+}
+
+/** Drops a change that has not reached Google and shows the event as Google has it. */
+async function discardGooglePush(transaction: SQLite.SQLiteDatabase, entryId: string) {
+  const row = await transaction.getFirstAsync<{ body: string; defaults: string | null }>(`SELECT e.body, g.reminder_defaults AS defaults FROM entries e
+    LEFT JOIN google_sources g ON g.id = json_extract(e.body, '$.googleSource') WHERE e.id = ? AND json_type(e.body, '$.googlePush') = 'object'`, entryId);
+  if (!row) return false;
+  const { googlePush: _push, ...saved } = JSON.parse(row.body) as Entry;
+  const entry = { ...saved, color: '', googleAlertOverride: false };
+  const defaults = row.defaults ? JSON.parse(row.defaults) as GoogleReminder[] : [];
+  const projected = await projectStoredGoogleEntry(transaction, entry, defaults);
+  const { remote, master } = await storedGoogleEvent(transaction, entry.googleSource ?? null, entry.googleEventId);
+  const restored = projected ? keepLocalGooglePreferences(projected, entry) : remote ? (() => {
+    const details = googleEventDetails(remote, { defaultReminders: defaults }, master, googleColorPalette);
+    return applyGoogleReminders({ ...entry, googleDetails: { ...entry.googleDetails, ...details } }, details);
+  })() : entry;
+  await transaction.runAsync('UPDATE entries SET body = ? WHERE id = ?', JSON.stringify(restored), entryId);
+  return true;
+}
+
 export async function cancelGoogleCreation(entryId: string) {
   await writeTransaction(async transaction => {
     const row = await transaction.getFirstAsync<{ attempted: number }>('SELECT attempted FROM google_outbox WHERE entry_id = ?', entryId);
+    if (!row && await discardGooglePush(transaction, entryId)) return;
     if (!row) throw new Error('O envio já terminou. Abra o evento novamente.');
     await transaction.runAsync('DELETE FROM google_outbox WHERE entry_id = ?', entryId);
     await transaction.runAsync("UPDATE entries SET body = json_remove(body, '$.googleMeetStatus') WHERE id = ? AND json_extract(body, '$.googleSource') IS NULL", entryId);

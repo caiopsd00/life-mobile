@@ -1,10 +1,11 @@
 import { requireOptionalNativeModule } from 'expo';
 import * as db from '../storage';
-import { addGoogleMeetConference, allowsGoogleMeet, calendarAccessRank, createGoogleEvent, GoogleCalendarHttpError, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, type GoogleCalendar } from './api';
+import { addGoogleMeetConference, allowsGoogleMeet, calendarAccessRank, calendarCanEdit, createGoogleEvent, deleteGoogleEvent, GoogleCalendarHttpError, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, moveGoogleEvent, patchGoogleEvent, type GoogleCalendar, type GoogleEvent } from './api';
 import { confirmedOutOfOffice, isWorkspaceAccount, isLifeCreation } from './create';
 import { getMyGooglePhoto, mergeSuggestions, queryGooglePeople, warmGoogleContacts, type ContactSuggestion, type PeopleSource } from './people';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
 import { errorMessage } from '../text';
+import type { RecurringAction } from '../recurringEvents';
 
 type Credential = { email: string; accessToken: string };
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
@@ -79,6 +80,74 @@ export const createMeetForGoogleEvent = (entryId: string, requestId: string) => 
     throw error;
   }
 });
+
+/**
+ * Deletes a Google event, or the chosen part of a series, in Google right away and then in the Life. Without a
+ * connection nothing changes, so a deleted event never comes back with the next sync.
+ */
+export const removeGoogleEvent = (entryId: string, action?: RecurringAction, notify = false) => queue(async () => {
+  if (!native?.authorizeCreate) throw new Error('Abra o Life em um build Android para excluir eventos do Google.');
+  const plans = action?.scope === 'until' ? await db.planGoogleRangeDeletion(action) : [await db.planGoogleDeletion(entryId, action)];
+  const credential = await authorize(() => native.authorizeCreate!(plans[0].email, false));
+  if (!credential || credential.email !== plans[0].email) throw new Error('Autorize novamente o envio de eventos desta conta Google.');
+  // Each occurrence finishes on its own: if one fails, the ones already deleted stay deleted in both places.
+  for (const [index, plan] of plans.entries()) {
+    try {
+      if (plan.recurrence) {
+        const series = await patchGoogleEvent(credential.accessToken, plan.sourceId, plan.eventId, { recurrence: plan.recurrence }, notify);
+        await db.finishGoogleDeletion(plan, series);
+        await dropStrandedOccurrences(credential.accessToken, plan.sourceId, series);
+      } else {
+        await deleteGoogleEvent(credential.accessToken, plan.sourceId, plan.eventId, notify);
+        await db.finishGoogleDeletion(plan);
+      }
+    } catch (error) {
+      // Already gone from Google: the Life only catches up.
+      if (error instanceof GoogleCalendarHttpError && error.status === 404 && !plan.recurrence) { await db.finishGoogleDeletion(plan); continue; }
+      const done = plans.length > 1 && index ? ` ${index} de ${plans.length} ocorrências já foram excluídas.` : '';
+      if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 403 || error.status === 400)) {
+        throw new Error(`O Google recusou a exclusão. Confira a permissão de escrita desta agenda.${done}`);
+      }
+      if (done && error instanceof Error) throw new Error(`${error.message}${done}`);
+      throw error;
+    }
+  }
+});
+
+/** Moves a Google event, or a whole series, to another agenda of the same account, e-mailing the guests only if asked. */
+export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, notify = false) => queue(async () => {
+  if (!native?.authorizeCreate) throw new Error('Abra o Life em um build Android para mudar a agenda de eventos do Google.');
+  const plan = await db.planGoogleMove(entryId, calendarId);
+  const credential = await authorize(() => native.authorizeCreate!(plan.email, false));
+  if (!credential || credential.email !== plan.email) throw new Error('Autorize novamente o envio de eventos desta conta Google.');
+  try {
+    await moveGoogleEvent(credential.accessToken, plan.sourceId, plan.eventId, plan.destination, notify);
+  } catch (error) {
+    if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 403 || error.status === 400)) {
+      throw new Error('O Google recusou a mudança de agenda. Só o organizador muda a agenda, e só de eventos comuns.');
+    }
+    throw error;
+  }
+  await db.finishGoogleMove(plan);
+});
+
+/**
+ * After the Life shortens a series in Google, deletes the occurrences of it that had been changed on their own and
+ * now fall after its end, as Google Agenda does with "this and following"; Google would keep them as stray copies.
+ */
+async function dropStrandedOccurrences(token: string, sourceId: string, series: GoogleEvent) {
+  const gone: string[] = [];
+  for (const eventId of await db.strandedGoogleExceptions(sourceId, series)) {
+    try {
+      await deleteGoogleEvent(token, sourceId, eventId);
+      gone.push(eventId);
+    } catch (error) {
+      if (error instanceof GoogleCalendarHttpError && error.status === 404) gone.push(eventId);
+      else break;
+    }
+  }
+  await db.cancelStoredGoogleOccurrences(sourceId, gone);
+}
 
 export function setGoogleCreationPermission(email: string, enable: boolean) {
   return queue(async () => {
@@ -184,6 +253,20 @@ export async function searchGooglePeople(email: string, text: string, signal?: A
 
 type Candidate = { calendar: GoogleCalendar; credential: Credential; rank: number };
 
+/** Why a change of notifications or color did not reach Google, and whether trying again could help. */
+function pushError(error: unknown) {
+  if (error instanceof GoogleCalendarHttpError && (error.status === 404 || error.status === 410)) {
+    return { problem: 'O evento não existe mais nesta agenda do Google. Sincronize para atualizar.', blocked: true };
+  }
+  if (error instanceof GoogleCalendarHttpError && error.status === 400) {
+    return { problem: 'O Google recusou esta mudança. Desfaça-a ou ajuste o evento e salve de novo.', blocked: true };
+  }
+  if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 401 || error.status === 403)) {
+    return { problem: 'O Google recusou a alteração. Confira a permissão de envio desta conta.', blocked: false };
+  }
+  return { problem: errorText(error), blocked: false };
+}
+
 function creationError(error: unknown) {
   if (error instanceof GoogleCalendarHttpError && error.status === 400) return 'O Google recusou os dados do evento. Interrompa o envio e revise o compromisso.';
   if (error instanceof GoogleCalendarHttpError && !error.limited && (error.status === 401 || error.status === 403)) {
@@ -230,7 +313,7 @@ async function synchronize(initial?: Credential, writeCredential?: Credential): 
           available.set(calendar.id, { calendar, credential, rank });
         }
         const currentWriter = writers.get(calendar.id);
-        if (account.canCreate && rank >= 2) {
+        if (account.canCreate && calendarCanEdit(rank)) {
           const workspacePrimary = calendar.primary === true && isWorkspaceAccount(credential.email);
           const currentPrimary = currentWriter?.calendar.primary === true && isWorkspaceAccount(currentWriter.credential.email);
           if (!currentWriter || (workspacePrimary !== currentPrimary ? workspacePrimary :
@@ -297,7 +380,8 @@ async function synchronize(initial?: Credential, writeCredential?: Credential): 
     if (!writer || !native.authorizeCreate) continue;
     const email = writer.credential.email;
     const jobs = await db.listGoogleCreateJobs(id);
-    if (!jobs.length) continue;
+    const pushes = await db.listGooglePushJobs(id);
+    if (!jobs.length && !pushes.length) continue;
     let writeToken = writeTokens.get(email);
     try {
       if (!writeToken) {
@@ -352,6 +436,21 @@ async function synchronize(initial?: Credential, writeCredential?: Credential): 
         const problem = creationError(error);
         await db.noteGoogleCreationProblem(job.entryId, problem, blocked);
         problems.set(email, problem);
+        changed = true;
+        if (!blocked) break;
+      }
+    }
+    // Notifications and colors changed in the Life for events that already exist in Google.
+    for (const push of pushes) {
+      try {
+        const event = await patchGoogleEvent(writeToken.accessToken, id, push.eventId, push.body, push.notify);
+        await db.completeGooglePush(id, push, event);
+        changed = true;
+        if (push.body.recurrence) await dropStrandedOccurrences(writeToken.accessToken, id, event);
+      } catch (error) {
+        const { problem, blocked } = pushError(error);
+        await db.noteGooglePushProblem(push.entryId, problem, blocked);
+        problems.set(email, blocked ? 'Há uma alteração do Life que o Google não aceitou.' : problem);
         changed = true;
         if (!blocked) break;
       }

@@ -50,10 +50,14 @@ class LifeAlarmsModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("LifeAlarms")
+        Function("takeOpenedAlarm") { OpenedAlarm.take(context) }
         Function("status") { AlarmQueue.status(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
+        Function("dismissals") { AlarmQueue.dismissals(context) }
+        Function("quickAlarms") { AlarmQueue.quickRequests(context) }
+        AsyncFunction("acknowledgeQuickAlarms") { keys: List<String> -> AlarmQueue.acknowledgeQuickAlarms(context, keys) }
         AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
         AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->

@@ -70,9 +70,43 @@ describe('consultas do Assistente', () => {
       { events: [...events, event('almoco', 'Almoço', '2027-03-03', '12:00', '13:00', { busy: false })], calendars }, now);
     expect(free.days).toEqual([{ day: '2027-03-03', weekday: 'qua', free: ['08:00-15:00', '16:00-18:00'] }]);
   });
+
+  it('filtra por participantes de um domínio sem contar o usuário nem salas, e não revela os e-mails', () => {
+    const work = { ...google, googleSource: 'eu@empresa.com' } as Calendar;
+    const guests = (...emails: string[]) => ({ calendarId: 'trabalho', googleDetails: { reminders: [], usesDefaultReminders: true, attendees: emails.map(email => ({ email })) } });
+    const meetings = [
+      event('time', 'Daily', '2027-03-02', '09:00', '09:15', guests('eu@empresa.com', 'ana@empresa.com', 'bob@cliente.com')),
+      event('foco', 'Foco', '2027-03-02', '10:00', '12:00', guests('eu@empresa.com')),
+      event('sala', 'Bloqueio da sala', '2027-03-02', '14:00', '15:00', { calendarId: 'trabalho', googleDetails: { reminders: [], usesDefaultReminders: true, attendees: [
+        { email: 'eu@empresa.com' }, { email: 'sala@resource.calendar.google.com', resource: true }] } }),
+      event('cliente', 'Cliente', '2027-03-03', '15:00', '16:00', guests('eu@empresa.com', 'bob@cliente.com')),
+    ];
+    const data = { events: meetings, alarms: [], calendars: [pessoal, work] };
+    const company = searchAgenda({ kind: 'event', guestDomain: 'empresa.com' }, data, now).results;
+    expect(company).toEqual([expect.objectContaining({ id: 'time', guests: { count: 2, domains: ['cliente.com', 'empresa.com'] } })]);
+    expect(JSON.stringify(company)).not.toContain('ana@');
+    expect(searchAgenda({ kind: 'event', withGuests: false }, data, now).results.map(item => item.id)).toEqual(['foco', 'sala']);
+  });
 });
 
 describe('propostas em lote', () => {
+  it('define os despertadores de um compromisso, copiando as configurações de um despertador avulso', () => {
+    const synced = event('google', 'Reunião', '2027-03-02', '10:00', '11:00', { calendarId: 'trabalho', googleSource: 'g1',
+      alarms: [{ id: 'kept', alarmOffset: 15, alarmTime: '09:00', sound: 'default', vibrate: true, snooze: 10 }] });
+    const lembrete = { ...alarm('lembrete', 'Preparar a reunião', '09:30', []), sound: 'silent' as const, snooze: 5, ringMinutes: 2 };
+    const [item] = prepareBatch('update_events', { items: [{ id: 'google', alarms: [
+      { offset: 30, copyFrom: 'lembrete', vibrate: false }, { offset: 15, text: 'Entrar na call' },
+    ] }] }, context({ google: synced, lembrete }));
+    expect(item.problem).toBeUndefined();
+    expect(item.entry).toMatchObject({ mode: 'alarm', alarms: [
+      { id: 'novo-1', alarmOffset: 30, text: 'Preparar a reunião', sound: 'silent', snooze: 5, ringMinutes: 2, vibrate: false },
+      { id: 'kept', alarmOffset: 15, text: 'Entrar na call', sound: 'default', rampSeconds: 45 },
+    ] });
+    expect(item.changes).toContain('Despertadores: 15 min antes → 30 min antes "Preparar a reunião"; 15 min antes "Entrar na call"');
+    const [off] = prepareBatch('update_events', { items: [{ id: 'google', alarms: [] }] }, context({ google: item.entry! }));
+    expect(off.entry?.mode).not.toBe('alarm');
+  });
+
   it('cria vários despertadores de um print com os padrões do usuário', () => {
     const items = prepareBatch('create_alarms', { items: [
       { startTime: '06:00', weekdays: [1, 2, 3, 4, 5], title: 'Trabalho', group: 'Semana' },
@@ -107,13 +141,33 @@ describe('propostas em lote', () => {
   it('protege eventos do Google, ids desconhecidos e repetidos', () => {
     const synced = event('google', 'Reunião', '2027-03-02', '10:00', '11:00', { calendarId: 'trabalho', googleSource: 'g1' });
     const items = prepareBatch('update_events', { items: [
-      { id: 'google', title: 'Outro nome' }, { id: 'google', status: 'done' }, { id: 'sumiu', title: 'X' },
+      { id: 'google', calendar: 'Pessoal' }, { id: 'google', status: 'done' }, { id: 'sumiu', title: 'X' },
     ] }, context({ google: synced }));
-    expect(items[0].problem).toMatch(/Google Agenda/);
+    expect(items[0].problem).toMatch(/não mudam de agenda/);
     expect(items[1].problem).toMatch(/repetido/);
     expect(items[2].problem).toMatch(/Não encontrei/);
     const allowed = prepareBatch('update_events', { items: [{ id: 'google', status: 'done' }] }, context({ google: synced }));
     expect(allowed[0]).toMatchObject({ operation: 'edit', changes: ['Status: — → done'] });
+    expect(allowed[0]).not.toHaveProperty('google');
+    // Notifications and Google's colors of a Google event go to Google after the approval; other colors are refused.
+    const sent = prepareBatch('update_events', { items: [{ id: 'google', notificationOffsets: [15] }] }, context({ google: synced }));
+    expect(sent[0]).toMatchObject({ google: true, entry: { offsets: [15] } });
+    // Title and time of a Google event in an agenda with sending also go to Google; a series takes text only.
+    const moved = prepareBatch('update_events', { items: [{ id: 'google', title: 'Outro nome', startTime: '15:00' }] }, context({ google: synced }));
+    expect(moved[0]).toMatchObject({ google: true, entry: { title: 'Outro nome', startTime: '15:00', endTime: '16:00' } });
+    const series = { ...synced, icalSeries: true };
+    expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: series }))[0].problem).toMatch(/editor/);
+    const readOnly = { ...synced, calendarId: 'feriados' };
+    expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'X' }] }, context({ google: readOnly }))[0].problem).toMatch(/não recebe alterações/);
+    // An invitation the organizer did not open to changes keeps its time, as in Google Agenda; notifications still change.
+    const invited = { ...synced, googleDetails: { reminders: [], usesDefaultReminders: true, organizer: { email: 'chefe@empresa.com' } } };
+    expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: invited }))[0].problem)
+      .toMatch(/só quem organiza este evento \(chefe@empresa.com\)/);
+    expect(prepareBatch('update_events', { items: [{ id: 'google', notificationOffsets: [15] }] }, context({ google: invited }))[0].problem).toBeUndefined();
+    const colors = prepareBatch('update_events', { items: [{ id: 'google', color: '#dc2127' }] }, context({ google: synced }));
+    expect(colors[0]).toMatchObject({ google: true, entry: { color: '#dc2127' } });
+    expect(prepareBatch('update_events', { items: [{ id: 'google', color: '#cae211' }] }, context({ google: synced }))[0].problem)
+      .toMatch(/cores do Google Agenda/);
     expect(prepareBatch('delete_records', { ids: ['google'] }, context({ google: synced }))[0].problem).toMatch(/Google Agenda/);
   });
 

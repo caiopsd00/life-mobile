@@ -28,5 +28,7 @@
         <activity android:name=".RingActivity" android:exported="false" android:directBootAware="true" android:excludeFromRecents="true"
             android:launchMode="singleTop" android:taskAffinity="${applicationId}.alarm" android:showWhenLocked="true" android:turnScreenOn="true"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+        <activity android:name=".OpenAlarmActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true"
+            android:taskAffinity="" android:theme="@android:style/Theme.NoDisplay" />
     </application>
 </manifest>

@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
 import { parseCalendarFile } from '../src/calendarImport';
-import { localGoogleEventSettings } from '../src/googleCalendar/projection';
+import { localGoogleEventSettings } from '../src/googleCalendar/update';
 import { editImportedTiming, moveImportedException } from '../src/icalSchedule';
 import { alarmPauseFor, alertJobs, appearsInTimeline, changeEntryAlert, entryAlerts, freshEntry, hasAlarm, legacyEntry, maxRingMinutes, maxSnooze, newEventAlarm,
   nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry } from '../src/model';

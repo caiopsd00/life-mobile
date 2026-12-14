@@ -6,7 +6,8 @@ import { memo, useEffect, useState } from 'react';
 import { Animated, Easing, Image, Pressable, Text, View } from 'react-native';
 import type { Calendar, Entry } from './model';
 import { attachmentUri } from './chatgpt/attachments';
-import { explainToolFailure, pendingAssistantAction, type Attachment, type ChatMessage, type Proposal, type ToolTrace } from './chatgpt/history';
+import { explainToolFailure, pendingAssistantAction, type Attachment, type ChatMessage, type MessageCost, type Proposal, type ToolTrace } from './chatgpt/history';
+import { effortLabel, formatCost, shortModel, type Effort } from './chatgpt/openrouter';
 import { Button, Card, ErrorLabel, Icon, ModalCard, Txt, s, useTheme } from './ui';
 
 /** One message of the conversation: the user's text and attachments, or the assistant's answer with its details and proposals. */
@@ -23,7 +24,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
   const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
   const openTime = () => setShowTime(true);
   const interrupted = !fromUser && message.status === 'pending' && !working;
-  const details = !fromUser && !!(message.reasoning || message.traces?.length || message.text && (message.error || interrupted));
+  const details = !fromUser && !!(message.reasoning || message.traces?.length || message.cost || message.text && (message.error || interrupted));
   const info = fromUser ? undefined : working ?? (!message.text
     ? message.error ?? (interrupted ? 'Resposta interrompida.' : undefined)
     : undefined);
@@ -57,6 +58,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
           <AssistantText text={message.reasoning} muted size={12} />
         </View>}
         {message.traces?.map((trace, index) => <ToolLog key={`${trace.name}:${index}`} trace={trace} />)}
+        {!!message.cost && <Txt muted size={12}>{costDetails(message.cost)}</Txt>}
         {!!message.text && <ErrorLabel message={message.error} />}
         {!!message.text && interrupted && <Txt muted size={13}>Resposta interrompida.</Txt>}
       </>}
@@ -66,6 +68,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
       {!!message.batch && <AssistantBatchCard batch={message.batch} disabled={disabled || !!working}
         approve={indexes => decideBatch(message, indexes)} deny={() => decideBatch(message, null)} />}
       {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
+      {!!message.cost && !working && <Txt muted size={11}>{costLine(message.cost)}</Txt>}
     </>}
     {showTime && <ModalCard title={author} icon="time-outline" close={() => setShowTime(false)}>
       <Txt muted>{DateTime.fromMillis(message.at).toFormat("dd/MM/yyyy 'às' HH:mm")}</Txt>
@@ -149,6 +152,24 @@ const failureLabels = {
   INVALID_ACTION: 'Ação inválida',
   TOOL_RUNTIME: 'Falha interna',
 };
+
+const thousands = (value: number) => String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+const effortName = (effort: string | null) => effort ? effortLabel[effort as Effort] ?? effort : 'padrão do modelo';
+/** Under each answer: what it cost, which model answered and at which reasoning level. */
+export function costLine(cost: MessageCost) {
+  return [cost.total === null ? 'Custo indisponível' : formatCost(cost.total), shortModel(cost.model), effortName(cost.effort)].join(' · ');
+}
+/** In the details: tokens, cache, reasoning, calls and the summary of older messages. */
+export function costDetails(cost: MessageCost) {
+  const { usage } = cost;
+  return [
+    `Entrada: ${thousands(usage.prompt)} tokens${usage.cached ? ` (${thousands(usage.cached)} do cache)` : ''}`,
+    `Saída: ${thousands(usage.completion)} tokens${usage.reasoning ? ` (${thousands(usage.reasoning)} de raciocínio)` : ''}`,
+    `${cost.steps} chamada${cost.steps === 1 ? '' : 's'} ao modelo${cost.provider ? ` via ${cost.provider}` : ''}`,
+    cost.compaction ? `Resumo do histórico (${shortModel(cost.compaction.model)}): ${cost.compaction.cost === null ? 'custo indisponível' : formatCost(cost.compaction.cost)}` : '',
+    usage.cost === null ? 'O provedor não informou o preço de alguma chamada.' : '',
+  ].filter(Boolean).join('\n');
+}
 
 function ToolLog({ trace }: { trace: ToolTrace }) {
   const t = useTheme();

@@ -7,7 +7,8 @@ import { googlePeopleAvailable, searchGooglePeople, setGooglePeopleAccess } from
 import { listGoogleAccounts } from './storage';
 import { errorMessage } from './text';
 import { alarmDuration } from './AlarmSettings';
-import { Button, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
+import type { GuestPermissions } from './model';
+import { Button, Chip, ErrorLabel, Field, Icon, IconButton, Toggle, Txt, s, useTheme } from './ui';
 
 const pageSize = 8;
 const attendeeStatus: Record<string, string> = {
@@ -38,10 +39,13 @@ function GuestIdentity({ person, note }: { person: ContactSuggestion; note?: str
   </>;
 }
 
-export function GoogleGuestPicker({ account, guests, savedContacts, localContacts, query, onChange, onQuery, onResolve }: {
+export function GoogleGuestPicker({ account, guests, savedContacts, localContacts, query, onChange, onQuery, onResolve, optional, onOptional, permissions, onPermissions }: {
   account?: string; guests: string; query: string; localContacts: ContactSuggestion[]; savedContacts?: ContactSuggestion[];
   onChange: (guests: string, contacts: ContactSuggestion[]) => void; onQuery: (query: string) => void;
   onResolve: (contacts: ContactSuggestion[]) => void;
+  /** Guests marked optional and what guests may do, as Google Agenda lets the organizer choose. */
+  optional?: string[]; onOptional?: (emails: string[]) => void;
+  permissions?: GuestPermissions; onPermissions?: (permissions: GuestPermissions) => void;
 }) {
   const [remote, setRemote] = useState<{ query: string; account: string; people: ContactSuggestion[] }>();
   const [permission, setPermission] = useState<{ account: string; enabled: boolean }>();
@@ -51,6 +55,7 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
   const attempted = useRef(new Set<string>());
   const t = useTheme();
   const recipients = guestEmails(guests);
+  const optionalSet = new Set((optional ?? []).map(email => email.toLowerCase()));
   const candidates = guestEmails(query);
   const canAdd = candidates.length > 0 && candidates.every(isGuestEmail);
   const canSearch = !!account && googlePeopleAvailable && permission?.account === account && permission.enabled;
@@ -137,6 +142,8 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
     <Txt bold size={15}>Participantes</Txt>
     {recipients.map(email => <View key={email.toLowerCase()} style={[s.row, { minHeight: 42 }]}>
       <GuestIdentity person={byEmail.get(email.toLowerCase()) ?? { email }} />
+      {onOptional && <Chip text="Opcional" selected={optionalSet.has(email.toLowerCase())} onPress={() => onOptional(optionalSet.has(email.toLowerCase())
+        ? (optional ?? []).filter(item => item.toLowerCase() !== email.toLowerCase()) : [...(optional ?? []), email])} />}
       <IconButton icon="close-outline" label={`Remover ${email}`}
         onPress={() => onChange(recipients.filter(value => value !== email).join(', '), [])} />
     </View>)}
@@ -158,6 +165,12 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
     </Pressable>)}
     {canAdd && <Button title={candidates.length === 1 ? 'Adicionar e-mail' : 'Adicionar e-mails'} variant="secondary"
       onPress={addTyped} />}
+    {permissions && onPermissions && recipients.length > 0 && <>
+      <Txt bold size={14}>Os convidados podem</Txt>
+      <Toggle label="Modificar o evento" value={permissions.modify} onChange={modify => onPermissions({ ...permissions, modify })} />
+      <Toggle label="Convidar outras pessoas" value={permissions.invite} onChange={invite => onPermissions({ ...permissions, invite })} />
+      <Toggle label="Ver a lista de convidados" value={permissions.seeList} onChange={seeList => onPermissions({ ...permissions, seeList })} />
+    </>}
   </>;
 }
 

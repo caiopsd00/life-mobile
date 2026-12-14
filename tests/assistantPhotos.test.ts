@@ -58,6 +58,7 @@ vi.mock('expo-image-manipulator', () => {
 
 import { photoScale, pickPhotos } from '../src/chatgpt/attachments';
 import { answerChat, messagesWithPhotos, type Respond } from '../src/chatgpt/chat';
+import { reply } from './support/steps';
 import { contextText, type Attachment, type Message, type UserMessage } from '../src/chatgpt/history';
 
 const photo = (key: string): Attachment => ({ kind: 'image', key, name: `${key}.jpg`, mime: 'image/jpeg', size: 1000 });
@@ -129,15 +130,15 @@ it('envia as fotos mais novas inteiras e troca as antigas por um aviso quando pa
 });
 
 it('manda ao modelo cada foto da mensagem e só um aviso para as fotos antigas', async () => {
-  const encode = vi.fn(async (file: Attachment) => ({ type: 'input_image' as const, image_url: `data:${file.key}`, detail: 'high' as const }));
-  const respond = vi.fn<Respond>().mockResolvedValue([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Pronto.' }] }]);
+  const encode = vi.fn(async (file: Attachment) => ({ type: 'image_url' as const, image_url: { url: `data:${file.key}`, detail: 'high' as const } }));
+  const respond = vi.fn<Respond>().mockResolvedValue(reply('Pronto.'));
   const now = DateTime.fromISO('2027-01-04T16:20:00', { zone: 'America/Sao_Paulo' });
   await answerChat({ respond, encode, summary: '', now, eventId: 'fixture',
     recent: [asked(40, 'a'), answered('Proposta enviada.'), asked(45, 'b', 'Agora estes')] });
-  const input = respond.mock.calls[0][0].input as { role: string; content: string | { type: string }[] }[];
+  const [system, ...input] = respond.mock.calls[0][0].messages as { role: string; content: string | { type: string }[] }[];
   expect(input[0].content).toEqual(expect.stringContaining('não foram reenviadas'));
   const latest = input[2].content as { type: string }[];
-  expect(latest.filter(part => part.type === 'input_image')).toHaveLength(45);
+  expect(latest.filter(part => part.type === 'image_url')).toHaveLength(45);
   expect(encode).toHaveBeenCalledTimes(45);
-  expect(respond.mock.calls[0][0].instructions).toContain('analise cada uma, na ordem, sem pular nenhuma');
+  expect(system.content).toContain('analise cada uma, na ordem, sem pular nenhuma');
 });

@@ -87,6 +87,93 @@ fun main() {
     check(afterRestart.dismissPending(snoozeId, snoozeAt, snoozed = true, now = 103L))
     check(afterRestart.pendingAlarm("tomorrow", 86_400_100L, snoozed = false) != null)
     check(afterRestart.snoozes(103L).isEmpty())
+    // Snoozes return together: each ringing alarm brings the snoozed ones, the snooze counts from
+    // the latest snooze, and mixed snooze lengths use the app's default. Notifications bring nothing.
+    val minute = 60_000L
+    fun grouped(id: String, at: Long, snooze: Int) = alarm(id, at).put("snooze", snooze).put(GROUP_SNOOZE, 7)
+    val groupSources = JSONObject().put("seven", "v1").put("sevenOne", "v1").put("later", "v1").put("note", "v1")
+    val group = AlarmTurns()
+    group.replace(listOf(grouped("seven", 0L, 10), grouped("sevenOne", minute, 5), grouped("later", 5 * minute, 10),
+        alarm("note", 4 * minute).put("mode", "notification")), groupSources, JSONObject(), 0L, 0L)
+    group.collect(ALARM, 0L)
+    val firstSnooze = checkNotNull(group.finish(checkNotNull(group.selectAlarm(0L)), 30_000L, snooze = true))
+    check(firstSnooze.snoozed?.getLong("at") == 30_000L + 10 * minute && firstSnooze.minutes == 10)
+    // The closing screen names the action and the alarm.
+    check(closingMessage("Academia", true, firstSnooze) { "07:20" } == ("Soneca de 10 minutos ativada" to "Academia · volta às 07:20"))
+    check(closingMessage("", false, null) { "" } == ("Despertador desativado" to "Despertador"))
+    check(closingMessage("Academia", true, AlarmFinish(null)) { "" }.first == "Soneca não agendada")
+    check(listOf(1, 60, 90, 120).map(::snoozeLength) == listOf("1 minuto", "1 hora", "1 h 30 min", "2 horas"))
+    group.collect(ALARM, minute)
+    check(group.waiting(ALARM).map { it.getString("source") } == listOf("sevenOne", "seven"))
+    check(group.finish(checkNotNull(group.selectAlarm(minute)), minute + 10_000L, snooze = true)?.snoozed?.getLong("at") == 6 * minute + 10_000L)
+    check(group.finish(checkNotNull(group.selectAlarm(minute + 20_000L)), minute + 20_000L, snooze = true) != null)
+    check(group.snoozes(minute + 20_000L).map { it.getLong("at") } == listOf(8 * minute + 20_000L, 8 * minute + 20_000L))
+    group.collect("notification", 4 * minute)
+    check(group.snoozes(4 * minute).size == 2)
+    group.collect(ALARM, 5 * minute)
+    check(group.snoozes(5 * minute).isEmpty())
+    check(group.waiting(ALARM).map { it.getString("source") } == listOf("later", "sevenOne", "seven"))
+    // Dismissing the snoozes pulled forward records when they rang, not the snooze time they had.
+    for (step in 0L..2L) check(group.finish(checkNotNull(group.selectAlarm(5 * minute + step)), 5 * minute + step, snooze = false) != null)
+    check(group.dismissals().all { it.getLong("at") <= 5 * minute + 2 })
+    println("Sonecas sincronizadas OK")
+
+    // Dismissals are listed newest first; each new one clears those older than 12 hours.
+    val hour = 60 * minute
+    val history = AlarmTurns()
+    history.replace(listOf(alarm("old", 0L), alarm("ringing", 13 * hour), alarm("upcoming", 20 * hour)), groupSources
+        .put("old", "v1").put("ringing", "v1").put("upcoming", "v1"), JSONObject(), 0L, 0L)
+    history.collect(ALARM, 0L)
+    check(history.finish(checkNotNull(history.selectAlarm(0L)), minute, snooze = false) != null)
+    history.collect(ALARM, 13 * hour)
+    check(history.finish(checkNotNull(history.selectAlarm(13 * hour)), 13 * hour + minute, snooze = false) != null)
+    check(history.dismissals().map { it.getString("source") } == listOf("ringing"))
+    check(history.dismissPending("upcoming", 20 * hour, snoozed = false, now = 14 * hour))
+    val restored = AlarmTurns(JSONObject(history.encode().toString())).dismissals()
+    check(restored.map { it.getString("source") to it.getString("how") } == listOf("upcoming" to "upcoming", "ringing" to "ring"))
+    check(restored.first().getLong("dismissedAt") == 14 * hour)
+    println("Desativados recentes OK")
+    // A custom tone rings last; the volume keys snooze every standard alarm together and leave it.
+    val queue = AlarmTurns()
+    val toneSources = JSONObject().put("music", "v1").put("gym", "v1").put("pill", "v1")
+    queue.replace(listOf(alarm("music", 0L).put("sound", "custom").put("snooze", 10), alarm("gym", 0L).put("snooze", 10),
+        alarm("pill", 0L).put("sound", "silent").put("snooze", 10)), toneSources, JSONObject(), 0L, 0L)
+    queue.collect(ALARM, 0L)
+    val ringing = checkNotNull(queue.selectAlarm(0L))
+    check(ringing.getString("source") != "music")
+    val volume = queue.snoozeAll(ringing, 30_000L)
+    check(volume.size == 2 && volume.all { it.snoozed?.getLong("at") == 30_000L + 10 * minute })
+    check(checkNotNull(queue.selectAlarm(30_000L)).getString("source") == "music")
+    check(queue.snoozeAll(checkNotNull(queue.selectAlarm(30_000L)), 31_000L).isEmpty())
+    check(queue.waiting(ALARM).map { it.getString("source") } == listOf("music"))
+    println("Volume e toque diferente OK")
+    // Event notification buttons: create, show as existing, ring natively, and hand over to the app's plan.
+    val day = 10 * hour
+    val agenda = AlarmTurns()
+    agenda.replace(listOf(alarm("meeting", day - 2 * hour).put("mode", "notification")), JSONObject().put("meeting", "v1"), JSONObject(), 0L, 0L)
+    check(agenda.quickChoices(day, 0L).map { it.minutes to it.exists } == listOf(60 to false, 30 to false))
+    check(agenda.quickChoices(day, day - 40 * minute).map { it.minutes } == listOf(30))
+    val template = JSONObject().put("snooze", 10).put("sound", "default").put("toneUri", "content://x").put("title", "x")
+    val created = checkNotNull(agenda.addQuick("meeting", day, 60, template, 0L))
+    check(created.getLong("at") == day - hour && !created.has("toneUri") && !created.has("title"))
+    check(agenda.addQuick("meeting", day, 60, template, 0L) == null)
+    check(agenda.quickChoices(day, 0L).first().exists)
+    // A new plan keeps it while the app has not saved it.
+    agenda.replace(emptyList(), JSONObject(), JSONObject(), 0L, 0L)
+    val quick = AlarmTurns(JSONObject(agenda.encode().toString()))
+    check(quick.quickRequests().single().getLong("at") == day - hour)
+    quick.collect(ALARM, day - hour)
+    check(quick.finish(checkNotNull(quick.selectAlarm(day - hour)), day - hour, snooze = true, chosen = 30)?.snoozed?.getLong("at") == day - 30 * minute)
+    check(quick.extendSnoozes(10, day - hour) && quick.snoozes(day - hour).single().getLong("at") == day - 20 * minute)
+    // A snooze pushed into its alarm's pause ends, as when snoozing into it.
+    val paused = AlarmTurns()
+    paused.replace(listOf(alarm("pausado", day)), JSONObject().put("pausado", "v1"),
+        JSONObject().put("pausado", JSONObject().put("startAt", day + 15 * minute).put("endBefore", day + hour)), 0L, 0L)
+    paused.collect(ALARM, day)
+    check(paused.finish(checkNotNull(paused.selectAlarm(day)), day, snooze = true)?.snoozed != null)
+    check(paused.extendSnoozes(10, day) && paused.snoozes(day).isEmpty())
+    check(agenda.acknowledgeQuick(setOf("meeting:$day:60:0")) && agenda.jobs.isEmpty() && agenda.quickRequests().isEmpty())
+    println("Botões da notificação do evento e soneca escolhida OK")
     val zone = TimeZone.getTimeZone("America/Sao_Paulo")
     fun format(pattern: String) = SimpleDateFormat(pattern, Locale.ROOT).apply { timeZone = zone }
     val full = format("yyyy-MM-dd HH:mm")

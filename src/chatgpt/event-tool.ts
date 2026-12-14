@@ -34,15 +34,15 @@ const registry = definitions.map(definition => ({
 /** Single-record tools still offered: they choose which occurrences of a series change. */
 const singleTools = ['edit_event', 'delete_event'] as const;
 const singleDescriptions: Record<(typeof singleTools)[number], string> = {
-  edit_event: 'Propõe alterar UMA ocorrência ou parte de uma série de compromissos (escopo this, following ou all). Para mudar registros inteiros, inclusive vários, prefira update_events com os ids de life.search.',
-  delete_event: 'Propõe excluir UMA ocorrência ou parte de uma série (escopo this, following ou all). Para excluir registros inteiros, prefira delete_records com os ids de life.search.',
+  edit_event: 'Propõe alterar UMA ocorrência ou parte de uma série de compromissos (escopo this, following ou all). Para mudar registros inteiros, inclusive vários, prefira update_events com os ids de search.',
+  delete_event: 'Propõe excluir UMA ocorrência ou parte de uma série (escopo this, following ou all). Para excluir registros inteiros, prefira delete_records com os ids de search.',
 };
 
 export const readTools = {
   list_calendars: { schema: z.strictObject({}),
     description: 'Lista as agendas (nome, origem, se recebe compromissos, se envia ao Google, preferencial, Fora do escritório) e os padrões do usuário para compromissos e despertadores novos. Somente leitura, sem aprovação.' },
   search: { schema: z.strictObject(searchFields),
-    description: 'Busca compromissos e despertadores no Life por texto e por campos (período, agenda, horário, dia da semana, ligado, status, recorrência). Devolve ids, ocorrências e detalhes completos, em páginas (limit e offset). Somente leitura, sem aprovação. Use antes de editar ou excluir, e para responder perguntas sobre a agenda. Filtre pelo que a pergunta precisa em vez de listar tudo.' },
+    description: 'Busca compromissos e despertadores no Life por texto e por campos (período, agenda, horário, dia da semana, ligado, status, recorrência). Devolve ids, ocorrências e detalhes completos, em páginas (limit e offset). Somente leitura, sem aprovação. Use antes de editar ou excluir, e para responder perguntas sobre a agenda. Filtre pelo que a pergunta precisa em vez de listar tudo. withGuests e guestDomain filtram por participantes; o resultado traz só quantos são e de quais domínios, nunca os e-mails. Cada compromisso traz seus despertadores em alarms.' },
   free_time: { schema: z.strictObject(freeTimeFields),
     description: 'Encontra intervalos livres entre compromissos ocupados num período, dentro de um horário diário. Somente leitura. Peça só os dias de que precisa.' },
 } as const;
@@ -51,9 +51,9 @@ export type ReadTool = keyof typeof readTools;
 const writeDescriptions: Record<BatchTool, string> = {
   create_events: 'Propõe criar um ou vários compromissos, todos numa chamada, por exemplo a partir de um print ou de uma lista. Envie null nos campos desconhecidos; o Life completa com os padrões do usuário. outOfOffice true cria um Fora do escritório. Nada é salvo nem enviado ao Google sem aprovação no chat.',
   create_alarms: 'Propõe criar um ou vários despertadores avulsos, todos numa chamada, por exemplo copiando os de um print do app de relógio. Horário obrigatório; weekdays [] toca uma vez no próximo horário válido. Campos null usam os padrões do usuário. Exige aprovação no chat.',
-  update_events: 'Propõe alterar campos de um ou vários compromissos pelos ids de life.search. Preencha só os campos que mudam; null preserva. Em séries, muda a série inteira. Em eventos do Google, só alertas, status, cor e modalidade. Exige aprovação no chat.',
-  update_alarms: 'Propõe alterar campos de um ou vários despertadores pelos ids de life.search: ligar, desligar, horário, dias, som, vibração, soneca, tempo de toque, aumento gradual, grupo e pausa. null preserva. Exige aprovação no chat.',
-  delete_records: 'Propõe excluir registros inteiros (compromissos ou despertadores) pelos ids de life.search. Séries são excluídas inteiras. Eventos do Google não podem ser excluídos pelo Life. Exige aprovação no chat.',
+  update_events: 'Propõe alterar campos de um ou vários compromissos pelos ids de search. Preencha só os campos que mudam; null preserva. Em séries, muda a série inteira. Em eventos do Google de agendas com envio, também título, local, descrição, data, horário e repetição, que mudam no Google Agenda junto com alertas e cor (a cor precisa ser uma das cores do Google); em séries do Google, só texto, alertas e preferências. Em agendas Google sem envio, só alertas, status, cor e modalidade, que ficam no Life. alarms define a lista completa de despertadores de cada compromisso (antecedência, texto, som, vibração, soneca, toque), também em eventos do Google, porque ficam só no Life. Ao trocar um despertador avulso que lembra um compromisso pelo despertador do próprio compromisso, use copyFrom com o id do avulso e proponha na mesma resposta excluir o avulso com delete_records. Exige aprovação no chat.',
+  update_alarms: 'Propõe alterar campos de um ou vários despertadores pelos ids de search: ligar, desligar, horário, dias, som, vibração, soneca, tempo de toque, aumento gradual, grupo e pausa. null preserva. Exige aprovação no chat.',
+  delete_records: 'Propõe excluir registros inteiros (compromissos ou despertadores) pelos ids de search. Séries são excluídas inteiras. Eventos do Google não podem ser excluídos pelo Life. Exige aprovação no chat.',
 };
 
 // The provider requires every property of a strict schema, at every level; null represents an absent field.
@@ -84,15 +84,16 @@ const offered = [
   ...singleTools.map(name => ({ name, description: singleDescriptions[name], schema: registry.find(item => item.name === name)!.validator.schema as z.ZodType })),
 ];
 
-export const responseTools = [{
-  type: 'namespace', name: 'life', description: 'Consultas à agenda do Life e propostas de alteração que exigem aprovação do usuário no chat.',
-  tools: offered.map(({ name, description, schema }) => ({ type: 'function', name, description, strict: true, parameters: strictParameters(schema) })),
-}];
+/** The Life tools in the Chat Completions format that OpenRouter forwards to every provider. */
+export const chatTools = offered.map(({ name, description, schema }) => ({
+  type: 'function' as const, function: { name, description, strict: true, parameters: strictParameters(schema) },
+}));
 
 export type ToolKind = { name: string; type: 'read'; tool: ReadTool } | { name: string; type: 'batch'; tool: BatchTool } | { name: string; type: 'single'; tool: string };
 export function toolKind(name: unknown): ToolKind | undefined {
   if (typeof name !== 'string') return;
-  const bare = name.startsWith('life.') ? name.slice(5) : name;
+  // Some models still prefix the old namespace, with a dot or an underscore.
+  const bare = /^life[._]/.test(name) ? name.slice(5) : name;
   if (bare in readTools) return { name: bare, type: 'read', tool: bare as ReadTool };
   if (bare in batchSchemas) return { name: bare, type: 'batch', tool: bare as BatchTool };
   if ((singleTools as readonly string[]).includes(bare)) return { name: bare, type: 'single', tool: bare };

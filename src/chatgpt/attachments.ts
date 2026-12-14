@@ -125,8 +125,12 @@ async function reducePhoto(uri: string, fileName: string | null | undefined, ind
 }
 
 export type AttachmentPart =
-  | { type: 'input_image'; image_url: string; detail: 'high' }
-  | { type: 'input_file'; filename: string; file_data: string };
+  | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
+  | { type: 'file'; file: { filename: string; file_data: string } }
+  | { type: 'text'; text: string };
+
+/** Plain-text documents go as text, which every model reads; PDF and Office files go as files. */
+const textMimes = ['text/plain', 'text/markdown', 'text/csv', 'application/json'];
 
 export async function encodeAttachment(attachment: Attachment): Promise<AttachmentPart> {
   const file = fileFor(attachment);
@@ -134,8 +138,11 @@ export async function encodeAttachment(attachment: Attachment): Promise<Attachme
   if (!file.exists || file.size !== attachment.size || file.size > limit) {
     throw new Error(`O anexo “${attachment.name}” não está disponível no aparelho.`);
   }
+  if (attachment.kind === 'file' && textMimes.includes(attachment.mime)) {
+    return { type: 'text', text: `Arquivo anexado “${attachment.name}”:\n${await file.text()}` };
+  }
   const url = `data:${attachment.mime};base64,${await file.base64()}`;
   return attachment.kind === 'image'
-    ? { type: 'input_image', image_url: url, detail: 'high' }
-    : { type: 'input_file', filename: attachment.name, file_data: url };
+    ? { type: 'image_url', image_url: { url, detail: 'high' } }
+    : { type: 'file', file: { filename: attachment.name, file_data: url } };
 }

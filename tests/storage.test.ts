@@ -6,6 +6,7 @@ import { DateTime } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { freshEntry, newEventAlarm, type Calendar } from '../src/model';
+import type { GoogleEvent } from '../src/googleCalendar/api';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
 
@@ -139,17 +140,19 @@ it('opens Agenda on a fresh install with an empty SQLite file from a failed laun
   expect(existsSync(join(opened.folder, 'vida.db'))).toBe(false);
 });
 
-it('manda todo o histórico desde o último resumo e separa o histórico por perfil e conta', async () => {
+it('manda todo o histórico desde o último resumo, soma o custo e separa o histórico por perfil e conta', async () => {
   const storage = await setup();
   const scope = { profile: 'owner', account: 'primary' };
   const other = { ...scope, account: 'another' };
   let latest = 0;
   for (let index = 0; index < 6; index++) {
     const { sent, pending } = await storage.startChatTurn(scope, { role: 'user', text: `Pedido ${index}`, attachments: [] });
-    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: `Resposta ${index}` });
+    const usage = { prompt: 10, completion: 5, cached: 0, cacheWrite: 0, reasoning: 0, cost: index === 2 ? null : 0.001 * (index + 1) };
+    const cost = index < 3 ? { cost: { model: 'm', effort: null, steps: 1, usage, total: usage.cost } } : {};
+    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: `Resposta ${index}`, ...cost });
     latest = sent.id;
   }
-  await storage.startChatTurn(other, { role: 'user', text: 'Outra conta do ChatGPT', attachments: [] });
+  await storage.startChatTurn(other, { role: 'user', text: 'Outra conta', attachments: [] });
   const first = await storage.chatContext(scope, latest);
   // No fixed window: every finished message up to the current request.
   expect(first.recent.map(message => message.text)).toEqual(['Pedido 0', 'Resposta 0', 'Pedido 1', 'Resposta 1', 'Pedido 2', 'Resposta 2',
@@ -162,7 +165,13 @@ it('manda todo o histórico desde o último resumo e separa o histórico por per
   expect(after.recent).toHaveLength(8);
   expect((await storage.readChatPage(scope)).messages).toHaveLength(12);
   expect((await storage.readChatPage(other)).messages).toHaveLength(2);
+  // The answer without a price counts as unknown instead of lowering the total silently.
+  const spent = await storage.chatCost(scope);
+  expect(spent.total).toBeCloseTo(0.003);
+  expect(spent.unknown).toBe(1);
+  expect(await storage.chatCost(other)).toEqual({ total: 0, unknown: 0 });
   await storage.clearAssistantChat(scope);
+  expect(await storage.chatCost(scope)).toEqual({ total: 0, unknown: 0 });
   expect((await storage.readChatPage(scope)).messages).toEqual([]);
   expect((await storage.readChatPage(other)).messages).toHaveLength(2);
 });
@@ -345,6 +354,338 @@ it('exige escopo para excluir série, aplica só a ocorrência escolhida e bloqu
   await expect(storage.resolveAssistantAction(profile, second.pending.id, { targetId: match.entry.id, targetRevision: match.revision }, 'ignored'))
     .rejects.toThrow(/Google Agenda/);
   expect((await storage.loadEntryContext(match.entry.id)).entry).toBeDefined();
+});
+
+it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudança até a confirmação e volta a seguir o Google', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { googleColorPalette } = await import('../src/googleCalendar/update');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 30 }] };
+  const source = { id: google.id, email, rank: 4, token: 'cursor', defaults: google.defaultReminders };
+  const original = { id: 'meeting', iCalUID: 'meeting-uid', summary: 'Reunião', colorId: '7',
+    start: { dateTime: '2035-03-01T10:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2035-03-01T11:00:00-03:00', timeZone: 'America/Sao_Paulo' },
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }, { method: 'email', minutes: 60 }] } };
+  const pull = async (event: GoogleEvent) => {
+    const projection = projectGoogleCalendar(google, [event], [], googleColorPalette);
+    await storage.saveGoogleSource(source, projection.calendar, { events: [event], entries: projection.entries });
+    return (await storage.loadEntryContext(projection.entries[0].id)).entry!;
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const synced = await pull(original);
+  await storage.setGoogleWriteDestination(google.id, email);
+  expect(synced).toMatchObject({ mode: 'notification', offsets: [10] });
+
+  // Saving new notifications keeps Google's e-mail reminder and waits to be sent.
+  await expect(storage.saveEntry({ ...synced, offsets: [5, 10] })).resolves.toBe(true);
+  const reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: 5 }, { method: 'popup', minutes: 10 }, { method: 'email', minutes: 60 }] };
+  const [job] = await storage.listGooglePushJobs(google.id);
+  expect(job).toEqual({ entryId: synced.id, eventId: 'meeting', body: { reminders } });
+  // A sync that still brings the old event does not undo the change before Google confirms it.
+  expect(await pull(original)).toMatchObject({ offsets: [5, 10], googlePush: { reminders } });
+  await storage.completeGooglePush(google.id, job, { ...original, reminders });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+  expect((await pull({ ...original, reminders })).googlePush).toBeUndefined();
+  // A change made later in Google comes back to the Life.
+  expect(await pull({ ...original, reminders: { useDefault: true } })).toMatchObject({ offsets: [30] });
+
+  // A Google color goes to Google; undoing before it is sent shows Google's color again.
+  const current = (await storage.loadEntryContext(synced.id)).entry!;
+  await expect(storage.saveEntry({ ...current, color: '#dc2127', googleColorChoice: '11' })).resolves.toBe(true);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ color: '', googleDetails: { colorId: '11', color: '#dc2127' }, googlePush: { colorId: '11' } });
+  await storage.cancelGoogleCreation(synced.id);
+  const restored = (await storage.loadEntryContext(synced.id)).entry!;
+  expect(restored).toMatchObject({ offsets: [30], googleDetails: { colorId: '7' } });
+  expect(restored.googlePush).toBeUndefined();
+
+  // Title, time, location and description go to Google too; the entry shows Google's answer once it arrives.
+  const event = (await storage.loadEntryContext(synced.id)).entry!;
+  await expect(storage.saveEntry({ ...event, title: 'Reunião movida', startTime: '14:00', endTime: '15:30', location: 'Sala 2' })).resolves.toBe(true);
+  const [moved] = await storage.listGooglePushJobs(google.id);
+  expect(moved.body).toEqual({ summary: 'Reunião movida', location: 'Sala 2',
+    start: { date: null, dateTime: '2035-03-01T14:00:00-03:00', timeZone: 'America/Sao_Paulo' },
+    end: { date: null, dateTime: '2035-03-01T15:30:00-03:00', timeZone: 'America/Sao_Paulo' } });
+  expect(await pull(original)).toMatchObject({ title: 'Reunião movida', startTime: '14:00', location: 'Sala 2' });
+  // Google answers with its own version, which the Life shows.
+  await storage.completeGooglePush(google.id, moved, { ...original, summary: 'Reunião movida', location: 'Sala 2',
+    start: { dateTime: '2035-03-01T14:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2035-03-01T15:45:00-03:00', timeZone: 'America/Sao_Paulo' } });
+  const confirmed = (await storage.loadEntryContext(synced.id)).entry!;
+  expect(confirmed).toMatchObject({ title: 'Reunião movida', startTime: '14:00', endTime: '15:45', location: 'Sala 2' });
+  expect(confirmed.googlePush).toBeUndefined();
+  // Undoing a change that was not sent shows the event as Google has it.
+  await storage.saveEntry({ ...confirmed, title: 'Engano', allDay: true });
+  await storage.cancelGoogleCreation(synced.id);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ title: 'Reunião movida', allDay: false, startTime: '14:00' });
+
+  // A commitment still waiting to be created goes to Google as it was last edited.
+  await storage.queueGoogleCreation({ ...freshEntry('new-event', synced.calendarId, '2035-03-02'), title: 'Novo', zone: 'America/Sao_Paulo',
+    startTime: '09:00', endTime: '10:00', endDay: '2035-03-02' });
+  const queued = (await storage.loadEntryContext('new-event')).entry!;
+  await storage.saveEntry({ ...queued, title: 'Novo nome', startTime: '11:00', endTime: '12:00' });
+  expect((await storage.listGoogleCreateJobs(google.id))[0].body).toMatchObject({ summary: 'Novo nome',
+    start: { dateTime: '2035-03-02T11:00:00-03:00' }, end: { dateTime: '2035-03-02T12:00:00-03:00' } });
+
+  // A commitment kept only in the Life inside the Google agenda goes to Google when sent from the editor.
+  await storage.saveEntry({ ...freshEntry('kept-local', synced.calendarId, '2035-03-03'), title: 'Só no Life', zone: 'America/Sao_Paulo' });
+  await storage.queueGoogleCreation({ ...(await storage.loadEntryContext('kept-local')).entry!, title: 'Agora no Google' });
+  expect((await storage.listGoogleCreateJobs(google.id)).map(job => job.body.summary)).toEqual(['Novo nome', 'Agora no Google']);
+  // "Don't send", as in Google Agenda: the guests are in the Google event, without an e-mail.
+  await storage.queueGoogleCreation({ ...freshEntry('quiet', synced.calendarId, '2035-03-04'), title: 'Sem e-mail', zone: 'America/Sao_Paulo',
+    guests: 'guest@example.com' }, false, true, undefined, true);
+  expect((await storage.listGoogleCreateJobs(google.id))[2].body).toMatchObject({ attendees: [{ email: 'guest@example.com' }], quietGuests: true });
+  // A Google event is never turned into a new creation.
+  await expect(storage.queueGoogleCreation(confirmed)).rejects.toThrow();
+
+  // Without permission to send, the change stays in the Life, as the editor says.
+  await storage.setGoogleWritePermission(email, false);
+  const current2 = (await storage.loadEntryContext(synced.id)).entry!;
+  await expect(storage.saveEntry({ ...current2, offsets: [45], googleAlertOverride: true })).resolves.toBe(false);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ offsets: [45], googleAlertOverride: true });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+});
+
+it('muda no Google só a ocorrência, a série a partir dela ou a série inteira, como o Google Agenda pergunta', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { googleColorPalette } = await import('../src/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const source = { id: google.id, email, rank: 4, token: 'cursor', defaults: [] };
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: zone });
+  const weekly: GoogleEvent = { id: 'daily', iCalUID: 'daily-uid', summary: 'Rotina', recurrence: ['RRULE:FREQ=DAILY;COUNT=10'], colorId: '10',
+    start: at('2035-03-01', '10:00'), end: at('2035-03-01', '11:00'), reminders: { useDefault: true },
+    attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }],
+    conferenceData: { conferenceSolution: { key: { type: 'hangoutsMeet' } }, entryPoints: [{ entryPointType: 'video', uri: 'https://meet.google.com/abc' }] } };
+  const pull = async (...events: GoogleEvent[]) => {
+    const projection = projectGoogleCalendar(google, events, [], googleColorPalette);
+    await storage.saveGoogleSource(source, projection.calendar, { events, entries: projection.entries });
+    return projection.entries;
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const [first] = await pull(weekly);
+  await storage.setGoogleWriteDestination(google.id, email);
+  const series = (await storage.loadEntryContext(first.id)).entry!;
+
+  // This event: only that occurrence changes in Google; the series stops showing it right away.
+  const third = recurringOccurrence(series, '2035-03-03')!;
+  // A guest added there goes with it, and Google e-mails the guests because the user chose to.
+  await expect(storage.changeRecurringEvent({ series, original: series, occurrence: third, scope: 'this',
+    edited: { ...occurrenceDraft(series, third), title: 'Só hoje', googleGuests: 'guest@example.com, new@example.com', googleNotify: true } })).resolves.toBe(true);
+  const [single] = await storage.listGooglePushJobs(google.id);
+  expect(single).toEqual({ entryId: expect.any(String), eventId: 'daily_20350303T130000Z', notify: true,
+    body: { summary: 'Só hoje', attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }, { email: 'new@example.com' }] } });
+  const afterThis = (await storage.loadEntryContext(series.id)).entry!;
+  expect(recurringOccurrence(afterThis, '2035-03-03')).toBeUndefined();
+  const instance: GoogleEvent = { id: 'daily_20350303T130000Z', recurringEventId: 'daily', originalStartTime: at('2035-03-03', '10:00'),
+    summary: 'Só hoje', start: at('2035-03-03', '10:00'), end: at('2035-03-03', '11:00'), reminders: { useDefault: true } };
+  await storage.completeGooglePush(google.id, single, instance);
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+  // The next sync brings the same occurrence back under the same id, without a duplicate.
+  const later: GoogleEvent = { ...instance, id: 'daily_20350307T130000Z', originalStartTime: at('2035-03-07', '10:00'),
+    summary: 'Mudada no Google', start: at('2035-03-07', '10:00'), end: at('2035-03-07', '11:00') };
+  const synced = await pull(weekly, instance, later);
+  expect(synced.find(entry => entry.id === single.entryId)).toMatchObject({ title: 'Só hoje' });
+  expect(synced).toHaveLength(3);
+
+  // A change that exists only in the Life changes the series in the Life and leaves Google as it is.
+  const kept = (await storage.loadEntryContext(series.id)).entry!;
+  const fourth = recurringOccurrence(kept, '2035-03-04')!;
+  await expect(storage.changeRecurringEvent({ series: kept, original: kept, occurrence: fourth, scope: 'following', newId: 'unused',
+    edited: { ...occurrenceDraft(kept, fourth), includeInTimeline: true } })).resolves.toBe(false);
+  await expect(storage.listGoogleCreateJobs(google.id)).resolves.toEqual([]);
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+
+  // This and following: the series ends before the occurrence and a new series starts at it with the change.
+  const current = (await storage.loadEntryContext(series.id)).entry!;
+  expect(current.includeInTimeline).toBe(true);
+  const fifth = recurringOccurrence(current, '2035-03-05')!;
+  await expect(storage.changeRecurringEvent({ series: current, original: current, occurrence: fifth, scope: 'following', newId: 'rest',
+    edited: { ...occurrenceDraft(current, fifth), title: 'Novo horário', startTime: '15:00', endTime: '16:00' } })).resolves.toBe(true);
+  expect(await storage.listGooglePushJobs(google.id)).toEqual([{ entryId: series.id, eventId: 'daily',
+    body: { recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] } }]);
+  // The new part keeps the series' Google color, guests (not invited again) and video call.
+  expect((await storage.listGoogleCreateJobs(google.id))[0].body).toMatchObject({ summary: 'Novo horário', colorId: '10',
+    attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }], quietGuests: true,
+    conferenceData: { entryPoints: [{ uri: 'https://meet.google.com/abc' }] },
+    start: at('2035-03-05', '15:00'), end: at('2035-03-05', '16:00'), recurrence: ['RRULE:FREQ=DAILY;COUNT=6'] });
+  // Once Google ends the series, the occurrence changed on its own after the cut must go too, or it stays as a copy.
+  const [ending] = await storage.listGooglePushJobs(google.id);
+  const endedSeries = { ...weekly, recurrence: ending.body.recurrence };
+  await storage.completeGooglePush(google.id, ending, endedSeries);
+  const stranded = await storage.strandedGoogleExceptions(google.id, endedSeries);
+  expect(stranded).toEqual(['daily_20350307T130000Z']);
+  await storage.cancelStoredGoogleOccurrences(google.id, stranded);
+  await expect(storage.strandedGoogleExceptions(google.id, endedSeries)).resolves.toEqual([]);
+  expect((await snapshotForTest(storage)).entries.some(entry => entry.title === 'Mudada no Google')).toBe(false);
+
+  // This and following from the first occurrence: the series itself changes in Google, without a split.
+  const ended = (await storage.loadEntryContext(series.id)).entry!;
+  const opening = recurringOccurrence(ended, '2035-03-01');
+  await expect(storage.changeRecurringEvent({ series: ended, original: ended, occurrence: opening, scope: 'following', newId: 'unused',
+    edited: { ...occurrenceDraft(ended, opening), title: 'Rotina nova' } })).resolves.toBe(true);
+  expect((await storage.listGooglePushJobs(google.id))[0]).toMatchObject({ eventId: 'daily', body: { summary: 'Rotina nova' } });
+  expect(await storage.listGoogleCreateJobs(google.id)).toHaveLength(1);
+  expect(ended.title).toBe('Rotina');
+});
+
+it('muda um evento do Google para outra agenda da mesma conta mantendo o que é só do Life', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const home = { id: 'home@example.com', summary: 'Casa', accessRole: 'owner', defaultReminders: [] };
+  const work = { id: 'work@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const event: GoogleEvent = { id: 'meeting', iCalUID: 'meeting-uid', summary: 'Reunião', reminders: { useDefault: true },
+    start: { dateTime: '2035-03-01T10:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2035-03-01T11:00:00-03:00', timeZone: 'America/Sao_Paulo' } };
+  const pull = async (google: typeof home, events: GoogleEvent[]) => {
+    const projection = projectGoogleCalendar(google, events, await storage.listGoogleCreationLinks(google.id));
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar, { events, entries: projection.entries });
+    return projection;
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const [synced] = (await pull(home, [event])).entries;
+  const { calendar: workCalendar } = await pull(work, []);
+  await storage.setGoogleWriteDestination(home.id, email);
+  await storage.setGoogleWriteDestination(work.id, email);
+  await storage.saveEntry({ ...(await storage.loadEntryContext(synced.id)).entry!, includeInTimeline: true });
+
+  const move = await storage.planGoogleMove(synced.id, workCalendar.id);
+  expect(move).toEqual({ entryId: synced.id, sourceId: home.id, eventId: 'meeting', destination: work.id, email });
+  await storage.finishGoogleMove(move);
+  // The old agenda no longer has it, and the new one brings it back under the same entry, with the Life's settings.
+  await pull(home, []);
+  const [moved] = (await pull(work, [event])).entries;
+  expect(moved.id).toBe(synced.id);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ calendarId: workCalendar.id, googleSource: work.id, includeInTimeline: true });
+  expect((await snapshotForTest(storage)).entries.filter(entry => entry.title === 'Reunião')).toHaveLength(1);
+});
+
+it('muda e exclui no Google "este evento até" o dia escolhido, uma ocorrência por vez, sem dividir a série', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { googleColorPalette } = await import('../src/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: 'America/Sao_Paulo' });
+  const daily: GoogleEvent = { id: 'daily', iCalUID: 'daily-uid', summary: 'Rotina', recurrence: ['RRULE:FREQ=DAILY;COUNT=10'],
+    start: at('2035-03-01', '10:00'), end: at('2035-03-01', '11:00'), reminders: { useDefault: true } };
+  const projection = projectGoogleCalendar(google, [daily], [], googleColorPalette);
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar, { events: [daily], entries: projection.entries });
+  await storage.setGoogleWriteDestination(google.id, email);
+  const series = async () => (await storage.loadEntryContext(projection.entries[0].id)).entry!;
+  // An occurrence already kept apart is reached too.
+  const before = await series();
+  const fourth = recurringOccurrence(before, '2035-03-04')!;
+  await storage.changeRecurringEvent({ series: before, original: before, occurrence: fourth, scope: 'this', edited: { ...occurrenceDraft(before, fourth), title: 'À parte' } });
+
+  const current = await series();
+  const third = recurringOccurrence(current, '2035-03-03')!;
+  await expect(storage.changeRecurringEvent({ series: current, original: current, occurrence: third, scope: 'until', untilDay: '2035-03-05', newId: 'unused',
+    edited: { ...occurrenceDraft(current, third), title: 'Viagem', startTime: '11:00', endTime: '12:00' } })).resolves.toBe(true);
+  const jobs = await storage.listGooglePushJobs(google.id);
+  expect(jobs.map(job => [job.eventId, job.body.summary, job.body.start?.dateTime]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+    ['daily_20350303T130000Z', 'Viagem', '2035-03-03T11:00:00-03:00'],
+    ['daily_20350304T130000Z', 'Viagem', '2035-03-04T11:00:00-03:00'],
+    ['daily_20350305T130000Z', 'Viagem', '2035-03-05T11:00:00-03:00'],
+  ]);
+  const after = await series();
+  expect(['2035-03-02', '2035-03-03', '2035-03-05', '2035-03-06'].map(day => !!recurringOccurrence(after, day))).toEqual([true, false, false, true]);
+  expect(after.googleEventId).toBe('daily');
+
+  // Deleting: one Google deletion per occurrence, the exceptions by their own id.
+  const sixth = recurringOccurrence(after, '2035-03-06')!;
+  const plans = await storage.planGoogleRangeDeletion({ series: after, original: after, occurrence: recurringOccurrence(after, '2035-03-02'), scope: 'until', untilDay: '2035-03-06' });
+  expect(plans.map(plan => [plan.scope, plan.eventId])).toEqual([['this', 'daily_20350302T130000Z'], ['event', 'daily_20350303T130000Z'],
+    ['event', 'daily_20350304T130000Z'], ['event', 'daily_20350305T130000Z'], ['this', 'daily_20350306T130000Z']]);
+  expect(sixth).toBeDefined();
+  await expect(storage.planGoogleRangeDeletion({ series: after, original: after, occurrence: recurringOccurrence(after, '2035-03-02'), scope: 'until',
+    untilDay: '2035-03-01' })).rejects.toThrow(/igual ou depois/);
+});
+
+it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a série inteira', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { googleColorPalette } = await import('../src/googleCalendar/update');
+  const { recurringOccurrence } = await import('../src/recurringEvents');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: 'America/Sao_Paulo' });
+  const daily: GoogleEvent = { id: 'daily', iCalUID: 'daily-uid', summary: 'Rotina', recurrence: ['RRULE:FREQ=DAILY;COUNT=10'],
+    start: at('2035-03-01', '10:00'), end: at('2035-03-01', '11:00') };
+  const single: GoogleEvent = { id: 'once', iCalUID: 'once-uid', summary: 'Única', start: at('2035-03-02', '15:00'), end: at('2035-03-02', '16:00') };
+  const projection = projectGoogleCalendar(google, [daily, single], [], googleColorPalette);
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar,
+    { events: [daily, single], entries: projection.entries });
+  await storage.setGoogleWriteDestination(google.id, email);
+  const id = (title: string) => projection.entries.find(entry => entry.title === title)!.id;
+  const series = async () => (await storage.loadEntryContext(id('Rotina'))).entry!;
+
+  // A single event.
+  const once = await storage.planGoogleDeletion(id('Única'));
+  expect(once).toMatchObject({ scope: 'event', eventId: 'once' });
+  await storage.finishGoogleDeletion(once);
+  expect((await storage.loadEntryContext(id('Única'))).entry).toBeUndefined();
+
+  // This event: the occurrence is gone and stays gone.
+  const current = await series();
+  const third = await storage.planGoogleDeletion(current.id, { series: current, original: current, occurrence: recurringOccurrence(current, '2035-03-03'), scope: 'this' });
+  expect(third).toMatchObject({ scope: 'this', eventId: 'daily_20350303T130000Z' });
+  await storage.finishGoogleDeletion(third);
+  expect(recurringOccurrence(await series(), '2035-03-03')).toBeUndefined();
+  expect(recurringOccurrence(await series(), '2035-03-04')).toBeDefined();
+
+  // This and following: the series ends before the occurrence.
+  const before = await series();
+  const following = await storage.planGoogleDeletion(before.id, { series: before, original: before, occurrence: recurringOccurrence(before, '2035-03-05'), scope: 'following' });
+  expect(following).toMatchObject({ scope: 'following', eventId: 'daily', recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] });
+  await storage.finishGoogleDeletion(following, { ...daily, recurrence: following.recurrence });
+  expect(recurringOccurrence(await series(), '2035-03-04')).toBeDefined();
+  expect(recurringOccurrence(await series(), '2035-03-06')).toBeUndefined();
+
+  // From the first occurrence, the whole series goes.
+  const rest = await series();
+  const all = await storage.planGoogleDeletion(rest.id, { series: rest, original: rest, occurrence: recurringOccurrence(rest, '2035-03-01'), scope: 'following' });
+  expect(all).toMatchObject({ scope: 'all', eventId: 'daily' });
+  await storage.setGoogleWritePermission(email, false);
+  await expect(storage.planGoogleDeletion(rest.id)).rejects.toThrow(/Google Agenda/);
+  await storage.finishGoogleDeletion(all);
+  expect((await storage.loadEntryContext(rest.id)).entry).toBeUndefined();
+});
+
+it('guarda um filtro para cada tela e leva para todas o que antes era ocultado de uma vez', async () => {
+  const { defaultDisplaySettings, screenCalendars } = await import('../src/agendaLayout');
+  const storage = await setup();
+  const work = { ...calendar, id: 'work', name: 'Trabalho' };
+  await storage.saveCalendar(calendar);
+  await storage.saveCalendar({ ...work, visible: false });
+  const { screens: _screens, ...legacy } = defaultDisplaySettings;
+  const shared = { alarm: true, inPerson: false, unassigned: false };
+  opened.connections.at(-1)!.prepare('INSERT INTO display_settings VALUES (1, ?)').run(JSON.stringify({ ...legacy, selection: shared, standalone: false }));
+
+  // The agenda hidden before, and the shared choices, start the same on every screen.
+  const migrated = (await storage.loadDisplaySettings())!;
+  const before = { hiddenCalendars: ['work'], selection: shared, standalone: false };
+  expect(migrated.screens).toEqual({ agenda: before, timeline: before, alarms: before });
+  expect(migrated).not.toHaveProperty('selection');
+
+  // Showing the agenda only in Despertador leaves Agenda and Cronograma as they were.
+  const alarms = { hiddenCalendars: [], selection: shared, standalone: true };
+  await storage.saveDisplaySettings({ ...migrated, screens: { ...migrated.screens, alarms } });
+  const saved = (await storage.loadDisplaySettings())!;
+  expect(saved.screens).toEqual({ agenda: before, timeline: before, alarms });
+  const { calendars } = await storage.loadOverview();
+  expect(calendars.every(item => item.visible)).toBe(true);
+  expect(screenCalendars('agenda', calendars, saved.screens.agenda).map(item => [item.id, item.visible])).toEqual([['local', true], ['work', false]]);
+  expect(screenCalendars('alarms', calendars, saved.screens.alarms).every(item => item.visible)).toBe(true);
 });
 
 it('persists only current agenda blocks and caps the offline cache', async () => {

@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, AppState, PanResponder, Pressable, SectionList, Switch, Text, View } from 'react-native';
+import { Animated, AppState, FlatList, PanResponder, Pressable, SectionList, Switch, Text, View } from 'react-native';
 import { alarms } from './alarms';
-import { alarmCards, alarmDispatchKey, groupAlarmCards, type AlarmCardState } from './alarmList';
+import { alarmCards, alarmDispatchKey, dismissedCards, groupAlarmCards, type AlarmCardState, type Dismissal } from './alarmList';
 import { nextRingLabel, waitLabel } from './alarmLabels';
 import { alarmDuration } from './AlarmSettings';
 import type { Calendar, Entry, EventAlarm } from './model';
@@ -47,9 +47,16 @@ function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove:
   </View>;
 }
 
-export function AlarmList({ entries, calendars, tab, changeTab, openGroup, changeGroup, open, setActive, dismiss, remove, report }: {
-  entries: Entry[]; calendars: Calendar[]; tab: 'all' | 'groups'; changeTab: (tab: 'all' | 'groups') => void;
+export type AlarmTab = 'all' | 'groups' | 'dismissed';
+
+export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, setActive, dismiss, remove, report }: {
+  entries: Entry[];
+  /** Every alarm, also outside the screen filters, to name the dismissed ones. */
+  allEntries: Entry[];
+  calendars: Calendar[]; tab: AlarmTab; changeTab: (tab: AlarmTab) => void;
   openGroup?: string; changeGroup: (group?: string) => void;
+  /** The source of an alarm just created: the list stays with it at the top until the user scrolls. */
+  created?: string; moved: () => void;
   remove: (card: AlarmCardState) => Promise<void>; open: (entry: Entry, alarmId: string) => void;
   setActive: (entry: Entry, alarm: EventAlarm, active: boolean) => Promise<void>;
   dismiss: (entry: Entry, alarm: EventAlarm, day: string) => Promise<void>;
@@ -73,12 +80,19 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
     try { return new Set((alarms?.dispensed?.() ?? []).map(({ source, at }) => alarmDispatchKey(source, at))); } catch { return new Set<string>(); }
   }, []);
   const [dispensed, setDispensed] = useState(readDispensed);
+  const readDismissals = useCallback((): Dismissal[] => {
+    try { return alarms?.dismissals?.() ?? []; } catch { return []; }
+  }, []);
+  const [dismissals, setDismissals] = useState(readDismissals);
   const tick = useCallback(() => {
     setMinute(Math.floor(Date.now() / 60_000));
     setSnoozes(readSnoozes());
     const next = readDispensed();
     setDispensed(current => current.size === next.size && [...next].every(key => current.has(key)) ? current : next);
-  }, [readSnoozes, setSnoozes, readDispensed]);
+    const recent = readDismissals();
+    setDismissals(current => current.length === recent.length && current.every((item, index) =>
+      item.dismissedAt === recent[index].dismissedAt && item.source === recent[index].source) ? current : recent);
+  }, [readSnoozes, setSnoozes, readDispensed, readDismissals]);
   useEffect(() => {
     const timer = setInterval(tick, 15_000);
     const listener = AppState.addEventListener('change', state => { if (state === 'active') tick(); });
@@ -104,6 +118,7 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
   const byId = useMemo(() => new Map(calendars.map(calendar => [calendar.id, calendar])), [calendars]);
   const now = useMemo(() => DateTime.fromMillis(minute * 60_000), [minute]);
   const cards = useMemo(() => alarmCards(entries, now, snoozes, dispensed), [entries, now, snoozes, dispensed]);
+  const dismissed = useMemo(() => dismissedCards(allEntries, dismissals, now), [allEntries, dismissals, now]);
   const upcoming = cards.reduce<number | undefined>((first, card) => {
     if (!(optimistic[card.source] ?? card.active)) return first;
     const at = card.snoozedUntil ?? card.nextAt;
@@ -116,16 +131,58 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
       ...group, count: group.data.length, data: openGroup === group.key ? group.data : [],
     }));
   }, [cards, tab, openGroup]);
+  const list = useRef<SectionList<AlarmCardState, (typeof sections)[number]>>(null);
+  const createdIndex = tab === 'all' && created ? cards.findIndex(card => card.source === created) : -1;
+  const attempts = useRef(0);
+  const retry = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // The section header counts as the first row.
+  const showAtTop = (index: number) => list.current?.scrollToLocation({ sectionIndex: 0, itemIndex: index + 1, viewOffset: 10, animated: false });
+  useEffect(() => {
+    if (createdIndex < 0) return;
+    attempts.current = 0;
+    const frame = requestAnimationFrame(() => showAtTop(createdIndex));
+    return () => { cancelAnimationFrame(frame); clearTimeout(retry.current); };
+  }, [createdIndex, created]);
   return <>
     <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: t.border }]}>
-      {([{ key: 'all', label: 'Todos' }, { key: 'groups', label: 'Grupos' }] as const).map(({ key, label }) => (
+      {([{ key: 'all', label: 'Todos' }, { key: 'groups', label: 'Grupos' }, { key: 'dismissed', label: 'Desativados' }] as const).map(({ key, label }) => (
         <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: tab === key }} onPress={() => changeTab(key)}
           style={{ flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: tab === key ? t.primary : t.alt }}>
           <Txt bold size={13} color={tab === key ? t.onPrimary : undefined}>{label}</Txt>
         </Pressable>
       ))}
     </View>
-    <SectionList style={s.screen} sections={sections} keyExtractor={card => card.source} extraData={[optimistic, sending]}
+    {tab === 'dismissed' ? <FlatList style={s.screen} data={dismissed} keyExtractor={item => item.key}
+      contentContainerStyle={[s.body, { paddingBottom: 96, gap: 10 }]} initialNumToRender={10}
+      ListHeaderComponent={<View style={{ gap: 2, paddingHorizontal: 4, paddingBottom: 4 }}>
+        <Txt size={22} bold header>Desativados recentes</Txt>
+        <Txt muted>Cada desativação nova apaga as que têm mais de 12 horas.</Txt>
+        {!alarms && <Txt muted>O histórico de desativados requer o APK do Life.</Txt>}
+      </View>}
+      ListEmptyComponent={<Card><Txt bold>Nenhum despertador desativado</Txt>
+        <Txt muted>Os despertadores que você desativar tocando, em soneca ou antes de tocar aparecem aqui.</Txt></Card>}
+      renderItem={({ item }) => {
+        const { entry, alarm } = item;
+        const color = entry?.color || (entry?.calendarId ? byId.get(entry.calendarId)?.color : undefined) || t.accent;
+        return <Pressable accessibilityRole={entry ? 'button' : undefined} disabled={!entry || !alarm}
+          accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry ? ' Toque para editar.' : ''}`}
+          onPress={() => entry && alarm && open(entry, alarm.id)} android_ripple={{ color: `${color}55` }}
+          style={[s.row, { gap: 12, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
+          <Icon name="alarm-outline" size={20} color={color} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Txt bold lines={2} color={entry ? undefined : t.muted}>{item.title}</Txt>
+            <Txt muted size={12}>{item.detail}</Txt>
+          </View>
+          <View style={{ alignItems: 'flex-end', flexShrink: 0 }}><Txt bold size={16}>{item.when}</Txt></View>
+        </Pressable>;
+      }} /> : <SectionList ref={list} style={s.screen} sections={sections} onScrollBeginDrag={moved}
+      onScrollToIndexFailed={({ averageItemLength, index }) => {
+        // Cards have no fixed height: get closer, let the list measure them and try again.
+        if (attempts.current++ >= 20) return;
+        list.current?.getScrollResponder()?.scrollTo({ y: averageItemLength * index, animated: false });
+        retry.current = setTimeout(() => showAtTop(index - 1), 60);
+      }}
+       keyExtractor={card => card.source} extraData={[optimistic, sending]}
       stickySectionHeadersEnabled={false} renderSectionHeader={({ section }) => section.title ? (
         <Pressable accessibilityRole="button" accessibilityLabel={`${section.title}, ${section.count} ${section.count === 1 ? 'despertador' : 'despertadores'}`}
           accessibilityState={{ expanded: section.key === openGroup }}
@@ -189,7 +246,7 @@ export function AlarmList({ entries, calendars, tab, changeTab, openGroup, chang
         </View>
         {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
       </Pressable></SwipeAlarm>;
-    }} />
+    }} />}
     {snoozeToStop && <ConfirmDialog title="Parar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
       cancelLabel="Manter soneca" confirmLabel="Parar soneca" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
       confirm={() => void run(snoozeToStop.source, async () => {

@@ -160,6 +160,7 @@ internal object AlarmQueue {
             val item = JSONObject().put("title", job.optString("title"))
             job.optString("toneUri").takeIf { it.isNotEmpty() }?.let { item.put("toneUri", it) }
             job.optJSONObject("reminder")?.let { item.put("reminder", it) }
+            job.optJSONObject("quickAlarm")?.let { item.put("quickAlarm", it) }
             updated.put(presentationKey(job), item)
         }
         check(details(c).edit().putString("presentation", updated.toString()).commit())
@@ -176,6 +177,7 @@ internal object AlarmQueue {
             presentation.optString("title").takeIf { it.isNotEmpty() }?.let { put("title", it) }
             presentation.optString("toneUri").takeIf { it.isNotEmpty() }?.let { put("toneUri", it) }
             presentation.optJSONObject("reminder")?.let { put("reminder", it) }
+            presentation.optJSONObject("quickAlarm")?.let { put("quickAlarm", it) }
         }
     }
 
@@ -183,6 +185,8 @@ internal object AlarmQueue {
         remove("title")
         remove("toneUri")
         remove("reminder")
+        // Used only to draw the event notification; it can hold the address of the user's tone.
+        remove("quickAlarm")
     }
 
     private fun state(c: Context): AlarmTurns = cached ?: readState(c).also { if (unlocked(c)) cached = it }
@@ -387,12 +391,71 @@ internal object AlarmQueue {
         arm(c, state)
     }
 
-    @Synchronized fun finish(c: Context, job: JSONObject, snooze: Boolean = false) {
+    @Synchronized fun finish(c: Context, job: JSONObject, snooze: Boolean = false, chosen: Int? = null): AlarmFinish? {
         val state = state(c)
-        val finished = state.finish(job, System.currentTimeMillis(), snooze) ?: return
+        val finished = state.finish(job, System.currentTimeMillis(), snooze, chosen) ?: return null
+        settle(c, state)
+        return finished
+    }
+
+    /** The volume key: snoozes the ringing alarm and the queued ones with the standard sound. */
+    @Synchronized fun snoozeAll(c: Context, job: JSONObject): List<AlarmFinish> {
+        val state = state(c)
+        val finished = state.snoozeAll(job, System.currentTimeMillis())
+        if (finished.isNotEmpty()) settle(c, state)
+        return finished
+    }
+
+    private fun settle(c: Context, state: AlarmTurns) {
         persist(c, state)
         arm(c, state)
-        finished.snoozed?.let { AlarmNotices.show(c, it, job.optString("title"), snoozed = true) }
+        // Every snooze shares one return time: show each notice with it.
+        AlarmNotices.reconcile(c, state)
+        val saved = presentation(c)
+        for (other in state.snoozes(System.currentTimeMillis())) {
+            AlarmNotices.show(c, other, withPresentation(other, saved).optString("title"), snoozed = true)
+        }
+    }
+
+    @Synchronized fun quickChoices(c: Context, start: Long) = state(c).quickChoices(start, System.currentTimeMillis())
+
+    /** Creates the alarm asked for by an event notification's button; it rings even if the app is never opened. */
+    @Synchronized fun addQuickAlarm(c: Context, event: JSONObject, start: Long, minutes: Int) {
+        val template = event.optJSONObject("quickAlarm") ?: return
+        val state = state(c)
+        val job = state.addQuick(event.getString("source"), start, minutes, template, System.currentTimeMillis()) ?: return
+        if (unlocked(c)) {
+            // The title and tone stay out of the storage read before the first unlock.
+            val saved = presentation(c)
+            saved.put(presentationKey(job), JSONObject().put("title", event.optString("title")).apply {
+                template.optString("toneUri").takeIf { it.isNotEmpty() }?.let { put("toneUri", it) }
+            })
+            check(details(c).edit().putString("presentation", saved.toString()).commit())
+        }
+        persist(c, state)
+        arm(c, state)
+    }
+
+    @Synchronized fun quickRequests(c: Context): List<Map<String, Any>> = state(c).quickRequests().map {
+        mapOf("key" to it.getString("key"), "event" to it.getString("event"), "start" to it.getLong("start").toDouble(),
+            "minutes" to it.getInt("minutes"), "at" to it.getLong("at").toDouble())
+    }
+
+    @Synchronized fun acknowledgeQuickAlarms(c: Context, keys: List<String>) {
+        val state = state(c)
+        if (!state.acknowledgeQuick(keys.toHashSet())) return
+        persist(c, state)
+        arm(c, state)
+    }
+
+    @Synchronized fun extendSnoozes(c: Context, minutes: Int) {
+        val state = state(c)
+        if (state.extendSnoozes(minutes, System.currentTimeMillis())) settle(c, state)
+    }
+
+    @Synchronized fun dismissals(c: Context): List<Map<String, Any>> = state(c).dismissals().map {
+        mapOf("source" to it.getString("source"), "at" to it.getLong("at").toDouble(),
+            "dismissedAt" to it.getLong("dismissedAt").toDouble(), "how" to it.optString("how"))
     }
 
     @Synchronized fun dispensed(c: Context): List<Map<String, Any>> =
@@ -459,7 +522,13 @@ class AlarmReceiver : BroadcastReceiver() {
                 if (at <= 0L) return
                 inBackground { AlarmQueue.dismissNotice(context, id, at, snoozed = intent.action == DISMISS_SNOOZE) }
             }
+            QUICK_ALARM -> inBackground { EventReminders.create(context, intent) }
+            EXTEND_SNOOZE -> {
+                val minutes = intent.getIntExtra("minutes", 0)
+                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, minutes) }
+            }
             FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
+            NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }
             else -> inBackground {
                 AlarmQueue.rearm(context)
                 if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
@@ -483,9 +552,6 @@ class AlarmReceiver : BroadcastReceiver() {
         if (status["notifications"] != true || status["reminderChannel"] != true) return
         val due = AlarmQueue.collect(context, REMINDER)
         val delivered = mutableListOf<JSONObject>()
-        val timeFormat by lazy { android.text.format.DateFormat.getTimeFormat(context) }
-        val dateFormat by lazy { android.text.format.DateFormat.getMediumDateFormat(context) }
-        val deliveredAt = Date()
         try {
             for (job in due) {
                 if (job.optLong("alarmAt") > 0) {
@@ -493,23 +559,12 @@ class AlarmReceiver : BroadcastReceiver() {
                     delivered.add(job)
                     continue
                 }
-                @Suppress("DEPRECATION")
-                val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER))
-                    else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
-                val reminder = job.optJSONObject("reminder")
-                reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { b.setSubText(it) }
-                b.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
-                val message = reminder?.let { agendaReminderText(it, deliveredAt, timeFormat, dateFormat) } ?: "Compromisso da agenda"
-                b.setStyle(Notification.BigTextStyle().bigText(message))
-                val n = b.setSmallIcon(R.drawable.life_notification)
-                    .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
-                    .setContentText(message).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-                    .setContentIntent(AlarmQueue.launch(context)).build()
-                AlarmQueue.notify(context).notify(job.optString("id"), 1, n)
+                EventReminders.post(context, job)
                 delivered.add(job)
             }
         } finally {
             AlarmQueue.finishReminders(context, delivered)
+            NoticeGroups.sync(context)
         }
     }
 }

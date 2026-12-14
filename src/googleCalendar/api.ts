@@ -1,12 +1,13 @@
 import type { GoogleCreateBody } from './create';
+import type { GooglePushJob } from './update';
 
 export type GoogleDate = { date?: string; dateTime?: string; timeZone?: string };
 export type GoogleReminder = { method?: string; minutes?: number };
 export type GoogleAttendee = {
-  email?: string; displayName?: string; organizer?: boolean; optional?: boolean; resource?: boolean; responseStatus?: string; comment?: string;
+  email?: string; displayName?: string; organizer?: boolean; self?: boolean; optional?: boolean; resource?: boolean; responseStatus?: string; comment?: string;
 };
 export type GoogleAttachment = { fileUrl?: string; title?: string; mimeType?: string };
-export type GooglePerson = { email?: string; displayName?: string };
+export type GooglePerson = { email?: string; displayName?: string; self?: boolean };
 export type ConferenceData = {
   createRequest?: { requestId?: string; conferenceSolutionKey?: { type: string }; status?: { statusCode?: string } };
   conferenceSolution?: { key?: { type?: string } };
@@ -21,6 +22,9 @@ export type GoogleEvent = {
   htmlLink?: string; colorId?: string; organizer?: GooglePerson; creator?: GooglePerson;
   reminders?: { useDefault?: boolean; overrides?: GoogleReminder[] };
   attendees?: GoogleAttendee[]; attendeesOmitted?: boolean; hangoutLink?: string; attachments?: GoogleAttachment[];
+  guestsCanModify?: boolean; guestsCanInviteOthers?: boolean; guestsCanSeeOtherGuests?: boolean;
+  /** A copy whose title, description, place, date, time and repetition no one can change. */
+  locked?: boolean;
   extendedProperties?: { private?: { lifeCreation?: string; vidaCreation?: string } };
 };
 export type GoogleCalendar = {
@@ -32,7 +36,7 @@ type Page<T> = { items?: T[]; nextPageToken?: string; nextSyncToken?: string };
 
 const apiRoot = 'https://www.googleapis.com/calendar/v3';
 const calendarFields = 'nextPageToken,items(id,summary,summaryOverride,timeZone,accessRole,backgroundColor,primary,defaultReminders(method,minutes),conferenceProperties(allowedConferenceSolutionTypes))';
-const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties(autoDeclineMode),htmlLink,colorId,organizer(email,displayName),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,optional,resource,responseStatus,comment),attendeesOmitted,hangoutLink,conferenceData(createRequest(status),conferenceSolution(key),entryPoints(entryPointType,uri,label)),attachments(fileUrl,title,mimeType),extendedProperties(private)';
+const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties(autoDeclineMode),htmlLink,colorId,organizer(email,displayName,self),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,self,optional,resource,responseStatus,comment),attendeesOmitted,guestsCanModify,locked,guestsCanInviteOthers,guestsCanSeeOtherGuests,hangoutLink,conferenceData(createRequest(status),conferenceSolution(key),entryPoints(entryPointType,uri,label)),attachments(fileUrl,title,mimeType),extendedProperties(private)';
 const eventFields = `nextPageToken,nextSyncToken,items(${eventProperties})`;
 
 const limitReasons = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded']);
@@ -98,6 +102,7 @@ export const calendarAccessRank = (role?: string) => {
     default: return 0;
   }
 };
+export const calendarCanEdit = (rank: number) => rank >= 2;
 
 export const listGoogleCalendars = (token: string) => list<GoogleCalendar>(token, '/users/me/calendarList', {
   showHidden: 'true', maxResults: '250', fields: calendarFields,
@@ -132,17 +137,21 @@ export function googleMeetStatus(event: GoogleEvent): 'pending' | 'failure' | un
   if (request) return request.status?.statusCode === 'failure' ? 'failure' : 'pending';
 }
 
-type EventWrite = { method: 'POST' | 'PATCH'; body: GoogleCreateBody | { conferenceData: ConferenceData }; etag?: string };
+type EventWrite = { method: 'POST' | 'PATCH'; body: GoogleCreateBody | { conferenceData: ConferenceData } | GooglePushJob['body'] | Record<string, never>;
+  etag?: string; notify?: boolean; query?: Record<string, string> };
 async function requestGoogleEvent(token: string, path: string, write?: EventWrite) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 25_000);
   try {
-    const body = write?.body;
+    const { quietGuests, ...body } = (write?.body ?? {}) as GoogleCreateBody;
     const query = new URLSearchParams({ fields: eventProperties });
-    if (body && (!('eventType' in body) || body.eventType !== 'outOfOffice')) {
-      query.set('sendUpdates', write?.method === 'POST' && 'attendees' in body && body.attendees?.length ? 'all' : 'none');
+    if (write && body.eventType !== 'outOfOffice') {
+      query.set('sendUpdates', write.notify || write.method === 'POST' && body.attendees?.length && !quietGuests ? 'all' : 'none');
     }
-    if (body?.conferenceData) query.set('conferenceDataVersion', '1');
+    // Sending conferenceData, even null to remove the call, needs the conference version.
+    if (body.conferenceData !== undefined) query.set('conferenceDataVersion', '1');
+    for (const [key, value] of Object.entries(write?.query ?? {})) query.set(key, value);
+    if (body.attachments?.length) query.set('supportsAttachments', 'true');
     const response = await fetch(`${apiRoot}${path}?${query}`, {
       method: write?.method ?? 'GET',
       headers: {
@@ -150,7 +159,7 @@ async function requestGoogleEvent(token: string, path: string, write?: EventWrit
         ...(write ? { 'Content-Type': 'application/json' } : {}),
         ...(write?.etag ? { 'If-Match': write.etag } : {}),
       },
-      ...(write ? { body: JSON.stringify(write.body) } : {}), signal: controller.signal,
+      ...(write ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
     });
     if (!response.ok) throw await httpError(response);
     const event = await response.json() as GoogleEvent;
@@ -191,6 +200,75 @@ export async function addGoogleMeetConference(token: string, calendarId: string,
     throw new Error('O Google ainda não confirmou a criação do link. Sincronize e confira o evento.');
   }
   return updated;
+}
+
+/**
+ * Writes the reminders or the color the user changed in the Life. A patch touches only those fields, so a change
+ * made meanwhile to anything else of the event in Google is kept; nobody is notified.
+ */
+export async function patchGoogleEvent(token: string, calendarId: string, eventId: string, body: GooglePushJob['body'], notify = false) {
+  return withOccurrenceLookup(token, calendarId, eventId, async id => {
+    const event = await requestGoogleEvent(token, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body, notify });
+    if (event.id !== id) throw new Error('O Google Agenda retornou outro evento para esta alteração.');
+    return event;
+  });
+}
+
+/** Moves an event, or a whole series, to another agenda, as Google Agenda's agenda field does. Returns it as the new agenda has it. */
+export async function moveGoogleEvent(token: string, calendarId: string, eventId: string, destination: string, notify = false) {
+  return requestGoogleEvent(token, `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}/move`,
+    { method: 'POST', body: {}, notify, query: { destination } });
+}
+
+/** Deletes an event, or one occurrence of a series, in Google, e-mailing the guests only if asked. One already gone counts as deleted. */
+export async function deleteGoogleEvent(token: string, calendarId: string, eventId: string, notify = false) {
+  await withOccurrenceLookup(token, calendarId, eventId, async id => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
+    try {
+      const response = await fetch(`${apiRoot}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(id)}?sendUpdates=${notify ? 'all' : 'none'}`, {
+        method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+      });
+      if (!response.ok && response.status !== 410) throw await httpError(response);
+    } catch (error) {
+      if (error instanceof GoogleCalendarHttpError) throw error;
+      throw new Error('Não foi possível falar com o Google Agenda. Confira a internet e tente de novo.');
+    } finally { clearTimeout(timeout); }
+  });
+}
+
+async function withOccurrenceLookup<T>(token: string, calendarId: string, eventId: string, run: (id: string) => Promise<T>) {
+  const events = `/calendars/${encodeURIComponent(calendarId)}/events`;
+  try {
+    return await run(eventId);
+  } catch (error) {
+    // An occurrence of a series is addressed by the series and its original start. If Google names it otherwise,
+    // the Life finds it among the series' occurrences by that start.
+    const instance = /^(.+)_(\d{8})(T\d{6}Z)?$/.exec(eventId);
+    if (!(error instanceof GoogleCalendarHttpError) || error.status !== 404 || !instance) throw error;
+    const [, seriesId, day, time] = instance;
+    const date = `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`;
+    const originalStart = time ? `${date}T${time.slice(1, 3)}:${time.slice(3, 5)}:${time.slice(5, 7)}Z` : date;
+    const found = await findGoogleInstance(token, `${events}/${encodeURIComponent(seriesId)}/instances`, originalStart);
+    if (!found || found === eventId) throw error;
+    return run(found);
+  }
+}
+
+async function findGoogleInstance(token: string, path: string, originalStart: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25_000);
+  try {
+    const query = new URLSearchParams({ originalStart, showDeleted: 'false', fields: 'items(id)' });
+    const response = await fetch(`${apiRoot}${path}?${query}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: controller.signal,
+    });
+    if (!response.ok) return undefined;
+    const answer = await response.json() as { items?: { id?: string }[] };
+    return answer.items?.length === 1 ? answer.items[0].id : undefined;
+  } catch {
+    return undefined;
+  } finally { clearTimeout(timeout); }
 }
 
 export async function listGoogleEventColors(token: string): Promise<Record<string, { background?: string }>> {

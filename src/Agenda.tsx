@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, SectionList, View, useWindowDimensions } from 'react-native';
 import type { AgendaSelection } from './agendaSelection';
 import { hasHourGrid, type AgendaViewSettings } from './agendaLayout';
-import { AgendaGrid } from './AgendaGrid';
+import { AgendaGrid, type MoveEvent } from './AgendaGrid';
 import { AgendaDatePicker } from './AgendaDatePicker';
 import type { ShownOccurrence as Shown } from './agendaView';
 import type { AgendaDayCache } from './agendaView';
@@ -15,9 +15,11 @@ import { Card, Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } fro
 const counts = { day: 1, three: 3, week: 7, month: 42, list: 30 };
 const noItems: Shown[] = [];
 const pt = (date: DateTime) => date.setLocale('pt-BR');
-type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void };
+type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void;
+  /** An editor is open over the Agenda, which keeps its place underneath. */
+  covered: boolean };
 
-export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open, add, selection, display, changeDisplay }: Props) {
+export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open, add, move: moveEvent, selection, display, changeDisplay, covered }: Props) {
   const t = useTheme();
   const { mode, step } = display;
   const [focusVersion, focusToday] = useState(0);
@@ -25,6 +27,8 @@ export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open
   const [centered, setCentered] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const closePicker = useCallback(() => { Keyboard.dismiss(); setPickerOpen(false); }, []);
+  // Open, the month picker would take the back button of the editor above.
+  useEffect(() => { if (covered) closePicker(); }, [covered, closePicker]);
   const [searchOpen, setSearchOpen] = useState(false); const [query, setQuery] = useState('');
   const search = useDeferredValue(query);
   const gridCache = useMemo(() => search ? agendaGridCache(calendars, selection, search, t.accent) : defaultGridCache,
@@ -111,7 +115,7 @@ export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open
         ListEmptyComponent={periodQuery.value && !all.length ? <Card><Txt bold>Nenhum compromisso neste período</Txt>
           <Txt muted>Você pode criar um evento ou mudar os filtros.</Txt></Card> : undefined} />
       : <AgendaGrid key={`${mode}:${step}:${focusVersion}`} day={day} revision={revision} cache={gridCache}
-        dayCount={count} width={width} step={step} centered={centered} open={open} add={add} onVisiblePeriod={showPeriod} />}
+        dayCount={count} width={width} step={step} centered={centered} open={open} add={add} move={moveEvent} onVisiblePeriod={showPeriod} />}
   </View>;
 }
 

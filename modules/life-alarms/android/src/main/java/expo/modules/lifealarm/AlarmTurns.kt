@@ -10,19 +10,59 @@ internal class RingingAlarm(val job: JSONObject) {
     val commandKey = "$id:$at"
     val ringMillis: Long = job.optInt("ringMinutes", 5).coerceIn(1, 24 * 60 - 1) * 60_000L
 
-    fun snoozeAt(now: Long): Long = now + job.optInt("snooze", 10).coerceIn(1, 24 * 60 - 1) * 60_000L
 }
+
+internal fun snoozeMinutes(job: JSONObject, key: String = "snooze") = job.optInt(key, 10).coerceIn(1, 24 * 60 - 1)
 
 internal const val MAX_DELAY = 30 * 60_000L
 internal const val AWAITING = "awaiting"
 internal const val RING_UNTIL = "ringUntil"
 internal const val PRESENTED = "presented"
+/** The app's default snooze, used when the alarms snoozed together have different snoozes. */
+internal const val GROUP_SNOOZE = "groupSnooze"
+/** How long a dismissed alarm stays in the recent list; older ones go when another is dismissed. */
+internal const val DISMISSAL_KEEP = 12 * 60 * 60_000L
 
 internal fun objects(array: JSONArray) = (0 until array.length()).mapNotNull(array::optJSONObject)
 internal fun inPause(at: Long, pause: JSONObject?) = pause != null &&
     at >= pause.optLong("startAt", Long.MIN_VALUE) && at < pause.optLong("endBefore", Long.MAX_VALUE)
 
-internal data class AlarmFinish(val snoozed: JSONObject?)
+internal data class AlarmFinish(val snoozed: JSONObject?, val minutes: Int? = null)
+
+/**
+ * An alarm with a tone other than the standard one. It rings last in its queue, always with its own sound,
+ * and only an action on the screen handles it: the volume keys do nothing.
+ */
+// The tone's address stays in the presentation storage; the sound choice alone marks it.
+internal fun customTone(job: JSONObject) = job.optString("sound") == "custom"
+
+/** "10 minutos", "1 hora", "1 h 30 min": a snooze length as the closing screen says it. */
+internal fun snoozeLength(minutes: Int): String = when {
+    minutes < 60 -> if (minutes == 1) "1 minuto" else "$minutes minutos"
+    minutes % 60 == 0 -> if (minutes == 60) "1 hora" else "${minutes / 60} horas"
+    else -> "${minutes / 60} h ${minutes % 60} min"
+}
+
+/**
+ * What the alarm screen says for 2 seconds after the user handles the last alarm of the queue:
+ * a headline with the action and a line with the alarm's name (and, for a snooze, when it returns).
+ */
+internal fun closingMessage(title: String, snooze: Boolean, finished: AlarmFinish?, clock: (Long) -> String): Pair<String, String> {
+    val name = title.ifBlank { "Despertador" }
+    val delayed = finished?.snoozed
+    val minutes = finished?.minutes
+    return when {
+        !snooze -> "Despertador desativado" to name
+        delayed != null && minutes != null -> "Soneca de ${snoozeLength(minutes)} ativada" to "$name · volta às ${clock(delayed.getLong("at"))}"
+        else -> "Soneca não agendada" to "$name · pausado nesse horário ou alterado no Life"
+    }
+}
+
+/** Marks an alarm created from an event notification's button, until the app saves it in the agenda. */
+internal const val QUICK = "quick"
+/** The leads, in minutes before the event, offered as buttons on an event notification. */
+internal val quickLeads = listOf(60, 30)
+internal data class QuickChoice(val minutes: Int, val at: Long, val exists: Boolean)
 
 internal class AlarmTurns(json: JSONObject = JSONObject()) {
     var jobs = objects(json.optJSONArray("jobs") ?: JSONArray())
@@ -31,12 +71,15 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     private var signatures = json.optJSONObject("signatures") ?: JSONObject()
     private var pauses = json.optJSONObject("pauses") ?: JSONObject()
     private var replenishAt = json.optLong("replenishAt")
+    private var dismissals = objects(json.optJSONArray("dismissals") ?: JSONArray())
+    private var quickRequests = objects(json.optJSONArray("quickRequests") ?: JSONArray())
 
     val needsRenewal get() = jobs.isNotEmpty() || replenishAt != 0L
     val renewalTime get() = replenishAt
 
     fun encode() = JSONObject().put("jobs", JSONArray(jobs)).put("handled", JSONArray(handled))
-        .put("signatures", signatures).put("pauses", pauses).put("replenishAt", replenishAt)
+        .put("signatures", signatures).put("pauses", pauses).put("replenishAt", replenishAt).put("dismissals", JSONArray(dismissals))
+        .put("quickRequests", JSONArray(quickRequests))
 
     private fun sameOccurrence(first: JSONObject, second: JSONObject) =
         first.getString("id") == second.getString("id") && first.getLong("at") == second.getLong("at")
@@ -46,24 +89,30 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L ||
                 (it.optBoolean("dispensed") && it.getLong("at") > generatedAt)
         }
+        quickRequests = quickRequests.filter { it.getLong("at") > generatedAt - 60 * 60_000L }
+        val pendingQuick = quickRequests.map { it.getString("key") }.toHashSet()
         val preserve = jobs.filter { job ->
             val source = job.getString("source")
             val signature = job.optString("signature", signatures.optString(source))
             val compatible = newSignatures.has(source) && (signature.isEmpty() || signature == newSignatures.optString(source))
             val at = job.getLong("at")
             job.has(RING_UNTIL) || compatible && !inPause(at, newPauses.optJSONObject(source)) &&
-                (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || at in (generatedAt - MAX_DELAY)..generatedAt)
+                (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || at in (generatedAt - MAX_DELAY)..generatedAt) ||
+                // An alarm from a notification button stays until the app saves it, and while it rings or snoozes.
+                job.has(QUICK) && (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optString(QUICK) in pendingQuick)
         }
         val completed = handled.map { it.getString("id") to it.getLong("at") }.toHashSet()
         jobs = (preserve + incoming.filterNot { (it.getString("id") to it.getLong("at")) in completed })
             .distinctBy { it.getString("id") to it.getLong("at") }
         signatures = newSignatures
+        for (job in jobs) if (job.has(QUICK)) signatures.put(job.getString("source"), QUICK)
         pauses = newPauses
         replenishAt = renewAt
     }
 
     fun collect(mode: String, now: Long): Boolean {
         var changed = false
+        var rang = false
         jobs = jobs.filter { job ->
             if (job.getString("mode") != mode || job.optBoolean(AWAITING)) return@filter true
             val at = job.getLong("at")
@@ -72,9 +121,19 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             if (at < now - MAX_DELAY) return@filter false
             val source = job.getString("source")
             job.put(AWAITING, true).put("signature", signatures.optString(source))
+            rang = true
             true
         }
+        // An alarm that rings brings every snoozed alarm with it, so snoozes never drift apart.
+        // Agenda notifications neither bring nor are brought.
+        if (rang && mode == ALARM) for (job in pendingSnoozes()) {
+            job.put(AWAITING, true).put("signature", job.optString("signature", signatures.optString(job.getString("source"))))
+        }
         return changed
+    }
+
+    private fun pendingSnoozes() = jobs.filter {
+        it.optString("mode") == ALARM && it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL)
     }
 
     fun waiting(mode: String) = jobs.filter { it.getString("mode") == mode && it.optBoolean(AWAITING) }
@@ -88,12 +147,71 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     }
 
     fun selectAlarm(now: Long): JSONObject? {
-        val waiting = waiting("alarm")
+        // Alarms with their own tone wait for the standard ones, so their sound comes last.
+        val waiting = waiting("alarm").sortedBy { customTone(it) }
         val next = waiting.firstOrNull { it.has(RING_UNTIL) } ?: waiting.firstOrNull() ?: return null
         if (!next.optBoolean(PRESENTED) && next.optLong(RING_UNTIL) <= now) {
             next.put(RING_UNTIL, now + RingingAlarm(next).ringMillis)
         }
         return next
+    }
+
+    /**
+     * The volume key: the ringing alarm and every queued one with the standard sound (or silent) snooze together,
+     * returning at the same time. Alarms with their own tone stay in the queue.
+     */
+    fun snoozeAll(current: JSONObject, now: Long): List<AlarmFinish> {
+        if (customTone(current)) return emptyList()
+        val others = waiting("alarm").filter { !sameOccurrence(it, current) && !customTone(it) }
+        return listOfNotNull(finish(current, now, snooze = true)) + others.mapNotNull { finish(it, now, snooze = true) }
+    }
+
+    /** The event notification's buttons: an alarm 1 hour and 30 minutes before, if it exists or can still ring. */
+    fun quickChoices(start: Long, now: Long): List<QuickChoice> = quickLeads.mapNotNull { minutes ->
+        val at = start - minutes * 60_000L
+        val exists = jobs.any { it.optString("mode") == ALARM && !it.optBoolean("snoozed") && it.getLong("at") == at }
+        if (exists || at > now + 60_000L) QuickChoice(minutes, at, exists) else null
+    }
+
+    /**
+     * Creates the alarm an event notification's button asked for. It rings natively until the app saves it in the
+     * agenda and acknowledges it; [template] carries the user's default alarm settings.
+     */
+    fun addQuick(event: String, start: Long, minutes: Int, template: JSONObject, now: Long): JSONObject? {
+        val choice = quickChoices(start, now).firstOrNull { it.minutes == minutes } ?: return null
+        if (choice.exists) return null
+        // The time of the tap sets this request apart from an earlier one whose alarm was turned off or edited in the app.
+        val key = "$event:$start:$minutes:$now"
+        val source = "$QUICK:$key"
+        val job = JSONObject(template.toString()).put("id", source).put("source", source).put("at", choice.at)
+            .put("mode", ALARM).put(QUICK, key)
+        job.remove("title")
+        job.remove("toneUri")
+        signatures.put(source, QUICK)
+        jobs = jobs + job
+        quickRequests = quickRequests + JSONObject().put("key", key).put("event", event).put("start", start)
+            .put("minutes", minutes).put("at", choice.at)
+        return job
+    }
+
+    fun quickRequests() = quickRequests.toList()
+
+    /** The app saved these alarms in the agenda: its own plan rings them from now on. */
+    fun acknowledgeQuick(keys: Set<String>): Boolean {
+        if (keys.isEmpty() || quickRequests.none { it.getString("key") in keys }) return false
+        quickRequests = quickRequests.filterNot { it.getString("key") in keys }
+        jobs = jobs.filterNot {
+            it.optString(QUICK) in keys && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) && !it.optBoolean("snoozed")
+        }
+        return true
+    }
+
+    /** "+30 min" on a snooze's notification: every waiting snooze returns later, still together; one that lands in its alarm's pause ends. */
+    fun extendSnoozes(minutes: Int, now: Long): Boolean {
+        val group = jobs.filter { it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) && it.getLong("at") > now }
+        for (job in group) job.put("at", job.getLong("at") + minutes * 60_000L)
+        jobs = jobs.filterNot { job -> group.any { it === job } && inPause(job.getLong("at"), pauses.optJSONObject(job.getString("source"))) }
+        return group.isNotEmpty()
     }
 
     fun presented(job: JSONObject): Boolean {
@@ -136,6 +254,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun dismissPending(id: String, at: Long, snoozed: Boolean, now: Long): Boolean {
         val job = pendingAlarm(id, at, snoozed) ?: return false
         jobs = jobs.filterNot { it === job }
+        if (job.optString("mode") == ALARM) recordDismissal(job, if (snoozed) "snooze" else "upcoming", now)
         if (!snoozed) {
             // A schedule refresh may still contain this occurrence. Remember its
             // exact identity without changing the repeating alarm or its settings.
@@ -143,6 +262,21 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         }
         return true
     }
+
+    /**
+     * Records a dismissed alarm: how ("ring" on the ringing screen, "upcoming" before it rang,
+     * "snooze" while snoozed), its time and the moment. Each new one clears those older than 12 hours.
+     */
+    private fun recordDismissal(job: JSONObject, how: String, now: Long) {
+        // A snooze pulled forward by another alarm rang before its own time: record when it really rang.
+        val rang = if (how == "ring" && job.has(RING_UNTIL)) job.getLong(RING_UNTIL) - RingingAlarm(job).ringMillis else job.getLong("at")
+        val entry = JSONObject().put("source", job.getString("source")).put("at", minOf(rang, job.getLong("at")))
+            .put("dismissedAt", now).put("how", how)
+        dismissals = dismissals.filter { it.optLong("dismissedAt") >= now - DISMISSAL_KEEP } + entry
+    }
+
+    /** Recently dismissed alarms, newest first. */
+    fun dismissals() = dismissals.sortedByDescending { it.optLong("dismissedAt") }
 
     fun dispensed(now: Long) = handled.filter { it.optBoolean("dispensed") && it.getLong("at") > now }
 
@@ -156,17 +290,27 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     private fun handledEntry(job: JSONObject, now: Long) =
         JSONObject().put("id", job.getString("id")).put("at", job.getLong("at")).put("handledAt", now)
 
-    fun finish(job: JSONObject, now: Long, snooze: Boolean): AlarmFinish? {
+    /** [chosen]: a snooze length the user picked on the screen or the notification, for the whole group. */
+    fun finish(job: JSONObject, now: Long, snooze: Boolean, chosen: Int? = null): AlarmFinish? {
         val current = jobs.firstOrNull { it.optBoolean(AWAITING) && sameOccurrence(it, job) } ?: return null
         jobs = jobs.filterNot { it === current }
         handled = handled + handledEntry(current, now)
+        if (!snooze) recordDismissal(current, "ring", now)
         if (snooze) {
             val alarm = RingingAlarm(current)
-            val at = alarm.snoozeAt(now)
             val source = current.getString("source")
             val signature = current.optString("signature")
             val valid = signatures.has(source) && (signature.isEmpty() || signatures.optString(source) == signature)
-            if (valid && !inPause(at, pauses.optJSONObject(source))) {
+            if (!valid) return AlarmFinish(null)
+            // Every snoozed alarm returns together, the snooze counted from this latest snooze.
+            // One shared snooze length keeps it; mixed lengths use the app's default.
+            val group = pendingSnoozes()
+            val lengths = (group + current).map { snoozeMinutes(it) }.toSet()
+            val minutes = chosen ?: lengths.singleOrNull() ?: snoozeMinutes(current, GROUP_SNOOZE)
+            val at = now + minutes * 60_000L
+            for (other in group) other.put("at", at)
+            jobs = jobs.filterNot { other -> group.any { it === other } && inPause(at, pauses.optJSONObject(other.getString("source"))) }
+            if (!inPause(at, pauses.optJSONObject(source))) {
                 val delayed = JSONObject(current.toString()).apply {
                     remove(AWAITING)
                     remove(RING_UNTIL)
@@ -176,7 +320,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
                     put("snoozed", true)
                 }
                 jobs = jobs + delayed
-                return AlarmFinish(delayed)
+                return AlarmFinish(delayed, minutes)
             }
         }
         return AlarmFinish(null)

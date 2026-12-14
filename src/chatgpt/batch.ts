@@ -2,9 +2,12 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import type { CreationDefaults } from '../creationDefaults';
 import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
-import { canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, validateAlarmPause, type Calendar, type Entry } from '../model';
+import { editReachesGoogle } from '../googleCalendar/update';
+import { entryEditBlock } from '../googleCalendar/projection';
+import { canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, validateAlarmPause, type Calendar, type Entry, type EventAlarm } from '../model';
 import { errorMessage, searchKey } from '../text';
-import { ActionValidation, alarmFields, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, validateActionEntry, type Fields } from './actions';
+import { ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, validateActionEntry,
+  withEventAlarms, type EventAlarmInput, type Fields } from './actions';
 
 /**
  * Proposals for many records at once (for example every alarm in a screenshot). Each item is validated here and
@@ -23,12 +26,12 @@ export const alarmExtraFields = {
 };
 const eventItem = { ...eventFields, outOfOffice: optional(z.boolean().describe('Cria um Fora do escritório na agenda marcada para isso.')) };
 const alarmItem = { ...alarmFields, ...alarmExtraFields };
-const id = z.string().trim().min(1).describe('id devolvido por life.search.');
+const id = z.string().trim().min(1).describe('id devolvido por search.');
 
 export const batchSchemas = {
   create_events: z.strictObject({ items: z.array(z.strictObject(eventItem)).min(1) }),
   create_alarms: z.strictObject({ items: z.array(z.strictObject(alarmItem)).min(1) }),
-  update_events: z.strictObject({ items: z.array(z.strictObject({ id, ...eventFields })).min(1) }),
+  update_events: z.strictObject({ items: z.array(z.strictObject({ id, ...eventFields, alarms: eventAlarmsField })).min(1) }),
   update_alarms: z.strictObject({ items: z.array(z.strictObject({ id, ...alarmItem })).min(1) }),
   delete_records: z.strictObject({ ids: z.array(id).min(1) }),
 };
@@ -59,8 +62,22 @@ const has = (value: unknown) => value !== null && value !== undefined;
 const onlyFields = <T extends Record<string, unknown>>(item: T, keys: readonly string[]) =>
   Object.fromEntries(keys.map(key => [key, item[key]]).filter(([, value]) => has(value))) as Fields;
 
-/** Local-only settings of a Google event; the rest of it only changes in Google Calendar. */
-const googleLocalFields = ['notificationOffsets', 'wake', 'alarmOffset', 'status', 'color', 'attendance', 'includeInTimeline'];
+/** What the Life changes in a Google event: alerts and color also change in Google; the rest only changes in Google Calendar. */
+const googleLocalFields = ['notificationOffsets', 'wake', 'alarmOffset', 'alarms', 'status', 'color', 'attendance', 'includeInTimeline'];
+const googleTextFields = ['title', 'location', 'description'];
+const googleTimingFields = ['startDay', 'endDay', 'startTime', 'endTime', 'durationMinutes', 'allDay'];
+const googleRepeatFields = ['frequency', 'interval', 'weekdays', 'until'];
+
+/**
+ * What the assistant may change in a Google event. In an agenda the Life can write to, also Google's own fields,
+ * as in the editor; a series takes only text changes here, since its dates follow Google's own rule.
+ */
+function googleEditableFields(entry: Entry, writable: boolean, blocked: boolean) {
+  if (!writable || blocked) return googleLocalFields;
+  if (entry.icalSeries) return [...googleLocalFields, ...googleTextFields];
+  if (entry.icalParentId) return [...googleLocalFields, ...googleTextFields, ...googleTimingFields];
+  return [...googleLocalFields, ...googleTextFields, ...googleTimingFields, ...googleRepeatFields];
+}
 
 function findCalendar(calendars: Calendar[], hint: string | null | undefined) {
   if (!hint) return preferredCreationCalendar(calendars);
@@ -143,8 +160,10 @@ const fieldLabels: Record<string, string> = {
   status: 'Status', busy: 'Ocupado', visibility: 'Visibilidade', color: 'Cor', offsets: 'Notificar antes (min)', mode: 'Alerta',
   alarmOffset: 'Despertar antes (min)', enabled: 'Ligado', sound: 'Som', vibrate: 'Vibrar', snooze: 'Soneca (min)',
   ringMinutes: 'Toque (min)', rampSeconds: 'Aumento gradual (s)', alarmNoticeOffset: 'Aviso antes (min)', skipDay: 'Pular o dia',
-  alarmGroup: 'Grupo', alarmPause: 'Pausa',
+  alarmGroup: 'Grupo', alarmPause: 'Pausa', alarms: 'Despertadores',
 };
+const alarmText = (alarm: EventAlarm) => [`${alarm.alarmOffset ?? 0} min antes`, alarm.text ? `"${alarm.text}"` : '',
+  alarm.alarmEnabled === false ? 'desligado' : ''].filter(Boolean).join(' ');
 const shown = (key: string, value: unknown, calendars: Calendar[]) => {
   if (value === undefined || value === null || value === '') return '—';
   if (key === 'calendarId') return calendars.find(calendar => calendar.id === value)?.name ?? '—';
@@ -155,6 +174,7 @@ const shown = (key: string, value: unknown, calendars: Calendar[]) => {
     return [pause.startDay, pause.endDay].filter(Boolean).join(' a ') || 'Desligado';
   }
   if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
+  if (key === 'alarms') return (value as EventAlarm[]).length ? (value as EventAlarm[]).map(alarmText).join('; ') : '—';
   if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
   return String(value);
 };
@@ -184,15 +204,26 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
   const record = target(context.records.get(String(fields.id)), 'event', String(fields.id));
   const before = record.entry;
   const calendar = context.calendars.find(item => item.id === before.calendarId);
-  const { id: _id, calendar: hint, ...rest } = fields;
+  const { id: _id, calendar: hint, alarms, ...rest } = fields;
   const google = !!before.googleSource || !!before.googlePending;
   if (google) {
-    const blocked = Object.keys(rest).filter(key => has(rest[key]) && !googleLocalFields.includes(key));
+    const writable = !!before.googlePending || sendsToGoogle(calendar);
+    const editBlock = writable && !before.googlePending ? entryEditBlock(before, calendar) : undefined;
+    const allowed = googleEditableFields(before, writable, !!editBlock);
+    const blocked = Object.keys(rest).filter(key => has(rest[key]) && !allowed.includes(key));
     if (blocked.length || has(hint)) {
-      throw new Error('Em eventos do Google, o Life muda só alertas, status, cor e modalidade. Título, data, horário, local e agenda mudam no Google Agenda.');
+      throw new Error(editBlock && blocked.length ? editBlock : !writable
+        ? 'Esta agenda do Google não recebe alterações do Life: aqui só mudam alertas, status, cor e modalidade, que ficam no Life.'
+        : before.icalSeries && !has(hint) ? 'Em séries do Google, mude data, horário e repetição pelo editor do Life.'
+          : 'Eventos do Google não mudam de agenda pelo Life, nem participantes ou videoconferência.');
     }
   }
   let after = patchEvent(before, onlyFields(rest, Object.keys(eventFields)), calendar);
+  if (has(alarms)) {
+    if (has(rest.wake) || has(rest.alarmOffset)) throw new Error('Use alarms ou wake e alarmOffset, apenas uma opção.');
+    after = validateActionEntry(withEventAlarms(after, alarms as EventAlarmInput[], { calendar, defaults: context.defaults.alarm, newId: context.newId,
+      source: id => context.records.get(id)?.entry }));
+  }
   if (has(hint)) {
     const destination = findCalendar(context.calendars, hint as string);
     if (sendsToGoogle(destination) && destination.id !== before.calendarId) throw new Error('Para levar um compromisso ao Google, crie um novo nessa agenda.');
@@ -201,7 +232,8 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
   const changes = describeChanges(before, after, context.calendars);
   if (!changes.length) throw new Error('Nada mudaria neste compromisso.');
   return { operation: 'edit', kind: 'event', before, entry: after, targetId: before.id, targetRevision: record.revision,
-    calendarName: context.calendars.find(item => item.id === after.calendarId)?.name, series: repeats(before), changes };
+    calendarName: context.calendars.find(item => item.id === after.calendarId)?.name, series: repeats(before), changes,
+    ...(editReachesGoogle(before, after, sendsToGoogle(calendar)) ? { google: true } : {}) };
 }
 
 function updateAlarm(fields: Record<string, unknown>, context: BatchContext): BatchItem {
@@ -229,8 +261,10 @@ function deleteRecord(itemId: string, context: BatchContext): BatchItem {
 export function batchTargets(tool: BatchTool, input: unknown) {
   const parsed = batchSchemas[tool].safeParse(input);
   if (!parsed.success) return [];
-  const data = parsed.data as { items?: { id?: string }[]; ids?: string[] };
-  return data.ids ?? data.items?.flatMap(item => item.id ? [item.id] : []) ?? [];
+  const data = parsed.data as { items?: { id?: string; alarms?: { copyFrom?: string | null }[] | null }[]; ids?: string[] };
+  // A standalone alarm lending its settings is read too.
+  return data.ids ?? data.items?.flatMap(item => [...(item.id ? [item.id] : []),
+    ...(item.alarms ?? []).flatMap(alarm => alarm.copyFrom ? [alarm.copyFrom] : [])]) ?? [];
 }
 
 export function prepareBatch(tool: BatchTool, input: unknown, context: BatchContext): BatchItem[] {

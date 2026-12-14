@@ -1,11 +1,28 @@
-import type { DateTime } from 'luxon';
+import { DateTime } from 'luxon';
 import { frequencies, weekdayLabels, type Entry } from './model';
 
 const sameDays = (days: number[], expected: number[]) => days.length === expected.length && days.every((day, i) => day === expected[i]);
 
 /** A short, natural description of how an alarm repeats. */
+const weekdayNames = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
+
 export function repeatLabel(entry: Entry) {
   if (entry.icalSeries) return 'Série recorrente';
+  const rule = repeatRule(entry);
+  return entry.count && entry.frequency !== 'none' ? `${rule} · ${entry.count === 1 ? '1 vez' : `${entry.count} vezes`}` : rule;
+}
+
+/** "Na 2ª terça" or "Na última sexta", from the start date of a monthly repetition by weekday. */
+export function monthlyWeekLabel(startDay: string, week: number) {
+  const day = DateTime.fromISO(startDay);
+  const name = weekdayNames[day.weekday - 1];
+  // Sábado and domingo are masculine: "No 2º sábado", "No último domingo".
+  const masculine = day.weekday >= 6;
+  if (week < 0) return `${masculine ? 'No último' : 'Na última'} ${name}`;
+  return `${masculine ? 'No' : 'Na'} ${week}${masculine ? 'º' : 'ª'} ${name}`;
+}
+
+function repeatRule(entry: Entry) {
   const every = Math.max(1, entry.interval || 1);
   switch (entry.frequency) {
     case 'daily': return every === 1 ? 'Todos os dias' : `A cada ${every} dias`;
@@ -16,7 +33,10 @@ export function repeatLabel(entry: Entry) {
         : days.map(day => weekdayLabels[day - 1]).join(', ');
       return every === 1 ? which : `A cada ${every} semanas · ${which}`;
     }
-    case 'monthly': return every === 1 ? frequencies.monthly : `A cada ${every} meses`;
+    case 'monthly': {
+      const which = entry.monthlyWeek ? ` · ${monthlyWeekLabel(entry.startDay, entry.monthlyWeek).toLowerCase()}` : '';
+      return (every === 1 ? frequencies.monthly : `A cada ${every} meses`) + which;
+    }
     case 'yearly': return every === 1 ? frequencies.yearly : `A cada ${every} anos`;
     default: return entry.kind === 'alarm' ? 'Uma vez' : frequencies.none;
   }

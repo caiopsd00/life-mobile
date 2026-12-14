@@ -1,19 +1,9 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it, vi } from 'vitest';
-import { prepareToolAction, previewTool, responseTools } from '../src/chatgpt/event-tool';
-import { readCompletedResponse } from '../src/chatgpt/stream';
+import { chatTools, prepareToolAction, previewTool } from '../src/chatgpt/event-tool';
 
 const context = { id: 'app-generated', calendarId: 'selected-locally', zone: 'America/Sao_Paulo' };
 const args = { title: 'Dentista', startDay: '2027-05-03', endDay: '2027-05-03', startTime: '09:30', endTime: '10:15', allDay: false, location: null, description: 'Levar exames' };
-const call = (value = args, name = 'create_event') => ({ type: 'function_call', namespace: 'life', name, status: 'completed', arguments: JSON.stringify(value) });
-const completed = (output: unknown[]) => `data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\r\n\r\n`;
-function stream(text: string, chunkSize = 13) {
-  const bytes = new TextEncoder().encode(text);
-  return new ReadableStream<Uint8Array>({ start(controller) {
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) controller.enqueue(bytes.subarray(offset, offset + chunkSize));
-    controller.close();
-  } });
-}
 
 describe('ferramentas de agenda e despertador', () => {
   const at = DateTime.fromISO('2027-05-01T10:00:00', { zone: context.zone });
@@ -42,7 +32,8 @@ describe('ferramentas de agenda e despertador', () => {
   });
 
   it('oferece consultas, lotes e as edições de ocorrência, com objetos estritos em todos os níveis', () => {
-    const tools = responseTools[0].tools;
+    const tools = chatTools.map(t => t.function);
+    expect(tools.every(t => t.strict)).toBe(true);
     expect(tools.map(t => t.name)).toEqual([
       'list_calendars', 'search', 'free_time', 'create_events', 'create_alarms', 'update_events', 'update_alarms', 'delete_records',
       'edit_event', 'delete_event',
@@ -84,23 +75,5 @@ describe('ferramentas de agenda e despertador', () => {
     const result = await prepareToolAction('create_alarm', { startTime: '07:00', weekdays: [1, 3] }, 'alarm', at);
     expect(result.entry).toMatchObject({ id: 'alarm', kind: 'alarm', title: 'Despertador', startDay: '2027-05-03', startTime: '07:00',
       weekdays: [1, 3], sound: 'default', ringMinutes: 5, snooze: 10, vibrate: true, alarmNoticeOffset: 120 });
-  });
-});
-
-describe('stream do ChatGPT', () => {
-  it('lê apenas o resultado final e preserva caracteres quebrados entre blocos', async () => {
-    const output = [call({ ...args, title: 'Reunião de revisão' })];
-    expect(await readCompletedResponse(stream(`: keep-alive\n\ndata: {"type":"response.output_item.done"}\n\n${completed(output)}`, 1))).toEqual(output);
-  });
-  it('aceita uma resposta longa, com muitos eventos parciais, acima de 1 MB', async () => {
-    const output = [call(args, 'create_alarms')];
-    const piece = `data: ${JSON.stringify({ type: 'response.function_call_arguments.delta', delta: 'x'.repeat(200) })}\n\n`;
-    const text = piece.repeat(Math.ceil(1_500_000 / piece.length)) + completed(output);
-    expect(await readCompletedResponse(stream(text, 65_536))).toEqual(output);
-  });
-  it('rejeita item parcial, falha do provedor e final sem estado completo', async () => {
-    await expect(readCompletedResponse(stream(`data: ${JSON.stringify({ type: 'response.output_item.done', item: call() })}\n\n`))).rejects.toThrow(/antes da resposta/);
-    await expect(readCompletedResponse(stream('data: {"type":"response.failed"}\n\n'))).rejects.toThrow(/não concluiu/);
-    await expect(readCompletedResponse(stream('data: {"type":"response.completed","response":{"status":"incomplete","output":[]}}\n\n'))).rejects.toThrow(/evento válido/);
   });
 });

@@ -3,6 +3,7 @@ import { DateTime } from 'luxon';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode, type Ref } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, type GestureResponderEvent, type TextInputProps, useColorScheme, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { dialValue, dragThreshold } from './clockDial';
 import { cachedAlarmPickerMode, readAlarmPickerMode, saveAlarmPickerMode, type AlarmPickerMode } from './alarmPickerPreference';
 import { dayKey, weekdayLabels } from './model';
 
@@ -323,21 +324,23 @@ function ClockDial({ value, hours, pick, finish }: { value: number; hours: boole
   const markers = hours ? Array.from({ length: 24 }, (_, n) => n) : Array.from({ length: 12 }, (_, n) => n * 5);
   const radius = hours && value >= 12 ? inner : outer;
   const hand = angle(value, hours ? 12 : 60);
-  const read = ({ nativeEvent: { locationX, locationY } }: GestureResponderEvent) => {
-    const x = locationX - center;
-    const y = locationY - center;
-    const distance = Math.hypot(x, y);
-    if (distance < 13) return;
-    const count = hours ? 12 : 60;
-    const relative = Math.round(Math.atan2(x, -y) * count / (2 * Math.PI));
-    const n = clockPart(0, relative, count);
-    pick(hours && distance < (outer + inner) / 2 ? n + 12 : n);
+  // A tap lands on a mark shown on the face; only a drag past a few points reaches the minutes in between.
+  const touch = useRef({ x: 0, y: 0, dragging: false });
+  const read = ({ nativeEvent: { locationX, locationY } }: GestureResponderEvent, start: boolean) => {
+    if (start) touch.current = { x: locationX, y: locationY, dragging: false };
+    else if (!touch.current.dragging) {
+      if (Math.hypot(locationX - touch.current.x, locationY - touch.current.y) < dragThreshold) return;
+      touch.current.dragging = true;
+    }
+    const n = dialValue(locationX - center, locationY - center, { outer, inner }, hours, !touch.current.dragging);
+    if (n !== undefined) pick(n);
   };
   return <View accessible accessibilityRole="adjustable" accessibilityLabel={hours ? 'Horas no relógio' : 'Minutos no relógio'}
     accessibilityValue={{ now: value, min: 0, max: hours ? 23 : 59 }}
     accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
     onAccessibilityAction={e => pick(clockPart(value, e.nativeEvent.actionName === 'increment' ? 1 : -1, hours ? 24 : 60))}
-    onStartShouldSetResponder={() => true} onResponderGrant={read} onResponderMove={read} onResponderRelease={finish}
+    onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false}
+    onResponderGrant={e => read(e, true)} onResponderMove={e => read(e, false)} onResponderRelease={finish}
     style={{ width: size, height: size, borderRadius: center, alignSelf: 'center', backgroundColor: t.input }}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <View style={{ position: 'absolute', left: center - 1, top: center - radius, width: 2, height: radius * 2,
@@ -361,12 +364,13 @@ function ClockDial({ value, hours, pick, finish }: { value: number; hours: boole
   </View>;
 }
 
-export function TimePickerDialog({ title, value, close, confirm, busy, error, clock = false }: {
-  title: string; value: string; close: () => void; confirm: (time: string) => void; busy?: boolean; error?: string; clock?: boolean;
+/** Every hour-and-minute picker offers the clock face and the wheels with + and − steps; the last choice is kept. */
+export function TimePickerDialog({ title, value, close, confirm, busy, error }: {
+  title: string; value: string; close: () => void; confirm: (time: string) => void; busy?: boolean; error?: string;
 }) {
   const [parts, setParts] = useState(() => value.split(':').map(Number));
   const [jump, setJump] = useState(0);
-  const [mode, setMode] = useState<AlarmPickerMode | undefined>(() => clock ? cachedAlarmPickerMode() : 'wheel');
+  const [mode, setMode] = useState<AlarmPickerMode | undefined>(cachedAlarmPickerMode);
   const [active, setActive] = useState(0);
   useEffect(() => {
     if (mode) return;
@@ -388,8 +392,8 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error, cl
     });
     setJump(n => n + 1);
   };
-  return <ModalCard title={title} icon={clock ? undefined : 'time-outline'} close={close} dismissible={!busy}
-    action={clock && mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
+  return <ModalCard title={title} close={close} dismissible={!busy}
+    action={mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
       label={dial ? 'Usar rolagem' : 'Usar relógio circular'} onPress={toggle} /> : undefined}>
     {!mode ? <ActivityIndicator /> : dial ? <View style={{ gap: 10 }}>
       <ClockDial value={parts[active]} hours={active === 0} pick={n => change(active, n)}
@@ -404,8 +408,7 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error, cl
           const limit = index === 0 ? 24 : 60;
           const label = index === 0 ? 'Hora' : 'Minuto';
           return <Wheel key={label} label={label} max={limit - 1} value={part} jump={jump} onChange={n => change(index, n)}
-            step={clock ? { label: index === 0 ? 'uma hora' : 'cinco minutos',
-              change: delta => step(delta * (index === 0 ? 60 : 5)) } : undefined} />;
+            step={{ label: index === 0 ? 'uma hora' : 'cinco minutos', change: delta => step(delta * (index === 0 ? 60 : 5)) }} />;
         })}
       </View>}
     <ErrorLabel message={error} />
@@ -413,8 +416,8 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error, cl
   </ModalCard>;
 }
 
-export function TimeField({ label, value, change, large, hero, clock = hero }: {
-  label: string; value: string; change: (v: string) => void; large?: boolean; hero?: boolean; clock?: boolean;
+export function TimeField({ label, value, change, large, hero }: {
+  label: string; value: string; change: (v: string) => void; large?: boolean; hero?: boolean;
 }) {
   const [editing, setEditing] = useState(false); const t = useTheme();
   return <View style={{ gap: 7, flex: 1 }}>{!hero && <Txt size={13} bold>{label}</Txt>}
@@ -426,7 +429,7 @@ export function TimeField({ label, value, change, large, hero, clock = hero }: {
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
       <Txt bold size={large ? 42 : 17}>{value}</Txt><Icon name="time-outline" size={large ? 28 : 17} />
     </Pressable>}
-    {editing && <TimePickerDialog title={label} value={value} clock={clock} close={() => setEditing(false)}
+    {editing && <TimePickerDialog title={label} value={value} close={() => setEditing(false)}
       confirm={time => { change(time); setEditing(false); }} />}
   </View>;
 }

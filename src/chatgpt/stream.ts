@@ -1,42 +1,140 @@
+import type { Usage } from './history';
+
 export type ResponseDelta = { kind: 'reasoning' | 'text'; delta: string };
+export type ToolCall = { id: string; name: string; arguments: string };
+type Detail = Record<string, unknown>;
+/** The assistant turn as it goes back to the model: text, tool calls and the reasoning blocks, unchanged. */
+export type AssistantTurn = {
+  role: 'assistant'; content: string | null;
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  reasoning_details?: Detail[];
+};
+export type StepResult = {
+  text: string; reasoning: string; calls: ToolCall[]; message: AssistantTurn;
+  usage?: Usage; model?: string; provider?: string;
+};
+
+type Chunk = {
+  model?: string; provider?: string; error?: { message?: unknown };
+  usage?: {
+    prompt_tokens?: number; completion_tokens?: number; cost?: number | null;
+    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+    completion_tokens_details?: { reasoning_tokens?: number };
+  };
+  choices?: { finish_reason?: string | null; delta?: {
+    content?: string | null; reasoning?: string | null; reasoning_details?: Detail[];
+    tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
+  } }[];
+};
+
+const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+const readUsage = (usage: NonNullable<Chunk['usage']>): Usage => ({
+  prompt: count(usage.prompt_tokens), completion: count(usage.completion_tokens),
+  cached: count(usage.prompt_tokens_details?.cached_tokens), cacheWrite: count(usage.prompt_tokens_details?.cache_write_tokens),
+  reasoning: count(usage.completion_tokens_details?.reasoning_tokens),
+  cost: typeof usage.cost === 'number' && Number.isFinite(usage.cost) ? usage.cost : null,
+});
+
+/** Streamed reasoning blocks arrive in pieces that share an index; the text pieces are joined in order. */
+function mergeDetail(blocks: Detail[], piece: Detail, position: number) {
+  const index = typeof piece.index === 'number' ? piece.index : position;
+  const current = blocks.find(block => block.index === index);
+  if (!current) { blocks.push({ ...piece, index }); return; }
+  for (const [key, value] of Object.entries(piece)) {
+    if (value === null || value === undefined) continue;
+    current[key] = ['text', 'summary', 'data'].includes(key) && typeof current[key] === 'string' && typeof value === 'string'
+      ? current[key] + value : value;
+  }
+}
+const visibleReasoning = (piece: Detail) =>
+  piece.type === 'reasoning.summary' && typeof piece.summary === 'string' ? piece.summary
+    : piece.type === 'reasoning.text' && typeof piece.text === 'string' ? piece.text : '';
 
 /**
- * Reads a streamed response of any size: only the event being received is kept in memory, so a long
- * batch, many tool definitions or a long encrypted reasoning never need a cap.
+ * Reads a streamed chat completion of any size: only the event being received is kept as text, so a long
+ * batch, many tool calls or a long reasoning never need a cap. The usage with the price comes in the last event.
  */
-export async function readCompletedResponse(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void): Promise<unknown[]> {
+export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void): Promise<StepResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
-  function consume(frame: string): unknown[] | undefined {
+  let text = '';
+  let reasoning = '';
+  let detailed = false;
+  let finished = false;
+  let done = false;
+  const details: Detail[] = [];
+  const calls: { id: string; name: string; arguments: string }[] = [];
+  const result: Partial<StepResult> = {};
+
+  function consume(frame: string) {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
-    if (!data || data === '[DONE]') return undefined;
-    let event: { type?: string; delta?: unknown; response?: { output?: unknown; status?: string } };
-    try { event = JSON.parse(data); }
-    catch { throw new Error('A resposta do ChatGPT veio incompleta. Nada foi salvo.'); }
-    if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') throw new Error('O ChatGPT não concluiu o pedido. Nada foi salvo.');
-    if (typeof event.delta === 'string') {
-      if (event.type === 'response.reasoning_summary_text.delta') onDelta?.({ kind: 'reasoning', delta: event.delta });
-      if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') onDelta?.({ kind: 'text', delta: event.delta });
+    if (!data) return;
+    if (data === '[DONE]') { done = true; return; }
+    let chunk: Chunk;
+    try { chunk = JSON.parse(data); }
+    catch { throw new Error('A resposta do modelo veio incompleta. Nada foi salvo.'); }
+    const choice = chunk.choices?.[0];
+    if (chunk.error || choice?.finish_reason === 'error') {
+      const reason = typeof chunk.error?.message === 'string' && chunk.error.message ? ` (${chunk.error.message})` : '';
+      throw new Error(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`);
     }
-    if (event.type !== 'response.completed') return undefined;
-    if (!Array.isArray(event.response?.output) || (event.response.status && event.response.status !== 'completed')) throw new Error('O ChatGPT não devolveu um evento válido.');
-    return event.response.output;
+    if (chunk.model) result.model = chunk.model;
+    if (chunk.provider) result.provider = chunk.provider;
+    if (chunk.usage) result.usage = readUsage(chunk.usage);
+    const delta = choice?.delta;
+    if (delta) {
+      if (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length) {
+        detailed = true;
+        delta.reasoning_details.forEach((piece, position) => {
+          if (!piece || typeof piece !== 'object') return;
+          mergeDetail(details, piece, details.length + position);
+          const shown = visibleReasoning(piece);
+          if (shown) { reasoning += shown; onDelta?.({ kind: 'reasoning', delta: shown }); }
+        });
+      } else if (!detailed && typeof delta.reasoning === 'string' && delta.reasoning) {
+        reasoning += delta.reasoning;
+        onDelta?.({ kind: 'reasoning', delta: delta.reasoning });
+      }
+      if (typeof delta.content === 'string' && delta.content) {
+        text += delta.content;
+        onDelta?.({ kind: 'text', delta: delta.content });
+      }
+      for (const [position, piece] of (delta.tool_calls ?? []).entries()) {
+        const index = typeof piece.index === 'number' ? piece.index : position;
+        const call = calls[index] ??= { id: '', name: '', arguments: '' };
+        if (piece.id) call.id = piece.id;
+        if (piece.function?.name) call.name = call.name && call.name !== piece.function.name ? call.name + piece.function.name : piece.function.name;
+        if (piece.function?.arguments) call.arguments += piece.function.arguments;
+      }
+    }
+    const reason = choice?.finish_reason;
+    if (reason) {
+      if (reason === 'length') throw new Error('O modelo chegou ao limite de tamanho e parou no meio da resposta. Nada foi salvo. Tente um nível de raciocínio menor ou outro modelo.');
+      if (reason === 'content_filter') throw new Error('O provedor do modelo recusou o pedido pelo filtro de conteúdo. Nada foi salvo.');
+      finished = true;
+    }
   }
+
   try {
-    while (true) {
+    while (!done) {
       const chunk = await reader.read();
       if (chunk.done) break;
       pending += decoder.decode(chunk.value, { stream: true });
       let match: RegExpExecArray | null;
-      while ((match = /\r?\n\r?\n/.exec(pending))) {
-        const output = consume(pending.slice(0, match.index));
-        if (output) return output;
+      while (!done && (match = /\r?\n\r?\n/.exec(pending))) {
+        consume(pending.slice(0, match.index));
         pending = pending.slice(match.index + match[0].length);
       }
     }
-    const last = consume(pending + decoder.decode());
-    if (last) return last;
-    throw new Error('A conexão terminou antes da resposta completa. Nada foi salvo.');
+    if (!done) consume(pending + decoder.decode());
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+  if (!finished) throw new Error('A conexão terminou antes da resposta completa. Nada foi salvo.');
+  const toolCalls = calls.filter(Boolean);
+  const message: AssistantTurn = {
+    role: 'assistant', content: text || null,
+    ...(toolCalls.length ? { tool_calls: toolCalls.map(call => ({ id: call.id, type: 'function' as const, function: { name: call.name, arguments: call.arguments } })) } : {}),
+    ...(details.length ? { reasoning_details: details } : {}),
+  };
+  return { ...result, text: text.trim(), reasoning: reasoning.trim(), calls: toolCalls, message };
 }

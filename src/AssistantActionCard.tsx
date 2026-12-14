@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { alarmDuration } from './AlarmSettings';
-import { EntryEditor, editorBack } from './Editor';
+import { EntryEditor } from './Editor';
+import { editorBack } from './editorBack';
 import { categoryLabel, operationLabel, preferredCalendar, presentSelection, previewEdit,
   type Approval, type AssistantAction, type ProposalEdit, type Target } from './chatgpt/actions';
 import { attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels, type Calendar, type Entry } from './model';

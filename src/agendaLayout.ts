@@ -1,6 +1,7 @@
 import type { CreationDefaults } from './creationDefaults';
 import type { DateTime } from 'luxon';
 import type { AgendaSelection } from './agendaSelection';
+import type { Calendar } from './model';
 import type { TimelineFilters } from './timelineView';
 
 export const agendaModes = { day: 'Dia', three: '3 dias', week: 'Semana', month: 'Mês', list: 'Lista' } as const;
@@ -8,17 +9,72 @@ export type AgendaMode = keyof typeof agendaModes;
 export const agendaSteps = [30, 60, 120, 180, 240, 360] as const;
 export type AgendaStep = (typeof agendaSteps)[number];
 export type AgendaViewSettings = { mode: AgendaMode; step: AgendaStep };
+/** The screens with their own settings and filters. */
+export type FilteredScreen = 'agenda' | 'timeline' | 'alarms';
+export const filteredScreens: FilteredScreen[] = ['agenda', 'timeline', 'alarms'];
+/**
+ * What one screen shows. Each screen keeps its own: hiding an agenda in Despertador leaves Agenda and Cronograma
+ * as they were. Hidden agendas are listed, so an agenda added later shows up everywhere.
+ */
+export type ScreenFilter = { hiddenCalendars: string[]; selection: AgendaSelection; standalone: boolean };
 export type DisplaySettings = {
-  agenda: AgendaViewSettings; timeline: TimelineFilters; selection: AgendaSelection; standalone: boolean;
+  agenda: AgendaViewSettings; timeline: TimelineFilters; screens: Record<FilteredScreen, ScreenFilter>;
   /** Starting values for new alarms and commitments; see creationDefaults. */
   defaults?: CreationDefaults;
 };
+export const defaultScreenFilter: ScreenFilter = { hiddenCalendars: [], selection: { alarm: false, inPerson: false, unassigned: true }, standalone: true };
 export const defaultDisplaySettings: DisplaySettings = {
   agenda: { mode: 'three', step: 30 },
   timeline: { scale: 'days', statuses: ['pending', 'inProgress'] },
-  selection: { alarm: false, inPerson: false, unassigned: true },
-  standalone: true,
+  screens: { agenda: defaultScreenFilter, timeline: defaultScreenFilter, alarms: defaultScreenFilter },
 };
+
+/** The user's agendas, those of other people, and the rest: holidays, birthdays, subscriptions and rooms. */
+export type CalendarGroup = 'mine' | 'contacts' | 'others';
+
+/** A Google agenda's id tells what it is: a person's main agenda has their e-mail as id. */
+export function calendarGroup(calendar: Calendar): CalendarGroup {
+  const id = calendar.googleSource?.toLowerCase();
+  if (!id) return 'mine';
+  const accounts = [calendar.googlePrimaryAccount, calendar.googleReadAccount, calendar.googleWriteAccount];
+  if (accounts.some(account => account?.toLowerCase() === id)) return 'mine';
+  // Agendas created in Google: the user's when the account can change them.
+  if (id.endsWith('@group.calendar.google.com')) return calendar.googleEditor ? 'mine' : 'others';
+  return id.endsWith('.calendar.google.com') || !id.includes('@') ? 'others' : 'contacts';
+}
+
+/** The groups each screen offers in its filter; the agendas of the other groups do not show there. */
+export const screenGroups: Record<FilteredScreen, readonly CalendarGroup[]> = {
+  agenda: ['mine', 'contacts', 'others'], timeline: ['mine'], alarms: ['mine'],
+};
+
+/** The agendas as one screen shows them: `visible` says whether that screen shows the agenda. */
+export function screenCalendars(screen: FilteredScreen, calendars: Calendar[], filter: ScreenFilter): Calendar[] {
+  const hidden = new Set(filter.hiddenCalendars);
+  const mine = calendars.filter(calendar => calendarGroup(calendar) === 'mine');
+  // An alarm set on someone else's event, or on a holiday, still rings: the list shows it along with the user's agendas.
+  const rest = screen === 'alarms' && (!mine.length || mine.some(calendar => !hidden.has(calendar.id)));
+  return calendars.map(calendar => {
+    const visible = screenGroups[screen].includes(calendarGroup(calendar)) ? !hidden.has(calendar.id) : rest;
+    return calendar.visible === visible ? calendar : { ...calendar, visible };
+  });
+}
+
+/** Only the Agenda offers standalone alarms and the in-person commitments of hidden agendas. */
+export function screenSelection(screen: FilteredScreen, { selection }: ScreenFilter): AgendaSelection {
+  return screen === 'agenda' ? selection : { alarm: false, inPerson: false, unassigned: selection.unassigned };
+}
+
+/**
+ * Saved settings from before each screen had its own filter: the agendas hidden then, and the shared choices,
+ * become the starting filter of every screen, so nothing changes on screen until the user changes a screen.
+ */
+export function withScreenFilters(saved: DisplaySettings & { selection?: AgendaSelection; standalone?: boolean }, hiddenCalendars: string[]): DisplaySettings {
+  const { selection, standalone, ...settings } = saved;
+  if (saved.screens) return settings;
+  const filter: ScreenFilter = { hiddenCalendars, selection: selection ?? defaultScreenFilter.selection, standalone: standalone ?? true };
+  return { ...settings, screens: { agenda: filter, timeline: filter, alarms: filter } };
+}
 
 export const agendaHourHeight: Record<AgendaStep, number> = { 30: 96, 60: 66, 120: 48, 180: 38, 240: 32, 360: 24 };
 export const hasHourGrid = (mode: AgendaMode) => mode !== 'month' && mode !== 'list';
@@ -64,7 +120,9 @@ export function agendaCardBounds(item: { start: DateTime; end: DateTime }, day: 
   return { start, end: Math.min(hourHeight * 24, start + duration * hourHeight / 3_600_000) };
 }
 
-export function agendaDisplayItems<T extends { start: number; end: number }>(items: T[], dayHeight: number, minimum: number, gap: number) {
+type Span = { start: number; end: number; actual?: { start: number; end: number } };
+
+export function agendaDisplayItems<T extends Span>(items: T[], dayHeight: number, minimum: number, gap: number) {
   const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
   let previousEnd = 0;
   return sorted.map((item, index) => {
@@ -76,7 +134,8 @@ export function agendaDisplayItems<T extends { start: number; end: number }>(ite
     const start = Math.max(0, Math.min(item.start, fitsBeforeNext ? upper : dayHeight - height));
     const end = start + height;
     previousEnd = Math.max(previousEnd, end);
-    return { ...item, start, end };
+    // The real times stay: only a real overlap makes cards share the width.
+    return { ...item, start, end, actual: item.actual ?? { start: item.start, end: item.end } };
   });
 }
 
@@ -99,13 +158,15 @@ export type GridOptions = {
  * column side by side; one that starts later inside a longer appointment is drawn over it, indented,
  * so both titles stay readable without extra buttons.
  */
-export function presentCalendarGrid<T extends { start: number; end: number }>(items: T[], columnWidth: number,
+export function presentCalendarGrid<T extends Span>(items: T[], columnWidth: number,
   { nearStart = 24, indent = Math.min(16, columnWidth * 0.14), minWidth = 30 }: GridOptions = {}) {
   type Group = { start: number; depth: number; members: T[] };
   const groups: Group[] = [];
   const placed: { item: T; group: Group }[] = [];
+  // A short card is drawn taller than its time so its title fits; that extra height is not a conflict.
+  const real = (item: T) => item.actual ?? item;
   for (const item of [...items].sort((a, b) => a.start - b.start || b.end - a.end)) {
-    const active = placed.filter(other => other.item.end > item.start);
+    const active = placed.filter(other => real(other.item).end > real(item).start);
     const near = active.find(other => item.start - other.group.start < nearStart);
     if (near) {
       near.group.members.push(item);

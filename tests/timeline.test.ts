@@ -2,9 +2,9 @@ import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
 import { agendaEntryFilter, type AgendaEntry } from '../src/agendaView';
 import { parseCalendarFile } from '../src/calendarImport';
-import { localGoogleEventSettings } from '../src/googleCalendar/projection';
-import { eventStatus, freshEntry, occurrenceStatusKey, type Calendar, type Entry, type EventStatus } from '../src/model';
-import { projectTimeline, timelineBoundaries, timelineOffset, timelineStart } from '../src/timelineView';
+import { localGoogleEventSettings } from '../src/googleCalendar/update';
+import { eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus } from '../src/model';
+import { barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineOffset, timelineStart } from '../src/timelineView';
 
 const zone = 'America/Sao_Paulo';
 const date = (value: string) => DateTime.fromISO(value, { zone });
@@ -74,4 +74,27 @@ it('places today at the left edge at every scale and aligns monthly boundaries',
   expect(timelineBoundaries(today, 'months')[1].toISODate()).toBe('2028-05-01');
   const hour = timelineBoundaries(date('2028-04-09T09:30'), 'hours');
   expect(timelineOffset(date('2028-04-09T10:30'), hour)).toBe(1.5);
+});
+
+it('mostra no cronograma o título do evento ou o do despertador escolhido', () => {
+  const alarms = [newEventAlarm('wake', { text: 'Sair de casa' }), newEventAlarm('silent')];
+  const visit = entry('Consulta', '2028-04-20', { alarms, timelineTitle: 'wake' });
+  expect(timelineTitleOptions(visit).map(option => option.label)).toEqual(['Do evento: Consulta', 'Despertador 1: Sair de casa']);
+  expect(timelineTitle(visit)).toBe('Sair de casa');
+  // Without the chosen alarm or its text, the event's title comes back.
+  expect(timelineTitle({ ...visit, alarms: [newEventAlarm('wake')] })).toBe('Consulta');
+  expect(timelineTitle({ ...visit, timelineTitle: undefined })).toBe('Consulta');
+});
+
+it('aponta para o lado em que a barra inteira ficou fora da tela', () => {
+  // A bar from 500 to 600 on a 360-wide screen.
+  expect(offscreenSide(500, 100, 0, 360)).toBe('right');
+  expect(offscreenSide(500, 100, 140, 360)).toBe('right');
+  expect(offscreenSide(500, 100, 141, 360)).toBeUndefined();
+  expect(offscreenSide(500, 100, 599, 360)).toBeUndefined();
+  expect(offscreenSide(500, 100, 600, 360)).toBe('left');
+  // The arrow scrolls until the bar's start is near the left edge, never past the ends of the Timeline.
+  expect(barScrollTarget(500, 2_000, 360)).toBe(484);
+  expect(barScrollTarget(10, 2_000, 360)).toBe(0);
+  expect(barScrollTarget(1_900, 2_000, 360)).toBe(1_640);
 });

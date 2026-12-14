@@ -35,6 +35,8 @@ function unpackCalendarFile(name: string, bytes: Uint8Array) {
 
 const stableId = (prefix: string, ...parts: string[]) => `${prefix}-${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))))}`;
 export const calendarEventId = (calendarId: string, uid: string) => stableId('event', calendarId, uid.trim());
+/** The id an imported occurrence that replaces one of a series gets: the series' UID and the occurrence's original start. */
+export const calendarOccurrenceId = (calendarId: string, uid: string, key: string) => stableId('event', calendarId, uid.trim(), key);
 const read = (component: ICAL.Component | undefined, key: string) => component?.getFirstPropertyValue(key);
 const text = (component: ICAL.Component | undefined, key: string) => String(read(component, key) ?? '');
 const cancelled = (component: ICAL.Component) => text(component, 'status').toUpperCase() === 'CANCELLED';
@@ -144,7 +146,7 @@ export function readCalendarComponents(parent: ICAL.Component, sourceId: string,
     for (const [key, event] of overrides) {
       if (cancelled(event)) { ignored++; continue; }
       try {
-        const override = decorate(makeEntry(event, parent, calendarId, stableId('event', calendarId, uid, key), defaultZone, [], master), event);
+        const override = decorate(makeEntry(event, parent, calendarId, calendarOccurrenceId(calendarId, uid, key), defaultZone, [], master), event);
         if (master) {
           override.icalParentId = id;
           override.recurrenceId = /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : Number(key) * 1000;

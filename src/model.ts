@@ -1,6 +1,7 @@
 import { DateTime, IANAZone, type Zone } from 'luxon';
 import type { ContactSuggestion } from './googleCalendar/people';
 import type { GoogleEventDetails } from './googleCalendar/projection';
+import type { GooglePush } from './googleCalendar/update';
 import { findImportedOccurrences, importedOccurrences, nextImportedOccurrence } from './icalSchedule';
 
 export type Mode = 'silent' | 'notification' | 'alarm';
@@ -26,6 +27,8 @@ export type Calendar = {
   id: string; name: string; color: string; mode: Mode; visible: boolean; googleSource?: string; googleWritable?: boolean;
   googleReadAccount?: string; googleWriteAccount?: string;
   googlePrimaryAccount?: string; googlePrimaryWritable?: boolean; googleMeetSupported?: boolean;
+  /** The connected account can change this agenda in Google, even if the Life may only read it. */
+  googleEditor?: boolean;
   /** Position in the user's list of agendas. */
   order?: number;
   /** New commitments start in this agenda. */
@@ -48,13 +51,21 @@ export type RecurrencePoint = number | string;
 export type RecurrenceDates = {
   startDay: string; endDay: string; startTime: string; endTime: string; allDay: boolean; zone: string;
 };
+export type GoogleResponse = 'accepted' | 'declined' | 'tentative';
+export type GuestPermissions = { modify: boolean; invite: boolean; seeList: boolean };
+/** Google's defaults: guests can invite others and see the list, but not change the event. */
+export const defaultGuestPermissions: GuestPermissions = { modify: false, invite: true, seeList: true };
 export type Entry = AlarmSettings & {
   id: string; calendarId: string | null; title: string; kind: Kind;
   startDay: string; endDay: string; startTime: string; endTime: string; zone: string; allDay: boolean;
   frequency: Frequency; interval: number; weekdays: number[]; until: string;
+  /** Ends after this many occurrences; `until` holds the date of the last one. */
+  count?: number;
+  /** A monthly repetition on the nth weekday of the start date (1–4, or -1 for the last), as "every 2nd Tuesday". */
+  monthlyWeek?: number;
   mode: Mode | 'inherit'; offsets: number[]; enabled: boolean;
   status?: EventStatus; occurrenceStatuses?: Record<string, EventStatus>;
-  attendance?: Attendance; includeInTimeline?: boolean; awayDeclineNew?: boolean;
+  attendance?: Attendance; includeInTimeline?: boolean; timelineTitle?: string; awayDeclineNew?: boolean;
   notifyWithAlarm?: boolean; notificationTime?: string; alarms?: EventAlarm[]; skipDay: string;
   guests: string; guestContacts?: ContactSuggestion[]; meeting: string; location: string; description: string; attachment: string;
   color: string; visibility: 'default' | 'private' | 'public'; busy: boolean;
@@ -63,7 +74,17 @@ export type Entry = AlarmSettings & {
   recurrenceRange?: { from?: RecurrencePoint; before?: RecurrencePoint; excluded?: RecurrencePoint[] };
   recurrenceShift?: { dates: RecurrenceDates; until: string; start: number; end: number };
   recurrenceId?: RecurrencePoint;
-  googleDetails?: GoogleEventDetails; googleAlertOverride?: boolean;
+  googleDetails?: GoogleEventDetails; googleAlertOverride?: boolean; googlePush?: GooglePush;
+  /** The Google color an edit picked for a Google event (null: the agenda's color). Read when saving, never stored. */
+  googleColorChoice?: string | null;
+  /** Transient, from the editor: the guests chosen for a Google event, and whether Google e-mails them about the change. */
+  googleGuests?: string; googleNotify?: boolean;
+  /** Transient: the user's answer to a Google invitation, with an optional note for the organizer. */
+  googleResponse?: { status: GoogleResponse; comment?: string; email?: string };
+  /** Google's e-mail reminders, in minutes before the start. Kept for a new event; read when saving a synced one. */
+  emailReminders?: number[];
+  /** Guests marked optional, and what guests may do, as in Google Agenda. Kept for a new event; read when saving a synced one. */
+  optionalGuests?: string[]; guestPermissions?: GuestPermissions;
   googleEventId?: string; googleMeetStatus?: 'pending' | 'failure';
   googlePending?: { attempted: boolean; problem: string | null }; googleCreated?: boolean;
   googleLocalDetails?: { guests: string; meeting: string; attachment: string };
@@ -76,7 +97,12 @@ type ReminderDetails = {
   allDay?: { first: string; last: string };
 };
 export type AlertJob = { id: string; source: string; at: number; title: string; mode: 'alarm' | 'notification'; vibrate: boolean; snooze: number; sound: Entry['sound'];
-  toneUri?: string; alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails };
+  toneUri?: string; alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails;
+  /** The app's default snooze, for alarms snoozed together with different snoozes. */
+  groupSnooze?: number;
+  /** The user's default alarm, for the buttons of an event notification that create one 1 hour or 30 minutes before. */
+  quickAlarm?: QuickAlarm };
+export type QuickAlarm = Pick<AlertJob, 'sound' | 'toneUri' | 'vibrate' | 'snooze' | 'ringMinutes' | 'rampSeconds' | 'groupSnooze'>;
 
 export const colors = ['#cae211', '#60a5fa', '#f28e82', '#c4a1ff', '#4ade80', '#fbbf24', '#67e8f9', '#f49dc2'];
 /** Spoken names of `colors`, in the same order, for screen readers. */
@@ -90,6 +116,44 @@ export const today = () => dayKey(DateTime.local());
 const civil = (day: string) => DateTime.fromISO(day, { zone: 'UTC' }).startOf('day');
 const zoned = (day: string, time: string, zone: string) => DateTime.fromISO(`${day}T${time}`, { zone });
 const dayDiff = (a: DateTime, b: DateTime) => Math.round(a.diff(b, 'days').days);
+
+/** The most occurrences a repetition can end after. */
+export const maxRepeatCount = 730;
+
+/** The nth weekday (1–5, or -1 for the last) in the month of a date, if that month has it. */
+function nthWeekday(month: DateTime, weekday: number, n: number) {
+  const first = month.startOf('month');
+  if (n < 0) {
+    const last = first.endOf('month').startOf('day');
+    return last.minus({ days: (last.weekday - weekday + 7) % 7 });
+  }
+  const day = first.plus({ days: (weekday - first.weekday + 7) % 7 + (n - 1) * 7 });
+  return day.month === first.month ? day : undefined;
+}
+
+/** The ways a day repeats monthly by weekday: its week of the month, and "last" when it is the last one. */
+export function monthlyWeekOptions(startDay: string): number[] {
+  const day = civil(startDay);
+  if (!day.isValid) return [];
+  const week = Math.ceil(day.day / 7);
+  return day.plus({ days: 7 }).month !== day.month ? (week < 5 ? [week, -1] : [-1]) : [week];
+}
+
+/** The date of the last occurrence of a repetition that ends after a number of times. */
+export function countedUntil(e: Entry): string | undefined {
+  if (!e.count || e.frequency === 'none') return;
+  const anchor = civil(e.startDay);
+  const end = civil('9999-12-31');
+  let day: DateTime | undefined = anchor;
+  for (let n = 1; day && n < e.count; n++) day = nextMatchingDay({ ...e, until: '' }, anchor, day.plus({ days: 1 }), end);
+  return day ? dayKey(day) : undefined;
+}
+
+/** A repetition that ends after a number of times keeps the date of its last occurrence in `until`. */
+export const withCountedUntil = (e: Entry): Entry => {
+  const until = countedUntil(e);
+  return until ? { ...e, until } : e.frequency === 'none' ? { ...e, count: undefined, monthlyWeek: undefined } : e;
+};
 export const isDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && civil(day).isValid;
 export const isTime = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
 export function effectiveMode(entry: Entry, calendar?: Calendar): Mode {
@@ -158,7 +222,31 @@ export function eventAlarms(entry: Entry): EventAlarm[] {
 }
 
 export const alarmSource = (entry: Entry, alarm: EventAlarm) => alarm.id === primaryAlarm ? entry.id : `${entry.id}:alarm:${alarm.id}`;
+/** The entry and alarm behind an alarm source, as the notifications carry it. */
+export function alarmOfSource(source: string) {
+  if (source.startsWith(quickSource)) return { entryId: quickAlarmId(source.slice(quickSource.length)), alarmId: primaryAlarm };
+  const [entryId, alarmId = primaryAlarm] = source.split(':alarm:');
+  return { entryId, alarmId };
+}
+/** Alarms created on event notifications ring under this source until the app saves them. */
+export const quickSource = 'quick:';
+export const quickAlarmId = (key: string) => `quick-${key}`;
 export const alarmTitle = (entry: Entry, alarm: EventAlarm) => alarm.text?.trim() || entry.title;
+
+/** The titles the Timeline can show: the event's, then each alarm that has its own text. */
+export function timelineTitleOptions(entry: Entry) {
+  const alarms = eventAlarms(entry).flatMap((alarm, index, all) => alarm.text?.trim()
+    ? [{ id: alarm.id, label: `${all.length > 1 ? `Despertador ${index + 1}` : 'Despertador'}: ${alarm.text.trim()}`, title: alarm.text.trim() }] : []);
+  return [{ id: '', label: `Do evento: ${entry.title.trim() || 'sem título'}`, title: entry.title }, ...alarms];
+}
+
+/** The title the Timeline shows: the alarm chosen for it, or the event's when that alarm is gone or has no text. */
+export const timelineTitle = (entry: Entry) =>
+  timelineTitleOptions(entry).find(option => option.id && option.id === entry.timelineTitle)?.title ?? entry.title;
+
+/** The time of day an all-day commitment's notifications count back from; Google's reminders count from midnight. */
+export const notificationClock = (entry: Entry) =>
+  entry.notificationTime ?? (entry.googleDetails && !entry.googleAlertOverride ? '00:00' : entry.alarmTime);
 
 export function entryAlerts(entry: Entry, calendar?: Calendar) {
   const mode = effectiveMode(entry, calendar);
@@ -246,12 +334,16 @@ export function validateEntry(e: Entry): string | undefined {
   if (e.notificationTime !== undefined && !isTime(e.notificationTime)) return 'Informe um horário válido para a notificação.';
   if (!e.allDay && e.kind !== 'alarm' && +zoned(e.endDay, e.endTime, e.zone) <= +zoned(e.startDay, e.startTime, e.zone)) return 'O término deve ser posterior ao início.';
   if (e.until && (!isDay(e.until) || e.until < e.startDay)) return 'A repetição precisa terminar na data inicial ou depois dela.';
+  if (e.count !== undefined && (!Number.isInteger(e.count) || e.count < 1 || e.count > maxRepeatCount)) return `Use de 1 a ${maxRepeatCount} repetições.`;
+  if (e.monthlyWeek !== undefined && e.frequency === 'monthly' && !monthlyWeekOptions(e.startDay).includes(e.monthlyWeek)) {
+    return 'Na repetição mensal por dia da semana, a data inicial precisa cair nesse dia da semana.';
+  }
   if (!Number.isInteger(e.interval) || e.interval < 1 || e.interval > 365) return 'Use um intervalo de repetição entre 1 e 365.';
   if (e.offsets.some(n => !Number.isInteger(n) || n < 0 || n > maxNotificationAdvance)) return 'Use notificações com até 28 dias de antecedência.';
   return validateAlarmSettings(e) ?? e.alarms?.map(validateAlarmSettings).find(Boolean);
 }
 
-function validateAlarmSettings(alarm: AlarmSettings): string | undefined {
+export function validateAlarmSettings(alarm: AlarmSettings): string | undefined {
   if (!isTime(alarm.alarmTime)) return 'Informe um horário válido para o despertador.';
   if (alarm.alarmOffset !== undefined && (!Number.isInteger(alarm.alarmOffset) || alarm.alarmOffset < 0 || alarm.alarmOffset > maxAlarmAdvance)) return 'Use uma antecedência de até 7 dias para o despertador.';
   if (alarm.alarmNoticeOffset != null && (!Number.isInteger(alarm.alarmNoticeOffset) || alarm.alarmNoticeOffset < 0 || alarm.alarmNoticeOffset > maxAlarmAdvance)) return 'Use uma antecedência de até 7 dias para o aviso do despertador.';
@@ -279,6 +371,16 @@ function nextMatchingDay(e: Entry, anchor: DateTime, from: DateTime, last: DateT
     case 'monthly':
     case 'yearly': {
       const monthly = e.frequency === 'monthly';
+      if (monthly && e.monthlyWeek) {
+        // The nth weekday of each active month, as "every 2nd Tuesday".
+        const months = (date: DateTime) => (date.year - anchor.year) * 12 + date.month - anchor.month;
+        const stop = Math.min(months(last), months(from) + 4800);
+        for (let elapsed = Math.ceil(months(from) / step) * step; elapsed <= stop; elapsed += step) {
+          const date = nthWeekday(anchor.plus({ months: elapsed }), anchor.weekday, e.monthlyWeek);
+          if (date && +date >= +from) return date;
+        }
+        return;
+      }
       const unit = monthly ? 'months' : 'years';
       const periods = (date: DateTime) => monthly ? (date.year - anchor.year) * 12 + date.month - anchor.month : date.year - anchor.year;
       // Gregorian dates repeat every 400 years. After a full cycle, a date
@@ -480,7 +582,7 @@ export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms
   return next && { at: next.at, day: next.item.day };
 }
 
-export const alarmRamp = (alarm: AlarmSettings) => alarm.rampSeconds ?? (alarm.sound === 'gentle' ? 60 : 0);
+export const alarmRamp = (alarm: Pick<AlarmSettings, 'sound' | 'rampSeconds'>) => alarm.rampSeconds ?? (alarm.sound === 'gentle' ? 60 : 0);
 
 export function reminderCalendarLabel(calendar?: Calendar) {
   return calendar?.googlePrimaryAccount || calendar?.name || undefined;
@@ -515,16 +617,14 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
   const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
   const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
   const limit = alertReserve + 1;
-  const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset => {
-    const time = e.notificationTime ?? (e.googleDetails && !e.googleAlertOverride ? '00:00' : e.alarmTime);
-    return reserve(upcomingFirings(e, now, time, offset, limit), horizon).map(({ at, key, item }) => ({
+  const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset =>
+    reserve(upcomingFirings(e, now, notificationClock(e), offset, limit), horizon).map(({ at, key, item }) => ({
       ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
       reminder: {
         calendar: reminderCalendarLabel(calendar), start: +item.start, end: +item.end,
         allDay: e.allDay ? { first: dayKey(item.start), last: dayKey(item.end.minus({ days: 1 })) } : undefined,
       },
-    }));
-  });
+    })));
   const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
     if (alarm.alarmEnabled === false) return [];
     const source = alarmSource(e, alarm);
