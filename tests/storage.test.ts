@@ -532,6 +532,33 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   expect(ended.title).toBe('Rotina');
 });
 
+it('salva só o que é do Life numa ocorrência de série em que outra pessoa organiza', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { editedGoogleEntry, googleColorPalette } = await import('../src/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const { changeEntryAlert } = await import('../src/model');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: 'America/Sao_Paulo' });
+  const weekly: GoogleEvent = { id: 'weekly', iCalUID: 'weekly-uid', summary: 'Semanal', recurrence: ['RRULE:FREQ=WEEKLY'],
+    start: at('2035-03-06', '10:00'), end: at('2035-03-06', '11:00'), reminders: { useDefault: true }, organizer: { email: 'organizer@example.com' } };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const projection = projectGoogleCalendar(google, [weekly], [], googleColorPalette);
+  await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar, { events: [weekly], entries: projection.entries });
+  await storage.setGoogleWriteDestination(google.id, email);
+  const series = (await storage.loadEntryContext(projection.entries[0].id)).entry!;
+  const calendar = (await storage.loadOverview()).calendars.find(item => item.id === series.calendarId)!;
+  // The editor opens the third occurrence, whose date Google keeps from a guest, and adds an alarm.
+  const third = recurringOccurrence(series, '2035-03-20')!;
+  const opened = occurrenceDraft(series, third);
+  const edited = editedGoogleEntry(series, changeEntryAlert(opened, calendar, 'alarm', true), opened, true);
+  await expect(storage.changeRecurringEvent({ series, original: series, occurrence: third, scope: 'all', edited })).resolves.toBe(false);
+  expect((await storage.loadEntryContext(series.id)).entry).toMatchObject({ mode: 'alarm', startDay: '2035-03-06' });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+});
+
 it('muda um evento do Google para outra agenda da mesma conta mantendo o que é só do Life', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const storage = await setup();

@@ -84,6 +84,15 @@ export function editableGoogleFields(entry: Entry) {
   };
 }
 
+/**
+ * A Google event as the editor saves it: the Life's own settings from `edited`. Google's fields come from `edited` too, or,
+ * when Google keeps them from the user, from `opened`, as they were when the editor opened. For an occurrence of a series
+ * that is the occurrence, with its own date: the series' first date would read as a change of date.
+ */
+export function editedGoogleEntry(original: Entry, edited: Entry, opened: Entry, locked: boolean): Entry {
+  return { ...original, ...localGoogleEventSettings(edited), ...editableGoogleFields(locked ? opened : edited) };
+}
+
 /** The Life's own settings of a Google event, which sync never overwrites. */
 export function localGoogleEventSettings(entry: Entry) {
   return {

@@ -17,7 +17,7 @@ import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from './googleCalend
 import { maxRangeOccurrences, occurrenceDraft, rangeScope, recurringOccurrence, recurringRange, recurringScopes, type RecurringAction, type RecurringScope } from './recurringEvents';
 import { guestEmails, isGuestEmail, rememberGuests, type ContactSuggestion } from './googleCalendar/people';
 import { applyGoogleReminders, entryEditBlock } from './googleCalendar/projection';
-import { editableGoogleFields, editReachesGoogle, googleAllDayOffsets, googleColorId, googleEventColors, googleGuestEmails, googleGuestPermissions, googleReminderLimit, localGoogleEventSettings, selfAttendee } from './googleCalendar/update';
+import { editedGoogleEntry, editReachesGoogle, googleAllDayOffsets, googleColorId, googleEventColors, googleGuestEmails, googleGuestPermissions, googleReminderLimit, selfAttendee } from './googleCalendar/update';
 import { loadGuestSuggestions } from './storage';
 import { errorMessage } from './text';
 import { pendingSnooze } from './alarms';
@@ -137,7 +137,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const isOrganizer = !organizer || organizer === sender;
   // The agenda of a Google event changes, as in Google Agenda, to another agenda of the same account; a series moves whole.
   const canMove = googleWrite && isOrganizer && !original.googlePending && original.kind === 'event' && !original.icalParentId && !proposal;
-  const managedDraft = { ...original, ...localGoogleEventSettings(edited), ...(fieldsLocked ? {} : editableGoogleFields(edited)),
+  const managedDraft = { ...editedGoogleEntry(original, edited, initial, fieldsLocked),
     googleColorChoice: edited.googleColorChoice, googleGuests: edited.googleGuests, guestContacts: edited.guestContacts,
     googleResponse: edited.googleResponse, emailReminders: edited.emailReminders, optionalGuests: edited.optionalGuests,
     guestPermissions: edited.guestPermissions, calendarId: canMove ? edited.calendarId : original.calendarId };
@@ -176,7 +176,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     .filter(email => email.toLowerCase() !== sender) : [];
   // What the editor showed before any change, to tell whether a save reaches Google.
   const [baseline] = useState(() => {
-    const shown = { ...original, ...localGoogleEventSettings(initial), ...(fieldsLocked ? {} : editableGoogleFields(initial)) };
+    const shown = editedGoogleEntry(original, initial, initial, fieldsLocked);
     return shown.googleDetails && !shown.googleAlertOverride ? applyGoogleReminders(shown, shown.googleDetails) : shown;
   });
   // Only the organizer is asked; a guest's answer always reaches the organizer, as in Google Agenda.
