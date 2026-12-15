@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaRecentering, agendaStartOffset, agendaSteps, blendColor, currentMinute, minuteInDay, presentCalendarGrid, readableText } from '../src/agendaLayout';
+import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset, agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaSteps, agendaViewSettings, agendaVisibleDays, blendColor, currentMinute, minuteInDay, presentCalendarGrid, readableText } from '../src/agendaLayout';
+import { agendaListSections } from '../src/agendaSchedule';
 import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agendaView';
 import { matchesAlarmSelection } from '../src/agendaSelection';
 import { alertJobs, freshEntry, type Calendar } from '../src/model';
@@ -172,13 +173,66 @@ it('reuses nearby dates without eagerly projecting the entire agenda and evicts 
   expect(cache.peek(date)).toEqual(first);
 });
 
-it('centers a date selected from the monthly picker across the available column widths', () => {
-  for (const [viewport, column] of [[335, 104], [335, 335 / 3], [335, 335]]) {
+it('centraliza a data escolhida com dias inteiros em volta, em qualquer quantidade de dias', () => {
+  const viewport = 336;
+  for (const [days, before] of [[1, 0], [3, 1], [4, 1], [7, 3]]) {
+    const column = viewport / days;
     const offset = agendaStartOffset(viewport, column, true);
-    expect(offset + viewport / 2).toBeCloseTo(agendaCenterDay * column + column / 2);
+    expect(offset / column).toBeCloseTo(agendaCenterDay - before);
     expect(agendaFocusedDay(offset, viewport, column, true)).toBe(agendaCenterDay);
     expect(agendaStartOffset(viewport, column, false)).toBe(agendaCenterDay * column);
   }
+});
+
+it('para sempre em dias inteiros e arredonda a pinça lateral para o dia mais próximo', () => {
+  const column = 112;
+  expect(agendaSnapOffset(column * 10.4, column)).toBe(column * 10);
+  expect(agendaSnapOffset(column * 10.6, column)).toBe(column * 11);
+  // Three days and a half become four; three and a bit stay three.
+  expect(agendaPinchDays(3, 210, 180, 7)).toBe(4);
+  expect(agendaPinchDays(3, 204, 180, 7)).toBe(3);
+  expect(agendaPinchDays(3, 100, 1000, 7)).toBe(1);
+  expect(agendaPinchDays(3, 1000, 60, 7)).toBe(7);
+  expect(agendaVisibleDays(7, 250)).toBe(6);
+  // The day under the fingers stays under them, and the new columns start on a whole day.
+  const nextColumn = column * 3 / 4;
+  const offset = agendaPinchOffset(column * 10, column, nextColumn, 4, column * 1.5);
+  expect(Number.isInteger(Math.round(offset / nextColumn * 1e6) / 1e6)).toBe(true);
+  expect(Math.floor((offset + column * 1.5) / nextColumn)).toBe(11);
+});
+
+it('muda o intervalo da grade com a pinça vertical e mantém a hora sob os dedos', () => {
+  expect(agendaPinchStep(30, 200, 100)).toBe(120);
+  expect(agendaPinchStep(360, 100, 400)).toBe(30);
+  expect(agendaPinchStep(60, 150, 150)).toBe(60);
+  expect(agendaPinchTop(300, 96, 48, 100)).toBe(100);
+  expect(agendaPinchTop(10, 24, 96, 0)).toBe(40);
+});
+
+it('leva as visualizações salvas para a grade com dias ou para a lista', () => {
+  expect(agendaViewSettings({ mode: 'week', step: 60 } as never)).toEqual({ view: 'grid', days: 7, step: 60 });
+  expect(agendaViewSettings({ mode: 'day', step: 45 } as never)).toEqual({ view: 'grid', days: 1, step: 30 });
+  expect(agendaViewSettings({ mode: 'month', step: 120 } as never)).toEqual({ view: 'grid', days: 3, step: 120 });
+  expect(agendaViewSettings({ mode: 'list', step: 30 } as never)).toEqual({ view: 'list', days: 3, step: 30 });
+  expect(agendaViewSettings({ view: 'grid', days: 9, step: 30 })).toEqual({ view: 'grid', days: 3, step: 30 });
+  expect(agendaViewSettings({ view: 'list', days: 5, step: 240 })).toEqual({ view: 'list', days: 5, step: 240 });
+});
+
+it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada ocorrência uma vez', () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (text: string) => DateTime.fromISO(text, { zone });
+  const item = (key: string, title: string, start: string, end: string, allDay = false) => ({ key, day: start.slice(0, 10), color: '#000',
+    start: at(start), end: at(end), entry: { title, allDay, completed: [] } }) as never;
+  const trip = item('trip', 'Férias', '2026-12-26T00:00', '2026-12-29T00:00', true);
+  const late = item('late', 'Jantar', '2026-12-27T20:00', '2026-12-27T21:00');
+  const early = item('early', 'Café', '2026-12-27T08:00', '2026-12-27T09:00');
+  const night = item('night', 'Plantão', '2026-12-28T22:00', '2026-12-29T06:00');
+  const sections = agendaListSections([late, trip, early, night, late], at('2026-12-27T00:00'), at('2027-01-01T00:00'));
+  expect(sections.map(section => [section.day, section.data.map(row => row.item.entry.title)])).toEqual([
+    ['2026-12-27', ['Férias', 'Café', 'Jantar']],
+    ['2026-12-28', ['Férias', 'Plantão']],
+    ['2026-12-29', ['Plantão']],
+  ]);
 });
 
 it('counts only the projected agenda occurrences that overlap each date in the picked month', () => {

@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
-import { AlarmControls, alarmDuration, alarmPauseSummary } from './AlarmSettings';
+import { AlarmControls, alarmDuration, alarmPauseSummary, WeekdayCircles } from './AlarmSettings';
 import { alarmGroupName, dismissWindow, setAlarmActive, withoutEventAlarm } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
@@ -806,25 +806,5 @@ export function CalendarEditor({ original, calendars, useCount, existing, save, 
   </FormActions>
   {confirmRemoval && <ConfirmDialog title="Excluir agenda?" description={draft.name} confirmLabel="Excluir" danger icon="trash-outline"
     close={() => setConfirmRemoval(false)} confirm={() => void action(remove)} />}
-  </View>;
-}
-
-const weekdayOrder = [7, 1, 2, 3, 4, 5, 6];
-const weekdayLetters: Record<number, string> = { 7: 'D', 1: 'S', 2: 'T', 3: 'Q', 4: 'Q', 5: 'S', 6: 'S' };
-const weekdayNames: Record<number, string> = { 7: 'Domingo', 1: 'Segunda-feira', 2: 'Terça-feira', 3: 'Quarta-feira', 4: 'Quinta-feira', 5: 'Sexta-feira', 6: 'Sábado' };
-
-/** Days of the week as round toggles, Sunday first as on Brazilian calendars. */
-function WeekdayCircles({ selected, toggle }: { selected: number[]; toggle: (weekday: number) => void }) {
-  const t = useTheme();
-  return <View accessibilityRole="none" style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 4 }}>
-    {weekdayOrder.map(day => {
-      const on = selected.includes(day);
-      return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={weekdayNames[day]} accessibilityState={{ checked: on }}
-        onPress={() => toggle(day)} hitSlop={4}
-        style={{ flex: 1, maxWidth: 48, aspectRatio: 1, borderRadius: 999, alignItems: 'center', justifyContent: 'center',
-          backgroundColor: on ? t.primary : t.alt, borderWidth: 1, borderColor: on ? t.primary : t.border }}>
-        <Txt bold color={on ? t.onPrimary : t.text}>{weekdayLetters[day]}</Txt>
-      </Pressable>;
-    })}
   </View>;
 }

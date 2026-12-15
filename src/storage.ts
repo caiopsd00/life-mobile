@@ -8,7 +8,7 @@ import type { BatchItem, BatchRecord } from './chatgpt/batch';
 import { pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
 import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
-import { agendaSteps, defaultDisplaySettings, withScreenFilters, type DisplaySettings } from './agendaLayout';
+import { agendaViewSettings, defaultDisplaySettings, withScreenFilters, type DisplaySettings } from './agendaLayout';
 import { importedTimingChanged, moveImportedException } from './icalSchedule';
 import { calendarEventId, type CalendarImportResult, type ImportedCalendar } from './calendarImport';
 import { maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, recurringOccurrence, recurringRange, type RecurringAction } from './recurringEvents';
@@ -934,8 +934,7 @@ export async function loadDisplaySettings(): Promise<DisplaySettings | undefined
   if (!saved && !hidden.length) return;
   const { screens: _screens, ...base } = defaultDisplaySettings;
   const settings = withScreenFilters(saved ?? base as DisplaySettings, hidden);
-  const step = agendaSteps.find(option => option === settings.agenda.step) ?? defaultDisplaySettings.agenda.step;
-  return { ...settings, agenda: { ...settings.agenda, step } };
+  return { ...settings, agenda: agendaViewSettings(settings.agenda) };
 }
 
 export async function saveDisplaySettings(settings: DisplaySettings) {

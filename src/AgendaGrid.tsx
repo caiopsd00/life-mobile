@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Animated, AppState, PanResponder, Pressable, ScrollView, StyleSheet, Text, Vibration, View, useWindowDimensions, type NativeScrollEvent, type ViewStyle } from 'react-native';
+import { Animated, AppState, PanResponder, Pressable, ScrollView, StyleSheet, Text, Vibration, View, useWindowDimensions, type GestureResponderEvent, type NativeScrollEvent, type ViewStyle } from 'react-native';
 import { agendaBufferDays, agendaCanvasDays, agendaCardBounds, agendaDisplayItems, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaStartOffset,
-  agendaRecentering, blendColor, currentMinute, presentCalendarGrid, readableText, type AgendaStep } from './agendaLayout';
+  agendaMaxDays, agendaPinchDays, agendaPinchOffset, agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaVisibleDays, blendColor, currentMinute, presentCalendarGrid, readableText, type AgendaStep } from './agendaLayout';
 import type { AgendaDayCache, ShownOccurrence } from './agendaView';
 import { blockStart } from './agendaQueries';
 import { dayKey, occurrenceStatusKey, repeats, type Entry } from './model';
@@ -82,17 +82,31 @@ function useLocalClock() {
   return now;
 }
 
-export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, move, onVisiblePeriod }: {
+type Zoom = { days: number; step: AgendaStep };
+type Pinch = { axis: 'x' | 'y'; span: number; days: number; step: AgendaStep; focusX: number; focusY: number };
+const fingerSpans = (event: GestureResponderEvent) => {
+  const [a, b] = event.nativeEvent.touches;
+  return { x: Math.abs(a.pageX - b.pageX), y: Math.abs(a.pageY - b.pageY), midX: (a.pageX + b.pageX) / 2, midY: (a.pageY + b.pageY) / 2 };
+};
+const twoFingers = (event: GestureResponderEvent) => event.nativeEvent.touches.length >= 2;
+
+export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, move, zoom, onVisiblePeriod }: {
   day: string; revision: number; cache: AgendaDayCache; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
   open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent;
+  /** Saves the days and the interval chosen by pinching. */
+  zoom: (next: Zoom) => void;
   onVisiblePeriod: (from: string, to: string, selected: string) => void;
 }) {
   const t = useTheme();
   const now = useLocalClock();
   const viewport = Math.max(1, width - gutter);
-  const columnWidth = Math.max(104, viewport / dayCount);
-  const hourHeight = agendaHourHeight[step];
-  const slotHeight = hourHeight * step / 60;
+  // Pinching changes the days and the interval right away; they are saved when the fingers lift.
+  const [shown, setShown] = useState<Zoom>({ days: dayCount, step });
+  const visibleDays = agendaVisibleDays(shown.days, viewport);
+  // The columns share the screen: the days on it are always whole.
+  const columnWidth = viewport / visibleDays;
+  const hourHeight = agendaHourHeight[shown.step];
+  const slotHeight = hourHeight * shown.step / 60;
   const height = hourHeight * 24;
   // Open near the current time when today is shown; otherwise at 07:00.
   const [openingHour] = useState(() => {
@@ -125,7 +139,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const [moveError, setMoveError] = useState<string>();
   const [, updateCache] = useState(0);
   const bottomPadding = Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
-  const ticks = useMemo(() => Array.from({ length: 1440 / step }, (_, index) => index * step), [step]);
+  const ticks = useMemo(() => Array.from({ length: 1440 / shown.step }, (_, index) => index * shown.step), [shown.step]);
   const [loadError, setLoadError] = useState(false);
   const [retry, retryLoad] = useState(0);
   const bufferedDays = useMemo(() => {
@@ -218,10 +232,84 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
     lastRange.current = next;
     setVisible(next);
   }, [viewport, columnWidth, centered]);
+  // Where each scroll is, and where it goes after a zoom: the day and the hour under the fingers stay in place.
+  const scrollLeft = useRef(initialOffset.x);
+  const scrollTop = useRef(0);
+  const pendingX = useRef<number | null>(null);
+  const pendingY = useRef<number | null>(null);
+  const settling = useRef(false);
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const frameAt = useRef({ x: 0, y: 0 });
+  const pinch = useRef<Pinch | null>(null);
+  // While two fingers pinch, neither list scrolls, so the gesture stays with the zoom.
+  const [pinching, setPinching] = useState(false);
+  const zoomNow = useRef({ ...shown, column: columnWidth, hour: hourHeight });
+  zoomNow.current = { ...shown, column: columnWidth, hour: hourHeight };
+  const applyZoom = useCallback((next: Zoom, focusX: number, focusY: number) => {
+    const current = zoomNow.current;
+    if (next.days === current.days && next.step === current.step) return;
+    const nextDays = agendaVisibleDays(next.days, viewport);
+    pendingX.current = agendaPinchOffset(scrollLeft.current, current.column, viewport / nextDays, nextDays, focusX);
+    pendingY.current = agendaPinchTop(scrollTop.current, current.hour, agendaHourHeight[next.step], focusY);
+    setShown(next);
+  }, [viewport]);
+  // Days and interval chosen elsewhere, or saved after a pinch.
+  useEffect(() => { applyZoom({ days: dayCount, step }, 0, 0); }, [applyZoom, dayCount, step]);
+  const lastColumn = useRef(columnWidth);
+  useLayoutEffect(() => {
+    if (lastColumn.current === columnWidth) return;
+    // After a zoom, or when the screen turns, the same days stay on screen, whole.
+    const x = pendingX.current ?? agendaSnapOffset(scrollLeft.current * columnWidth / lastColumn.current, columnWidth);
+    lastColumn.current = columnWidth;
+    pendingX.current = null;
+    releaseX.current = x;
+    scrollLeft.current = x;
+    horizontal.current?.scrollTo({ x, animated: false });
+    scrollX.setValue(x);
+    updateVisible(x);
+  }, [columnWidth, scrollX, updateVisible]);
+  const lastHour = useRef(hourHeight);
+  useLayoutEffect(() => {
+    if (lastHour.current === hourHeight) return;
+    const y = pendingY.current ?? scrollTop.current * hourHeight / lastHour.current;
+    lastHour.current = hourHeight;
+    pendingY.current = null;
+    scrollTop.current = y;
+    vertical.current?.scrollTo({ y, animated: false });
+  }, [hourHeight]);
+  // Two fingers apart up and down change the hours on screen; apart sideways, the days. The way the fingers
+  // lie when the pinch starts chooses which one, as Google Agenda does for the hours.
+  const startPinch = (event: GestureResponderEvent) => {
+    if (!twoFingers(event)) return;
+    const spans = fingerSpans(event);
+    const axis = spans.y > spans.x ? 'y' : 'x';
+    pinch.current = { axis, span: axis === 'y' ? spans.y : spans.x, days: visibleDays, step: shown.step,
+      focusX: Math.max(0, Math.min(viewport - 1, spans.midX - frameAt.current.x - gutter)),
+      focusY: Math.max(0, spans.midY - frameAt.current.y - headerHeight) };
+    setPinching(true);
+  };
+  const movePinch = (event: GestureResponderEvent) => {
+    if (!twoFingers(event)) return;
+    if (!pinch.current) { startPinch(event); return; }
+    const { axis, span, days, step: from, focusX, focusY } = pinch.current;
+    const spans = fingerSpans(event);
+    const maxDays = agendaVisibleDays(agendaMaxDays, viewport);
+    const next = axis === 'x' ? { ...zoomNow.current, days: agendaPinchDays(days, span, spans.x, maxDays) }
+      : { ...zoomNow.current, step: agendaPinchStep(from, span, spans.y) };
+    applyZoom({ days: next.days, step: next.step }, focusX, focusY);
+  };
+  const endPinch = () => {
+    setPinching(false);
+    if (!pinch.current) return;
+    pinch.current = null;
+    const { days, step: chosen } = zoomNow.current;
+    if (days !== dayCount || chosen !== step) zoom({ days, step: chosen });
+  };
   const onHorizontalScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
     useNativeDriver: true,
     listener: (event: { nativeEvent: NativeScrollEvent }) => {
       const x = event.nativeEvent.contentOffset.x;
+      scrollLeft.current = x;
       if (centerAt.current !== null) {
         if (Math.abs(centerAt.current - x) > 1) return;
         centerAt.current = null;
@@ -230,11 +318,13 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
       updateVisible(x);
     },
   }), [scrollX, updateVisible]);
+  // A day more than half on screen comes in whole; one less than half on screen leaves.
   const stopHorizontal = (event: NativeScrollEvent) => {
-    const x = event.contentOffset.x;
+    const x = agendaSnapOffset(event.contentOffset.x, columnWidth);
     releaseX.current = x;
-    horizontal.current?.scrollTo({ x, animated: false });
     const rebase = agendaRecentering(x, viewport, columnWidth);
+    settling.current = !rebase;
+    horizontal.current?.scrollTo({ x, animated: !rebase });
     if (rebase) {
       centerAt.current = rebase.offset;
       releaseX.current = rebase.offset;
@@ -257,9 +347,13 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
       <Chip text="Fechar" onPress={() => setMoveError(undefined)} /></View>}
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
       <Chip text="Tentar novamente" onPress={() => retryLoad(v => v + 1)} /></View>}
+    <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y) => { frameAt.current = { x, y }; })}
+      onStartShouldSetResponderCapture={twoFingers} onMoveShouldSetResponderCapture={twoFingers}
+      onResponderGrant={startPinch} onResponderMove={movePinch} onResponderRelease={endPinch} onResponderTerminate={endPinch}
+      onResponderTerminationRequest={() => false}>
     <Animated.ScrollView ref={horizontal} horizontal nestedScrollEnabled style={s.screen} showsHorizontalScrollIndicator={false}
       contentOffset={initialOffset} overScrollMode="never" bounces={false} decelerationRate={0} removeClippedSubviews={false}
-      scrollEventThrottle={16} onScroll={onHorizontalScroll} scrollEnabled={draggedDay === undefined}
+      scrollEventThrottle={16} onScroll={onHorizontalScroll} scrollEnabled={draggedDay === undefined && !pinching}
       onContentSizeChange={contentWidth => {
         if (horizontallyFocused.current || contentWidth <= width || !horizontal.current) return;
         horizontallyFocused.current = true;
@@ -268,7 +362,11 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
       onScrollBeginDrag={() => { horizontallyFocused.current = true; releaseX.current = null; centerAt.current = null; }}
       onScrollEndDrag={event => stopHorizontal(event.nativeEvent)}
       onMomentumScrollBegin={() => {
-        if (releaseX.current !== null && centerAt.current === null) horizontal.current?.scrollTo({ x: releaseX.current, animated: false });
+        if (releaseX.current === null || centerAt.current !== null) return;
+        // A fling still settles on the day chosen when the finger lifted, once.
+        const animated = settling.current;
+        settling.current = false;
+        horizontal.current?.scrollTo({ x: releaseX.current, animated });
       }}>
       <View style={{ width: totalWidth }}>
         <View style={{ height: headerHeight, borderTopWidth: 1, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
@@ -306,9 +404,10 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
           })}
         </View>
         <ScrollView ref={vertical} nestedScrollEnabled removeClippedSubviews={false} contentContainerStyle={{ paddingBottom: bottomPadding }}
-          scrollEnabled={draggedDay === undefined}
+          scrollEnabled={draggedDay === undefined && !pinching}
           onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
           onContentSizeChange={(_, height) => setContentHeight(height)}
+          scrollEventThrottle={16} onScroll={event => { scrollTop.current = event.nativeEvent.contentOffset.y; }}
           onScrollBeginDrag={() => { verticallyFocused.current = true; }}>
           <View style={{ height }}>
             <Animated.View style={[gutterStyle, { height, backgroundColor: t.background }]}>
@@ -322,6 +421,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
         </ScrollView>
       </View>
     </Animated.ScrollView>
+    </View>
     {scopeFor && <ModalCard title="Mover evento recorrente" icon="repeat-outline" close={() => setScopeFor(undefined)}>
       <View accessibilityRole="radiogroup">
         {recurringScopes.map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}

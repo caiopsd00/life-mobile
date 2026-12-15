@@ -1,6 +1,6 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { activationNotice, alarmCards, alarmDispatchKey, dismissedCards, dismissNextRing, groupAlarmCards, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
+import { activationNotice, alarmCards, alarmDispatchKey, bulkPostponeMoves, changedAlarmEntries, dismissedCards, dismissNextRing, editAlarmInBulk, groupAlarmCards, nextClockTime, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
 import { builtInDefaults } from '../src/creationDefaults';
 import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
@@ -143,4 +143,42 @@ it('salva só o despertador editado do compromisso e o liga, como num despertado
   const entry = { ...event, alarms: [first, { ...first, id: 'segundo', alarmOffset: 60, alarmEnabled: false }] };
   const saved = saveEventAlarm(entry, { ...entry.alarms[1], alarmOffset: 90 });
   expect(saved).toEqual({ ...entry, alarms: [first, { ...first, id: 'segundo', alarmOffset: 90, alarmEnabled: true }] });
+});
+
+it('muda em massa dois despertadores do mesmo compromisso sem perder nenhuma mudança', () => {
+  const event: Entry = { ...freshEntry('aula', 'agenda', '2027-01-08'), zone, title: 'Aula', mode: 'alarm', startTime: '10:00', endTime: '11:00' };
+  const [first] = eventAlarms(event);
+  const entry = { ...event, alarms: [first, { ...first, id: 'segundo', alarmOffset: 60 }] };
+  const clock = alarm('cedo', { startTime: '06:00' });
+  const cards = [{ entry, alarm: entry.alarms[0] }, { entry, alarm: entry.alarms[1] }, { entry: clock, alarm: eventAlarms(clock)[0] }];
+  const [lesson, morning] = changedAlarmEntries(cards, (item, chosen) => setAlarmActive(item, chosen, false, now));
+  expect(eventAlarms(lesson).map(item => item.alarmEnabled)).toEqual([false, false]);
+  expect(morning.enabled).toBe(false);
+});
+
+it('edita em massa só os ajustes marcados e mantém o horário de cada despertador', () => {
+  const event: Entry = { ...freshEntry('aula', 'agenda', '2027-01-08'), zone, title: 'Aula', mode: 'alarm', startTime: '10:00', endTime: '11:00' };
+  const [first] = eventAlarms(event);
+  const lesson = { ...event, alarms: [{ ...first, snooze: 5, alarmSkipDay: '2027-01-08' }] };
+  const clock = alarm('cedo', { startTime: '06:00', snooze: 15, skipDay: '2027-01-08' });
+  const model = { ...first, snooze: 20, vibrate: false, alarmGroup: 'Trabalho', alarmPause: { startDay: '2027-02-01', endDay: '2027-02-05' }, weekdays: [1, 3, 5] };
+  const changed = editAlarmInBulk(lesson, lesson.alarms[0], new Set(['snooze', 'group', 'pause', 'repeat'] as const), model, now);
+  expect(eventAlarms(changed)[0]).toEqual({ ...lesson.alarms[0], snooze: 20, alarmGroup: 'Trabalho', alarmPause: model.alarmPause, alarmSkipDay: '' });
+  expect(changed).toMatchObject({ startTime: '10:00', frequency: 'none' });
+  const morning = editAlarmInBulk(clock, eventAlarms(clock)[0], new Set(['snooze', 'repeat'] as const), model, now);
+  expect(morning).toMatchObject({ snooze: 20, vibrate: true, startTime: '06:00', frequency: 'weekly', weekdays: [1, 3, 5], skipDay: '2027-01-08', startDay: '2027-01-08' });
+});
+
+it('adia em massa por um tempo ou todos para o mesmo horário, com as sonecas juntas uma vez só', () => {
+  const daily = (id: string, startTime: string) => alarm(id, { startTime, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const snoozed = snoozesBySource([{ source: 'a', at: +now.plus({ minutes: 5 }) }, { source: 'b', at: +now.plus({ minutes: 5 }) }]);
+  const cards = alarmCards([daily('a', '23:00'), daily('b', '22:50'), daily('cedo', '06:00'), daily('tarde', '21:00')], now, snoozed);
+  const by = bulkPostponeMoves(cards, { minutes: 30 });
+  expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['b', 30]]);
+  expect(by.skipped).toBe(1);
+  const target = nextClockTime('07:00', now);
+  expect(DateTime.fromMillis(target).toISO()).toBe('2027-01-08T07:00:00.000-03:00');
+  const to = bulkPostponeMoves(cards, { at: target });
+  expect(to.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 60], ['b', 470]]);
+  expect(bulkPostponeMoves(cards, { at: nextClockTime('06:00', now) }).skipped).toBe(2);
 });

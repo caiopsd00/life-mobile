@@ -1,16 +1,19 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
-import { agendaModes, agendaSteps, calendarGroup, hasHourGrid, screenGroups, type CalendarGroup, type AgendaMode, type DisplaySettings, type FilteredScreen, type ScreenFilter } from './agendaLayout';
+import { calendarGroup, screenGroups, type AgendaView, type CalendarGroup, type DisplaySettings, type FilteredScreen, type ScreenFilter } from './agendaLayout';
 import { eventStatuses, type Calendar, type EventStatus } from './model';
 import { timelineScales, type TimelineScale } from './timelineView';
-import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
+import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, type IconName, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
 import { AlarmSoundField, alarmDuration, rampOptions } from './AlarmSettings';
 import { creationDefaults, type AlarmDefaults, type EventDefaults } from './creationDefaults';
 import { maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze } from './model';
 
 export type SettingsView = FilteredScreen;
 const groupNames: Record<CalendarGroup, string> = { mine: 'Minhas agendas', contacts: 'Contatos', others: 'Outros' };
-const stepLabel = (step: number) => step < 60 ? `${step} min` : `${step / 60} h`;
+const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconName }[] = [
+  { view: 'grid', label: 'Grade', hint: 'Junte ou afaste dois dedos: na vertical muda as horas, na lateral muda os dias.', icon: 'calendar-outline' },
+  { view: 'list', label: 'Lista', hint: 'Compromissos em ordem, por dia. Role para cima para ver o passado.', icon: 'list-outline' },
+];
 // The parts left open stay open the next time, until the app closes.
 const openParts = new Set<string>();
 
@@ -78,16 +81,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   return <ModalCard title={title} icon="options-outline" close={cancel}>
     <ScrollView style={{ maxHeight: Math.max(120, height * 0.62) }} contentContainerStyle={{ gap: 12, paddingBottom: 2 }}>
       {page === 'agenda' && <Fold title="Filtros" {...part('filters')}
-        summary={[agendaModes[draft.agenda.mode], hasHourGrid(draft.agenda.mode) && stepLabel(draft.agenda.step)].filter(Boolean).join(' · ')}>
-        <Txt bold size={13}>Horizontal · Período exibido</Txt>
-        <View style={s.wrap}>{(Object.keys(agendaModes) as AgendaMode[]).map(mode =>
-          <Chip key={mode} text={agendaModes[mode]} selected={draft.agenda.mode === mode}
-            onPress={() => setDraft(current => ({ ...current, agenda: { ...current.agenda, mode } }))} />)}</View>
-        {hasHourGrid(draft.agenda.mode) && <>
-          <Txt bold size={13}>Vertical · Intervalo da grade</Txt>
-          <View style={s.wrap}>{agendaSteps.map(step => <Chip key={step} text={stepLabel(step)} selected={draft.agenda.step === step}
-            onPress={() => setDraft(current => ({ ...current, agenda: { ...current.agenda, step } }))} />)}</View>
-        </>}
+        summary={draft.agenda.view === 'list' ? 'Lista' : 'Grade'}>
+        <Txt bold size={13}>Visualização</Txt>
+        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: 10 }}>{agendaViews.map(option =>
+          <ViewChoice key={option.view} {...option} selected={draft.agenda.view === option.view}
+            choose={() => setDraft(current => ({ ...current, agenda: { ...current.agenda, view: option.view } }))} />)}</View>
         <Toggle label="Presenciais de agendas ocultas" hint="Mostra também os compromissos presenciais das agendas desmarcadas." value={filter.selection.inPerson}
           onChange={inPerson => setFilter(current => ({ ...current, selection: { ...current.selection, inPerson } }))} />
       </Fold>}
@@ -202,5 +200,19 @@ function AgendaOption({ label, checked, color, toggle }: { label: string; checke
   return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} onPress={toggle} style={[s.row, { minHeight: 44, paddingHorizontal: 8 }]}>
     <Icon name={checked ? 'checkbox' : 'square-outline'} size={20} color={color ?? (checked ? t.accent : t.muted)} />
     <View style={s.screen}><Txt lines={2}>{label}</Txt></View>
+  </Pressable>;
+}
+
+/** A view of the Agenda as a card with its icon, as calendar apps offer the layout. */
+function ViewChoice({ label, hint, icon, selected, choose }: { label: string; hint: string; icon: IconName; selected: boolean; choose: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={`${label}. ${hint}`} onPress={choose}
+    style={{ flex: 1, gap: 6, padding: 12, borderRadius: 14, borderWidth: selected ? 2 : 1,
+      borderColor: selected ? t.accent : t.border, backgroundColor: selected ? t.tint : t.surface }}>
+    <View style={[s.row, { gap: 8 }]}>
+      <Icon name={icon} size={20} color={selected ? t.accent : t.muted} />
+      <Txt bold color={selected ? t.accent : t.text}>{label}</Txt>
+    </View>
+    <Txt size={12} muted>{hint}</Txt>
   </Pressable>;
 }

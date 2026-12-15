@@ -230,3 +230,71 @@ export function withoutEventAlarm(entry: Entry, alarmId: string, calendar?: Cale
     alarms,
   };
 }
+
+/**
+ * A change to several alarms at once. Alarms of the same commitment change together in one record, so a second
+ * alarm of it starts from the first one's result and none of the changes is lost.
+ */
+export function changedAlarmEntries(cards: Pick<AlarmCardState, 'entry' | 'alarm'>[], change: (entry: Entry, alarm: EventAlarm) => Entry): Entry[] {
+  const changed = new Map<string, Entry>();
+  for (const { entry, alarm } of cards) changed.set(entry.id, change(changed.get(entry.id) ?? entry, alarm));
+  return [...changed.values()];
+}
+
+/** What a bulk edit can change: everything but the name and the time of each alarm. */
+export const bulkAlarmFields = ['repeat', 'sound', 'vibrate', 'group', 'pause', 'ramp', 'snooze', 'ring', 'notice'] as const;
+export type BulkAlarmField = (typeof bulkAlarmFields)[number];
+const bulkKeys: Record<Exclude<BulkAlarmField, 'repeat'>, (keyof EventAlarm)[]> = {
+  sound: ['sound', 'alarmTone'], vibrate: ['vibrate'], group: ['alarmGroup'], pause: ['alarmPause'], ramp: ['rampSeconds'],
+  snooze: ['snooze'], ring: ['ringMinutes'], notice: ['alarmNoticeOffset'],
+};
+
+/**
+ * One alarm after a bulk edit: the chosen settings take the values of `model`; the rest, and the time, stay its own.
+ * The days of the week change only clock alarms; a commitment's alarm follows the commitment's repetition.
+ */
+export function editAlarmInBulk(entry: Entry, alarm: EventAlarm, fields: ReadonlySet<BulkAlarmField>, model: EventAlarm & { weekdays?: number[] },
+  now: DateTime = DateTime.local()): Entry {
+  const settings: Partial<EventAlarm> = {};
+  for (const field of fields) if (field !== 'repeat') for (const key of bulkKeys[field]) Object.assign(settings, { [key]: model[key] });
+  // A new pause starts clean, as in the alarm's own screen: a skipped day no longer applies.
+  const unskip = fields.has('pause');
+  if (entry.kind !== 'alarm') {
+    return { ...entry, alarms: eventAlarms(entry).map(item => item.id !== alarm.id ? item : { ...item, ...settings, ...(unskip ? { alarmSkipDay: '' } : {}) }) };
+  }
+  const next: Entry = { ...entry, ...settings, ...(unskip ? { skipDay: '', alarmSkipDay: '' } : {}) };
+  if (!fields.has('repeat') || !model.weekdays) return next;
+  const weekdays = [...model.weekdays].sort((a, b) => a - b);
+  return scheduleStandaloneAlarm({ ...next, weekdays, frequency: weekdays.length ? 'weekly' : 'none', interval: 1, until: '' }, now);
+}
+
+/** Alarms the list can postpone or dismiss: switched on, and ringing soon or waiting in a snooze. */
+export const handledSoon = (card: AlarmCardState, active = card.active) => active && (card.dismissible || card.snoozedUntil !== undefined);
+
+/**
+ * How each chosen alarm moves when postponed together: all by the same length, or all to the same time. Common snoozes
+ * return together, so they move once. One that already rings at that time or later stays as it is.
+ */
+export function bulkPostponeMoves(cards: AlarmCardState[], how: { minutes: number } | { at: number }) {
+  const moves: { source: string; at: number; minutes: number }[] = [];
+  let snoozeMoved = false;
+  let skipped = 0;
+  for (const card of cards) {
+    const at = card.snoozedUntil ?? (card.dismissible ? card.nextAt : undefined);
+    const commonSnooze = card.snoozedUntil !== undefined && card.postponedFrom === undefined;
+    if (at === undefined || !card.active) { skipped++; continue; }
+    if (commonSnooze && snoozeMoved) continue;
+    const minutes = 'minutes' in how ? how.minutes : Math.round((how.at - at) / 60_000);
+    if (minutes <= 0) { skipped++; continue; }
+    if (commonSnooze) snoozeMoved = true;
+    moves.push({ source: card.source, at, minutes });
+  }
+  return { moves, skipped };
+}
+
+/** The next time the clock shows `time` (HH:mm), today or tomorrow. */
+export function nextClockTime(time: string, now: DateTime = DateTime.local()) {
+  const [hour, minute] = time.split(':').map(Number);
+  const today = now.set({ hour, minute, second: 0, millisecond: 0 });
+  return +today > +now ? +today : +today.plus({ days: 1 });
+}

@@ -25,13 +25,13 @@ import { SignIn } from './SignIn';
 import { readProfilePhoto, type ProfilePhoto } from './profilePhoto';
 import { alarms, configureAlerts, loadAlarm, restoreSavedAlarm, takeQuickAlarmsSaved } from './alarms';
 import * as auth from './auth';
-import { alarmSource, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry } from './model';
+import { alarmSource, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm } from './model';
 import { CalendarList } from './CalendarList';
 import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries, type ReviewField, type ReviewItem } from './review';
 import { ReviewSetup } from './ReviewSetup';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
-import { activationNotice, dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
+import { activationNotice, changedAlarmEntries, dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
 import { waitLabel } from './alarmLabels';
 import { creationDefaults } from './creationDefaults';
 import { Button, Card, Chip, ErrorLabel, FormActions, Icon, IconButton, LoadState, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
@@ -135,6 +135,9 @@ function Workspace({ account, accountChanged, leave }: {
   const savingQuickAlarm = useRef(false);
   const [quickBusy, setQuickBusy] = useState(false);
   const [alarmNotice, setAlarmNotice] = useState<{ text: string; undo?: () => Promise<void> }>();
+  // While alarms are selected, the back button clears the selection and the new alarm button gives way to the actions.
+  const alarmSelection = useRef<() => void>(undefined);
+  const [alarmSelecting, setAlarmSelecting] = useState(false);
   useEffect(() => {
     if (!alarmNotice) return;
     const timer = setTimeout(() => setAlarmNotice(undefined), alarmNotice.undo ? 8500 : 5500);
@@ -290,6 +293,7 @@ function Workspace({ account, accountChanged, leave }: {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawer) { setDrawer(false); return true; }
       if (covered) { leaveTop(); return true; }
+      if (page === 'alarms' && alarmSelection.current) { alarmSelection.current(); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
       if (page !== initialPage) { setPage(initialPage); return true; }
       return false;
@@ -443,6 +447,24 @@ function Workspace({ account, accountChanged, leave }: {
     } });
     rearmInBackground();
   };
+  // Several alarms at once. They go one by one; undoing puts them back in the opposite order, so the alarms of
+  // the same commitment return as they were.
+  const removeAlarms = async (cards: Pick<AlarmCardState, 'entry' | 'alarm'>[]) => {
+    const removed: Awaited<ReturnType<typeof db.removeAlarmCard>>[] = [];
+    try {
+      for (const { entry, alarm } of cards) removed.push(await db.removeAlarmCard(entry.id, alarm.id));
+    } finally {
+      if (removed.length) setAlarmNotice({ text: removed.length === 1 ? 'Alarme excluído' : `${removed.length} alarmes excluídos`, undo: async () => {
+        for (const item of [...removed].reverse()) await db.restoreAlarmCard(item);
+        rearmInBackground();
+      } });
+      rearmInBackground();
+    }
+  };
+  const changeAlarms = (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry, after?: () => Promise<void>) => write(async () => {
+    for (const entry of changedAlarmEntries(cards, change)) await db.saveEntry(entry);
+    await after?.();
+  });
   /** Sends the commitments waiting in the Google outbox; a failure leaves them there for the next sync. */
   const sendGoogleOutbox = () => void sendQueuedGoogleCreation().then(result => {
     if (result.changed) refresh();
@@ -585,7 +607,15 @@ function Workspace({ account, accountChanged, leave }: {
             dismiss={({ entry, alarm, source, nextAt, nextDay }) => write(async () => {
               await db.saveEntry(dismissNextRing(entry, alarm, nextDay!));
               await alarms?.dismissAlarm?.(source, nextAt!);
-            })} /> :
+            })}
+            removeMany={removeAlarms} notify={text => setAlarmNotice({ text })}
+            onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }}
+            setActiveMany={(cards, active) => changeAlarms(cards, (entry, alarm) => setAlarmActive(entry, alarm, active), async () => {
+              if (active) for (const card of cards) await alarms?.restoreDispensed?.(card.source);
+            })}
+            dismissMany={cards => changeAlarms(cards, (entry, alarm) => dismissNextRing(entry, alarm, cards.find(card => card.entry.id === entry.id && card.alarm.id === alarm.id)!.nextDay!),
+              async () => { for (const card of cards) await alarms?.dismissAlarm?.(card.source, card.nextAt!); })}
+            editMany={changeAlarms} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <View style={s.screen}>
             <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomColor: t.border, borderBottomWidth: 1 }]}>
@@ -620,7 +650,7 @@ function Workspace({ account, accountChanged, leave }: {
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={openExit} photo={profilePhoto} />}
         </Suspense>
-        {(page === 'agenda' || page === 'timeline' || page === 'alarms') && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
+        {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
           style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
             backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
           <Icon name="add" color={t.onPrimary} size={27} />

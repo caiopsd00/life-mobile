@@ -4,11 +4,12 @@ import type { AgendaSelection } from './agendaSelection';
 import type { Calendar } from './model';
 import type { TimelineFilters } from './timelineView';
 
-export const agendaModes = { day: 'Dia', three: '3 dias', week: 'Semana', month: 'Mês', list: 'Lista' } as const;
-export type AgendaMode = keyof typeof agendaModes;
+/** The Agenda shows the hour grid, whose days and hours change by pinching, or the list of commitments in order. */
+export type AgendaView = 'grid' | 'list';
 export const agendaSteps = [30, 60, 120, 180, 240, 360] as const;
 export type AgendaStep = (typeof agendaSteps)[number];
-export type AgendaViewSettings = { mode: AgendaMode; step: AgendaStep };
+/** `days`: the grid's day columns, from 1 to `agendaMaxDays`; `step`: the interval between the grid's lines. */
+export type AgendaViewSettings = { view: AgendaView; days: number; step: AgendaStep };
 /** The screens with their own settings and filters. */
 export type FilteredScreen = 'agenda' | 'timeline' | 'alarms';
 export const filteredScreens: FilteredScreen[] = ['agenda', 'timeline', 'alarms'];
@@ -24,7 +25,7 @@ export type DisplaySettings = {
 };
 export const defaultScreenFilter: ScreenFilter = { hiddenCalendars: [], selection: { alarm: false, inPerson: false, unassigned: true }, standalone: true };
 export const defaultDisplaySettings: DisplaySettings = {
-  agenda: { mode: 'three', step: 30 },
+  agenda: { view: 'grid', days: 3, step: 30 },
   timeline: { scale: 'days', statuses: ['pending', 'inProgress'] },
   screens: { agenda: defaultScreenFilter, timeline: defaultScreenFilter, alarms: defaultScreenFilter },
 };
@@ -77,18 +78,71 @@ export function withScreenFilters(saved: DisplaySettings & { selection?: AgendaS
 }
 
 export const agendaHourHeight: Record<AgendaStep, number> = { 30: 96, 60: 66, 120: 48, 180: 38, 240: 32, 360: 24 };
-export const hasHourGrid = (mode: AgendaMode) => mode !== 'month' && mode !== 'list';
+export const agendaMaxDays = 7;
+/** The narrowest day column: the seven days of a week fit on a phone, as in Google Agenda. */
+export const agendaMinColumn = 40;
+
+/**
+ * Saved Agenda settings, also from before the pinch: Dia, 3 dias and Semana become 1, 3 and 7 days; Mês, now
+ * the calendar in the header, opens the grid.
+ */
+export function agendaViewSettings(saved?: Partial<AgendaViewSettings> & { mode?: string }): AgendaViewSettings {
+  const fallback = defaultDisplaySettings.agenda;
+  const legacy = saved?.mode === 'day' ? 1 : saved?.mode === 'week' ? 7 : saved?.mode === 'three' ? 3 : undefined;
+  const view = saved?.view === 'grid' || saved?.view === 'list' ? saved.view : saved?.mode === 'list' ? 'list' : fallback.view;
+  const days = Number.isInteger(saved?.days) && saved!.days! >= 1 && saved!.days! <= agendaMaxDays ? saved!.days! : legacy ?? fallback.days;
+  const step = agendaSteps.find(option => option === saved?.step) ?? fallback.step;
+  return { view, days, step };
+}
+
+/** The day columns that fit: never part of a day, and never narrower than `agendaMinColumn`. */
+export const agendaVisibleDays = (days: number, viewport: number) =>
+  Math.max(1, Math.min(days, agendaMaxDays, Math.floor(viewport / agendaMinColumn)));
+
+/** Where a sideways scroll settles: the nearest whole day, so every day on screen is complete. */
+export const agendaSnapOffset = (x: number, columnWidth: number) => Math.round(x / columnWidth) * columnWidth;
+
+/** Fingers closer than this barely move apart, and would change the zoom at every pixel. */
+const minPinchSpan = 48;
+
+/** Days on screen while pinching sideways: the columns follow the fingers, and the count rounds to whole days. */
+export function agendaPinchDays(startDays: number, startSpan: number, span: number, maxDays: number) {
+  const ratio = Math.max(minPinchSpan, startSpan) / Math.max(minPinchSpan, span);
+  return Math.max(1, Math.min(maxDays, Math.round(startDays * ratio)));
+}
+
+/** The grid interval while pinching up and down: the hour height follows the fingers to the nearest interval. */
+export function agendaPinchStep(startStep: AgendaStep, startSpan: number, span: number): AgendaStep {
+  const target = agendaHourHeight[startStep] * Math.max(minPinchSpan, span) / Math.max(minPinchSpan, startSpan);
+  const distance = (step: AgendaStep) => Math.abs(Math.log(agendaHourHeight[step] / target));
+  return agendaSteps.reduce((best, step) => distance(step) < distance(best) ? step : best);
+}
+
+/** The scroll after the day count changes: the day under the fingers stays under them, and the days stay whole. */
+export function agendaPinchOffset(x: number, columnWidth: number, nextColumn: number, nextDays: number, focus: number) {
+  const day = Math.floor((x + focus) / columnWidth);
+  const column = Math.max(0, Math.min(nextDays - 1, Math.floor(focus / nextColumn)));
+  return (day - column) * nextColumn;
+}
+
+/** The scroll after the interval changes: the hour under the fingers stays under them. */
+export const agendaPinchTop = (y: number, hourHeight: number, nextHourHeight: number, focus: number) =>
+  Math.max(0, (y + focus) * nextHourHeight / hourHeight - focus);
 
 export const agendaBufferDays = 10;
 export const agendaCenterDay = 1024;
 export const agendaCanvasDays = agendaCenterDay * 2 + 1;
 
+/** The middle column, or the left one of the two middle columns: a centered date sits there, with whole days around it. */
+const middleColumn = (viewport: number, columnWidth: number) => Math.floor((Math.max(1, Math.round(viewport / columnWidth)) - 1) / 2);
+
 export function agendaStartOffset(viewport: number, columnWidth: number, centered: boolean) {
-  return agendaCenterDay * columnWidth - (centered ? Math.max(0, (viewport - columnWidth) / 2) : 0);
+  return (agendaCenterDay - (centered ? middleColumn(viewport, columnWidth) : 0)) * columnWidth;
 }
 
 export function agendaFocusedDay(x: number, viewport: number, columnWidth: number, centered: boolean) {
-  return agendaDayRange(centered ? x + viewport / 2 : x, viewport, columnWidth).first;
+  const { first } = agendaDayRange(x, viewport, columnWidth);
+  return Math.min(agendaCanvasDays - 1, first + (centered ? middleColumn(viewport, columnWidth) : 0));
 }
 
 export function agendaDayRange(x: number, viewport: number, columnWidth: number) {
