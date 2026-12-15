@@ -26,9 +26,14 @@ export async function readApiKey(profile: string) {
   return SecureStore.getItemAsync(keyName(profile), protectedStorage).catch(() => null);
 }
 
-export type KeyInfo = { label: string; usage: number | null; limit: number | null; remaining: number | null };
+/** What OpenRouter says about the key, in US$: everything it spent, by UTC day, week and month, and its own limit. */
+export type KeyInfo = {
+  label: string; usage: number | null; daily: number | null; weekly: number | null; monthly: number | null;
+  limit: number | null; remaining: number | null; reset: string | null;
+};
 const keySchema = z.object({ data: z.object({
   label: z.string().nullish(), usage: z.number().nullish(), limit: z.number().nullish(), limit_remaining: z.number().nullish(),
+  usage_daily: z.number().nullish(), usage_weekly: z.number().nullish(), usage_monthly: z.number().nullish(), limit_reset: z.string().nullish(),
 }) });
 
 /** What OpenRouter says about the key: how much it has spent and how much of its limit is left. */
@@ -46,8 +51,9 @@ export async function fetchKeyInfo(key: string, signal?: AbortSignal): Promise<K
   if (!response.ok) throw new Error('Não consegui conferir a chave no OpenRouter. Tente de novo em instantes.');
   const parsed = keySchema.safeParse(await response.json().catch(() => undefined));
   if (!parsed.success) throw new Error('O OpenRouter respondeu num formato inesperado ao conferir a chave.');
-  const { label, usage, limit, limit_remaining } = parsed.data.data;
-  return { label: label ?? '', usage: usage ?? null, limit: limit ?? null, remaining: limit_remaining ?? null };
+  const { label, usage, limit, limit_remaining, usage_daily, usage_weekly, usage_monthly, limit_reset } = parsed.data.data;
+  return { label: label ?? '', usage: usage ?? null, daily: usage_daily ?? null, weekly: usage_weekly ?? null, monthly: usage_monthly ?? null,
+    limit: limit ?? null, remaining: limit_remaining ?? null, reset: limit_reset ?? null };
 }
 
 /** Checks the key with OpenRouter before keeping it, so a typo never reaches the chat. */
@@ -61,6 +67,58 @@ export async function saveApiKey(profile: string, key: string, signal?: AbortSig
 
 export async function removeApiKey(profile: string) {
   await SecureStore.deleteItemAsync(keyName(profile), protectedStorage);
+}
+
+/**
+ * The management key only reads the balance of the whole account: OpenRouter does not let it answer chats, so the chat
+ * keeps its own key. It is kept apart, in the same secure storage, and goes only to OpenRouter's credits route.
+ */
+const managementKeyName = (profile: string) => `life.openrouter.management.${profile}`;
+export type AccountCredits = { purchased: number; used: number; remaining: number };
+const creditsSchema = z.object({ data: z.object({ total_credits: z.number(), total_usage: z.number() }) });
+
+export async function readManagementKey(profile: string) {
+  return SecureStore.getItemAsync(managementKeyName(profile), protectedStorage).catch(() => null);
+}
+
+/** The credits bought for the account, what was used and what is left, in US$, as OpenRouter's "Credits" page shows. */
+export async function fetchCredits(key: string, signal?: AbortSignal): Promise<AccountCredits> {
+  let response: Response;
+  try {
+    response = await fetch(`${openRouterUrl}/credits`, { headers: { Authorization: `Bearer ${key.trim()}` }, redirect: 'error', signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error('Não consegui falar com o OpenRouter. Verifique a internet e tente de novo.');
+  }
+  const body: unknown = await response.json().catch(() => undefined);
+  if (response.status === 401) throw new Error('O OpenRouter recusou a chave de gerenciamento: ela pode ter expirado, sido revogada ou copiada pela metade.');
+  if (response.status === 403) {
+    const message = z.object({ error: z.object({ message: z.string() }) }).safeParse(body).data?.error.message ?? '';
+    throw new Error(/workspace/i.test(message)
+      ? 'Essa chave de gerenciamento é de um workspace. O saldo da conta exige uma chave da conta, criada em Settings → Management Keys.'
+      : 'Essa não é uma chave de gerenciamento. Crie uma em openrouter.ai, em Settings → Management Keys.');
+  }
+  if (!response.ok) throw new Error('Não consegui consultar o saldo da conta no OpenRouter. Tente de novo em instantes.');
+  const parsed = creditsSchema.safeParse(body);
+  if (!parsed.success) throw new Error('O OpenRouter respondeu num formato inesperado ao consultar o saldo.');
+  const { total_credits: purchased, total_usage: used } = parsed.data.data;
+  return { purchased, used, remaining: purchased - used };
+}
+
+/** Checks the management key with OpenRouter before keeping it; the chat key is refused, since it cannot read the balance. */
+export async function saveManagementKey(profile: string, key: string, signal?: AbortSignal) {
+  const trimmed = key.trim();
+  if (!trimmed || /\s/.test(trimmed)) throw new Error('Cole a chave de gerenciamento inteira, sem espaços.');
+  if (trimmed === (await readApiKey(profile))?.trim()) {
+    throw new Error('Essa é a chave do chat. O saldo da conta precisa de uma chave de gerenciamento, criada à parte.');
+  }
+  const credits = await fetchCredits(trimmed, signal);
+  await SecureStore.setItemAsync(managementKeyName(profile), trimmed, protectedStorage);
+  return credits;
+}
+
+export async function removeManagementKey(profile: string) {
+  await SecureStore.deleteItemAsync(managementKeyName(profile), protectedStorage);
 }
 
 export type ModelOption = {

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
+import { CostControl } from './AssistantCosts';
 import { readAssistantLookups, saveAssistantLookups } from './chatgpt/readPreference';
-import { effortLabel, featuredModels, fetchKeyInfo, fitEffort, formatCost, formatPrice, formatRate, loadCatalog, providerModels, providers, readApiKey, saveApiKey,
-  shortModel, type AssistantSettings, type Effort, type KeyInfo, type ModelChoice, type ModelOption, type Provider } from './chatgpt/openrouter';
+import { effortLabel, featuredModels, fetchCredits, fetchKeyInfo, fitEffort, formatCost, formatPrice, formatRate, loadCatalog, providerModels, providers, readApiKey, readManagementKey, removeManagementKey, saveApiKey, saveManagementKey,
+  shortModel, type AccountCredits, type AssistantSettings, type Effort, type KeyInfo, type ModelChoice, type ModelOption, type Provider } from './chatgpt/openrouter';
 import { errorMessage } from './text';
 import { Button, Chip, ConfirmDialog, ErrorLabel, Field, Icon, ModalCard, SettingRow, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
 
@@ -33,13 +34,61 @@ export function KeySetup({ profile, saved, intro = true }: { profile: string; sa
   </View>;
 }
 
+/**
+ * The optional management key, only for the balance of the whole OpenRouter account. It never answers the chat: OpenRouter
+ * refuses chats with it, so the chat key stays as it is.
+ */
+function ManagementKey({ profile }: { profile: string }) {
+  const [saved, setSaved] = useState<boolean>();
+  const [credits, setCredits] = useState<AccountCredits>();
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    void readManagementKey(profile).then(stored => {
+      setSaved(!!stored);
+      if (stored) fetchCredits(stored).then(setCredits, failure => setError(errorMessage(failure, 'Não consegui ler o saldo da conta.')));
+    });
+  }, [profile]);
+  const save = async () => {
+    setBusy(true); setError(undefined);
+    try { setCredits(await saveManagementKey(profile, key)); setKey(''); setSaved(true); }
+    catch (failure) { setError(errorMessage(failure, 'Não consegui salvar a chave de gerenciamento.')); }
+    finally { setBusy(false); }
+  };
+  const remove = async () => {
+    setError(undefined);
+    try { await removeManagementKey(profile); setSaved(false); setCredits(undefined); }
+    catch (failure) { setError(errorMessage(failure, 'Não consegui remover a chave de gerenciamento.')); }
+  };
+  if (saved === undefined) return null;
+  return <View style={{ gap: 10 }}>
+    {saved ? <>
+      <SettingsGroup title="Saldo da conta no OpenRouter">
+        <SettingRow icon="wallet-outline" label="Chave de gerenciamento" value={credits ? formatCost(credits.remaining) : undefined}
+          hint={credits ? `${formatCost(credits.used)} usados de ${formatCost(credits.purchased)} comprados` : error ?? 'Consultando o saldo da conta…'} />
+      </SettingsGroup>
+      <Button title="Remover chave de gerenciamento" icon="trash-outline" variant="secondary" onPress={() => void remove()} />
+    </> : <>
+      <Txt size={13} bold muted header>Saldo da conta no OpenRouter</Txt>
+      <Txt muted size={12}>Opcional. Mostra o saldo de créditos da conta inteira no Controle de custos. Essa chave não responde ao chat: a chave acima continua sendo a do Assistente.</Txt>
+      <Field label="Chave de gerenciamento" value={key} onChangeText={setKey} placeholder="sk-or-v1-…" secureTextEntry autoCapitalize="none"
+        autoCorrect={false} autoComplete="off" importantForAutofill="no" editable={!busy} onSubmitEditing={() => void save()} />
+      <Txt muted size={12}>Crie em openrouter.ai, em Settings → Management Keys → Create New Key, de preferência com permissão Read only e uma data de validade. Ela fica só neste aparelho e vai apenas para o OpenRouter.</Txt>
+      <Button title="Salvar chave de gerenciamento" icon="key-outline" busy={busy} disabled={!key.trim()} onPress={() => void save()} />
+      <ErrorLabel message={error} />
+    </>}
+  </View>;
+}
+
 const effortName = (effort: Effort | null) => effort ? effortLabel[effort] : 'Padrão do modelo';
 
 /** Model, reasoning level, summary model, zero retention, agenda lookups and the key, in one place. */
-export function AssistantSettingsModal({ profile, settings, change, close, removeKey }: {
-  profile: string; settings: AssistantSettings; change: (next: AssistantSettings) => void; close: () => void; removeKey: () => Promise<void>;
+export function AssistantSettingsModal({ profile, account, settings, change, close, removeKey }: {
+  profile: string; account: string; settings: AssistantSettings; change: (next: AssistantSettings) => void; close: () => void; removeKey: () => Promise<void>;
 }) {
   const [picking, setPicking] = useState<'chat' | 'compaction'>();
+  const [costs, setCosts] = useState(false);
   const [lookups, setLookups] = useState(true);
   const [info, setInfo] = useState<KeyInfo>();
   const [infoError, setInfoError] = useState<string>();
@@ -74,7 +123,10 @@ export function AssistantSettingsModal({ profile, settings, change, close, remov
           onChange={value => { setLookups(value); void saveAssistantLookups(value).catch(() => setError('Não consegui salvar a preferência.')); }} />
         <SettingsGroup title="Chave do OpenRouter">
           <SettingRow icon="key-outline" label={info?.label || 'Chave salva neste aparelho'} hint={spent ?? infoError ?? 'Consultando o saldo…'} />
+          <SettingRow icon="wallet-outline" label="Controle de custos" hint="O gasto registrado no Life ao lado do que o OpenRouter informa."
+            onPress={() => setCosts(true)} />
         </SettingsGroup>
+        <ManagementKey profile={profile} />
         {infoError && <Button title="Consultar o saldo de novo" variant="secondary" icon="refresh-outline" onPress={readInfo} />}
         {replacing ? <KeySetup profile={profile} intro={false} saved={() => { setReplacing(false); readInfo(); }} />
           : <Button title="Trocar chave" icon="swap-horizontal-outline" variant="secondary" onPress={() => setReplacing(true)} />}
@@ -84,6 +136,7 @@ export function AssistantSettingsModal({ profile, settings, change, close, remov
     </ModalCard>
     {picking && <ModelPicker title={picking === 'chat' ? 'Modelo do chat' : 'Modelo do resumo'} value={settings[picking]}
       close={() => setPicking(undefined)} choose={choice => { change({ ...settings, [picking]: choice }); setPicking(undefined); }} />}
+    {costs && <CostControl scope={{ profile, account }} close={() => setCosts(false)} />}
     {removing && <ConfirmDialog title="Remover a chave?" icon="key-outline" danger confirmLabel="Remover"
       description="A chave sai deste aparelho e o Assistente para até você colar outra. A conversa e o histórico continuam. A chave continua válida no OpenRouter até você revogá-la lá."
       close={() => setRemoving(false)} confirm={() => void removeKey().catch(failure => setError(errorMessage(failure, 'Não consegui remover a chave.')))} />}

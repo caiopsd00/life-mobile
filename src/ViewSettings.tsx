@@ -2,8 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { calendarGroup, screenGroups, type AgendaView, type CalendarGroup, type DisplaySettings, type FilteredScreen, type ScreenFilter } from './agendaLayout';
 import { eventStatuses, type Calendar, type EventStatus } from './model';
-import { timelineScales, type TimelineScale } from './timelineView';
-import { Button, Chip, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, type IconName, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
+import { Button, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, type IconName, SettingsGroup, Toggle, Txt, s, useTheme } from './ui';
 import { AlarmSoundField, alarmDuration, rampOptions } from './AlarmSettings';
 import { creationDefaults, type AlarmDefaults, type EventDefaults } from './creationDefaults';
 import { maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze } from './model';
@@ -90,11 +89,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
           onChange={inPerson => setFilter(current => ({ ...current, selection: { ...current.selection, inPerson } }))} />
       </Fold>}
       {page === 'timeline' && <Fold title="Filtros" {...part('filters')}
-        summary={`${timelineScales[draft.timeline.scale]} · ${draft.timeline.statuses.length} de ${Object.keys(eventStatuses).length} status`}>
-        <Txt bold size={13}>Escala</Txt>
-        <View style={s.wrap}>{(Object.keys(timelineScales) as TimelineScale[]).map(scale =>
-          <Chip key={scale} text={timelineScales[scale]} selected={draft.timeline.scale === scale}
-            onPress={() => setDraft(current => ({ ...current, timeline: { ...current.timeline, scale } }))} />)}</View>
+        summary={`${draft.timeline.statuses.length} de ${Object.keys(eventStatuses).length} status`}>
         <Txt bold size={13}>Status</Txt>
         {(Object.keys(eventStatuses) as EventStatus[]).map(status => <Toggle key={status} label={eventStatuses[status]}
           value={draft.timeline.statuses.includes(status)} onChange={visible => setDraft(current => ({

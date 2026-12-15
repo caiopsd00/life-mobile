@@ -52,7 +52,10 @@ internal object EventReminders {
         val start = job.optJSONObject("reminder")?.optLong("start", 0L) ?: 0L
         if (start > 0L) AlarmQueue.addQuickAlarm(context, job, start, intent.getIntExtra("minutes", 0))
         // The event may have passed while the notification stayed: do not bring it back as new.
-        if (start > System.currentTimeMillis()) post(context, job, quiet = true)
+        if (start > System.currentTimeMillis()) {
+            post(context, job, quiet = true)
+            NoticeGroups.sync(context)
+        }
     }
 
     private fun action(context: Context, job: JSONObject, choice: QuickChoice): PendingIntent {

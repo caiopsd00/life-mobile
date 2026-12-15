@@ -1,9 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fitEffort, formatCost, formatPrice, formatRate, parseCatalog, providerModels, saveApiKey } from '../src/chatgpt/openrouter';
+import { fitEffort, formatCost, formatPrice, formatRate, parseCatalog, providerModels, saveApiKey, saveManagementKey } from '../src/chatgpt/openrouter';
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), setItem: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), setItem: vi.fn(), getItem: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
-vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, setItemAsync: mocks.setItem }));
+vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, setItemAsync: mocks.setItem, getItemAsync: mocks.getItem }));
 
 const key = 'sk-or-v1-0123456789abcdef0123456789';
 beforeEach(() => vi.resetAllMocks());
@@ -60,8 +60,27 @@ it('confere a chave no OpenRouter antes de guardá-la e recusa chave inválida',
   mocks.fetch.mockResolvedValueOnce(Response.json({ error: { message: 'No auth' } }, { status: 401 }));
   await expect(saveApiKey('perfil', key)).rejects.toThrow(/recusou a chave/);
   expect(mocks.setItem).not.toHaveBeenCalled();
-  mocks.fetch.mockResolvedValueOnce(Response.json({ data: { label: 'Life', usage: 1.25, limit: 10, limit_remaining: 8.75 } }));
-  await expect(saveApiKey('perfil', ` ${key} `)).resolves.toEqual({ label: 'Life', usage: 1.25, limit: 10, remaining: 8.75 });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ data: { label: 'Life', usage: 1.25, limit: 10, limit_remaining: 8.75,
+    usage_daily: 0.05, usage_weekly: 0.4, usage_monthly: 1, limit_reset: 'monthly' } }));
+  await expect(saveApiKey('perfil', ` ${key} `)).resolves.toEqual({ label: 'Life', usage: 1.25, daily: 0.05, weekly: 0.4, monthly: 1,
+    limit: 10, remaining: 8.75, reset: 'monthly' });
   expect(mocks.fetch).toHaveBeenLastCalledWith('https://openrouter.ai/api/v1/key', expect.objectContaining({ headers: { Authorization: `Bearer ${key}` } }));
   expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.key.perfil', key, { keychainAccessible: 6 });
+});
+
+it('guarda a chave de gerenciamento só depois de o OpenRouter devolver o saldo da conta', async () => {
+  const management = 'sk-or-v1-management0123456789abcdef';
+  mocks.getItem.mockResolvedValue(key);
+  // A chave do chat não lê o saldo: é recusada antes de ir ao OpenRouter.
+  await expect(saveManagementKey('perfil', ` ${key} `)).rejects.toThrow(/chave do chat/);
+  mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code: 403, message: 'Only management keys can perform this operation' } }, { status: 403 }));
+  await expect(saveManagementKey('perfil', management)).rejects.toThrow(/não é uma chave de gerenciamento/);
+  mocks.fetch.mockResolvedValueOnce(Response.json({ error: { code: 403,
+    message: 'Management key is scoped to a workspace; this request requires an organization-scoped management key' } }, { status: 403 }));
+  await expect(saveManagementKey('perfil', management)).rejects.toThrow(/workspace/);
+  expect(mocks.setItem).not.toHaveBeenCalled();
+  mocks.fetch.mockResolvedValueOnce(Response.json({ data: { total_credits: 20, total_usage: 7.25 } }));
+  await expect(saveManagementKey('perfil', management)).resolves.toEqual({ purchased: 20, used: 7.25, remaining: 12.75 });
+  expect(mocks.fetch).toHaveBeenLastCalledWith('https://openrouter.ai/api/v1/credits', expect.objectContaining({ headers: { Authorization: `Bearer ${management}` } }));
+  expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.management.perfil', management, { keychainAccessible: 6 });
 });

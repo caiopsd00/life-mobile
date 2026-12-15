@@ -5,6 +5,7 @@ import { matchesTarget, previewEdit, reviewedProposal, targetOccurrences, valida
 import { alarmIds, reminderIds, entryEndOnE, entryKind, entryMode, entryParent, entryQueryIndexes, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds } from './entryQueries';
 import { guestEmails, isGuestEmail, mergeSuggestions, type ContactSuggestion } from './googleCalendar/people';
 import type { BatchItem, BatchRecord } from './chatgpt/batch';
+import type { CostRecord } from './chatgpt/costs';
 import { pendingAssistantAction, type AssistantMessage, type Attachment, type ChatMemory, type ChatMessage, type ChatScope, type Message, type UserMessage } from './chatgpt/history';
 import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
@@ -219,6 +220,18 @@ async function migrate(db: SQLite.SQLiteDatabase) {
   if (!version || version < 16) {
     // Reads every Google event again to learn who may change it: the organizer's own copy and Google's lock.
     await db.execAsync('UPDATE google_sources SET sync_token = NULL; PRAGMA user_version = 16;');
+  }
+  if (!version || version < 17) {
+    // The cost of each answer, kept apart from the conversation so that "Nova" never erases what was spent.
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_costs (
+        profile TEXT NOT NULL, account TEXT NOT NULL, message_id INTEGER NOT NULL, at INTEGER NOT NULL, model TEXT, total REAL,
+        PRIMARY KEY (profile, account, message_id)
+      );
+      INSERT OR IGNORE INTO assistant_costs SELECT profile, account, id, at, json_extract(body, '$.cost.model'), json_extract(body, '$.cost.total')
+        FROM assistant_messages WHERE json_type(body, '$.cost') IS NOT NULL;
+      PRAGMA user_version = 17;`);
+    });
   }
 }
 
@@ -623,9 +636,16 @@ export async function startChatTurn(scope: ChatScope, user: UserMessage) {
 
 export async function updateChatReply(scope: ChatScope, message: AssistantMessage & { id: number; at?: number }) {
   const { id, at: _at, ...body } = message;
-  await runWrite(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
-    AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'
-    AND coalesce(json_extract(body, '$.batch.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
+  await writeTransaction(async db => {
+    await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
+      AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'
+      AND coalesce(json_extract(body, '$.batch.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
+    // What the answer spent so far goes to the cost record, which "Nova" keeps.
+    if (body.cost) await db.runAsync(`INSERT INTO assistant_costs (profile, account, message_id, at, model, total)
+      SELECT profile, account, id, at, ?, ? FROM assistant_messages WHERE ${chatWhere} AND id = ?
+      ON CONFLICT(profile, account, message_id) DO UPDATE SET model = excluded.model, total = excluded.total`,
+    body.cost.model, body.cost.total, scope.profile, scope.account, id);
+  });
 }
 
 /** Every finished message after the last summary, oldest first: the assistant decides what to fold, by size. */
@@ -646,6 +666,12 @@ export async function chatCost(scope: ChatScope) {
     sum(json_type(body, '$.cost') IS NOT NULL AND json_type(body, '$.cost.total') = 'null') AS unknown
     FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
   return { total: row?.total ?? 0, unknown: row?.unknown ?? 0 };
+}
+
+/** Every answer's cost on this phone, also of conversations already cleared, for the cost control. */
+export async function assistantCostRecord(scope: ChatScope): Promise<CostRecord[]> {
+  return (await database()).getAllAsync<CostRecord>(`SELECT at, model, total FROM assistant_costs WHERE ${chatWhere} ORDER BY at`,
+    scope.profile, scope.account);
 }
 
 export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {

@@ -2,9 +2,10 @@ import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, AppState, FlatList, PanResponder, Pressable, SectionList, Switch, Text, Vibration, View } from 'react-native';
 import { alarms } from './alarms';
-import { alarmCards, alarmDispatchKey, dismissedCards, groupAlarmCards, handledSoon, snoozesBySource, type AlarmCardState, type Dismissal, type Snooze } from './alarmList';
+import { alarmCards, alarmDispatchKey, dismissedCards, groupAlarmCards, handledSoon, nextRingCards, snoozesBySource, type AlarmCardState, type Dismissal, type Snooze } from './alarmList';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
 import { nextRingLabel, waitLabel } from './alarmLabels';
+import { readNextOnly, saveNextOnly } from './alarmListPreference';
 import { alarmDuration } from './AlarmSettings';
 import type { Calendar, Entry, EventAlarm } from './model';
 import { BulkPostponeDialog, PostponeDialog } from './PostponeAlarm';
@@ -72,7 +73,7 @@ function BulkAction({ icon, label, disabled, danger, onPress }: { icon: IconName
 export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, setActive, dismiss, undoPostpone, remove, report,
   removeMany, setActiveMany, dismissMany, editMany, notify, onSelection }: {
   entries: Entry[];
-  /** Every alarm, also outside the screen filters, to name the dismissed ones. */
+  /** Every alarm, also outside the screen filters: names the dismissed ones, gives the next alarm and fills "Só próximos". */
   allEntries: Entry[];
   calendars: Calendar[]; tab: AlarmTab; changeTab: (tab: AlarmTab) => void;
   openGroup?: string; changeGroup: (group?: string) => void;
@@ -154,20 +155,35 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
 
   const byId = useMemo(() => new Map(calendars.map(calendar => [calendar.id, calendar])), [calendars]);
   const now = useMemo(() => DateTime.fromMillis(minute * 60_000), [minute]);
-  const cards = useMemo(() => alarmCards(entries, now, snoozes, dispensed), [entries, now, snoozes, dispensed]);
+  // "Só próximos": every alarm that will ring, the agenda's included and the screen filters ignored, in the order they
+  // ring; kept between openings.
+  const [nextOnly, setNextOnly] = useState(false);
+  useEffect(() => { void readNextOnly().then(setNextOnly); }, []);
+  const changeNextOnly = (next: boolean) => { setNextOnly(next); void saveNextOnly(next).catch(() => undefined); };
+  const everyAlarm = tab === 'all' && nextOnly;
+  const allCards = useMemo(() => alarmCards(allEntries, now, snoozes, dispensed), [allEntries, now, snoozes, dispensed]);
+  const cards = useMemo(() => {
+    if (everyAlarm) return allCards;
+    const shown = new Set(entries.map(entry => entry.id));
+    return allCards.filter(card => shown.has(card.entry.id));
+  }, [everyAlarm, allCards, entries]);
   const dismissed = useMemo(() => dismissedCards(allEntries, dismissals, now), [allEntries, dismissals, now]);
-  const upcoming = cards.reduce<number | undefined>((first, card) => {
+  // The next alarm of every one, also those the screen filters hide, such as the agenda's.
+  const upcoming = allCards.reduce<number | undefined>((first, card) => {
     if (!(optimistic[card.source] ?? card.active)) return first;
     const at = card.snoozedUntil ?? card.nextAt;
     return at === undefined || first !== undefined && first <= at ? first : at;
   }, undefined);
   const sections = useMemo(() => {
     if (!cards.length) return [];
-    if (tab === 'all') return [{ key: 'all', title: '', count: cards.length, data: cards }];
+    if (tab === 'all') {
+      const data = nextOnly ? nextRingCards(cards, card => optimistic[card.source] ?? card.active) : cards;
+      return [{ key: 'all', title: '', count: data.length, data }];
+    }
     return groupAlarmCards(cards).map(group => ({
       ...group, count: group.data.length, data: openGroup === group.key ? group.data : [],
     }));
-  }, [cards, tab, openGroup]);
+  }, [cards, tab, openGroup, nextOnly, optimistic]);
   // Holding a card selects it; then a tap adds or removes others, as in the clock app.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulk, setBulk] = useState<'delete' | 'postpone' | 'edit'>();
@@ -177,7 +193,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   reportSelection.current = onSelection;
   useEffect(() => { reportSelection.current(selecting ? clearSelection : undefined); }, [selecting, clearSelection]);
   useEffect(() => () => reportSelection.current(undefined), []);
-  useEffect(() => clearSelection(), [tab, clearSelection]);
+  useEffect(() => clearSelection(), [tab, nextOnly, clearSelection]);
   const shownCards = useMemo(() => sections.flatMap(section => section.data), [sections]);
   // Cards that left the list, after a change or a filter, leave the selection.
   const chosen = useMemo(() => cards.filter(card => selected.has(card.source)), [cards, selected]);
@@ -210,7 +226,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     notify(plural(chosen.length, anyOn ? 'despertador desativado' : 'despertador ativado', anyOn ? 'despertadores desativados' : 'despertadores ativados'));
   }, 'Não foi possível alterar os despertadores.');
   const list = useRef<SectionList<AlarmCardState, (typeof sections)[number]>>(null);
-  const createdIndex = tab === 'all' && created ? cards.findIndex(card => card.source === created) : -1;
+  const createdIndex = tab === 'all' && created ? shownCards.findIndex(card => card.source === created) : -1;
   const attempts = useRef(0);
   const retry = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The section header counts as the first row.
@@ -286,12 +302,23 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         </Pressable>
       ) : null}
     contentContainerStyle={[s.body, { paddingBottom: 96, gap: 10 }]} initialNumToRender={8} windowSize={5}
-    ListHeaderComponent={<View style={{ gap: 2, paddingHorizontal: 4, paddingBottom: 4 }}>
-      <Txt size={22} bold header>{upcoming === undefined ? 'Nenhum despertador ligado' : `Próximo alarme ${waitLabel(Math.ceil((upcoming - Date.now()) / 60_000))}`}</Txt>
-      {upcoming !== undefined && <Txt muted>{nextRingLabel(DateTime.fromMillis(upcoming), now).split(' · ')[0]}</Txt>}
-      {!alarms && <Txt muted>O disparo nativo requer o APK do Life.</Txt>}
+    ListHeaderComponent={<View style={[s.row, { gap: 12, paddingHorizontal: 4, paddingBottom: 4 }]}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Txt size={22} bold header>{upcoming === undefined ? 'Nenhum despertador ligado' : `Próximo alarme ${waitLabel(Math.ceil((upcoming - Date.now()) / 60_000))}`}</Txt>
+        {upcoming !== undefined && <Txt muted>{nextRingLabel(DateTime.fromMillis(upcoming), now).split(' · ')[0]}</Txt>}
+        {!alarms && <Txt muted>O disparo nativo requer o APK do Life.</Txt>}
+      </View>
+      {tab === 'all' && (nextOnly || allCards.length > 0) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: nextOnly }}
+        accessibilityLabel="Só próximos: mostrar todos os despertadores que vão tocar, inclusive os da agenda e fora dos filtros, na ordem em que tocam"
+        onPress={() => changeNextOnly(!nextOnly)} hitSlop={8} style={{ alignItems: 'center', gap: 2 }}>
+        <Switch value={nextOnly} onValueChange={changeNextOnly} importantForAccessibility="no-hide-descendants"
+          trackColor={{ true: t.primary, false: t.border }} thumbColor={nextOnly ? t.switchThumb : undefined} />
+        <Txt size={12} bold color={nextOnly ? t.text : t.muted}>Só próximos</Txt>
+      </Pressable>}
     </View>}
-    ListEmptyComponent={<Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
+    ListEmptyComponent={tab === 'all' && nextOnly && cards.length > 0
+      ? <Card><Txt bold>Nenhum despertador vai tocar</Txt><Txt muted>Ligue um despertador ou desligue Só próximos para ver todos.</Txt></Card>
+      : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
     renderItem={({ item: card }) => {
       const { entry, alarm, source, title } = card;
       const calendar = entry.calendarId === null ? undefined : byId.get(entry.calendarId);

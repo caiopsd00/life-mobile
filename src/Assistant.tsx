@@ -10,12 +10,14 @@ import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './ch
 import { canDictate, dictation } from './chatgpt/dictation';
 import { pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope } from './chatgpt/history';
 import { effortLabel, formatCost, openRouterAccount, readApiKey, readSettings, removeApiKey, saveSettings, shortModel, type AssistantSettings } from './chatgpt/openrouter';
+import { CostControl } from './AssistantCosts';
 import { AssistantSettingsModal, KeySetup } from './AssistantSettings';
-import { chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn, updateChatReply } from './storage';
+import { limitBlockMessage, limitStatuses, readLimits } from './chatgpt/limits';
+import { assistantCostRecord, chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn, updateChatReply } from './storage';
 import { errorMessage } from './text';
 import { useStableCallback } from './useStableCallback';
 import { ChatBubble } from './AssistantMessage';
-import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme, type IconName } from './ui';
+import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme } from './ui';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
 
@@ -46,7 +48,7 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   return <View style={s.screen}>
     <Chat key={profile} scope={{ profile, account: openRouterAccount }} settings={settings} {...chatProps}
       openSettings={() => setShowSettings(true)} settingsOpen={showSettings} />
-    {showSettings && <AssistantSettingsModal profile={profile} settings={settings} change={change} close={() => setShowSettings(false)}
+    {showSettings && <AssistantSettingsModal profile={profile} account={openRouterAccount} settings={settings} change={change} close={() => setShowSettings(false)}
       removeKey={async () => { await removeApiKey(profile); setShowSettings(false); setHasKey(false); }} />}
   </View>;
 }
@@ -83,6 +85,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
   const [viewer, setViewer] = useState<{ photos: Attachment[]; index: number }>();
   const [preparing, setPreparing] = useState<{ done: number; total: number }>();
   const [spent, setSpent] = useState<{ total: number; unknown: number }>();
+  const [showCosts, setShowCosts] = useState(false);
   const files = useRef<Attachment[]>([]);
   const alive = useRef(false);
   const pending = useRef(false);
@@ -149,8 +152,14 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
   const send = (spokenText?: string) => {
     const body = (spokenText ?? text).trim();
     if (!messages || (body === '' && !draftFiles.length)) return;
+    // What was dictated stays in the field until it goes out, so a limit or a failure never loses it.
+    if (spokenText !== undefined) { setText(body); setSpoken(true); }
     Keyboard.dismiss();
     void run('send', async () => {
+      // The usage limits are checked before sending; an answer under way is never cut.
+      const [limits, record] = await Promise.all([readLimits(profile), assistantCostRecord(scope)]);
+      const blocked = limitBlockMessage(limitStatuses(record, limits, Date.now()), Date.now());
+      if (blocked) throw new Error(blocked);
       const attachments = files.current;
       files.current = [];
       const job = new AbortController();
@@ -335,11 +344,12 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
           <Txt muted size={11} lines={1}>{modelEffort}</Txt></View>
         <Icon name="chevron-down" size={14} color={t.muted} />
       </Pressable>
-      {!!spent && (spent.total > 0 || spent.unknown > 0) && <View accessible accessibilityLabel={`Custo desta conversa: ${formatCost(spent.total)}${spent.unknown ? ', parcial' : ''}`}
-        style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+      {!!spent && (spent.total > 0 || spent.unknown > 0) && <Pressable accessibilityRole="button"
+        accessibilityLabel={`Custo desta conversa: ${formatCost(spent.total)}${spent.unknown ? ', parcial' : ''}`} accessibilityHint="Abrir o controle de custos"
+        onPress={() => { readCost(); setShowCosts(true); }} hitSlop={6} style={{ alignItems: 'flex-end', flexShrink: 0 }}>
         <Txt bold size={13}>{formatCost(spent.total)}</Txt>
         <Txt muted size={11}>{spent.unknown ? 'conversa · parcial' : 'nesta conversa'}</Txt>
-      </View>}
+      </Pressable>}
       {!!messages?.length && !locked && !loadingMore &&
         <Pressable accessibilityRole="button" accessibilityLabel="Nova conversa" onPress={() => setClear(true)} android_ripple={{ color: t.tint }}
           style={[s.row, { gap: 6, minHeight: 40, paddingHorizontal: 12, borderRadius: 20 }]}>
@@ -348,8 +358,8 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
     </View>
     {!messages ? <LoadState error={error} retry={reload} /> : !messages.length && !hasMore ?
       // The welcome stays out of the inverted chat list, which would draw it upside down.
-      <ScrollView style={s.screen} contentContainerStyle={{ padding: 12 }} keyboardShouldPersistTaps="handled">
-        <Welcome speech={speechSupported} choose={prompt => { setText(prompt); setSpoken(false); }} />
+      <ScrollView style={s.screen} contentContainerStyle={{ flexGrow: 1, padding: 12 }} keyboardShouldPersistTaps="handled">
+        <Welcome />
       </ScrollView> :
       <FlatList ref={history} inverted data={messages} keyExtractor={item => String(item.id)} style={s.screen}
         contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled" initialNumToRender={12}
@@ -375,6 +385,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
         (await clearAssistantChat(scope)).forEach(removeAttachment);
         setMessages([]); setHasMore(false); setReviews({}); setSpent({ total: 0, unknown: 0 });
       })} />}
+    {showCosts && <CostControl scope={scope} close={() => setShowCosts(false)} />}
     {viewer && <PhotoViewer {...viewer} move={index => setViewer({ ...viewer, index })} close={() => setViewer(undefined)} />}
   </View>;
 }
@@ -393,35 +404,11 @@ function PhotoViewer({ photos, index, move, close }: { photos: Attachment[]; ind
   </ModalCard>;
 }
 
-const suggestions: { icon: IconName; text: string }[] = [
-  { icon: 'calendar-outline', text: 'Marcar dentista amanhã às 9h, por 45 minutos' },
-  { icon: 'today-outline', text: 'O que tenho na agenda hoje?' },
-  { icon: 'alarm-outline', text: 'Criar um despertador às 6h30 de segunda a sexta' },
-  { icon: 'swap-horizontal-outline', text: 'Mudar minha reunião de amanhã para as 15h' },
-];
-
-function Welcome({ speech, choose }: { speech: boolean; choose: (prompt: string) => void }) {
-  const t = useTheme();
-  return <View style={{ gap: 16, paddingVertical: 12 }}>
-    <View style={{ gap: 8, alignItems: 'flex-start' }}>
-      <View style={{ width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: t.tint }}>
-        <Icon name="sparkles" size={24} color={t.accent} /></View>
-      <Txt bold size={22} header>Como posso ajudar?</Txt>
-      <Txt muted>Peça em linguagem natural. Antes de salvar, você revisa cada compromisso ou despertador.</Txt>
-    </View>
-    <View style={{ gap: 8 }}>
-      {suggestions.map(item => <Pressable key={item.text} accessibilityRole="button" accessibilityHint="Coloca o exemplo no campo de mensagem"
-        onPress={() => choose(item.text)} android_ripple={{ color: t.tint }}
-        style={[s.row, { gap: 12, minHeight: 52, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface, overflow: 'hidden' }]}>
-        <Icon name={item.icon} size={19} color={t.accent} />
-        <View style={{ flex: 1 }}><Txt size={14}>{item.text}</Txt></View>
-        <Icon name="arrow-up-outline" size={15} color={t.muted} />
-      </Pressable>)}
-    </View>
-    <View style={[s.row, { gap: 6 }]}>
-      <Icon name={speech ? 'mic-outline' : 'lock-closed-outline'} size={14} color={t.muted} />
-      <View style={{ flex: 1 }}><Txt muted size={12}>{speech ? 'Toque no microfone para falar. O áudio é transcrito no próprio aparelho.'
-        : 'Ao enviar, o modelo escolhido recebe, pelo OpenRouter, o texto, os anexos e o contexto desta conversa.'}</Txt></View>
-    </View>
+/** The empty chat: only the Life icon and the question, in the middle, as in the Claude app. */
+function Welcome() {
+  return <View accessible accessibilityRole="header" accessibilityLabel="Como posso ajudar?"
+    style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingVertical: 24 }}>
+    <Image source={require('../assets/life-icon.png')} style={{ width: 56, height: 56, borderRadius: 14 }} accessible={false} />
+    <Txt bold size={24}>Como posso ajudar?</Txt>
   </View>;
 }

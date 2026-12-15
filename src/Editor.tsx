@@ -3,7 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { AlarmControls, alarmDuration, alarmPauseSummary, WeekdayCircles } from './AlarmSettings';
-import { alarmGroupName, dismissWindow, setAlarmActive, withoutEventAlarm } from './alarmList';
+import { alarmGroupName, dismissWindow, onlyGroupChanged, setAlarmActive, withoutEventAlarm } from './alarmList';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { EventColorField, RepeatField } from './EventPickers';
 import { alarmPauseFor, defaultGuestPermissions, alarmTitle, attendanceFor, canCreateIn, changeEntryAlert, colorNames, colors, dayKey, defaultAlarmTitle, entryAlerts, eventAlarms, eventStatus, timelineTitleOptions, eventStatuses, frequencies, labels, maxNotificationAdvance,
@@ -206,8 +206,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const snooze = savedAlarm ? pendingSnooze(original.id) : undefined;
   const [, refreshRing] = useState(0);
   const upcomingRing = snooze?.at ?? (savedAlarm && original.enabled ? nextAlarmFiring(original, alarmNow)?.at : undefined);
+  // Filing the alarm in a group leaves it on or off, as it was.
+  const groupOnly = isAlarm && existing && !proposal && onlyGroupChanged(initial, edited);
   // What the alarm will do once saved: saving switches it on and moves a past one-time alarm forward.
-  const nextRing = isAlarm ? (nextAlarmFiring({ ...draft, enabled: true }, alarmNow)
+  const nextRing = groupOnly ? nextAlarmFiring(original, alarmNow)?.at : isAlarm ? (nextAlarmFiring({ ...draft, enabled: true }, alarmNow)
     ?? nextAlarmFiring(scheduleStandaloneAlarm({ ...draft, enabled: true }, alarmNow), alarmNow))?.at : undefined;
   const attendance = attendanceFor(draft);
   const awayForGoogle = draft.kind === 'away' && (newOutOfOffice || strandedInGoogle) && !!calendar?.googleSource;
@@ -301,14 +303,15 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const guestContacts = !managed && entry.kind === 'event' && (entry.guestContacts || pendingGuests.length)
       ? rememberGuests(guests, entry.guestContacts, localGuestSuggestions ?? noGuests) : entry.guestContacts;
     const title = entry.title.trim() || (entry.kind === 'alarm' ? defaultAlarmTitle : '');
-    // Saving an alarm switches it on, as clock apps do; the list's switch turns it off. A review keeps it as it was.
-    const timed = { ...entry, guests, guestContacts, title, zone: entry.zone.trim(), ...(googleGuests !== undefined ? { googleGuests } : {}),
+    // Saving an alarm switches it on, as clock apps do; the list's switch turns it off. A review keeps it as it was, and
+    // so does a change of group alone.
+    const timed: Entry = groupOnly ? { ...original, alarmGroup: alarmGroupName(entry.alarmGroup ?? '') } : { ...entry, guests, guestContacts, title, zone: entry.zone.trim(), ...(googleGuests !== undefined ? { googleGuests } : {}),
       ...(entry.alarmGroup !== undefined && { alarmGroup: alarmGroupName(entry.alarmGroup) }),
       ...(entry.alarms && { alarms: entry.alarms.map(alarm => alarm.alarmGroup === undefined ? alarm
         : { ...alarm, alarmGroup: alarmGroupName(alarm.alarmGroup) }) }),
       ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal || review ? {} : { enabled: true }) } : {}) };
     const passed = timed.frequency === 'none' && +DateTime.fromISO(`${timed.startDay}T${timed.startTime}`, { zone: timed.zone }) <= Date.now();
-    const reschedule = !proposal && isAlarm && (!existing || passed || timed.startTime !== original.startTime || timed.frequency !== original.frequency
+    const reschedule = !proposal && isAlarm && !groupOnly && (!existing || passed || timed.startTime !== original.startTime || timed.frequency !== original.frequency
       || timed.weekdays.join(',') !== original.weekdays.join(','));
     const normalized = withCountedUntil(reschedule ? scheduleStandaloneAlarm(timed) : timed);
     const invalid = validateEntry(scoped || proposal?.occurrenceOnly ? { ...normalized, until: '' } : normalized);

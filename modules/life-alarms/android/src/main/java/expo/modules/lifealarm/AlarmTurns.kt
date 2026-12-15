@@ -25,8 +25,43 @@ internal const val GROUP_SNOOZE = "groupSnooze"
  * that rings neither brings it along nor changes its time.
  */
 internal const val POSTPONED = "postponedFrom"
-/** How far ahead an alarm counts as upcoming: the notifications' group and the list's buttons (dismissWindow) share it. */
-internal const val UPCOMING_WINDOW = 12 * 60 * 60_000L
+/**
+ * The notification times to change so that a group lists the nearest first: [whens] are the current times, in the order
+ * the group should have, and the result maps each one out of place to its new time. Samsung's One UI orders a group by
+ * that time, newest on top, and ignores the sort key. As few as possible change, because Android drops an app's updates
+ * beyond about five a second. Times stay recent, since Android withholds the pop-up of a notification with an old one.
+ */
+internal fun noticeRankTimes(whens: List<Long>, now: Long): Map<Int, Long> {
+    if (whens.isEmpty()) return emptyMap()
+    // The longest run already in order that leaves a millisecond for each notification between the ones it keeps.
+    val length = IntArray(whens.size)
+    val previous = IntArray(whens.size) { -1 }
+    for (i in whens.indices) {
+        if (now - whens[i] >= i) length[i] = 1
+        for (j in 0 until i) if (length[j] > 0 && whens[j] - whens[i] >= i - j && length[j] + 1 > length[i]) {
+            length[i] = length[j] + 1
+            previous[i] = j
+        }
+    }
+    val kept = mutableSetOf<Int>()
+    var last = whens.indices.maxByOrNull { length[it] }!!
+    if (length[last] > 0) while (last >= 0) { kept.add(last); last = previous[last] }
+    if (kept.size == whens.size) return emptyMap()
+    val changed = mutableMapOf<Int, Long>()
+    var time = now + 1
+    for (i in whens.indices) {
+        time = if (i in kept) whens[i] else (time - 1).also { changed[i] = it }
+    }
+    return if (changed.values.all { it >= now - NOTICE_RECENT }) changed else whens.indices.associateWith { now - it }
+}
+
+/** The time of a new notification that goes below the ones of its group with a nearer ring or event, whose times are [nearer]. */
+internal fun noticeTime(nearer: List<Long>, now: Long): Long =
+    nearer.minOrNull()?.let { minOf(it - 1, now) }?.takeIf { it >= now - NOTICE_RECENT } ?: now
+private const val NOTICE_RECENT = 12 * 60 * 60_000L
+
+/** How far ahead the notifications' group of upcoming alarms reaches; the list's buttons keep 12 hours (dismissWindow). */
+internal const val UPCOMING_WINDOW = 2 * 60 * 60_000L
 /** How long a dismissed alarm stays in the recent list; older ones go when another is dismissed. */
 internal const val DISMISSAL_KEEP = 12 * 60 * 60_000L
 
@@ -316,11 +351,25 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) && it.getLong("at") >= now - MAX_DELAY
     }.sortedBy { it.getLong("at") }
 
-    /** The alarms that ring in the next 12 hours, in order; a snoozed or postponed one is in [snoozes]. */
+    /** The alarms that ring in the next 2 hours, in order; a snoozed or postponed one is in [snoozes]. */
     fun upcoming(now: Long) = jobs.filter {
         it.optString("mode") == ALARM && !it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) &&
             it.getLong("at") > now && it.getLong("at") <= now + UPCOMING_WINDOW
     }.sortedBy { it.getLong("at") }
+
+    /**
+     * The upcoming alarms to show again after Android dropped the notifications, as their delivery shows them: those whose
+     * notice was delivered, even if further than 2 hours, with every alarm of the next 2 hours. With no notice delivered
+     * the group did not exist.
+     */
+    fun noticedUpcoming(now: Long): List<JSONObject> {
+        val delivered = handled.map { it.optString("id") }.toHashSet()
+        val noticed = jobs.filter {
+            it.optString("mode") == ALARM && !it.optBoolean("snoozed") && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) &&
+                it.getLong("at") > now && "${it.getString("id")}:notice" in delivered
+        }
+        return if (noticed.isEmpty()) emptyList() else (noticed + upcoming(now)).distinct().sortedBy { it.getLong("at") }
+    }
 
     /**
      * The events already notified that did not start yet, or, for a whole day, did not end: the latest reminder of each

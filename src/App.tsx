@@ -31,7 +31,7 @@ import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, time
 import { ReviewSetup } from './ReviewSetup';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
-import { activationNotice, changedAlarmEntries, dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
+import { activationNotice, changedAlarmEntries, dismissNextRing, onlyGroupChanged, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
 import { waitLabel } from './alarmLabels';
 import { creationDefaults } from './creationDefaults';
 import { Button, Card, Chip, ErrorLabel, FormActions, Icon, IconButton, LoadState, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
@@ -588,7 +588,13 @@ function Workspace({ account, accountChanged, leave }: {
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
             day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => { displayChanged.current = true; setDisplay(current => ({ ...current, agenda })); }} add={(d, time) => create(d, time)} move={moveRecord} covered={covered} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
-            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} />}
+            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} changeZoom={zoom => {
+              // The pinch is kept on the phone, so the Timeline opens at the same scale and row height.
+              const next = { ...display, timeline: { ...display.timeline, ...zoom } };
+              displayChanged.current = true;
+              setDisplay(next);
+              void db.saveDisplaySettings(next).catch(() => undefined);
+            }} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} remove={removeAlarm} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
             open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={setAlarmError}
@@ -698,7 +704,7 @@ function Workspace({ account, accountChanged, leave }: {
       : <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
         save={e => write(async () => {
           await saveRecord(e, eventAlarm.entry);
-          await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
+          if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
         })} remove={() => removeAlarm(eventAlarm)}
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />
       : editor.type === 'entry' ?
@@ -715,7 +721,7 @@ function Workspace({ account, accountChanged, leave }: {
         close={closeEditor} save={async e => {
           await write(async () => {
             await saveRecord(e, editor.value);
-            if (e.kind === 'alarm') await restoreSavedAlarm(e.id);
+            if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
           });
           if (page === 'timeline' && eventStatus(e, editor.occurrenceStatus) === 'done' &&
             eventStatus(editor.value, editor.occurrenceStatus) !== 'done') setTimelinePosition(undefined);

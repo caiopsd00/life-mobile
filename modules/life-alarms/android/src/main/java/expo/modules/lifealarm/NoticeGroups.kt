@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import android.util.Log
 
 internal const val NOTICE_CLEANUP = "life.notice.CLEANUP"
@@ -30,14 +31,23 @@ internal object NoticeGroups {
      */
     fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean): Notification.Builder {
         if (quiet && Build.VERSION.SDK_INT >= 26) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-        return builder.setGroup(group.key).setSortKey(at.toString().padStart(15, '0')).setOnlyAlertOnce(quiet)
+        // The text already shows the time of the ring or the event; the notification time only orders the group (see sync).
+        val key = at.toString().padStart(15, '0')
+        // Without the list of notifications this one still goes out; sync then puts the group in order.
+        val nearer = runCatching { AlarmQueue.notify(context).activeNotifications.map { it.notification } }.getOrDefault(emptyList())
+            .filter { it.group == group.key && (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 && (it.sortKey ?: "") < key }
+        builder.setWhen(noticeTime(nearer.map { it.`when` }, System.currentTimeMillis())).setShowWhen(false)
+        return builder.setGroup(group.key).setSortKey(key).setOnlyAlertOnce(quiet)
             .setDeleteIntent(cleanup(context))
     }
 
     private fun cleanup(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 53,
         Intent(context, AlarmReceiver::class.java).setAction(NOTICE_CLEANUP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    /** Shows one summary for each group that has notifications and removes the summary of a group left empty. */
+    /**
+     * Shows one summary for each group that has notifications and removes the summary of a group left empty. Each group
+     * lists the nearest ring or event first: a notification out of place is posted again, in silence, with another time.
+     */
     @Synchronized fun sync(context: Context) {
         val manager = AlarmQueue.notify(context)
         try {
@@ -48,6 +58,12 @@ internal object NoticeGroups {
                 if (children.isEmpty()) {
                     manager.cancel(tag, SUMMARY_ID)
                     continue
+                }
+                val ordered = children.sortedWith(compareBy<StatusBarNotification> { it.notification.sortKey ?: "" }.thenByDescending { it.notification.`when` })
+                for ((index, time) in noticeRankTimes(ordered.map { it.notification.`when` }, System.currentTimeMillis())) {
+                    val child = ordered[index]
+                    manager.notify(child.tag, child.id, Notification.Builder.recoverBuilder(context, child.notification)
+                        .setWhen(time).setShowWhen(false).setOnlyAlertOnce(true).build())
                 }
                 @Suppress("DEPRECATION")
                 val builder = if (Build.VERSION.SDK_INT >= 26) {

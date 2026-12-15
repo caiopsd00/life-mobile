@@ -5,7 +5,8 @@ import { uiSlice } from './uiSlice';
 
 export const timelineScales = { hours: 'Horas', days: 'Dias', months: 'Mês' } as const;
 export type TimelineScale = keyof typeof timelineScales;
-export type TimelineFilters = { scale: TimelineScale; statuses: EventStatus[] };
+/** The statuses shown, and the zoom chosen by pinching: the sideways level (with its scale) and the row height. */
+export type TimelineFilters = { scale: TimelineScale; statuses: EventStatus[]; zoom?: number; rowHeight?: number };
 const history = new WeakMap<Entry, Map<string, DateTime | null>>();
 
 function earliestMatching(entry: Entry, statuses: ReadonlySet<EventStatus>, day: DateTime) {
@@ -124,4 +125,70 @@ export async function projectTimelineInSlices(items: AgendaEntry[], boundaries: 
     if (slice.due()) await slice.pause();
   }
   return visible.sort((a, b) => +a.start - +b.start);
+}
+
+/** Sideways zoom levels, from the widest view to the closest: each scale in three column widths. */
+export const timelineZooms: readonly { scale: TimelineScale; column: number }[] = [
+  { scale: 'months', column: 72 }, { scale: 'months', column: 110 }, { scale: 'months', column: 160 },
+  { scale: 'days', column: 44 }, { scale: 'days', column: 68 }, { scale: 'days', column: 100 },
+  { scale: 'hours', column: 48 }, { scale: 'hours', column: 72 }, { scale: 'hours', column: 112 },
+];
+const scaleZoom: Record<TimelineScale, number> = { months: 1, days: 4, hours: 7 };
+export const timelineRowHeights = { min: 36, normal: 52, max: 104 };
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** The saved zoom, also from before the pinch: a scale chosen in the old filter opens at its middle width. */
+export function timelineZoom(filters: TimelineFilters) {
+  const saved = filters.zoom;
+  const zoom = Number.isInteger(saved) && timelineZooms[saved!]?.scale === filters.scale ? saved! : scaleZoom[filters.scale] ?? scaleZoom.days;
+  const rowHeight = Number.isFinite(filters.rowHeight) ? clamp(Math.round(filters.rowHeight!), timelineRowHeights.min, timelineRowHeights.max)
+    : timelineRowHeights.normal;
+  return { zoom, rowHeight };
+}
+
+/** Fingers closer than this barely move apart, and would change the zoom at every pixel. */
+const minPinchSpan = 48;
+/** How far the fingers move apart, or together, for each sideways level. */
+const zoomStep = 1.35;
+const pinchRatio = (startSpan: number, span: number) => Math.max(minPinchSpan, span) / Math.max(minPinchSpan, startSpan);
+
+/** The sideways level while pinching: apart goes closer (months, days, hours), together goes wider. */
+export const timelinePinchZoom = (start: number, startSpan: number, span: number) =>
+  clamp(start + Math.round(Math.log(pinchRatio(startSpan, span)) / Math.log(zoomStep)), 0, timelineZooms.length - 1);
+
+/** The row height while pinching up and down: it follows the fingers. */
+export const timelinePinchRow = (start: number, startSpan: number, span: number) =>
+  clamp(Math.round(start * pinchRatio(startSpan, span)), timelineRowHeights.min, timelineRowHeights.max);
+
+const unitOf = { hours: 'hour', days: 'day', months: 'month' } as const;
+
+/** The moment at a point of the Timeline, `x` pixels from its start. */
+export function timelineInstantAt(x: number, boundaries: DateTime[], column: number): DateTime {
+  const position = clamp(x / column, 0, boundaries.length - 1);
+  const index = Math.min(boundaries.length - 2, Math.floor(position));
+  const from = +boundaries[index];
+  return DateTime.fromMillis(from + (position - index) * (+boundaries[index + 1] - from), { zone: boundaries[0].zone });
+}
+
+/**
+ * Where the Timeline starts, and how far it scrolls, so that `instant` stays `focus` pixels from the screen's left edge
+ * at a new level: the moment under the fingers stays under them, with room to scroll both ways.
+ */
+export function timelineZoomAnchor(instant: DateTime, focus: number, zoom: number, viewport: number) {
+  const { scale, column } = timelineZooms[zoom];
+  const unitStart = instant.startOf(unitOf[scale]);
+  const fraction = (+instant - +unitStart) / (+unitStart.plus({ [scale]: 1 }) - +unitStart);
+  const pad = Math.max(Math.floor(columnCounts[scale] / 3), Math.ceil(viewport / column));
+  return { position: +unitStart.minus({ [scale]: pad }), scroll: Math.max(0, (pad + fraction) * column - focus) };
+}
+
+/**
+ * The columns to move the Timeline by when a scroll stops near one of its ends, so it goes on without buttons: half of
+ * them forward near the end, back near the start, and none in between.
+ */
+export function timelineShift(x: number, contentWidth: number, viewport: number, column: number, scale: TimelineScale) {
+  const half = Math.floor(columnCounts[scale] / 2);
+  if (x + viewport >= contentWidth - column) return half;
+  if (x <= column) return -half;
+  return 0;
 }

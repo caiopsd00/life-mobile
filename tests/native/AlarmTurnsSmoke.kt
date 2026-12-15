@@ -1,5 +1,6 @@
 package expo.modules.lifealarm
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -206,15 +207,15 @@ fun main() {
     intoPause.replace(listOf(alarm("pill", 7 * hour)), laterSources, JSONObject().put("pill", JSONObject().put("startAt", 8 * hour)), 0L, 0L)
     check(intoPause.postpone("pill", 7 * hour, 60, 0L) == null && intoPause.jobs.single().getLong("at") == 7 * hour)
     println("Próximo despertador adiado OK")
-    // Whole notification groups: upcoming alarms of the next 12 hours and snoozes, both in order.
+    // Whole notification groups: upcoming alarms of the next 2 hours and snoozes, both in order.
     val bundles = AlarmTurns()
     val bundleSources = JSONObject().put("late", "v1").put("soon", "v1").put("far", "v1").put("meeting", "v1").put("holiday", "v1")
-    bundles.replace(listOf(alarm("late", 12 * hour), alarm("soon", hour), alarm("far", 12 * hour + 1)), bundleSources, JSONObject(), 0L, 0L)
+    bundles.replace(listOf(alarm("late", 2 * hour), alarm("soon", hour), alarm("far", 2 * hour + 1)), bundleSources, JSONObject(), 0L, 0L)
     check(bundles.upcoming(0L).map { it.getString("id") } == listOf("soon", "late"))
-    check(bundles.postpone("late", 12 * hour, 60, 0L) != null && bundles.postpone("soon", hour, 120, 0L) != null)
+    check(bundles.postpone("late", 2 * hour, 60, 0L) != null && bundles.postpone("soon", hour, 90, 0L) != null)
     check(bundles.upcoming(0L).isEmpty() && bundles.snoozes(0L).map { it.getString("source") } == listOf("soon", "late"))
     // Turning one off in the app records it, as its notification does.
-    check(!bundles.dismissWaiting("soon", hour, minute) && bundles.dismissWaiting("soon", 3 * hour, minute))
+    check(!bundles.dismissWaiting("soon", hour, minute) && bundles.dismissWaiting("soon", 150 * minute, minute))
     check(bundles.snoozes(0L).single().getString("source") == "late" && bundles.dismissals().single().getString("how") == "upcoming")
     // Events already notified: the latest reminder of each one still ahead and unchanged.
     fun event(id: String, source: String, start: Long, details: JSONObject = JSONObject()) = JSONObject().put("id", id).put("source", source)
@@ -223,6 +224,26 @@ fun main() {
         event("today", "holiday", hour, JSONObject().put("allDay", JSONObject())), event("moved", "late", 6 * hour).put("signature", "v0"),
         event("removed", "gone", 6 * hour))
     check(bundles.noticedEvents(notified, hour + minute).map { it.getString("id") } == listOf("today", "meeting:30"))
+    // After an update Android drops the notifications: the upcoming group comes back only once a notice was delivered, with
+    // the noticed alarm even beyond 2 hours, and nothing else beyond them.
+    val upcomingJobs = JSONArray(listOf(alarm("soon", hour), alarm("late", 3 * hour), alarm("other", 4 * hour)))
+    check(AlarmTurns(JSONObject().put("jobs", upcomingJobs)).noticedUpcoming(0L).isEmpty())
+    val noticed = JSONArray().put(JSONObject().put("id", "late:notice").put("at", 2 * hour).put("handledAt", 0L))
+    check(AlarmTurns(JSONObject().put("jobs", upcomingJobs).put("handled", noticed)).noticedUpcoming(0L).map { it.getString("id") } == listOf("soon", "late"))
+    // One UI orders by the notification time: only the notifications out of place get another one, as few as possible.
+    val clock = 100_000_000L
+    check(noticeRankTimes(listOf(clock - 10, clock - 20, clock - 30), clock).isEmpty())
+    check(noticeRankTimes(listOf(clock - 10, clock - 20, clock), clock) == mapOf(2 to clock - 21))
+    check(noticeRankTimes(listOf(clock - 30, clock - 20, clock - 10), clock).size == 2)
+    val old = clock - 13 * 3_600_000L
+    check(noticeRankTimes(listOf(old, clock), clock) == mapOf(0 to clock, 1 to clock - 1))
+    for (whens in listOf(listOf(5L, 5L, 5L), listOf(9L, 1L, 8L, 2L, 7L), listOf(1L, 2L, 3L, 4L)).map { it.map { time -> clock - 10 + time } }) {
+        val changed = noticeRankTimes(whens, clock)
+        val after = whens.mapIndexed { index, time -> changed[index] ?: time }
+        check(after.zipWithNext().all { (newer, older) -> newer > older } && after.first() <= clock)
+        check(noticeRankTimes(after, clock).isEmpty())
+    }
+    check(noticeTime(emptyList(), clock) == clock && noticeTime(listOf(clock - 5, clock - 9), clock) == clock - 10 && noticeTime(listOf(old), clock) == clock)
     println("Grupos de notificações completos OK")
     // Event notification buttons: create, show as existing, ring natively, and hand over to the app's plan.
     val day = 10 * hour

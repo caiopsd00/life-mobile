@@ -4,7 +4,8 @@ import { agendaEntryFilter, type AgendaEntry } from '../src/agendaView';
 import { parseCalendarFile } from '../src/calendarImport';
 import { localGoogleEventSettings } from '../src/googleCalendar/update';
 import { eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus } from '../src/model';
-import { barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineOffset, timelineStart } from '../src/timelineView';
+import { barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom, timelineShift,
+  timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from '../src/timelineView';
 
 const zone = 'America/Sao_Paulo';
 const date = (value: string) => DateTime.fromISO(value, { zone });
@@ -74,6 +75,32 @@ it('places today at the left edge at every scale and aligns monthly boundaries',
   expect(timelineBoundaries(today, 'months')[1].toISODate()).toBe('2028-05-01');
   const hour = timelineBoundaries(date('2028-04-09T09:30'), 'hours');
   expect(timelineOffset(date('2028-04-09T10:30'), hour)).toBe(1.5);
+});
+
+it('abre na escala salva e muda escala e altura das linhas pela pinça', () => {
+  // A escala do filtro antigo abre na largura do meio; um nível que não bate com a escala também.
+  expect(timelineZoom({ scale: 'hours', statuses: active })).toEqual({ zoom: 7, rowHeight: 52 });
+  expect(timelineZoom({ scale: 'days', statuses: active, zoom: 7, rowHeight: 400 })).toEqual({ zoom: 4, rowHeight: 104 });
+  // Afastar os dedos aproxima (meses, dias, horas); juntar afasta, sem passar das pontas.
+  expect(timelinePinchZoom(4, 100, 135)).toBe(5);
+  expect(timelinePinchZoom(4, 100, 320)).toBe(8);
+  expect(timelinePinchZoom(4, 300, 100)).toBe(0);
+  expect(timelineZooms[timelinePinchZoom(4, 300, 100)].scale).toBe('months');
+  expect(timelinePinchRow(52, 100, 150)).toBe(78);
+  expect(timelinePinchRow(52, 200, 20)).toBe(36);
+});
+
+it('mantém sob os dedos o momento pinçado e segue rolando além das pontas', () => {
+  const days = timelineBoundaries(date('2028-04-01'), 'days');
+  const instant = timelineInstantAt(68 * 9.5, days, 68);
+  expect(instant.toISO()).toBe(date('2028-04-10T12:00').toISO());
+  // Em horas, o mesmo momento fica a 200 px da borda esquerda.
+  const { position, scroll } = timelineZoomAnchor(instant, 200, 7, 400);
+  const hours = timelineBoundaries(DateTime.fromMillis(position, { zone }), 'hours');
+  expect(+timelineInstantAt(scroll + 200, hours, 72)).toBe(+instant);
+  expect(timelineShift(1700, 2108, 400, 68, 'days')).toBe(15);
+  expect(timelineShift(30, 2108, 400, 68, 'days')).toBe(-15);
+  expect(timelineShift(800, 2108, 400, 68, 'days')).toBe(0);
 });
 
 it('mostra no cronograma o título do evento ou o do despertador escolhido', () => {

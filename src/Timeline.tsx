@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Animated, FlatList, Pressable, View, type GestureResponderEvent, type NativeScrollEvent, type NativeSyntheticEvent,
   type ScrollViewInstance } from 'react-native';
 import { entriesForRange } from './agendaQueries';
@@ -8,19 +8,41 @@ import { useLocalQuery } from './useLocalQuery';
 import type { AgendaSelection } from './agendaSelection';
 import { agendaEntryFilter } from './agendaView';
 import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from './model';
-import { barScrollTarget, offscreenRanges, offscreenSide, projectTimelineInSlices, timelineBoundaries, timelineOffset, timelineScales, timelineStartInSlices, type TimelineFilters } from './timelineView';
+import { barScrollTarget, offscreenRanges, offscreenSide, projectTimelineInSlices, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow,
+  timelinePinchZoom, timelineShift, timelineStartInSlices, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale } from './timelineView';
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from './ui';
 
 const empty: Awaited<ReturnType<typeof projectTimelineInSlices>> = [];
-const rowHeight = 52;
-const columnWidth = { hours: 72, days: 68, months: 110 };
 const arrowSize = 24;
+const headerHeight = 47;
+type Pinch = { axis: 'x' | 'y'; span: number; zoom: number; rowHeight: number; focusX: number; focusY: number; instant: DateTime };
+const fingerSpans = (event: GestureResponderEvent) => {
+  const [a, b] = event.nativeEvent.touches;
+  return { x: Math.abs(a.pageX - b.pageX), y: Math.abs(a.pageY - b.pageY), midX: (a.pageX + b.pageX) / 2, midY: (a.pageY + b.pageY) / 2 };
+};
+const twoFingers = (event: GestureResponderEvent) => event.nativeEvent.touches.length >= 2;
+/** The month or day at the left edge of the screen; only this title is drawn again while the Timeline scrolls. */
+function PeriodTitle({ initial, follow }: { initial: string; follow: (show: (label: string) => void) => void }) {
+  const [label, setLabel] = useState(initial);
+  useLayoutEffect(() => { setLabel(initial); follow(setLabel); }, [initial, follow]);
+  return <Txt bold size={23}>{label}</Txt>;
+}
 
-export function Timeline({ revision, calendars, selection, filters, position, changePosition, open }: {
+export type TimelineZoomChoice = { zoom: number; scale: TimelineScale; rowHeight: number };
+
+export function Timeline({ revision, calendars, selection, filters, position, changePosition, changeZoom, open }: {
   revision: number; calendars: Calendar[]; selection: AgendaSelection; filters: TimelineFilters;
   position?: number; changePosition: (next?: number) => void; open: (entry: Entry, occurrence: string, statusKey?: string) => void;
+  /** Saves the scale and the row height chosen by pinching. */
+  changeZoom: (next: TimelineZoomChoice) => void;
 }) {
   const t = useTheme();
+  // Pinching sideways changes the scale and the column width; up and down, the row height.
+  const saved = timelineZoom(filters);
+  const [zoom, setZoom] = useState(saved.zoom);
+  const [rowHeight, setRowHeight] = useState(saved.rowHeight);
+  useEffect(() => { setZoom(saved.zoom); setRowHeight(saved.rowHeight); }, [saved.zoom, saved.rowHeight]);
+  const { scale, column: col } = timelineZooms[zoom];
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [scrollVersion, resetScroll] = useState(0);
@@ -44,30 +66,111 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const automatic = useLocalQuery(position === undefined ? JSON.stringify([+today, viewKey]) : undefined, revision,
     async () => timelineStartInSlices(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today));
   const first = position === undefined ? automatic.value ?? today : DateTime.fromMillis(position, { zone: now.zone });
-  const boundaries = useMemo(() => timelineBoundaries(first, filters.scale), [+first, first.zoneName, filters.scale]);
-  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, filters.scale, viewKey, t.accent]) : undefined,
+  const boundaries = useMemo(() => timelineBoundaries(first, scale), [+first, first.zoneName, scale]);
+  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, viewKey, t.accent]) : undefined,
     revision, async () => projectTimelineInSlices(filter(await entriesForRange(boundaries[0], boundaries[boundaries.length - 1], revision, true)),
       boundaries, filters.statuses, t.accent));
   const items = range.value ?? empty;
   const start = boundaries[0];
   const end = boundaries[boundaries.length - 1];
   const columns = boundaries.slice(0, -1);
-  const col = columnWidth[filters.scale];
   const width = col * columns.length;
   const marker = +today >= +start && +today < +end ? timelineOffset(today, boundaries) * col : undefined;
   // Column labels go through Intl; they only change with the period and scale.
   const headers = useMemo(() => columns.map(date => {
     const local = date.setLocale('pt-BR');
     return {
-      key: +date, weekend: filters.scale === 'days' && date.weekday > 5,
-      label: filters.scale === 'hours' ? local.toFormat('HH:mm') : local.toFormat(filters.scale === 'days' ? 'dd/LL' : 'LLL yyyy'),
-      detail: filters.scale === 'days' ? local.toFormat('ccc') : filters.scale === 'hours' ? local.toFormat('dd/LL') : undefined,
+      key: +date, weekend: scale === 'days' && date.weekday > 5,
+      label: scale === 'hours' ? local.toFormat('HH:mm') : local.toFormat(scale === 'days' ? 'dd/LL' : 'LLL yyyy'),
+      detail: scale === 'days' ? local.toFormat('ccc') : scale === 'hours' ? local.toFormat('dd/LL') : undefined,
     };
-  }), [boundaries, filters.scale]);
-  const scrollKey = `${filters.scale}:${+start}:${scrollVersion}`;
-  useEffect(() => { scrollX.setValue(0); scrolled.current = 0; }, [scrollKey]);
+  }), [boundaries, scale]);
+  // Where the sideways scroll goes after the Timeline moves: kept by a pinch, or by going past an end.
+  const pendingScroll = useRef(0);
+  const scrollKey = `${zoom}:${+start}:${scrollVersion}`;
+  const appliedScroll = useRef('');
+  const showPeriod = useRef<(label: string) => void>(undefined);
+  const followPeriod = useCallback((show: (label: string) => void) => { showPeriod.current = show; }, []);
+  const periodAt = (x: number) => columns[Math.max(0, Math.min(columns.length - 1, Math.floor((x + 1) / col)))].setLocale('pt-BR')
+    .toFormat(scale === 'hours' ? 'dd LLL yyyy' : 'LLLL yyyy').replace(/^./, c => c.toUpperCase());
+  const periodNow = useRef(periodAt);
+  periodNow.current = periodAt;
+  useEffect(() => { scrollX.setValue(pendingScroll.current); scrolled.current = pendingScroll.current; }, [scrollKey]);
+  const placeScroll = () => {
+    if (appliedScroll.current === scrollKey) return;
+    appliedScroll.current = scrollKey;
+    scroller.current?.scrollTo({ x: pendingScroll.current, animated: false });
+  };
+  // Stopping near an end moves the period by half, keeping on screen what was there.
+  const goOn = (x: number) => {
+    const shift = timelineShift(x, width, viewport, col, scale);
+    if (!shift || !viewport) return;
+    const anchor = scale === 'months' ? start.startOf('month') : start;
+    pendingScroll.current = Math.max(0, x - shift * col);
+    changePosition(+anchor.plus({ [scale]: shift }));
+  };
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const frameAt = useRef({ x: 0, y: 0 });
+  const rows = useRef<FlatList>(null);
+  const scrollTop = useRef(0);
+  const pendingTop = useRef<number | null>(null);
+  const pinch = useRef<Pinch | null>(null);
+  // While two fingers pinch, nothing scrolls, so the gesture stays with the zoom.
+  const [pinching, setPinching] = useState(false);
+  const zoomNow = useRef({ zoom, rowHeight });
+  zoomNow.current = { zoom, rowHeight };
+  // Two fingers apart sideways change the scale; up and down, the row height. The way the fingers lie when the pinch
+  // starts chooses which one, as in the Agenda.
+  const startPinch = (event: GestureResponderEvent) => {
+    if (!twoFingers(event)) return;
+    const spans = fingerSpans(event);
+    const axis = spans.y > spans.x ? 'y' : 'x';
+    const focusX = Math.max(0, Math.min(viewport - 1, spans.midX - frameAt.current.x));
+    pinch.current = { axis, span: axis === 'y' ? spans.y : spans.x, ...zoomNow.current, focusX,
+      focusY: Math.max(0, spans.midY - frameAt.current.y - headerHeight), instant: timelineInstantAt(scrolled.current + focusX, boundaries, col) };
+    setPinching(true);
+  };
+  const movePinch = (event: GestureResponderEvent) => {
+    if (!twoFingers(event)) return;
+    if (!pinch.current) { startPinch(event); return; }
+    const { axis, span, focusX, focusY, instant } = pinch.current;
+    const spans = fingerSpans(event);
+    if (axis === 'x') {
+      const next = timelinePinchZoom(pinch.current.zoom, span, spans.x);
+      if (next === zoomNow.current.zoom) return;
+      const anchor = timelineZoomAnchor(instant, focusX, next, viewport);
+      pendingScroll.current = anchor.scroll;
+      setZoom(next);
+      changePosition(anchor.position);
+    } else {
+      const next = timelinePinchRow(pinch.current.rowHeight, span, spans.y);
+      if (next === zoomNow.current.rowHeight) return;
+      pendingTop.current = Math.max(0, (scrollTop.current + focusY) * next / zoomNow.current.rowHeight - focusY);
+      setRowHeight(next);
+    }
+  };
+  const endPinch = () => {
+    setPinching(false);
+    if (!pinch.current) return;
+    pinch.current = null;
+    const chosen = zoomNow.current;
+    if (chosen.zoom !== saved.zoom || chosen.rowHeight !== saved.rowHeight) {
+      changeZoom({ zoom: chosen.zoom, scale: timelineZooms[chosen.zoom].scale, rowHeight: chosen.rowHeight });
+    }
+  };
+  // The row under the fingers stays under them while the rows grow or shrink.
+  useLayoutEffect(() => {
+    if (pendingTop.current === null) return;
+    const y = pendingTop.current;
+    pendingTop.current = null;
+    scrollTop.current = y;
+    rows.current?.scrollToOffset({ offset: y, animated: false });
+  }, [rowHeight]);
   const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
-    useNativeDriver: true, listener: (event: NativeSyntheticEvent<NativeScrollEvent>) => { scrolled.current = event.nativeEvent.contentOffset.x; },
+    useNativeDriver: true, listener: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrolled.current = event.nativeEvent.contentOffset.x;
+      showPeriod.current?.(periodNow.current(scrolled.current));
+    },
   }), [scrollX]);
   /** A tap on a visible arrow scrolls to the start of its bar; anywhere else on the row, it opens the commitment. */
   const tapRow = (event: GestureResponderEvent, left: number, barWidth: number, openItem: () => void) => {
@@ -86,32 +189,29 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
       : { inputRange: [from, from + 1], outputRange: [1, 0], extrapolate: 'clamp' }),
     transform: [{ translateX: scrollX }],
   }}><Icon name={side === 'left' ? 'chevron-back' : 'chevron-forward'} size={15} /></Animated.View>;
-  const dayLabel = start.setLocale('pt-BR').toFormat(filters.scale === 'hours' ? 'dd LLL yyyy' : 'LLLL yyyy').replace(/^./, c => c.toUpperCase());
-  const previous = () => {
-    const anchor = filters.scale === 'months' ? start.startOf('month') : start;
-    changePosition(+anchor.minus({ [filters.scale]: columns.length }));
-  };
   return <View style={s.screen}>
     <View style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 12 }}>
       <View style={s.between}>
-        <View style={s.screen}><Txt bold size={23}>{dayLabel}</Txt></View>
+        <View style={s.screen}><PeriodTitle key={scrollKey} initial={periodAt(pendingScroll.current)} follow={followPeriod} /></View>
         <IconButton icon="search-outline" label="Buscar compromissos" onPress={() => {
           setSearchOpen(!searchOpen);
           if (searchOpen) setQuery('');
         }} />
-        <Chip text="Hoje" onPress={() => { changePosition(+today); resetScroll(version => version + 1); }} />
-      </View>
-      <View style={s.between}>
-        <IconButton icon="chevron-back" label="Período anterior" onPress={previous} />
-        <Txt size={13} muted>Escala · {timelineScales[filters.scale]}</Txt>
-        <IconButton icon="chevron-forward" label="Próximo período" onPress={() => changePosition(+end)} />
+        <Chip text="Hoje" onPress={() => { pendingScroll.current = 0; changePosition(+today); resetScroll(version => version + 1); }} />
       </View>
       {searchOpen && <Field label="Buscar compromissos" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={text => {
         setQuery(text);
         changePosition(undefined);
       }} />}
     </View>
+    <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y) => { frameAt.current = { x, y }; })}
+      onStartShouldSetResponderCapture={twoFingers} onMoveShouldSetResponderCapture={twoFingers}
+      onResponderGrant={startPinch} onResponderMove={movePinch} onResponderRelease={endPinch} onResponderTerminate={endPinch}
+      onResponderTerminationRequest={() => false}>
     <Animated.ScrollView ref={scroller} key={scrollKey} horizontal nestedScrollEnabled style={s.screen} keyboardShouldPersistTaps="handled"
+      contentOffset={{ x: pendingScroll.current, y: 0 }} onContentSizeChange={placeScroll} scrollEnabled={!pinching}
+      onMomentumScrollEnd={event => goOn(event.nativeEvent.contentOffset.x)}
+      onScrollEndDrag={event => { if (!event.nativeEvent.velocity?.x) goOn(event.nativeEvent.contentOffset.x); }}
       onLayout={event => setViewport(event.nativeEvent.layout.width)} onScroll={onScroll} scrollEventThrottle={16}>
       <View style={{ width, flex: 1 }}>
         <View style={{ flexDirection: 'row', borderTopWidth: 1, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
@@ -124,13 +224,14 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
             {headers.map(({ key, weekend }) => <View key={key} style={{ width: col, borderRightWidth: 1, borderColor: t.border,
               backgroundColor: weekend ? t.surface : t.background }} />)}
           </View>
-          <FlatList nestedScrollEnabled data={items} extraData={viewport} style={s.screen} keyExtractor={item => item.key} keyboardShouldPersistTaps="handled"
+          <FlatList ref={rows} nestedScrollEnabled data={items} extraData={[viewport, rowHeight]} style={s.screen} keyExtractor={item => item.key}
+            keyboardShouldPersistTaps="handled" scrollEnabled={!pinching} onScroll={event => { scrollTop.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={32}
             getItemLayout={(_, index) => ({ length: rowHeight, offset: rowHeight * index, index })}
             initialNumToRender={12} windowSize={7} contentContainerStyle={{ paddingBottom: 70 }}
-            ListEmptyComponent={<View style={{ padding: 16, maxWidth: columnWidth[filters.scale] * 4 }}>
+            ListEmptyComponent={<Animated.View style={{ padding: 16, width: viewport || undefined, transform: [{ translateX: scrollX }] }}>
               {automatic.error || range.error ? <><ErrorLabel message={automatic.error ?? range.error} /><Chip text="Tentar novamente" onPress={automatic.error ? automatic.retry : range.retry} /></>
                 : !range.value ? <ActivityIndicator color={t.accent} /> : <Txt muted>Nenhum compromisso para estes filtros. O Cronograma mostra compromissos presenciais com “Mostrar no cronograma” ativado.</Txt>}
-            </View>}
+            </Animated.View>}
             renderItem={({ item }) => {
               const key = occurrenceStatusKey(item);
               const title = timelineTitle(item.entry);
@@ -145,7 +246,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
                 onAccessibilityAction={event => event.nativeEvent.actionName === 'show'
                   ? scroller.current?.scrollTo({ x: barScrollTarget(left + 1, width, viewport), animated: true }) : openItem()}
                 style={{ height: rowHeight, justifyContent: 'center', borderBottomWidth: 1, borderColor: t.border }}>
-                <View style={{ marginLeft: left + 1, width: barWidth, minHeight: 26, justifyContent: 'center', paddingHorizontal: 5,
+                <View style={{ marginLeft: left + 1, width: barWidth, minHeight: Math.max(26, rowHeight - 26), justifyContent: 'center', paddingHorizontal: 5,
                   backgroundColor: `${item.color}45`, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 }}>
                   {!externalLabel && <>
                     <Txt size={12} bold lines={1}>{title}</Txt>
@@ -163,5 +264,6 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
         </View>
       </View>
     </Animated.ScrollView>
+    </View>
   </View>;
 }

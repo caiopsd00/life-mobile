@@ -6,7 +6,7 @@ import type { AlarmDefaults } from './creationDefaults';
 
 /**
  * How far ahead an alarm counts as upcoming: from here on the list offers to postpone or dismiss it.
- * The notifications' group of upcoming alarms uses the same window (UPCOMING_WINDOW).
+ * The notifications' group of upcoming alarms reaches only 2 hours (UPCOMING_WINDOW).
  */
 export const dismissWindow = 12 * 3_600_000;
 
@@ -87,9 +87,23 @@ export function setAlarmActive(entry: Entry, alarm: EventAlarm, active: boolean,
   };
 }
 
-/** Saves one alarm of a commitment and nothing else in it. As with a clock alarm, saving switches it on. */
+/** Whether the group is all that changed: filing an alarm in a group says nothing about when it rings. */
+export function onlyGroupChanged(before: Entry, after: Entry) {
+  const groups = (entry: Entry) => JSON.stringify(eventAlarms(entry).map(alarm => alarm.alarmGroup ?? ''));
+  // A clock alarm edited once carries settings that an untouched one leaves to their defaults.
+  const full = (entry: Entry) => entry.kind === 'alarm' ? { ...entry, ...eventAlarms(entry)[0], id: entry.id, alarmGroup: undefined }
+    : { ...entry, alarmGroup: undefined, alarms: eventAlarms(entry).map(alarm => ({ ...alarm, alarmGroup: undefined })) };
+  const rest = (entry: Entry) => JSON.stringify(Object.entries(full(entry)).filter(([, value]) => value !== undefined).sort(([a], [b]) => a < b ? -1 : 1));
+  return groups(before) !== groups(after) && rest(before) === rest(after);
+}
+
+/**
+ * Saves one alarm of a commitment and nothing else in it. As with a clock alarm, saving switches it on, unless only
+ * its group changed.
+ */
 export function saveEventAlarm(entry: Entry, alarm: EventAlarm): Entry {
-  return { ...entry, alarms: eventAlarms(entry).map(item => item.id !== alarm.id ? item : { ...alarm, alarmEnabled: true }) };
+  const change = (next: EventAlarm): Entry => ({ ...entry, alarms: eventAlarms(entry).map(item => item.id === alarm.id ? next : item) });
+  return onlyGroupChanged(entry, change(alarm)) ? change(alarm) : change({ ...alarm, alarmEnabled: true });
 }
 
 /** Skips only the next ring; a one-time alarm simply switches off. */
@@ -160,6 +174,13 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     }];
   }));
   return cards.sort((a, b) => a.minuteOfDay - b.minuteOfDay || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source));
+}
+
+/** Only the alarms that will ring, in the order they ring: a snooze or a postponed ring counts as the next one. */
+export function nextRingCards(cards: AlarmCardState[], isOn: (card: AlarmCardState) => boolean = card => card.active) {
+  const at = (card: AlarmCardState) => card.snoozedUntil ?? card.nextAt;
+  return cards.filter(card => isOn(card) && at(card) !== undefined)
+    .sort((a, b) => at(a)! - at(b)! || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source));
 }
 
 export function quickAlarmTime(now = DateTime.local()) {

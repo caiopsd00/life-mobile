@@ -50,6 +50,12 @@ class LifeAlarmsModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("LifeAlarms")
+        // The first opening after an update or reinstall brings back the notifications Android dropped, if the update
+        // broadcast did not already; afterwards, opening the app does nothing.
+        OnCreate {
+            val app = appContext.reactContext?.applicationContext ?: return@OnCreate
+            Thread { runCatching { AlarmQueue.restoreNoticesOnce(app) }.onFailure { android.util.Log.w(LOG_TAG, "Avisos não restaurados.", it) } }.start()
+        }
         Function("takeOpenedAlarm") { OpenedAlarm.take(context) }
         Function("status") { AlarmQueue.status(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }

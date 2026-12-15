@@ -1,6 +1,6 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { activationNotice, alarmCards, alarmDispatchKey, bulkPostponeMoves, changedAlarmEntries, dismissedCards, dismissNextRing, editAlarmInBulk, groupAlarmCards, nextClockTime, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
+import { activationNotice, alarmCards, alarmDispatchKey, bulkPostponeMoves, changedAlarmEntries, dismissedCards, dismissNextRing, editAlarmInBulk, groupAlarmCards, nextClockTime, nextRingCards, onlyGroupChanged, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
 import { builtInDefaults } from '../src/creationDefaults';
 import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
@@ -20,6 +20,19 @@ it('mantém a ordem do relógio com despertadores ligados e desligados', () => {
   ], now);
   expect(cards.map(card => [card.title, card.active])).toEqual([['manha', false], ['almoco', true], ['noite', true]]);
   expect(cards.map(card => card.dayLabel)).toEqual(['Todos os dias', 'Dias úteis', 'Todos os dias']);
+});
+
+it('em Só próximos mostra só os ligados, na ordem do próximo toque, com a soneca no lugar do horário', () => {
+  const daily = { frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  const cards = alarmCards([
+    alarm('noite', { startTime: '23:00', ...daily }),
+    alarm('manha', { startTime: '07:00', ...daily }),
+    alarm('desligado', { startTime: '06:00', ...daily, enabled: false }),
+    alarm('soneca', { startTime: '10:05', ...daily }),
+  ], now, snoozesBySource([{ source: 'soneca', at: +now + 10 * 60_000 }]));
+  expect(nextRingCards(cards).map(card => card.title)).toEqual(['soneca', 'manha', 'noite']);
+  // A switch just moved counts before the list reloads.
+  expect(nextRingCards(cards, card => card.title !== 'manha').map(card => card.title)).toEqual(['soneca', 'noite']);
 });
 
 it('mostra desligado o despertador único que já tocou e religa para a próxima ocorrência', () => {
@@ -143,6 +156,19 @@ it('salva só o despertador editado do compromisso e o liga, como num despertado
   const entry = { ...event, alarms: [first, { ...first, id: 'segundo', alarmOffset: 60, alarmEnabled: false }] };
   const saved = saveEventAlarm(entry, { ...entry.alarms[1], alarmOffset: 90 });
   expect(saved).toEqual({ ...entry, alarms: [first, { ...first, id: 'segundo', alarmOffset: 90, alarmEnabled: true }] });
+  // Só o grupo mudou: continua desligado.
+  expect(eventAlarms(saveEventAlarm(entry, { ...entry.alarms[1], alarmGroup: 'Escola' }))[1]).toMatchObject({ alarmGroup: 'Escola', alarmEnabled: false });
+});
+
+it('reconhece quando só o grupo do despertador mudou', () => {
+  const clock = alarm('cedo', { startTime: '06:00', enabled: false });
+  // O editor grava no despertador as configurações que antes valiam por padrão.
+  const { id: _id, ...settings } = eventAlarms(clock)[0];
+  const filed = { ...clock, ...settings, alarmGroup: 'Manhã' };
+  expect(onlyGroupChanged(clock, filed)).toBe(true);
+  expect(onlyGroupChanged(clock, { ...filed, startTime: '07:00' })).toBe(false);
+  expect(onlyGroupChanged(clock, { ...filed, snooze: clock.snooze + 5 })).toBe(false);
+  expect(onlyGroupChanged(clock, { ...clock })).toBe(false);
 });
 
 it('muda em massa dois despertadores do mesmo compromisso sem perder nenhuma mudança', () => {

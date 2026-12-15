@@ -140,6 +140,8 @@ internal object AlarmQueue {
     private const val QUEUE = "life_alarm_queue"
     private const val LEGACY_QUEUE = "vida_alarm_queue"
     private const val RETRY = 15_000L
+    /** The installation and the device's start whose notifications were already brought back. */
+    private const val RESTORED_FOR = "noticesRestoredOnce"
     private var cached: AlarmTurns? = null
 
     private fun prefs(c: Context, name: String = QUEUE) =
@@ -290,7 +292,7 @@ internal object AlarmQueue {
         AlarmNotices.reconcile(c, state)
     }
 
-    /** The notice of an alarm is due: it enters the group along with every other alarm of the next 12 hours. */
+    /** The notice of an alarm is due: it enters the group along with every other alarm of the next 2 hours. */
     @Synchronized fun deliverAlarmNotices(c: Context, reminders: List<JSONObject>) {
         val now = System.currentTimeMillis()
         val state = state(c)
@@ -331,8 +333,32 @@ internal object AlarmQueue {
         AlarmNotices.cancel(c, id, at, snoozed)
     }
 
-    @Synchronized fun restoreSnoozeNotices(c: Context) {
-        showSnoozes(c, state(c))
+    /**
+     * Android drops the app's notifications when it is updated or reinstalled, and on a restart: brings back, in silence,
+     * the snoozes, the upcoming alarms already notified and the events already notified. Events carry their titles, so
+     * they come back only after the first unlock.
+     */
+    private fun restoreNotices(c: Context) {
+        val state = state(c)
+        val saved = presentation(c)
+        val now = System.currentTimeMillis()
+        AlarmNotices.show(c, (state.snoozes(now) + state.noticedUpcoming(now)).map { withPresentation(it, saved) })
+        if (unlocked(c)) EventReminders.complete(c, emptyList())
+        NoticeGroups.sync(c)
+    }
+
+    /**
+     * Once for each installation and each start of the device: the first of the system's broadcast or the app's opening
+     * brings the notifications back. Opening the app again does nothing, even though Android 15 announces a start of the
+     * device to an app opened after its process ended. Before the first unlock the events wait, so that counts apart.
+     */
+    @Synchronized fun restoreNoticesOnce(c: Context) {
+        val installed = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime }.getOrNull() ?: return
+        val starts = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        val moment = "$installed:$starts:${unlocked(c)}"
+        if (prefs(c).getString(RESTORED_FOR, null) == moment) return
+        restoreNotices(c)
+        prefs(c).edit().putString(RESTORED_FOR, moment).apply()
     }
 
     private fun showSnoozes(c: Context, state: AlarmTurns) {
@@ -610,7 +636,7 @@ class AlarmReceiver : BroadcastReceiver() {
             else -> inBackground {
                 AlarmQueue.rearm(context)
                 if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
-                    intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AlarmQueue.restoreSnoozeNotices(context)
+                    intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AlarmQueue.restoreNoticesOnce(context)
                 if (AlarmQueue.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
             }
         }
