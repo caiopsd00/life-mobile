@@ -3,8 +3,8 @@ import { expect, it } from 'vitest';
 import { matchesAgendaSelection } from '../src/agendaSelection';
 import { parseCalendarFile } from '../src/calendarImport';
 import { projectAgenda } from '../src/agendaView';
-import { freshEntry, nextOccurrence, occurrences, type Calendar, type Entry } from '../src/model';
-import { buildReviewQueue, moveReview, updateReviewQueue } from '../src/review';
+import { freshEntry, newEventAlarm, nextOccurrence, occurrences, type Calendar, type Entry } from '../src/model';
+import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries } from '../src/review';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-04T08:00', { zone });
@@ -13,6 +13,8 @@ const calendar: Calendar = { id: 'one', name: 'Agenda', color: '#cae211', mode: 
 const event = (id: string, startDay: string, data: Partial<Entry> = {}): Entry => ({
   ...freshEntry(id, calendar.id, startDay), title: id, zone, startDay, endDay: startDay, startTime: '09:00', endTime: '10:00', ...data,
 });
+const queueOf = async (entries: Entry[], calendars = [calendar], time: DateTime = now) =>
+  (await reviewFromPages([withSeries(entries)], agendaReviewFilter(calendars, selection), time, new AbortController().signal))!;
 
 it('combina seleções e só inclui um alarme avulso quando Despertadores avulsos está selecionado', () => {
   const regular = event('event', '2027-01-05', { includeInTimeline: true, attendance: 'online' });
@@ -27,7 +29,7 @@ it('combina seleções e só inclui um alarme avulso quando Despertadores avulso
   expect(matchesAgendaSelection(alarm, undefined, { ...selection, alarm: true })).toBe(true);
 });
 
-it('ordena próximas ocorrências, sem incluir o histórico ou limitar ao período da agenda', () => {
+it('ordena próximas ocorrências, sem incluir o histórico ou limitar ao período da agenda', async () => {
   const upcoming = event('upcoming', '2027-02-14');
   const past = event('past', '2026-01-01');
   const series = event('series', '2020-01-01', { frequency: 'weekly', weekdays: [3] });
@@ -38,12 +40,12 @@ it('ordena próximas ocorrências, sem incluir o histórico ou limitar ao perío
   const expired = event('expired', '2020-01-01', { frequency: 'weekly', until: '2027-01-03' });
   const hidden = event('hidden', '2027-01-05', { calendarId: 'other' });
   const unassigned = event('unassigned', '2027-01-04', { calendarId: null });
-  const queue = buildReviewQueue([upcoming, past, series, meeting, finished, running, allDay, expired, hidden, unassigned], [calendar], selection, now);
+  const queue = await queueOf([upcoming, past, series, meeting, finished, running, allDay, expired, hidden, unassigned]);
   expect(queue.map(item => [item.entryId, item.at.toISODate()])).toEqual([
     ['all-day', '2027-01-04'], ['running', '2027-01-04'], ['series', '2027-01-06'], ['upcoming', '2027-02-14'], ['meeting', '2050-01-01'],
   ]);
   const afterRunning = now.plus({ hours: 2 });
-  expect(buildReviewQueue([running], [calendar], selection, afterRunning)).toEqual([]);
+  expect(await queueOf([running], [calendar], afterRunning)).toEqual([]);
 });
 
 it('deixa eventos antigos fora do cronograma e aplica a escolha da série às exceções presenciais', () => {
@@ -70,7 +72,7 @@ it('encontra a próxima data de uma regra local esparsa, respeitando cancelament
   expect(nextOccurrence(weekly, now.plus({ days: 7 }))?.day).toBe('2027-01-18');
 });
 
-it('revisa uma série importada uma vez e usa sua exceção movida para ordenar', () => {
+it('revisa uma série importada uma vez e usa sua exceção movida para ordenar', async () => {
   const ics = [
     'BEGIN:VCALENDAR', 'VERSION:2.0',
     'BEGIN:VEVENT', 'UID:imported', 'SUMMARY:Série', 'DTSTART:20200101T120000Z', 'DTEND:20200101T130000Z',
@@ -81,20 +83,9 @@ it('revisa uma série importada uma vez e usa sua exceção movida para ordenar'
   const [imported] = parseCalendarFile('review.ics', new TextEncoder().encode(ics));
   const [parent, exception] = imported.groups[0];
   expect(nextOccurrence(parent, now)?.start.toISODate()).toBe('2040-01-01');
-  const queue = buildReviewQueue([exception, event('other', '2027-01-08'), parent], [calendar, imported.calendar], selection, now);
+  const queue = await queueOf([exception, event('other', '2027-01-08'), parent], [calendar, imported.calendar]);
   expect(queue.map(item => [item.entryId, item.at.toISODate()])).toEqual([[parent.id, '2027-01-07'], ['other', '2027-01-08']]);
   expect(queue[0]).toMatchObject({ occurrenceEntryId: exception.id, occurrenceDay: '2027-01-07' });
-});
-
-it('mantém o número percorrido ao voltar, sem contar o mesmo evento duas vezes', () => {
-  const start = { index: 0, passed: 0 };
-  expect(moveReview(start, 2, -1)).toEqual(start);
-  const second = moveReview(start, 2, 1);
-  expect(second).toEqual({ index: 1, passed: 1 });
-  const back = moveReview(second, 2, -1);
-  expect(back).toEqual({ index: 0, passed: 1 });
-  expect(moveReview(back, 2, 1)).toEqual(second);
-  expect(moveReview(second, 2, 1)).toEqual({ index: 2, passed: 2 });
 });
 
 it('retoma regras importadas em janelas sobrepostas e ao voltar, preservando fuso, datas excluídas e RDATE', () => {
@@ -121,23 +112,44 @@ it('retoma regras importadas em janelas sobrepostas e ao voltar, preservando fus
   expect(view.filter(o => o.entry.allDay).map(o => o.day)).toEqual(['2026-03-18']);
 });
 
-it('atualiza a fila em andamento sem descartar o evento aberto ou contar os novos como percorridos', () => {
-  const old = buildReviewQueue([
-    event('done', '2027-01-05'), event('current', '2027-01-06'), event('removed', '2027-01-07'),
-  ], [calendar], selection, now);
-  const updated = buildReviewQueue([
-    event('new', '2027-01-04'), event('current', '2027-01-08'), event('last', '2027-01-09'),
-  ], [calendar], selection, now);
-  const queue = updateReviewQueue(old, { index: 1, passed: 1 }, updated);
-  expect(queue.items.map(item => item.entryId)).toEqual(['done', 'current', 'new', 'last']);
-  expect(queue.items[1].at.toISODate()).toBe('2027-01-08');
-  expect(queue).toMatchObject({ index: 1, passed: 1 });
+it('mantém os já revisados e o item aberto, tira os que saíram e não traz novos, nem a continuação de uma série já revisada', async () => {
+  const old = await queueOf([
+    event('done', '2027-01-05'), event('current', '2027-01-06'), event('removed', '2027-01-07'), event('next', '2027-01-08'),
+  ]);
+  const updated = await queueOf([event('new', '2027-01-04'), event('continuation', '2027-01-06'), event('next', '2027-01-09')]);
+  const queue = updateReviewQueue(old, 1, updated, new Map([['done', 'continuation']]));
+  expect(queue.map(item => [item.id, item.at.toISODate()])).toEqual([['continuation', '2027-01-06'], ['current', '2027-01-06'], ['next', '2027-01-09']]);
 });
 
-it('recalcula a próxima data da revisão após o horário passar ou ao voltar de data', () => {
+it('no Cronograma, revisa só o que a tela mostra com os status escolhidos, inclusive o que ficou atrasado', async () => {
+  const shown = { includeInTimeline: true };
+  const entries = [
+    event('late', '2026-12-01', shown), event('done', '2027-01-05', { ...shown, status: 'done' }), event('outside', '2027-01-05'),
+    event('online', '2027-01-05', { ...shown, attendance: 'online' }), event('hidden', '2027-01-05', { ...shown, calendarId: 'other' }),
+    event('daily', '2026-12-30', { ...shown, frequency: 'daily', occurrenceStatuses: { '2027-01-04': 'done' } }),
+  ];
+  const queue = await reviewFromPages([withSeries(entries)], timelineReviewFilter(entries, [calendar], selection), now, new AbortController().signal, ['pending']);
+  expect(queue!.map(item => [item.id, item.occurrenceDay])).toEqual([['late', '2026-12-01'], ['daily', '2027-01-05']]);
+});
+
+it('nos Despertadores, segue a lista: um item por despertador, a série uma vez, e só com campos que existem nele', () => {
+  const alarms = [{ ...newEventAlarm('a'), alarmOffset: 30 }, { ...newEventAlarm('b'), alarmOffset: 0, text: 'Sair' }];
+  const series = event('series', '2027-01-04', { mode: 'alarm', frequency: 'daily', alarms });
+  const moved = event('moved', '2027-01-09', { mode: 'alarm', icalParentId: 'series', alarms });
+  const standalone = event('clock', '2027-01-04', { kind: 'alarm', calendarId: null, startTime: '07:00', frequency: 'daily' });
+  const queue = alarmReviewQueue([series, moved, standalone], now);
+  expect(queue.map(item => [item.entryId, item.alarmId, item.title, item.when, item.occurrenceDay])).toEqual([
+    ['clock', 'primary', 'clock', '07:00 · Todos os dias', '2027-01-05'],
+    ['series', 'a', 'series', '08:30 · Hoje', '2027-01-04'], ['series', 'b', 'Sair', '09:00 · Hoje', '2027-01-04'],
+  ]);
+  expect(queue.filter(item => reviewable(item, ['repeat'])).map(item => item.entryId)).toEqual(['clock']);
+  expect(queue.filter(item => reviewable(item, ['repeat', 'sound']))).toHaveLength(3);
+});
+
+it('recalcula a próxima data da revisão após o horário passar ou ao voltar de data', async () => {
   const daily = event('daily', '2027-01-04', { frequency: 'daily' });
-  const orderAt = (time: DateTime) => buildReviewQueue([daily], [calendar], selection, time)[0].at.toISODate();
-  expect(orderAt(now)).toBe('2027-01-04');
-  expect(orderAt(now.plus({ hours: 3 }))).toBe('2027-01-05');
-  expect(orderAt(now)).toBe('2027-01-04');
+  const orderAt = async (time: DateTime) => (await queueOf([daily], [calendar], time))[0].at.toISODate();
+  expect(await orderAt(now)).toBe('2027-01-04');
+  expect(await orderAt(now.plus({ hours: 3 }))).toBe('2027-01-05');
+  expect(await orderAt(now)).toBe('2027-01-04');
 });

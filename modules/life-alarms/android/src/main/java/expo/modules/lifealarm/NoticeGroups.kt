@@ -24,9 +24,15 @@ internal object NoticeGroups {
     private const val SUMMARY_TAG = "life-group-summary:"
     private const val SUMMARY_ID = 2
 
-    /** Puts a notification in its group; dismissing it lets the group drop its summary once empty. */
-    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup): Notification.Builder =
-        builder.setGroup(group.key).setDeleteIntent(cleanup(context))
+    /**
+     * Puts a notification in its group, ordered by its time [at]; dismissing it lets the group drop its summary once empty.
+     * A [quiet] one only completes the group: it makes no sound.
+     */
+    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean): Notification.Builder {
+        if (quiet && Build.VERSION.SDK_INT >= 26) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        return builder.setGroup(group.key).setSortKey(at.toString().padStart(15, '0')).setOnlyAlertOnce(quiet)
+            .setDeleteIntent(cleanup(context))
+    }
 
     private fun cleanup(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 53,
         Intent(context, AlarmReceiver::class.java).setAction(NOTICE_CLEANUP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -48,9 +54,8 @@ internal object NoticeGroups {
                     Notification.Builder(context, children.first().notification.channelId)
                         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 } else Notification.Builder(context)
-                val count = if (children.size == 1) "1 aviso" else "${children.size} avisos"
                 val summary = builder.setSmallIcon(R.drawable.life_notification)
-                    .setContentTitle(group.title).setContentText(count).setSubText(group.title)
+                    .setContentTitle(group.title).setSubText(group.title)
                     .setGroup(group.key).setGroupSummary(true).setOnlyAlertOnce(true).setAutoCancel(true)
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(AlarmQueue.launch(context))
                     .build()

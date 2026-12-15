@@ -6,6 +6,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** When an upcoming, postponed or snoozed alarm rings: the time alone today, with the date on any other day. */
+internal fun alarmNoticeText(at: Long, snoozed: Boolean, postponed: Boolean, now: Date, time: DateFormat, date: DateFormat): String {
+    val ring = Date(at)
+    val hour = time.format(ring)
+    val moment = if (date.format(ring) == date.format(now)) hour else "${date.format(ring)} · $hour"
+    return if (postponed) "Adiado para $moment" else if (snoozed) "Até $moment" else moment
+}
+
 internal fun agendaReminderText(reminder: JSONObject, now: Date, time: DateFormat, date: DateFormat): String? {
     val civilDay = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
         timeZone = date.timeZone

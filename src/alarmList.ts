@@ -4,7 +4,10 @@ import { alarmPauseFor, alarmSource, alarmTitle, dayKey, defaultAlarmTitle, entr
 import { repeatLabel, waitLabel } from './alarmLabels';
 import type { AlarmDefaults } from './creationDefaults';
 
-/** How far ahead the next ring can be dismissed from the list. */
+/**
+ * How far ahead an alarm counts as upcoming: from here on the list offers to postpone or dismiss it.
+ * The notifications' group of upcoming alarms uses the same window (UPCOMING_WINDOW).
+ */
 export const dismissWindow = 12 * 3_600_000;
 
 /** How much later the app offers to ring an upcoming alarm. */

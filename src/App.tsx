@@ -7,7 +7,7 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 import { agendaGridCache } from './agendaQueries';
 import { AlarmList, type AlarmTab } from './AlarmListView';
 import { AndroidPermissions } from './AndroidPermissions';
-import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings } from './agendaLayout';
+import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from './agendaLayout';
 import { ViewSettings, type SettingsView } from './ViewSettings';
 import { matchesAlarmSelection } from './agendaSelection';
 import { CalendarEditor, EntryEditor } from './Editor';
@@ -23,11 +23,12 @@ import { Brand } from './Brand';
 import { ExitDialog, Profile } from './Profile';
 import { SignIn } from './SignIn';
 import { readProfilePhoto, type ProfilePhoto } from './profilePhoto';
-import { alarms, configureAlerts, loadAlarm, takeQuickAlarmsSaved } from './alarms';
+import { alarms, configureAlerts, loadAlarm, restoreSavedAlarm, takeQuickAlarmsSaved } from './alarms';
 import * as auth from './auth';
 import { alarmSource, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry } from './model';
 import { CalendarList } from './CalendarList';
-import { reviewFromPages, moveReview, updateReviewQueue, type ReviewItem, type ReviewPosition } from './review';
+import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries, type ReviewField, type ReviewItem } from './review';
+import { ReviewSetup } from './ReviewSetup';
 import * as db from './storage';
 import { useLocalQuery } from './useLocalQuery';
 import { activationNotice, dismissNextRing, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
@@ -65,7 +66,9 @@ type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
     /** The alarm whose link opened this commitment; going back returns to it. */
     from?: EventAlarmState };
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
-type ReviewSession = ReviewPosition & { key: symbol; items: ReviewItem[] | null };
+/** The review of what one screen shows. Until the fields are chosen, the first step asks for them. */
+type ReviewSession = { key: symbol; screen: FilteredScreen; items: ReviewItem[] | null; index: number; fields?: ReadonlySet<ReviewField> };
+const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
 
 export default function App() {
@@ -151,6 +154,10 @@ function Workspace({ account, accountChanged, leave }: {
     finally { locking.current = false; }
   };
   const [review, setReview] = useState<ReviewSession>();
+  // The fields chosen last, kept apart for commitments and alarms while the app is open.
+  const reviewChoices = useRef<{ events: ReviewField[]; alarms: ReviewField[] }>({ events: [], alarms: [] });
+  // "This and following" ends a series and continues it in a new one.
+  const continuedSeries = useRef(new Map<string, string>());
   const [data, setData] = useState<Awaited<ReturnType<typeof db.loadOverview>>>(); const [error, setError] = useState<string>();
   const calendars = data?.calendars;
   // Each screen shows the agendas of its own filter.
@@ -313,38 +320,52 @@ function Workspace({ account, accountChanged, leave }: {
     }
     setDisplay(next);
   };
+  const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
   const startReview = () => {
-    setReview({ key: Symbol(), items: null, index: 0, passed: 0 });
+    continuedSeries.current.clear();
+    setReview({ key: Symbol(), screen: reviewScreen, items: null, index: 0 });
     setDrawer(false);
   };
   const reviewKey = review?.key;
   const [reviewRetry, retryReview] = useState(0);
   const [reviewError, setReviewError] = useState(false);
+  const reviewedScreen = review?.screen;
+  const reviewAlarms = reviewedScreen === 'alarms' ? alarmList.value && visibleAlarms : undefined;
   useEffect(() => {
-    if (!reviewKey || !data) return;
+    if (!reviewKey || !data || reviewedScreen === 'alarms' && !reviewAlarms) return;
     const request = new AbortController();
     setReviewError(false);
     const idle = requestIdleCallback(() => {
       const now = DateTime.local();
-      void reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), agendaCalendars!, selection, now, request.signal).then(items => {
+      const read = async (): Promise<ReviewItem[] | undefined> => {
+        if (reviewAlarms) return alarmReviewQueue(reviewAlarms, now);
+        if (reviewedScreen === 'agenda') {
+          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), agendaReviewFilter(agendaCalendars!, selection), now, request.signal);
+        }
+        const entries = await db.loadTimelineCandidates('9999-12-31');
+        return reviewFromPages([withSeries(entries)], timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', screens.timeline)),
+          now, request.signal, timelineFilters.statuses);
+      };
+      void read().then(items => {
         if (!items || request.signal.aborted) return;
         setReview(current => {
           if (!current || current.key !== reviewKey) return current;
-          return { ...current, ...(current.items ? updateReviewQueue(current.items, current, items) : { items }) };
+          return { ...current, items: current.items && current.fields ? updateReviewQueue(current.items, current.index, items, continuedSeries.current) : items };
         });
       }).catch(() => { if (!request.signal.aborted) setReviewError(true); });
     }, { timeout: 700 });
     return () => { request.abort(); cancelIdleCallback(idle); };
-  }, [reviewKey, data, agendaCalendars, selection, reviewRetry]);
-  const reviewItem = review?.items?.[review.index];
-  const stepReview = (direction: -1 | 1) => {
+  }, [reviewKey, reviewedScreen, data, reviewAlarms, agendaCalendars, selection, timelineCalendars, screens.timeline, timelineFilters.statuses, reviewRetry]);
+  const reviewItem = review?.fields && review.items?.[review.index];
+  const nextReview = () => {
     if (!review?.items) return;
-    const position = moveReview(review, review.items.length, direction);
-    setReview(current => current?.key === review.key ? { ...current, ...position } : current);
-    if (review.items.slice(position.passed).some(item => item.endsAt <= Date.now())) retryReview(value => value + 1);
+    const index = review.index + 1;
+    setReview(current => current?.key === review.key ? { ...current, index } : current);
+    if (review.items.slice(index).some(item => item.endsAt <= Date.now())) retryReview(value => value + 1);
   };
   const contextId = review ? reviewItem?.occurrenceEntryId : editor && editor.type !== 'calendar' ? editor.value.id : undefined;
-  const context = useLocalQuery(contextId, revision, () => db.loadEntryContext(contextId!));
+  // Each step reads the commitment again: the one before may have changed another alarm of it.
+  const context = useLocalQuery(review ? contextId && `${review.index}:${contextId}` : contextId, revision, () => db.loadEntryContext(contextId!));
   const reviewEntry = review ? context.value?.entry : undefined;
   const entryParent = context.value?.parent;
   const entryExists = !!context.value?.entry;
@@ -442,9 +463,11 @@ function Workspace({ account, accountChanged, leave }: {
     }).catch(() => undefined);
   };
   /** Changes a series; deleting part of a Google series goes to Google first. */
-  const changeSeries = (action: RecurringAction) => write(async () => {
+  const changeSeries = (action: RecurringAction, done?: () => Promise<void>) => write(async () => {
+    if (action.scope === 'following' && action.newId) continuedSeries.current.set(action.series.id, action.newId);
     if (!action.edited && action.series.googleSource) await removeGoogleEvent(action.original.id, action, action.notify);
     else if (await db.changeRecurringEvent(action)) sendGoogleOutbox();
+    await done?.();
   });
   /** Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. */
   const moveRecord = async (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) => {
@@ -478,6 +501,15 @@ function Workspace({ account, accountChanged, leave }: {
     setPage(p); setDrawer(false); setEditor(undefined);
   };
   const closeReview = () => setReview(undefined);
+  /** An alarm switched on in the review rings again even if its next ring had been dismissed. */
+  const reviveReviewed = async (entry?: Entry) => {
+    const alarmId = reviewItem?.alarmId;
+    if (!entry || !alarmId || !reviewEntry) return;
+    const find = (item: Entry) => eventAlarms(item).find(alarm => alarm.id === alarmId);
+    const on = (item: Entry) => item.enabled && find(item) && find(item)!.alarmEnabled !== false;
+    const alarm = find(entry);
+    if (alarm && on(entry) && !on(reviewEntry)) await restoreSavedAlarm(alarmSource(reviewEntry, alarm));
+  };
   const assistantVisible = page === 'assistant' && !covered;
   const { top } = useSafeAreaInsets();
   const [assistantKeyboard, setAssistantKeyboard] = useState(false);
@@ -488,7 +520,7 @@ function Workspace({ account, accountChanged, leave }: {
     const hide = Keyboard.addListener('keyboardDidHide', () => setAssistantKeyboard(false));
     return () => { show.remove(); hide.remove(); };
   }, [assistantVisible]);
-  const heading = review ? 'Revisar eventos' : editor ? editor.type === 'calendar' ? 'Configurar agenda' : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso' : nav[page].name;
+  const heading = review ? reviewTitles[review.screen] : editor ? editor.type === 'calendar' ? 'Configurar agenda' : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso' : nav[page].name;
   const ready = data && displayLoaded;
   const loading = <>
     {error && <View style={[s.body, !data && s.screen]}><ErrorLabel message={error} /><Button title="Tentar de novo" onPress={refresh} /></View>}
@@ -501,7 +533,7 @@ function Workspace({ account, accountChanged, leave }: {
         <DrawerItem icon="lock-closed-outline" label="Bloquear App" onPress={() => void lockApp()} />
         <ErrorLabel message={lockError} />
         <DrawerItem icon="sync-outline" label="Sincronizar Agendas" onPress={() => { navigate('calendars'); setCalendarTab('google'); }} />
-        <DrawerItem icon="list-outline" label="Revisar eventos" onPress={startReview} />
+        <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={startReview} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -550,7 +582,10 @@ function Workspace({ account, accountChanged, leave }: {
               await alarms?.cancelSnooze?.(source);
               await alarms?.restoreDispensed?.(source);
             })}
-            dismiss={(entry, alarm, day) => write(() => db.saveEntry(dismissNextRing(entry, alarm, day)))} /> :
+            dismiss={({ entry, alarm, source, nextAt, nextDay }) => write(async () => {
+              await db.saveEntry(dismissNextRing(entry, alarm, nextDay!));
+              await alarms?.dismissAlarm?.(source, nextAt!);
+            })} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <View style={s.screen}>
             <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomColor: t.border, borderBottomWidth: 1 }]}>
@@ -603,30 +638,38 @@ function Workspace({ account, accountChanged, leave }: {
       </View>
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
-        {ready && (review ? review.items === null ?
-      reviewError ? <View style={s.body}><ErrorLabel message="Não consegui carregar a revisão." /><Button title="Tentar novamente" onPress={() => retryReview(v => v + 1)} /></View>
-        : <ActivityIndicator style={{ flex: 1 }} color={t.accent} /> : <>
-      <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 3, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
-        {reviewItem && <Txt bold>Evento {review.index + 1} de {review.items.length}</Txt>}
-        <Txt muted size={13}>{review.passed} de {review.items.length} percorridos · {review.items.length - review.passed} restantes</Txt>
-        {reviewItem?.at.isValid && <Txt muted size={12}>Início · {reviewItem.at.toLocal().toFormat(reviewItem.allDay ? 'dd/MM/yyyy' : "dd/MM/yyyy 'às' HH:mm")}</Txt>}
-      </View>
-      {reviewItem && !context.value ? <LoadState error={context.error} retry={context.retry} /> : reviewEntry ?
-        <EntryEditor key={`${reviewEntry.id}:${reviewItem?.occurrenceDay}`} alarmDefaults={eventAlarmDefaults} original={reviewEntry} parent={entryParent} calendars={data.calendars} revision={revision} existing
-        occurrence={reviewItem?.occurrenceDay} occurrenceStatus={reviewItem?.statusKey} timelineDefault={entryParent?.includeInTimeline}
-        review={{ previous: review.index > 0 ? () => stepReview(-1) : undefined, skip: () => stepReview(1) }}
-        changeRecurring={changeSeries}
-        close={() => stepReview(1)} save={e => write(() => saveRecord(e, reviewEntry))} remove={(_id, notify) => removeRecord(reviewEntry, notify)}
+        {ready && (review ? !review.items && (reviewError || review.screen === 'alarms' && alarmList.error) ?
+      <View style={s.body}><ErrorLabel message="Não consegui carregar a revisão." /><Button title="Tentar novamente" onPress={() => { alarmList.retry(); retryReview(v => v + 1); }} /></View>
+      : !review.fields || !review.items ? <ReviewSetup alarms={review.screen === 'alarms'} items={review.items ?? undefined}
+        initial={reviewChoices.current[review.screen === 'alarms' ? 'alarms' : 'events']}
+        start={fields => {
+          reviewChoices.current[review.screen === 'alarms' ? 'alarms' : 'events'] = fields;
+          setReview(current => current?.items ? { ...current, fields: new Set(fields), items: current.items.filter(item => reviewable(item, fields)) } : current);
+        }} /> : <>
+      {reviewItem && <View style={[s.between, { paddingHorizontal: 16, paddingVertical: 12, gap: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Txt bold size={18} lines={2}>{reviewItem.title.trim() || 'Sem título'}</Txt>
+          <Txt muted size={14}>{reviewItem.when}</Txt>
+        </View>
+        <Txt muted size={13}>{review.index + 1} de {review.items.length}</Txt>
+      </View>}
+      {reviewItem && !context.value ? <LoadState error={context.error} retry={context.retry} /> : reviewItem && reviewEntry ?
+        <EntryEditor key={`${review.index}:${reviewItem.id}`} alarmDefaults={eventAlarmDefaults} original={reviewEntry} parent={entryParent} calendars={data.calendars} revision={revision} existing
+        occurrence={reviewItem.occurrenceDay} occurrenceStatus={reviewItem.statusKey} timelineDefault={entryParent?.includeInTimeline}
+        review={{ fields: review.fields, alarmId: reviewItem.alarmId, skip: nextReview }}
+        changeRecurring={action => changeSeries(action, () => reviveReviewed(action.edited))}
+        close={nextReview} save={e => write(async () => { await saveRecord(e, reviewEntry); await reviveReviewed(e); })} remove={(_id, notify) => removeRecord(reviewEntry, notify)}
         publish={publish} createMeet={createMeet} moveCalendar={moveCalendar} cancelPublish={id => write(() => stopGoogleCreation(id))} /> : <>
-        <View style={[s.screen, s.body]}><Card><Txt bold>{reviewItem ? 'Evento indisponível' : review.items.length ? 'Fila concluída' : 'Nenhum evento em andamento ou futuro nas agendas selecionadas'}</Txt></Card></View>
-        <FormActions><View style={s.wrap}>
-          {review.index > 0 && <Button title="Anterior" variant="secondary" onPress={() => stepReview(-1)} />}
-          <Button title={reviewItem ? 'Pular' : 'Fechar revisão'} style={{ flexGrow: 1 }} onPress={reviewItem ? () => stepReview(1) : closeReview} />
-        </View></FormActions>
+        <View style={[s.screen, s.body]}><Card><Txt bold>{reviewItem ? 'Este item não existe mais' : 'Revisão concluída'}</Txt>
+          {!reviewItem && <Txt muted>{review.items.length === 1 ? 'Você passou pelo único item.' : `Você passou pelos ${review.items.length} itens.`}</Txt>}</Card></View>
+        <FormActions><Button title={reviewItem ? 'Pular' : 'Fechar revisão'} onPress={reviewItem ? nextReview : closeReview} /></FormActions>
       </>}
     </> : editor ? editor.type === 'alarm' ? !eventAlarm ? <LoadState error={context.error} retry={context.retry} />
       : <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
-        save={e => write(() => saveRecord(e, eventAlarm.entry))} remove={() => removeAlarm(eventAlarm)}
+        save={e => write(async () => {
+          await saveRecord(e, eventAlarm.entry);
+          await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
+        })} remove={() => removeAlarm(eventAlarm)}
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />
       : editor.type === 'entry' ?
       !context.value && !editor.alreadySaved ? <LoadState error={context.error} retry={context.retry} /> : <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={managedEditorEntry ?? editor.value} occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
@@ -640,7 +683,10 @@ function Workspace({ account, accountChanged, leave }: {
         }}
         existing={entryExists || !!editor.alreadySaved} timelineDefault={entryParent?.includeInTimeline} initialAlarmId={editor.alarmId}
         close={closeEditor} save={async e => {
-          await write(() => saveRecord(e, editor.value));
+          await write(async () => {
+            await saveRecord(e, editor.value);
+            if (e.kind === 'alarm') await restoreSavedAlarm(e.id);
+          });
           if (page === 'timeline' && eventStatus(e, editor.occurrenceStatus) === 'done' &&
             eventStatus(editor.value, editor.occurrenceStatus) !== 'done') setTimelinePosition(undefined);
         }} remove={(_id, notify) => removeRecord(editor.value, notify)}

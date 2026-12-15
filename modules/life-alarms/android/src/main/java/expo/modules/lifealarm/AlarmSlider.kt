@@ -27,13 +27,15 @@ import kotlin.math.sign
 /**
  * A pill with a handle in the middle: drag it left to snooze or right to dismiss.
  * Swiping takes a deliberate gesture, so a sleepy tap cannot silence the alarm.
- * With several alarms in the queue, holding the handle at the snooze end opens a way up: left and then up, in an L,
- * snoozes all of them. That way is drawn above the view's own bounds, so its parents must not clip their children.
+ * Holding the handle at the snooze end opens the two ways of an L: left and then up chooses the length of the snooze;
+ * with several alarms in the queue, left and then down snoozes all of them. Both are drawn outside the view's own bounds,
+ * so its parents must not clip their children and must leave [WAY] free below it.
  */
 internal class AlarmSlider(context: Context) : View(context) {
     var onSnooze: (() -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
     var onSnoozeAll: (() -> Unit)? = null
+    var onChooseLength: (() -> Unit)? = null
     /** How many alarms are in the queue, read when the handle reaches the snooze end. */
     var queued: () -> Int = { 1 }
 
@@ -66,7 +68,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         typeface = Typeface.create("sans-serif", Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    private val upPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val wayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif", Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
@@ -92,15 +94,15 @@ internal class AlarmSlider(context: Context) : View(context) {
     private var startPosition = 0f
     private var armed = 0
     private var done = false
-    /** Alarms the way up snoozes; 0 while it is closed. */
-    private var upCount = 0
-    /** How far the way up has opened and how far the handle has climbed it, from 0 to 1. */
-    private var upOpen = 0f
+    /** Alarms in the queue when the ways opened, the down one only for several; 0 while they are closed. */
+    private var count = 0
+    /** How far the ways have opened, from 0 to 1, and where the handle is on them: from -1 (all) to 1 (length). */
+    private var open = 0f
     private var lift = 0f
     private var liftArmed = false
     private var turnY = 0f
     private var opening: ValueAnimator? = null
-    private val climb get() = dp(128f)
+    private val climb get() = dp(WAY)
     private var settle: ValueAnimator? = null
     private var velocity: VelocityTracker? = null
     private var idle = 0f
@@ -115,6 +117,7 @@ internal class AlarmSlider(context: Context) : View(context) {
     }
     private val snoozeAction = View.generateViewId()
     private val snoozeAllAction = View.generateViewId()
+    private val lengthAction = View.generateViewId()
     private val dismissAction = View.generateViewId()
 
     init {
@@ -128,7 +131,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         done = false
         armed = 0
         position = 0f
-        closeWayUp()
+        closeWays()
         invalidate()
     }
 
@@ -195,7 +198,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         val snoozeFocus = if (position < 0) progress else 0f
         val dismissFocus = if (position > 0) progress else 0f
         val sideCenter = dp(LABEL_MARGIN) + labelSpace / 2f
-        labelPaint.color = withAlpha(blend(Color.WHITE, snoozeColor, snoozeFocus), (0.82f - 0.6f * dismissFocus) * (1f - upOpen))
+        labelPaint.color = withAlpha(blend(Color.WHITE, snoozeColor, snoozeFocus), (0.82f - 0.6f * dismissFocus) * (1f - open))
         canvas.drawText(SNOOZE_LABEL, sideCenter, labelY, labelPaint)
         labelPaint.color = withAlpha(blend(Color.WHITE, dismissColor, dismissFocus), 0.82f - 0.6f * snoozeFocus)
         canvas.drawText(DISMISS_LABEL, w - sideCenter, labelY, labelPaint)
@@ -217,7 +220,7 @@ internal class AlarmSlider(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, knobRadius + dp(2f) + idle * dp(9f), pulsePaint)
         }
 
-        if (upOpen > 0f) drawWayUp(canvas, radius, h)
+        if (open > 0f) drawWays(canvas, radius, h)
 
         knobPaint.color = when {
             position < 0 -> snoozeColor
@@ -232,55 +235,62 @@ internal class AlarmSlider(context: Context) : View(context) {
         }
     }
 
-    /** The way up from the snooze end: an upright pill with its label at the top and arrows that point to it. */
-    private fun drawWayUp(canvas: Canvas, radius: Float, h: Float) {
-        val top = dp(1f) - climb * upOpen
-        fill.set(dp(1f), top, 2 * radius - dp(1f), h - dp(1f))
+    /** The ways from the snooze end: an upright pill with a label at each end and arrows that point to them. */
+    private fun drawWays(canvas: Canvas, radius: Float, h: Float) {
+        val top = dp(1f) - climb * open
+        val bottom = h - dp(1f) + if (count > 1) climb * open else 0f
+        fill.set(dp(1f), top, 2 * radius - dp(1f), bottom)
         canvas.drawRoundRect(fill, radius, radius, trackPaint)
-        fillPaint.color = withAlpha(snoozeColor, 0.14f + 0.32f * lift)
+        fillPaint.color = withAlpha(snoozeColor, 0.14f + 0.32f * abs(lift))
         canvas.drawRoundRect(fill, radius, radius, fillPaint)
         borderPaint.color = snoozeColor
         canvas.drawRoundRect(fill, radius, radius, borderPaint)
         borderPaint.color = borderColor
         // The handle covers the label as it arrives.
-        val visible = upOpen * (1f - lift)
-        upPaint.color = withAlpha(snoozeColor, visible)
-        upPaint.textSize = 22f * scaled
+        val visible = open * (1f - abs(lift))
+        wayPaint.color = withAlpha(snoozeColor, visible)
+        wayPaint.textSize = 22f * scaled
         val room = 2 * radius - dp(20f)
-        val length = upPaint.measureText(ALL_LABEL)
-        if (length > room) upPaint.textSize *= room / length
-        val line = upPaint.textSize
-        canvas.drawText(ALL_LABEL, radius, top + dp(20f) + line, upPaint)
-        canvas.drawText(upCount.toString(), radius, top + dp(22f) + 2 * line, upPaint)
-        val tip = h / 2f - knobRadius - dp(12f)
+        val length = max(wayPaint.measureText(LENGTH_LABEL), wayPaint.measureText(ALL_LABEL))
+        if (length > room) wayPaint.textSize *= room / length
+        val line = wayPaint.textSize
         chevronPaint.color = withAlpha(snoozeColor, visible)
+        canvas.drawText(LENGTH_LABEL, radius, top + dp(20f) + line, wayPaint)
+        drawArrow(canvas, radius, h / 2f - knobRadius - dp(12f), up = true)
+        if (count < 2) return
+        canvas.drawText(ALL_LABEL, radius, bottom - dp(24f) - line, wayPaint)
+        canvas.drawText(count.toString(), radius, bottom - dp(22f), wayPaint)
+        drawArrow(canvas, radius, h / 2f + knobRadius + dp(12f), up = false)
+    }
+
+    private fun drawArrow(canvas: Canvas, x: Float, y: Float, up: Boolean) {
+        val side = if (up) 1f else -1f
         path.reset()
-        path.moveTo(radius - dp(7f), tip + dp(2f))
-        path.lineTo(radius, tip - dp(5f))
-        path.lineTo(radius + dp(7f), tip + dp(2f))
+        path.moveTo(x - dp(7f), y + side * dp(2f))
+        path.lineTo(x, y - side * dp(5f))
+        path.lineTo(x + dp(7f), y + side * dp(2f))
         canvas.drawPath(path, chevronPaint)
     }
 
-    private fun openWayUp(y: Float) {
-        if (upCount > 0) return
-        val count = queued()
-        if (count < 2) return
-        upCount = count
+    private fun openWays(y: Float) {
+        if (count > 0) return
+        count = max(1, queued())
         turnY = y
         opening?.cancel()
         opening = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 180
             interpolator = DecelerateInterpolator()
-            addUpdateListener { upOpen = it.animatedValue as Float; invalidate() }
+            addUpdateListener { open = it.animatedValue as Float; invalidate() }
             start()
         }
-        announceForAccessibility("Arraste para cima para pôr os $count despertadores em soneca.")
+        announceForAccessibility("Arraste para cima para escolher o tempo da soneca" +
+            if (count > 1) " ou para baixo para pôr os $count despertadores em soneca." else ".")
     }
 
-    private fun closeWayUp() {
+    private fun closeWays() {
         opening?.cancel()
-        upCount = 0
-        upOpen = 0f
+        count = 0
+        open = 0f
         lift = 0f
         liftArmed = false
     }
@@ -336,23 +346,24 @@ internal class AlarmSlider(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> if (dragging) {
                 velocity?.addMovement(event)
                 val reached = (startPosition + (event.x - downX) / travel).coerceIn(-1f, 1f)
-                if (upCount > 0) {
-                    // Going down first does not count against the climb.
-                    turnY = max(turnY, event.y)
-                    lift = ((turnY - event.y - dp(10f)) / climb).coerceIn(0f, 1f)
-                    val nowLifted = lift >= THRESHOLD
+                if (count > 0) {
+                    // Without a way down, going down first does not count against the climb.
+                    if (count < 2) turnY = max(turnY, event.y)
+                    val moved = turnY - event.y
+                    lift = (sign(moved) * max(0f, abs(moved) - dp(10f)) / climb).coerceIn(-1f, 1f)
+                    val nowLifted = abs(lift) >= THRESHOLD
                     if (nowLifted != liftArmed) {
                         liftArmed = nowLifted
                         if (liftArmed) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     }
                 }
-                // A thumb going up also drifts sideways: while it climbs, the handle stays on the way up.
-                position = if (lift > 0f) min(reached, -1f + max(0f, 0.2f - lift)) else reached
+                // A thumb going up or down also drifts sideways: meanwhile the handle stays on its way.
+                position = if (lift != 0f) min(reached, -1f + max(0f, 0.2f - abs(lift))) else reached
                 val nowArmed = if (abs(position) >= THRESHOLD) sign(position).toInt() else 0
                 if (nowArmed != armed) {
                     armed = nowArmed
                     if (armed != 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (armed < 0) openWayUp(event.y) else closeWayUp()
+                    if (armed < 0) openWays(event.y) else closeWays()
                 }
                 invalidate()
                 return true
@@ -366,9 +377,9 @@ internal class AlarmSlider(context: Context) : View(context) {
                 velocity = null
                 val flung = event.actionMasked == MotionEvent.ACTION_UP && abs(position) >= 0.5f &&
                     abs(speed) > 900f && sign(speed) == sign(position)
-                if (event.actionMasked == MotionEvent.ACTION_UP && liftArmed) completeAll()
-                // Letting go halfway up is a change of mind: nothing happens and the alarm keeps ringing.
-                else if (lift > 0.25f) animateTo(0f, back = true)
+                if (event.actionMasked == MotionEvent.ACTION_UP && liftArmed) { if (lift > 0f) chooseLength() else completeAll() }
+                // Letting go halfway is a change of mind: nothing happens and the alarm keeps ringing.
+                else if (abs(lift) > 0.25f) animateTo(0f, back = true)
                 else if (event.actionMasked == MotionEvent.ACTION_UP && (abs(position) >= THRESHOLD || flung)) complete(sign(position).toInt())
                 else animateTo(0f, back = true)
                 return true
@@ -393,19 +404,19 @@ internal class AlarmSlider(context: Context) : View(context) {
         settle?.cancel()
         opening?.cancel()
         val fromLift = lift
-        val fromOpen = upOpen
+        val fromOpen = open
         settle = ValueAnimator.ofFloat(position, target).apply {
             duration = if (back) 320 else 140
             interpolator = if (back) OvershootInterpolator(1.6f) else DecelerateInterpolator()
             addUpdateListener {
                 position = it.animatedValue as Float
-                // The way up closes along with the handle.
+                // The ways close along with the handle.
                 lift = fromLift * (1f - it.animatedFraction).coerceIn(0f, 1f)
-                upOpen = fromOpen * (1f - it.animatedFraction).coerceIn(0f, 1f)
+                open = fromOpen * (1f - it.animatedFraction).coerceIn(0f, 1f)
                 invalidate()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) = closeWayUp()
+                override fun onAnimationEnd(animation: android.animation.Animator) = closeWays()
             })
             if (after != null) addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) = after()
@@ -424,13 +435,20 @@ internal class AlarmSlider(context: Context) : View(context) {
         }
     }
 
+    /** The alarm keeps ringing while the user chooses, so the handle goes back to the middle. */
+    private fun chooseLength() {
+        performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
+        animateTo(0f, back = true)
+        onChooseLength?.invoke()
+    }
+
     private fun completeAll() {
         if (done) return
         done = true
         performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
         position = -1f
         settle?.cancel()
-        settle = ValueAnimator.ofFloat(lift, 1f).apply {
+        settle = ValueAnimator.ofFloat(lift, -1f).apply {
             duration = 140
             interpolator = DecelerateInterpolator()
             addUpdateListener { lift = it.animatedValue as Float; invalidate() }
@@ -445,6 +463,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(snoozeAction, SNOOZE_LABEL))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(dismissAction, DISMISS_LABEL))
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction(lengthAction, "Escolher o tempo da soneca"))
         if (queued() > 1) info.addAction(AccessibilityNodeInfo.AccessibilityAction(snoozeAllAction, "Soneca em todos"))
     }
 
@@ -452,14 +471,18 @@ internal class AlarmSlider(context: Context) : View(context) {
         snoozeAction -> { complete(-1); true }
         dismissAction -> { complete(1); true }
         snoozeAllAction -> { completeAll(); true }
+        lengthAction -> { if (!done) chooseLength(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
 
-    private companion object {
-        const val THRESHOLD = 0.78f
-        const val LABEL_MARGIN = 14f
-        const val SNOOZE_LABEL = "Soneca"
-        const val DISMISS_LABEL = "Desativar"
-        const val ALL_LABEL = "Todos"
+    companion object {
+        /** Length of each way of the L, in dp. */
+        const val WAY = 128f
+        private const val THRESHOLD = 0.78f
+        private const val LABEL_MARGIN = 14f
+        private const val SNOOZE_LABEL = "Soneca"
+        private const val DISMISS_LABEL = "Desativar"
+        private const val LENGTH_LABEL = "Tempo"
+        private const val ALL_LABEL = "Todos"
     }
 }

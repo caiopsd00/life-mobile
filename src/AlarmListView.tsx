@@ -7,7 +7,7 @@ import { nextRingLabel, waitLabel } from './alarmLabels';
 import { alarmDuration } from './AlarmSettings';
 import type { Calendar, Entry, EventAlarm } from './model';
 import { PostponeDialog } from './PostponeAlarm';
-import { Card, Chip, ConfirmDialog, Icon, Txt, s, useTheme } from './ui';
+import { Card, ConfirmDialog, Icon, Txt, s, useTheme } from './ui';
 
 function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove: () => Promise<void>; children: ReactNode }) {
   const t = useTheme();
@@ -48,6 +48,13 @@ function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove:
   </View>;
 }
 
+/** A text action on the header line of a card, as tall to the touch as a button. */
+function CardAction({ text, label, disabled, onPress }: { text: string; label: string; disabled: boolean; onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
+    hitSlop={{ top: 15, bottom: 15, left: 5, right: 5 }}><Txt size={13} bold color={t.text}>{text}</Txt></Pressable>;
+}
+
 export type AlarmTab = 'all' | 'groups' | 'dismissed';
 
 export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, setActive, dismiss, undoPostpone, remove, report }: {
@@ -60,7 +67,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   created?: string; moved: () => void;
   remove: (card: AlarmCardState) => Promise<void>; open: (entry: Entry, alarmId: string) => void;
   setActive: (entry: Entry, alarm: EventAlarm, active: boolean) => Promise<void>;
-  dismiss: (entry: Entry, alarm: EventAlarm, day: string) => Promise<void>;
+  /** Skips the next ring of an upcoming alarm. */
+  dismiss: (card: AlarmCardState) => Promise<void>;
   /** Cancels a postponed ring; the alarm goes back to its own time when it is still ahead. */
   undoPostpone: (source: string) => Promise<void>;
   report: (error: string) => void;
@@ -110,6 +118,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     setSending(source);
     try { await job(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); }
   };
+  const stopSnooze = ({ source, snoozedUntil }: AlarmCardState, failure: string) => run(source, async () => {
+    await alarms?.dismissAlarm?.(source, snoozedUntil!);
+    tick();
+  }, failure);
   const toggleAlarm = (card: AlarmCardState, active: boolean) => {
     if (operation.current) return;
     setOptimistic(current => ({ ...current, [card.source]: active }));
@@ -220,8 +232,9 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
         !card.canRing && 'O compromisso já passou',
       ].filter(Boolean).join(' · ');
-      const waiting = card.postponedFrom === undefined ? 'Em soneca até' : 'Adiado para';
-      const status = on ? card.snoozedUntil ? `${waiting.toLowerCase()} ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}`
+      const until = card.snoozedUntil === undefined ? undefined : DateTime.fromMillis(card.snoozedUntil);
+      const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Adiado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : "ccc HH:mm", { locale: 'pt-BR' })}`;
+      const status = on ? waiting ? waiting.toLowerCase()
         : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
       const removeCard = () => run(source, () => remove(card), 'Não foi possível excluir o despertador.');
       return <SwipeAlarm disabled={!!sending} remove={removeCard}><Pressable accessibilityRole="button"
@@ -233,12 +246,21 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
           backgroundColor: on ? `${color}30` : t.surface, borderColor: on ? `${color}99` : t.border }}>
         <View style={[s.row, { minHeight: 28 }]}>
           {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
-          <Txt size={13} bold color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt>
-          <View style={{ flex: 1, minWidth: 0 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
-          {on && card.snoozedUntil !== undefined ? <Pressable accessibilityRole="button" accessibilityLabel={`${waiting} ${DateTime.fromMillis(card.snoozedUntil).toFormat('HH:mm')}. Toque para ${card.postponedFrom === undefined ? 'parar a soneca' : 'cancelar o adiamento'}.`}
-            onPress={() => setSnoozeToStop(card)} hitSlop={10} disabled={busy}>
-            <Txt size={13} bold color={t.text}>{waiting} {DateTime.fromMillis(card.snoozedUntil).toFormat(DateTime.fromMillis(card.snoozedUntil).hasSame(now, 'day') ? 'HH:mm' : "ccc', 'HH:mm", { locale: 'pt-BR' })}</Txt>
-          </Pressable> : null}
+          <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt></View>
+          <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
+          {on && (card.dismissible || card.snoozedUntil !== undefined) && <View style={[s.row, { gap: 10 }]}>
+            {!!alarms?.postponeAlarm && <>
+              <CardAction text={waiting ?? 'Adiar'} disabled={busy} onPress={() => setToPostpone(card)}
+                label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Adiar o próximo toque de ${title}`} />
+              <View style={{ width: 1, height: 14, backgroundColor: t.muted }} />
+            </>}
+            {card.snoozedUntil !== undefined && card.postponedFrom === undefined
+              ? <CardAction text="Desativar" label={`Desativar a soneca de ${title}`} disabled={busy} onPress={() => setSnoozeToStop(card)} />
+              : <CardAction text="Dispensar" label={`Dispensar o próximo toque de ${title}`} disabled={busy} onPress={() => {
+                const failure = 'Não foi possível dispensar o despertador.';
+                void (card.snoozedUntil === undefined ? run(source, () => dismiss(card), failure) : stopSnooze(card, failure));
+              }} />}
+          </View>}
         </View>
         <View style={s.between}>
           <Text style={{ fontSize: 46, lineHeight: 54, color: on ? t.text : t.muted, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
@@ -247,26 +269,13 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
             thumbColor={on ? t.switchThumb : undefined} />
         </View>
         {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
-        {on && (card.dismissible || card.snoozedUntil !== undefined) && <View style={[s.wrap, { paddingTop: 4 }]}>
-          {!!alarms?.postponeAlarm && <Chip text="Adiar" label={`Adiar o próximo toque de ${title}`} onPress={() => setToPostpone(card)} />}
-          {card.dismissible && card.nextDay && <Chip text="Dispensar" label={`Dispensar o próximo toque de ${title}`}
-            onPress={() => void run(source, () => dismiss(entry, alarm, card.nextDay!), 'Não foi possível dispensar o despertador.')} />}
-        </View>}
       </Pressable></SwipeAlarm>;
     }} />}
     {toPostpone && <PostponeDialog title={toPostpone.title} source={toPostpone.source} at={(toPostpone.snoozedUntil ?? toPostpone.nextAt)!}
-      snoozed={toPostpone.snoozedUntil !== undefined && toPostpone.postponedFrom === undefined} close={() => setToPostpone(undefined)} done={tick} />}
-    {snoozeToStop?.postponedFrom !== undefined && <ConfirmDialog title="Cancelar o adiamento?"
-      description={snoozeToStop.postponedFrom > Date.now()
-        ? `${snoozeToStop.title} volta a tocar às ${DateTime.fromMillis(snoozeToStop.postponedFrom).toFormat('HH:mm')}.`
-        : `O horário normal já passou: ${snoozeToStop.title} não vai mais tocar desta vez.`}
-      cancelLabel="Manter adiado" confirmLabel="Cancelar adiamento" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
-      confirm={() => void run(snoozeToStop.source, () => undoPostpone(snoozeToStop.source), 'Não foi possível cancelar o adiamento.')} />}
-    {snoozeToStop && snoozeToStop.postponedFrom === undefined && <ConfirmDialog title="Parar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
-      cancelLabel="Manter soneca" confirmLabel="Parar soneca" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
-      confirm={() => void run(snoozeToStop.source, async () => {
-        await alarms?.cancelSnooze?.(snoozeToStop.source);
-        setSnoozes(readSnoozes());
-      }, 'Não foi possível parar a soneca.')} />}
+      snoozed={toPostpone.snoozedUntil !== undefined && toPostpone.postponedFrom === undefined} postponedFrom={toPostpone.postponedFrom}
+      undo={() => undoPostpone(toPostpone.source)} close={() => setToPostpone(undefined)} done={tick} />}
+    {snoozeToStop && <ConfirmDialog title="Desativar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
+      cancelLabel="Manter soneca" confirmLabel="Desativar" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
+      confirm={() => void stopSnooze(snoozeToStop, 'Não foi possível desativar a soneca.')} />}
   </>;
 }

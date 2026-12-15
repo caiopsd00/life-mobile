@@ -286,12 +286,36 @@ internal object AlarmQueue {
         AlarmNotices.reconcile(c, state)
     }
 
-    @Synchronized fun deliverAlarmNotice(c: Context, reminder: JSONObject) {
-        val at = reminder.optLong("alarmAt")
-        if (at <= System.currentTimeMillis()) return
-        val id = reminder.getString("id").removeSuffix(":notice")
-        val job = state(c).pendingAlarm(id, at, snoozed = false) ?: return
-        AlarmNotices.show(c, job, reminder.optString("title"), snoozed = false)
+    /** The notice of an alarm is due: it enters the group along with every other alarm of the next 12 hours. */
+    @Synchronized fun deliverAlarmNotices(c: Context, reminders: List<JSONObject>) {
+        val now = System.currentTimeMillis()
+        val state = state(c)
+        val entering = reminders.filter { it.optLong("alarmAt") > now }
+            .mapNotNull { state.pendingAlarm(it.getString("id").removeSuffix(":notice"), it.getLong("alarmAt"), snoozed = false) }
+        if (entering.isEmpty()) return
+        val saved = presentation(c)
+        AlarmNotices.show(c, (entering + state.upcoming(now)).distinct().map { withPresentation(it, saved) },
+            entering.map { it.getString("id") }.toHashSet())
+    }
+
+    /**
+     * The events already notified and still ahead, [due] ones included, for the group to be shown whole. They carry the
+     * events' titles, so they stay in the storage that opens only after the first unlock.
+     */
+    @Synchronized fun noticedEvents(c: Context, due: List<JSONObject>): List<JSONObject> {
+        if (!unlocked(c)) return emptyList()
+        val known = objects(JSONArray(details(c).getString("events", "[]") ?: "[]"))
+        val events = state(c).noticedEvents(known + due, System.currentTimeMillis())
+        details(c).edit().putString("events", JSONArray(events).toString()).apply()
+        return events
+    }
+
+    /** "Dispensar" or "Desativar" in the app. */
+    @Synchronized fun dismiss(c: Context, source: String, at: Long): Boolean {
+        val state = state(c)
+        if (!state.dismissWaiting(source, at, System.currentTimeMillis())) return false
+        settle(c, state, entered = false)
+        return true
     }
 
     @Synchronized fun dismissNotice(c: Context, id: String, at: Long, snoozed: Boolean) {
@@ -304,10 +328,12 @@ internal object AlarmQueue {
     }
 
     @Synchronized fun restoreSnoozeNotices(c: Context) {
+        showSnoozes(c, state(c))
+    }
+
+    private fun showSnoozes(c: Context, state: AlarmTurns) {
         val saved = presentation(c)
-        for (job in state(c).snoozes(System.currentTimeMillis())) {
-            AlarmNotices.show(c, job, withPresentation(job, saved).optString("title"), snoozed = true)
-        }
+        AlarmNotices.show(c, state.snoozes(System.currentTimeMillis()).map { withPresentation(it, saved) })
     }
 
     private fun arm(c: Context, state: AlarmTurns, strict: Boolean = false) {
@@ -394,7 +420,7 @@ internal object AlarmQueue {
     @Synchronized fun finish(c: Context, job: JSONObject, snooze: Boolean = false, chosen: Int? = null): AlarmFinish? {
         val state = state(c)
         val finished = state.finish(job, System.currentTimeMillis(), snooze, chosen) ?: return null
-        settle(c, state)
+        settle(c, state, entered = snooze)
         return finished
     }
 
@@ -423,15 +449,12 @@ internal object AlarmQueue {
         return true
     }
 
-    private fun settle(c: Context, state: AlarmTurns) {
+    /** [entered]: an alarm was snoozed, postponed or pushed later, so the group of snoozes is shown whole, with the new times. */
+    private fun settle(c: Context, state: AlarmTurns, entered: Boolean = true) {
         persist(c, state)
         arm(c, state)
-        // Every snooze shares one return time: show each notice with it.
         AlarmNotices.reconcile(c, state)
-        val saved = presentation(c)
-        for (other in state.snoozes(System.currentTimeMillis())) {
-            AlarmNotices.show(c, other, withPresentation(other, saved).optString("title"), snoozed = true)
-        }
+        if (entered) showSnoozes(c, state)
     }
 
     @Synchronized fun quickChoices(c: Context, start: Long) = state(c).quickChoices(start, System.currentTimeMillis())
@@ -582,15 +605,14 @@ class AlarmReceiver : BroadcastReceiver() {
         val due = AlarmQueue.collect(context, REMINDER)
         val delivered = mutableListOf<JSONObject>()
         try {
-            for (job in due) {
-                if (job.optLong("alarmAt") > 0) {
-                    AlarmQueue.deliverAlarmNotice(context, job)
-                    delivered.add(job)
-                    continue
-                }
+            val (notices, events) = due.partition { it.optLong("alarmAt") > 0 }
+            AlarmQueue.deliverAlarmNotices(context, notices)
+            delivered.addAll(notices)
+            for (job in events) {
                 EventReminders.post(context, job)
                 delivered.add(job)
             }
+            if (events.isNotEmpty()) EventReminders.complete(context, events)
         } finally {
             AlarmQueue.finishReminders(context, delivered)
             NoticeGroups.sync(context)

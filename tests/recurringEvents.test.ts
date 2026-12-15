@@ -35,6 +35,9 @@ describe('escopo de edição de eventos recorrentes', () => {
     expect(removed.deletes).toEqual(['kept']);
     expect(projection(removed.updates)).toEqual([['02 09:00', 'Rotina'], ['06 09:00', 'Rotina']]);
     expect(() => planRecurringChange({ ...range, scope: 'until', untilDay: '2027-01-02' }, [])).toThrow(/igual ou depois/);
+    // O status é só da ocorrência aberta, mesmo quando o resto vale até a data.
+    const done = planRecurringChange({ ...range, scope: 'until', edited: { ...edited, occurrenceStatuses: { '2027-01-03': 'done' } }, newId: 'done' }, [apart]);
+    expect(done.updates.filter(entry => entry.status === 'done').map(entry => entry.startDay)).toEqual(['2027-01-03']);
   });
 
   it('move e renomeia só a ocorrência escolhida e também move seu alerta', () => {

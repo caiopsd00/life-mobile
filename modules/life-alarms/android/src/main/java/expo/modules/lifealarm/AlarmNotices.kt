@@ -9,9 +9,9 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONObject
-import java.text.DateFormat
 import java.util.Date
 
 internal const val DISMISS_UPCOMING = "life.alarm.DISMISS_UPCOMING"
@@ -43,61 +43,78 @@ internal object AlarmNotices {
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** "+1 h" and "+3 h": only this occurrence of the alarm rings later, counted from its own time. */
-    private fun postponeAction(context: Context, job: JSONObject, hours: Int): PendingIntent {
+    /** "+30 min" and "+60 min" on an upcoming or postponed alarm: only this occurrence of the alarm rings later, counted from its own time. */
+    private fun postponeAction(context: Context, job: JSONObject, minutes: Int): PendingIntent {
         val source = job.getString("source")
         val at = job.getLong("at")
         val intent = Intent(context, AlarmReceiver::class.java).setAction(POSTPONE_ALARM)
             .setData(Uri.Builder().scheme("life-alarm").authority("postpone").appendPath(source).appendPath(at.toString())
-                .appendPath(hours.toString()).build())
-            .putExtra("source", source).putExtra("at", at).putExtra("minutes", hours * 60)
+                .appendPath(minutes.toString()).build())
+            .putExtra("source", source).putExtra("at", at).putExtra("minutes", minutes)
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun show(context: Context, job: JSONObject, title: String, snoozed: Boolean) {
-        val at = job.getLong("at")
-        val remaining = at - System.currentTimeMillis()
+    /**
+     * Shows these alarms, each with its title, and brings back those whose notification the user closed. The ones already
+     * on screen stay as they are, and only the [entering] ones make a sound.
+     */
+    fun show(context: Context, jobs: List<JSONObject>, entering: Set<String> = emptySet()) {
         val manager = AlarmQueue.notify(context)
-        if (remaining <= 0 || !manager.areNotificationsEnabled()) return
-        val id = job.getString("id")
-        val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at))
-        val postponed = job.has(POSTPONED)
-        val text = if (postponed) "Adiado para $time" else if (snoozed) "Em soneca até $time" else "Próximo despertador · $time"
+        if (jobs.isEmpty() || !manager.areNotificationsEnabled()) return
         try {
-            @Suppress("DEPRECATION")
-            val builder = if (Build.VERSION.SDK_INT >= 26) {
-                val channel = if (snoozed) {
-                    if (manager.getNotificationChannel(SNOOZE_CHANNEL) == null) {
-                        manager.createNotificationChannel(NotificationChannel(SNOOZE_CHANNEL, "Alarmes em soneca", NotificationManager.IMPORTANCE_LOW))
-                    }
-                    SNOOZE_CHANNEL
-                } else AlarmQueue.channel(context, REMINDER)
-                Notification.Builder(context, channel).setTimeoutAfter(remaining)
-            } else Notification.Builder(context).apply { if (!snoozed) setDefaults(Notification.DEFAULT_ALL) }
-            val notification = NoticeGroups.join(context, builder, if (snoozed) NoticeGroup.SNOOZED else NoticeGroup.UPCOMING)
-                .setSmallIcon(R.drawable.life_notification)
-                .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
-                .setContentTitle(title.ifBlank { "Despertador" }).setContentText(text)
-                .setStyle(Notification.BigTextStyle().bigText(text))
-                .setCategory(if (snoozed) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(true)
-                .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag(id, at, snoozed)))
-                .apply {
-                    if (!snoozed || postponed) for (hours in listOf(1, 3)) {
-                        addAction(Notification.Action.Builder(null, "+$hours h", postponeAction(context, job, hours)).build())
-                    } else for (minutes in listOf(30, 60)) {
-                        addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes)).build())
-                    }
-                }
-                .addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
-                    dismissAction(context, id, at, snoozed)).build())
-                .build()
-            manager.notify(tag(id, at, snoozed), ID, notification)
+            val titles = manager.activeNotifications.associate {
+                it.tag to it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            }
+            for (job in jobs) {
+                val id = job.getString("id")
+                val tag = tag(id, job.getLong("at"), job.optBoolean("snoozed"))
+                if (id in entering || titles[tag] != title(job)) post(context, job, tag, quiet = id !in entering)
+            }
             NoticeGroups.sync(context)
         } catch (error: RuntimeException) {
             // A blocked notification must not interrupt the native ringing queue.
-            Log.w(LOG_TAG, "Não foi possível mostrar o aviso do despertador.", error)
+            Log.w(LOG_TAG, "Não foi possível mostrar os avisos dos despertadores.", error)
         }
+    }
+
+    private fun title(job: JSONObject) = job.optString("title").ifBlank { "Despertador" }
+
+    private fun post(context: Context, job: JSONObject, tag: String, quiet: Boolean) {
+        val id = job.getString("id")
+        val at = job.getLong("at")
+        val remaining = at - System.currentTimeMillis()
+        if (remaining <= 0) return
+        val manager = AlarmQueue.notify(context)
+        val snoozed = job.optBoolean("snoozed")
+        val postponed = job.has(POSTPONED)
+        val text = alarmNoticeText(at, snoozed, postponed, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context))
+        @Suppress("DEPRECATION")
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            val channel = if (snoozed) {
+                if (manager.getNotificationChannel(SNOOZE_CHANNEL) == null) {
+                    manager.createNotificationChannel(NotificationChannel(SNOOZE_CHANNEL, "Alarmes em soneca", NotificationManager.IMPORTANCE_LOW))
+                }
+                SNOOZE_CHANNEL
+            } else AlarmQueue.channel(context, REMINDER)
+            Notification.Builder(context, channel).setTimeoutAfter(remaining)
+        } else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
+        val notification = NoticeGroups.join(context, builder, if (snoozed) NoticeGroup.SNOOZED else NoticeGroup.UPCOMING, at, quiet)
+            .setSmallIcon(R.drawable.life_notification)
+            .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
+            .setContentTitle(title(job)).setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setCategory(if (snoozed) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
+            .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag))
+            .apply {
+                // The same order as the alarm's card in the app: first later, then off.
+                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min",
+                    if (snoozed && !postponed) extendAction(context, minutes) else postponeAction(context, job, minutes)).build())
+            }
+            .addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
+                dismissAction(context, id, at, snoozed)).build())
+            .build()
+        manager.notify(tag, ID, notification)
     }
 
     fun cancel(context: Context, id: String, at: Long, snoozed: Boolean) {

@@ -257,15 +257,18 @@ export function rangeEdit(reference: Entry, edited: Entry) {
   const keys = new Set([...Object.keys(reference), ...Object.keys(edited)]);
   const changes = Object.fromEntries([...keys].filter(key => !rangeOwnFields.has(key)
     && JSON.stringify(edited[key as keyof Entry]) !== JSON.stringify(reference[key as keyof Entry])).map(key => [key, edited[key as keyof Entry]]));
+  // A status belongs to one occurrence, by its key: it stays on that one and the others keep theirs.
+  const statuses = Object.fromEntries(Object.entries(edited.occurrenceStatuses ?? {}).filter(([key, status]) => status !== reference.occurrenceStatuses?.[key]));
+  const marked = !!Object.keys(statuses).length;
   const startDelta = +wallStart(edited) - +wallStart(reference);
   const endDelta = +wallEnd(edited) - +wallEnd(reference);
   const apply = (draft: Entry): Entry => {
     const start = wallStart(draft).plus({ milliseconds: startDelta });
     const end = wallEnd(draft).plus({ milliseconds: endDelta, days: draft.allDay ? -1 : 0 });
-    return { ...draft, ...changes, startDay: dayKey(start), endDay: dayKey(end),
+    return { ...draft, ...changes, ...(marked ? { occurrenceStatuses: { ...draft.occurrenceStatuses, ...statuses } } : {}), startDay: dayKey(start), endDay: dayKey(end),
       startTime: draft.allDay ? draft.startTime : timeText(start), endTime: draft.allDay ? draft.endTime : timeText(end) };
   };
-  return { apply, changed: !!Object.keys(changes).length || !!startDelta || !!endDelta };
+  return { apply, changed: !!Object.keys(changes).length || marked || !!startDelta || !!endDelta };
 }
 
 function childPoint(entry: Entry): RecurrencePoint {

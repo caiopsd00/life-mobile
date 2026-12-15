@@ -13,34 +13,35 @@ internal const val QUICK_ALARM = "life.alarm.QUICK_ALARM"
 
 /** Agenda notifications, with one-tap buttons that create an alarm 1 hour and 30 minutes before the event. */
 internal object EventReminders {
+    /** An event entered the group: brings back, in silence, the others still ahead whose notification was closed. */
+    fun complete(context: Context, entered: List<JSONObject>) {
+        val posted = AlarmQueue.notify(context).activeNotifications.map { it.tag }.toHashSet()
+        entered.mapTo(posted) { it.getString("id") }
+        for (job in AlarmQueue.noticedEvents(context, entered)) if (job.getString("id") !in posted) post(context, job, quiet = true)
+    }
+
     fun post(context: Context, job: JSONObject, quiet: Boolean = false) {
         val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
         val dateFormat = android.text.format.DateFormat.getMediumDateFormat(context)
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER))
-            else Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
+            else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
         val reminder = job.optJSONObject("reminder")
         reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { builder.setSubText(it) }
-        builder.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT).setOnlyAlertOnce(quiet)
+        builder.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
         val when_ = reminder?.let { agendaReminderText(it, Date(), timeFormat, dateFormat) } ?: "Compromisso da agenda"
         val start = reminder?.optLong("start", 0L) ?: 0L
         val offered = job.optJSONObject("quickAlarm") != null && start > 0L && reminder?.has("allDay") != true
         val choices = if (offered) AlarmQueue.quickChoices(context, start) else emptyList()
-        val times = choices.filter { it.exists }.map { timeFormat.format(Date(it.at)) }
-        val message = when (times.size) {
-            0 -> when_
-            1 -> "$when_\nDespertador às ${times[0]}"
-            else -> "$when_\nDespertadores às ${times.joinToString(" e ")}"
-        }
-        builder.setStyle(Notification.BigTextStyle().bigText(message))
+        builder.setStyle(Notification.BigTextStyle().bigText(when_))
         for (choice in choices) {
             val label = if (choice.exists) "✓ ${timeFormat.format(Date(choice.at))}"
                 else if (choice.minutes == 60) "⏰ 1 h antes" else "⏰ ${choice.minutes} min antes"
             builder.addAction(Notification.Action.Builder(null, label, action(context, job, choice)).build())
         }
-        val notification = NoticeGroups.join(context, builder, NoticeGroup.EVENTS).setSmallIcon(R.drawable.life_notification)
+        val notification = NoticeGroups.join(context, builder, NoticeGroup.EVENTS, start, quiet).setSmallIcon(R.drawable.life_notification)
             .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
-            .setContentText(message.replace("\n", " · ")).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
+            .setContentText(when_).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
             .setContentIntent(AlarmQueue.launch(context)).build()
         AlarmQueue.notify(context).notify(job.optString("id"), 1, notification)
     }

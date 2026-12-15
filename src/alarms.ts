@@ -33,6 +33,8 @@ export const alarms = requireOptionalNativeModule<{
   snoozes?: () => Snooze[];
   /** Postpones the ring at this time, or every snooze together; false when it no longer waits or falls in a pause. */
   postponeAlarm?: (source: string, at: number, minutes: number) => Promise<boolean>;
+  /** Turns off the next ring at this time, a postponed one or a snooze, and records it among the dismissed ones. */
+  dismissAlarm?: (source: string, at: number) => Promise<boolean>;
   cancelSnooze?: (source: string) => Promise<boolean>;
   dispensed?: () => { source: string; at: number }[];
   /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
@@ -48,6 +50,16 @@ export const alarms = requireOptionalNativeModule<{
 /** The snooze or postponed ring an alarm waits for. */
 export function pendingSnooze(source: string) {
   try { return snoozesBySource((alarms?.snoozes?.() ?? []).filter(item => item.at > Date.now())).get(source); } catch { return undefined; }
+}
+
+/** Whether the user already dismissed this ring before its time. */
+export function wasDispensed(source: string, at: number) {
+  try { return !!alarms?.dispensed?.().some(item => item.source === source && item.at === at); } catch { return false; }
+}
+
+/** Saving an alarm switches it on: a ring dismissed before counts again, unless it was only postponed and still waits. */
+export async function restoreSavedAlarm(source: string) {
+  if (pendingSnooze(source)?.postponedFrom === undefined) await alarms?.restoreDispensed?.(source);
 }
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
