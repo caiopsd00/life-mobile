@@ -10,9 +10,6 @@ import type { AlarmDefaults } from './creationDefaults';
  */
 export const dismissWindow = 12 * 3_600_000;
 
-/** How much later the app offers to ring an upcoming alarm. */
-export const postponeChoices = [30, 60, 120, 180, 240, 360];
-
 /** "às 10:00", or "amanhã às 01:00" when the new time falls on another day. */
 export function postponedLabel(at: number, minutes: number, now: DateTime) {
   const ring = DateTime.fromMillis(at + minutes * 60_000).setZone(now.zone);

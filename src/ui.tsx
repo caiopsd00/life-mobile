@@ -433,23 +433,41 @@ export function TimeField({ label, value, change, large, hero }: {
       confirm={time => { change(time); setEditing(false); }} />}
   </View>;
 }
+/** Hours and minutes, and days [withDays], on wheels with + and − above each one; − and + move by an hour or five minutes. */
+export function DurationWheels({ value, change, min = 0, max, withDays }: {
+  value: number; change: (minutes: number) => void; min?: number; max: number; withDays?: boolean;
+}) {
+  const [jump, setJump] = useState(0);
+  const adjust = (getValue: (minutes: number) => number, forced = false) => {
+    const selected = getValue(value);
+    const minutes = Math.max(min, Math.min(max, selected));
+    if (!forced && minutes === selected && minutes === value) return;
+    // A step or a clamped value moves the wheels themselves; a scroll is already where it stopped.
+    if (forced || minutes !== selected) setJump(current => current + 1);
+    change(minutes);
+  };
+  return <View style={s.row}>
+    {withDays && <Wheel label="Dias" max={Math.floor(max / 1440)} value={Math.floor(value / 1440)} jump={jump}
+      step={{ label: 'um dia', change: direction => adjust(v => v + direction * 1440, true) }}
+      onChange={days => adjust(minutes => days * 1440 + minutes % 1440)} />}
+    <Wheel label="Horas" max={withDays ? 23 : Math.floor(max / 60)} value={Math.floor((withDays ? value % 1440 : value) / 60)} jump={jump}
+      step={{ label: 'uma hora', change: direction => adjust(v => v + direction * 60, true) }}
+      onChange={hours => adjust(minutes => (withDays ? Math.floor(minutes / 1440) * 1440 : 0) + hours * 60 + minutes % 60)} />
+    <Wheel label="Minutos" max={59} value={value % 60} jump={jump}
+      step={{ label: 'cinco minutos', change: direction => adjust(v => v + direction * 5, true) }}
+      onChange={part => adjust(minutes => Math.floor(minutes / 60) * 60 + part)} />
+  </View>;
+}
 export function DurationField({ label, value, change, min = 0, max, preview, withDays, displayText, clear, row, hint, clearLabel = 'Desativar aviso' }: {
   label: string; value: number; change: (minutes: number) => void; min?: number; max: number; preview?: (minutes: number, openedAt: number) => string;
   withDays?: boolean; displayText?: string; clear?: () => void; row?: { icon: IconName }; hint?: string; clearLabel?: string;
 }) {
   const t = useTheme();
-  const [editing, setEditing] = useState<{ minutes: number; jump: number; openedAt: number }>();
+  const [editing, setEditing] = useState<{ minutes: number; openedAt: number }>();
   const clamp = (minutes: number) => Math.max(min, Math.min(max, minutes));
-  const adjust = (getValue: (minutes: number) => number, jump = false) => setEditing(current => {
-    if (!current) return current;
-    const selected = getValue(current.minutes);
-    const minutes = clamp(selected);
-    if (!jump && minutes === selected && minutes === current.minutes) return current;
-    return { ...current, minutes, jump: current.jump + (jump || minutes !== selected ? 1 : 0) };
-  });
   const fullHours = Math.floor(value / 60);
   const display = displayText ?? `${withDays ? `${Math.floor(fullHours / 24)} d ` : ''}${String(withDays ? fullHours % 24 : fullHours).padStart(2, '0')} h ${String(value % 60).padStart(2, '0')} min`;
-  const openEditor = () => { Keyboard.dismiss(); setEditing({ minutes: clamp(value), jump: 0, openedAt: Date.now() }); };
+  const openEditor = () => { Keyboard.dismiss(); setEditing({ minutes: clamp(value), openedAt: Date.now() }); };
   return <View style={{ gap: 7 }}>
     {row ? <SettingRow icon={row.icon} label={label} value={display} hint={hint} onPress={openEditor} /> : <>
     <Txt size={13} bold>{label}</Txt>
@@ -460,17 +478,8 @@ export function DurationField({ label, value, change, min = 0, max, preview, wit
     </Pressable></>}
     {editing && <ModalCard title={label} icon="timer-outline" close={() => setEditing(undefined)}>
       {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}
-      <View style={s.row}>
-        {withDays && <Wheel label="Dias" max={Math.floor(max / 1440)} value={Math.floor(editing.minutes / 1440)} jump={editing.jump}
-          step={{ label: 'um dia', change: direction => adjust(v => v + direction * 1440, true) }}
-          onChange={days => adjust(minutes => days * 1440 + minutes % 1440)} />}
-        <Wheel label="Horas" max={withDays ? 23 : Math.floor(max / 60)} value={Math.floor((withDays ? editing.minutes % 1440 : editing.minutes) / 60)} jump={editing.jump}
-          step={{ label: 'uma hora', change: direction => adjust(v => v + direction * 60, true) }}
-          onChange={hours => adjust(minutes => (withDays ? Math.floor(minutes / 1440) * 1440 : 0) + hours * 60 + minutes % 60)} />
-        <Wheel label="Minutos" max={59} value={editing.minutes % 60} jump={editing.jump}
-          step={{ label: 'cinco minutos', change: direction => adjust(v => v + direction * 5, true) }}
-          onChange={part => adjust(minutes => Math.floor(minutes / 60) * 60 + part)} />
-      </View>
+      <DurationWheels value={editing.minutes} min={min} max={max} withDays={withDays}
+        change={minutes => setEditing(current => current && { ...current, minutes })} />
       <Button title="Confirmar" style={{ marginTop: 20 }} onPress={() => { change(editing.minutes); setEditing(undefined); }} />
       {clear && <Button title={clearLabel} variant="secondary" onPress={() => { clear(); setEditing(undefined); }} />}
     </ModalCard>}

@@ -98,6 +98,8 @@ type ReminderDetails = {
 };
 export type AlertJob = { id: string; source: string; at: number; title: string; mode: 'alarm' | 'notification'; vibrate: boolean; snooze: number; sound: Entry['sound'];
   toneUri?: string; alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails;
+  /** The alarm's group, for the list the alarm screen shows after the whole queue snoozed. */
+  group?: string;
   /** The app's default snooze, for alarms snoozed together with different snoozes. */
   groupSnooze?: number;
   /** The user's default alarm, for the buttons of an event notification that create one 1 hour or 30 minutes before. */
@@ -629,12 +631,14 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
     if (alarm.alarmEnabled === false) return [];
     const source = alarmSource(e, alarm);
     const title = alarmTitle(e, alarm);
+    const group = alarm.alarmGroup?.trim().replace(/\s+/g, ' ') || undefined;
     const offset = alarm.alarmOffset ?? 0;
     const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
     const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
       id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
       sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
       toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
+      ...(group && { group }),
     }));
     const lead = alarm.alarmNoticeOffset;
     if (lead != null) {

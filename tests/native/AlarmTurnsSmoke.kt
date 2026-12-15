@@ -87,41 +87,44 @@ fun main() {
     check(afterRestart.dismissPending(snoozeId, snoozeAt, snoozed = true, now = 103L))
     check(afterRestart.pendingAlarm("tomorrow", 86_400_100L, snoozed = false) != null)
     check(afterRestart.snoozes(103L).isEmpty())
-    // Snoozes return together: each ringing alarm brings the snoozed ones, the snooze counts from
-    // the latest snooze, and mixed snooze lengths use the app's default. Notifications bring nothing.
+    // Near snoozes return together: a ringing alarm brings those due within the app's default snooze, and a snooze
+    // counts from the latest one. A longer snooze keeps its own time. Notifications bring nothing.
     val minute = 60_000L
-    fun grouped(id: String, at: Long, snooze: Int) = alarm(id, at).put("snooze", snooze).put(GROUP_SNOOZE, 7)
-    val groupSources = JSONObject().put("seven", "v1").put("sevenOne", "v1").put("later", "v1").put("note", "v1")
+    fun grouped(id: String, at: Long) = alarm(id, at).put("snooze", 10).put(GROUP_SNOOZE, 10)
     val group = AlarmTurns()
-    group.replace(listOf(grouped("seven", 0L, 10), grouped("sevenOne", minute, 5), grouped("later", 5 * minute, 10),
-        alarm("note", 4 * minute).put("mode", "notification")), groupSources, JSONObject(), 0L, 0L)
+    group.replace(listOf(grouped("long", 0L), grouped("near", minute), grouped("third", 5 * minute),
+        alarm("note", 4 * minute).put("mode", "notification")), JSONObject().put("long", "v1").put("near", "v1").put("third", "v1").put("note", "v1"),
+        JSONObject(), 0L, 0L)
     group.collect(ALARM, 0L)
-    val firstSnooze = checkNotNull(group.finish(checkNotNull(group.selectAlarm(0L)), 30_000L, snooze = true))
-    check(firstSnooze.snoozed?.getLong("at") == 30_000L + 10 * minute)
+    val firstSnooze = checkNotNull(group.finish(checkNotNull(group.selectAlarm(0L)), 0L, snooze = true, chosen = 30))
+    check(firstSnooze.snoozed?.getLong("at") == 30 * minute)
     // The closing screen names the action and the alarm.
     check(closingMessage("Academia", true, firstSnooze) { "07:20" } == ("Volta às 07:20" to "Academia"))
     check(closingMessage("", false, null) { "" } == ("Desativado" to "Despertador"))
     check(closingMessage("Academia", true, AlarmFinish(null)) { "" }.first == "Soneca não agendada")
     check(listOf(1, 60, 90, 120).map(::snoozeLength) == listOf("1 min", "1 h", "1 h 30 min", "2 h"))
     group.collect(ALARM, minute)
-    check(group.waiting(ALARM).map { it.getString("source") } == listOf("sevenOne", "seven"))
-    check(group.finish(checkNotNull(group.selectAlarm(minute)), minute + 10_000L, snooze = true)?.snoozed?.getLong("at") == 6 * minute + 10_000L)
-    check(group.finish(checkNotNull(group.selectAlarm(minute + 20_000L)), minute + 20_000L, snooze = true) != null)
-    check(group.snoozes(minute + 20_000L).map { it.getLong("at") } == listOf(8 * minute + 20_000L, 8 * minute + 20_000L))
+    check(group.waiting(ALARM).map { it.getString("source") } == listOf("near"))
+    check(group.finish(checkNotNull(group.selectAlarm(minute)), minute, snooze = true)?.snoozed?.getLong("at") == 11 * minute)
     group.collect("notification", 4 * minute)
-    check(group.snoozes(4 * minute).size == 2)
+    check(group.snoozes(4 * minute).map { it.getLong("at") } == listOf(11 * minute, 30 * minute))
     group.collect(ALARM, 5 * minute)
-    check(group.snoozes(5 * minute).isEmpty())
-    check(group.waiting(ALARM).map { it.getString("source") } == listOf("later", "sevenOne", "seven"))
-    // Dismissing the snoozes pulled forward records when they rang, not the snooze time they had.
-    for (step in 0L..2L) check(group.finish(checkNotNull(group.selectAlarm(5 * minute + step)), 5 * minute + step, snooze = false) != null)
-    check(group.dismissals().all { it.getLong("at") <= 5 * minute + 2 })
+    check(group.waiting(ALARM).map { it.getString("source") } == listOf("third", "near"))
+    // The whole queue snoozes together; "+30 min" moves only the snoozes that return with it.
+    check(group.snoozeAll(checkNotNull(group.selectAlarm(5 * minute)), 5 * minute, everyTone = true).all { it.snoozed?.getLong("at") == 15 * minute })
+    check(group.extendSnoozes(30, 6 * minute, at = 15 * minute))
+    check(group.snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
+        setOf("long" to 30 * minute, "near" to 45 * minute, "third" to 45 * minute))
+    // From the list the queue left: each one's own snooze, or a longer one, counted from now.
+    check(group.resnooze(setOf("long"), null, 7 * minute) && group.resnooze(setOf("near", "third"), 60, 7 * minute))
+    check(group.snoozes(7 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
+        setOf("long" to 17 * minute, "near" to 67 * minute, "third" to 67 * minute))
     println("Sonecas sincronizadas OK")
 
     // Dismissals are listed newest first; each new one clears those older than 12 hours.
     val hour = 60 * minute
     val history = AlarmTurns()
-    history.replace(listOf(alarm("old", 0L), alarm("ringing", 13 * hour), alarm("upcoming", 20 * hour)), groupSources
+    history.replace(listOf(alarm("old", 0L), alarm("ringing", 13 * hour), alarm("upcoming", 20 * hour)), JSONObject()
         .put("old", "v1").put("ringing", "v1").put("upcoming", "v1"), JSONObject(), 0L, 0L)
     history.collect(ALARM, 0L)
     check(history.finish(checkNotNull(history.selectAlarm(0L)), minute, snooze = false) != null)
@@ -152,10 +155,12 @@ fun main() {
     val everyone = queue.snoozeAll(checkNotNull(queue.selectAlarm(11 * minute)), 11 * minute, everyTone = true)
     check(everyone.map { it.job?.getString("source") }.toSet() == setOf("music", "gym", "pill") && queue.waiting(ALARM).isEmpty())
     val returns = queue.snoozes(11 * minute).associate { it.getString("source") to it.getLong("at") }
-    val outcomes = listOf(TurnOutcome("gym", "Academia", false, 0L), TurnOutcome("gym", "Academia", true, 1L),
-        TurnOutcome("music", "", true, 1L), TurnOutcome("bath", "Banho", false, 1L), TurnOutcome("gone", "Pausado", true, 1L))
-    check(queueSummary(outcomes, returns) { "${it / minute} min" } == listOf(listOf("Academia", "Despertador") to "Voltam às 21 min",
-        listOf("Banho") to "Desativado", listOf("Pausado") to "Não volta a tocar"))
+    val outcomes = listOf(TurnOutcome("gym", "Academia", false, 0L, "Saúde"), TurnOutcome("gym", "Academia", true, 1L, "Saúde"),
+        TurnOutcome("music", "", true, 1L), TurnOutcome("bath", "Banho", false, 1L), TurnOutcome("gone", "Pausado", true, 1L, "Saúde"))
+    val rows = summaryRows(outcomes, returns)
+    check(rows.map { it.title to it.returnsAt } == listOf("Academia" to 21 * minute, "Despertador" to 21 * minute, "Pausado" to null, "Banho" to null))
+    check(summaryGroups(rows).map { (name, members) -> name to members.map { it.title } } ==
+        listOf("Saúde" to listOf("Academia", "Pausado"), "" to listOf("Despertador")))
     println("Fila inteira em soneca OK")
     // Postponing moves one occurrence, counted from its own time. It survives a new plan and waits on its own.
     val later = AlarmTurns()

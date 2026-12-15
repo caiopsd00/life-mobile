@@ -158,6 +158,7 @@ internal object AlarmQueue {
         val updated = JSONObject()
         for (job in jobs) {
             val item = JSONObject().put("title", job.optString("title"))
+            job.optString("group").takeIf { it.isNotEmpty() }?.let { item.put("group", it) }
             job.optString("toneUri").takeIf { it.isNotEmpty() }?.let { item.put("toneUri", it) }
             job.optJSONObject("reminder")?.let { item.put("reminder", it) }
             job.optJSONObject("quickAlarm")?.let { item.put("quickAlarm", it) }
@@ -175,6 +176,7 @@ internal object AlarmQueue {
             ?: saved.optJSONObject(sourcePresentationKey(job)) ?: return job
         return JSONObject(job.toString()).apply {
             presentation.optString("title").takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            presentation.optString("group").takeIf { it.isNotEmpty() }?.let { put("group", it) }
             presentation.optString("toneUri").takeIf { it.isNotEmpty() }?.let { put("toneUri", it) }
             presentation.optJSONObject("reminder")?.let { put("reminder", it) }
             presentation.optJSONObject("quickAlarm")?.let { put("quickAlarm", it) }
@@ -183,6 +185,8 @@ internal object AlarmQueue {
 
     private fun withoutPresentation(job: JSONObject) = JSONObject(job.toString()).apply {
         remove("title")
+        // The alarm group is the user's own text, as the title.
+        remove("group")
         remove("toneUri")
         remove("reminder")
         // Used only to draw the event notification; it can hold the address of the user's tone.
@@ -424,10 +428,13 @@ internal object AlarmQueue {
         return finished
     }
 
-    /** Snoozes the ringing alarm and the queued ones: the volume keys leave those with their own tone, [everyTone] does not. */
-    @Synchronized fun snoozeAll(c: Context, job: JSONObject, everyTone: Boolean): List<AlarmFinish> {
+    /**
+     * Snoozes the ringing alarm and the queued ones: the volume keys leave those with their own tone, [everyTone] does not.
+     * [chosen]: a longer snooze the user picked for all of them.
+     */
+    @Synchronized fun snoozeAll(c: Context, job: JSONObject, everyTone: Boolean, chosen: Int? = null): List<AlarmFinish> {
         val state = state(c)
-        val finished = state.snoozeAll(job, System.currentTimeMillis(), everyTone)
+        val finished = state.snoozeAll(job, System.currentTimeMillis(), everyTone, chosen)
         if (finished.isEmpty()) return finished
         settle(c, state)
         val saved = presentation(c)
@@ -488,9 +495,27 @@ internal object AlarmQueue {
         arm(c, state)
     }
 
-    @Synchronized fun extendSnoozes(c: Context, minutes: Int) {
+    /** The snoozes returning together at [at] (every one, without it) return [minutes] later; the queue's notice follows. */
+    @Synchronized fun extendSnoozes(c: Context, minutes: Int, at: Long? = null) {
         val state = state(c)
-        if (state.extendSnoozes(minutes, System.currentTimeMillis())) settle(c, state)
+        if (!state.extendSnoozes(minutes, System.currentTimeMillis(), at)) return
+        // Updated before the reconciliation, which would take it for a notice whose snoozes are gone.
+        if (at != null) AlarmNotices.moveQueueNotice(c, at, at + minutes * 60_000L, snoozedAt(c, state, at + minutes * 60_000L))
+        settle(c, state)
+    }
+
+    /** The snoozes, with their titles, that return at [at]. */
+    private fun snoozedAt(c: Context, state: AlarmTurns, at: Long): List<JSONObject> {
+        val saved = presentation(c)
+        return state.snoozes(System.currentTimeMillis()).filter { it.getLong("at") == at && !it.has(POSTPONED) }.map { withPresentation(it, saved) }
+    }
+
+    /** The list after the whole queue snoozed: these alarms snooze again from now, for [minutes] or each one's own snooze. */
+    @Synchronized fun resnooze(c: Context, sources: Set<String>, minutes: Int?): Boolean {
+        val state = state(c)
+        if (!state.resnooze(sources, minutes, System.currentTimeMillis())) return false
+        settle(c, state)
+        return true
     }
 
     @Synchronized fun dismissals(c: Context): List<Map<String, Any>> = state(c).dismissals().map {
@@ -571,7 +596,8 @@ class AlarmReceiver : BroadcastReceiver() {
             QUICK_ALARM -> inBackground { EventReminders.create(context, intent) }
             EXTEND_SNOOZE -> {
                 val minutes = intent.getIntExtra("minutes", 0)
-                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, minutes) }
+                val at = intent.getLongExtra("at", 0L).takeIf { it > 0 }
+                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, minutes, at) }
             }
             POSTPONE_ALARM -> {
                 val source = intent.getStringExtra("source") ?: return

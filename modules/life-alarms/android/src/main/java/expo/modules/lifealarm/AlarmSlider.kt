@@ -28,14 +28,16 @@ import kotlin.math.sign
  * A pill with a handle in the middle: drag it left to snooze or right to dismiss.
  * Swiping takes a deliberate gesture, so a sleepy tap cannot silence the alarm.
  * Holding the handle at the snooze end opens the two ways of an L: left and then up chooses the length of the snooze;
- * with several alarms in the queue, left and then down snoozes all of them. Both are drawn outside the view's own bounds,
- * so its parents must not clip their children and must leave [WAY] free below it.
+ * with several alarms in the queue, left and then down snoozes all of them. From there a third way goes right, closing a C:
+ * it chooses a longer snooze for all of them. The ways are drawn outside the view's own bounds, so its parents must not
+ * clip their children and must leave [WAY] free below it.
  */
 internal class AlarmSlider(context: Context) : View(context) {
     var onSnooze: (() -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
     var onSnoozeAll: (() -> Unit)? = null
     var onChooseLength: (() -> Unit)? = null
+    var onChooseAllLength: (() -> Unit)? = null
     /** How many alarms are in the queue, read when the handle reaches the snooze end. */
     var queued: () -> Int = { 1 }
 
@@ -101,6 +103,12 @@ internal class AlarmSlider(context: Context) : View(context) {
     private var lift = 0f
     private var liftArmed = false
     private var turnY = 0f
+    /** The way right from "all": how far it opened and where the handle is on it, both from 0 to 1. */
+    private var sideOpen = 0f
+    private var side = 0f
+    private var sideArmed = false
+    private var turnX = 0f
+    private var sideOpening: ValueAnimator? = null
     private var opening: ValueAnimator? = null
     private val climb get() = dp(WAY)
     private var settle: ValueAnimator? = null
@@ -118,6 +126,7 @@ internal class AlarmSlider(context: Context) : View(context) {
     private val snoozeAction = View.generateViewId()
     private val snoozeAllAction = View.generateViewId()
     private val lengthAction = View.generateViewId()
+    private val allLengthAction = View.generateViewId()
     private val dismissAction = View.generateViewId()
 
     init {
@@ -144,6 +153,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         idleAnimator.cancel()
         settle?.cancel()
         opening?.cancel()
+        sideOpening?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -175,7 +185,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         val h = height.toFloat()
         val w = width.toFloat()
         val radius = h / 2f
-        val cx = w / 2f + position * travel
+        val cx = w / 2f + position * travel + side * climb
         val middle = h / 2f
         val cy = middle - lift * climb
         val side = if (position < 0) snoozeColor else dismissColor
@@ -237,6 +247,8 @@ internal class AlarmSlider(context: Context) : View(context) {
 
     /** The ways from the snooze end: an upright pill with a label at each end and arrows that point to them. */
     private fun drawWays(canvas: Canvas, radius: Float, h: Float) {
+        // The way right lies under the upright pill, which covers where they meet.
+        if (count > 1 && sideOpen > 0f) drawSide(canvas, radius, h)
         val top = dp(1f) - climb * open
         val bottom = h - dp(1f) + if (count > 1) climb * open else 0f
         fill.set(dp(1f), top, 2 * radius - dp(1f), bottom)
@@ -261,6 +273,52 @@ internal class AlarmSlider(context: Context) : View(context) {
         canvas.drawText(ALL_LABEL, radius, bottom - dp(24f) - line, wayPaint)
         canvas.drawText(count.toString(), radius, bottom - dp(22f), wayPaint)
         drawArrow(canvas, radius, h / 2f + knobRadius + dp(12f), up = false)
+    }
+
+    /** The way right from "all", at the bottom of the upright pill, with its label at the far end. */
+    private fun drawSide(canvas: Canvas, radius: Float, h: Float) {
+        val center = h / 2f + climb
+        val right = 2 * radius - dp(1f) + climb * sideOpen
+        fill.set(dp(1f), center - radius + dp(1f), right, center + radius - dp(1f))
+        canvas.drawRoundRect(fill, radius, radius, trackPaint)
+        fillPaint.color = withAlpha(snoozeColor, 0.14f + 0.32f * side)
+        canvas.drawRoundRect(fill, radius, radius, fillPaint)
+        borderPaint.color = snoozeColor
+        canvas.drawRoundRect(fill, radius, radius, borderPaint)
+        borderPaint.color = borderColor
+        val visible = sideOpen * (1f - side)
+        wayPaint.color = withAlpha(snoozeColor, visible)
+        wayPaint.textSize = 22f * scaled
+        val room = 2 * radius - dp(12f)
+        if (wayPaint.measureText(LENGTH_LABEL) > room) wayPaint.textSize *= room / wayPaint.measureText(LENGTH_LABEL)
+        canvas.drawText(LENGTH_LABEL, right - radius, center - (wayPaint.descent() + wayPaint.ascent()) / 2f, wayPaint)
+        chevronPaint.color = withAlpha(snoozeColor, visible)
+        val x = radius + knobRadius + dp(12f)
+        path.reset()
+        path.moveTo(x - dp(2f), center - dp(7f))
+        path.lineTo(x + dp(5f), center)
+        path.lineTo(x - dp(2f), center + dp(7f))
+        canvas.drawPath(path, chevronPaint)
+    }
+
+    private fun openSide(x: Float) {
+        if (sideOpening != null || sideOpen > 0f) return
+        turnX = x
+        sideOpening = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { sideOpen = it.animatedValue as Float; invalidate() }
+            start()
+        }
+        announceForAccessibility("Arraste para a direita para escolher o tempo da soneca de todos.")
+    }
+
+    private fun closeSide() {
+        sideOpening?.cancel()
+        sideOpening = null
+        sideOpen = 0f
+        side = 0f
+        sideArmed = false
     }
 
     private fun drawArrow(canvas: Canvas, x: Float, y: Float, up: Boolean) {
@@ -293,6 +351,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         open = 0f
         lift = 0f
         liftArmed = false
+        closeSide()
     }
 
     private fun drawClock(canvas: Canvas, cx: Float, cy: Float) {
@@ -351,6 +410,17 @@ internal class AlarmSlider(context: Context) : View(context) {
                     if (count < 2) turnY = max(turnY, event.y)
                     val moved = turnY - event.y
                     lift = (sign(moved) * max(0f, abs(moved) - dp(10f)) / climb).coerceIn(-1f, 1f)
+                    // At "all", going right chooses the length for all of them; meanwhile the handle stays down.
+                    if (count > 1 && (lift <= -THRESHOLD || side > 0f)) {
+                        openSide(event.x)
+                        side = ((event.x - turnX - dp(10f)) / climb).coerceIn(0f, 1f)
+                        if (side > 0f) lift = -1f
+                        val nowSide = side >= THRESHOLD
+                        if (nowSide != sideArmed) {
+                            sideArmed = nowSide
+                            if (sideArmed) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        }
+                    } else if (sideOpen > 0f || sideOpening != null) closeSide()
                     val nowLifted = abs(lift) >= THRESHOLD
                     if (nowLifted != liftArmed) {
                         liftArmed = nowLifted
@@ -377,7 +447,10 @@ internal class AlarmSlider(context: Context) : View(context) {
                 velocity = null
                 val flung = event.actionMasked == MotionEvent.ACTION_UP && abs(position) >= 0.5f &&
                     abs(speed) > 900f && sign(speed) == sign(position)
-                if (event.actionMasked == MotionEvent.ACTION_UP && liftArmed) { if (lift > 0f) chooseLength() else completeAll() }
+                if (event.actionMasked == MotionEvent.ACTION_UP && sideArmed) chooseAllLength()
+                else if (event.actionMasked == MotionEvent.ACTION_UP && liftArmed && side == 0f) { if (lift > 0f) chooseLength() else completeAll() }
+                // Halfway right is also a change of mind.
+                else if (side > 0f) animateTo(0f, back = true)
                 // Letting go halfway is a change of mind: nothing happens and the alarm keeps ringing.
                 else if (abs(lift) > 0.25f) animateTo(0f, back = true)
                 else if (event.actionMasked == MotionEvent.ACTION_UP && (abs(position) >= THRESHOLD || flung)) complete(sign(position).toInt())
@@ -405,6 +478,10 @@ internal class AlarmSlider(context: Context) : View(context) {
         opening?.cancel()
         val fromLift = lift
         val fromOpen = open
+        val fromSide = side
+        val fromSideOpen = sideOpen
+        sideOpening?.cancel()
+        sideOpening = null
         settle = ValueAnimator.ofFloat(position, target).apply {
             duration = if (back) 320 else 140
             interpolator = if (back) OvershootInterpolator(1.6f) else DecelerateInterpolator()
@@ -413,6 +490,8 @@ internal class AlarmSlider(context: Context) : View(context) {
                 // The ways close along with the handle.
                 lift = fromLift * (1f - it.animatedFraction).coerceIn(0f, 1f)
                 open = fromOpen * (1f - it.animatedFraction).coerceIn(0f, 1f)
+                side = fromSide * (1f - it.animatedFraction).coerceIn(0f, 1f)
+                sideOpen = fromSideOpen * (1f - it.animatedFraction).coerceIn(0f, 1f)
                 invalidate()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -442,6 +521,13 @@ internal class AlarmSlider(context: Context) : View(context) {
         onChooseLength?.invoke()
     }
 
+    /** The alarms keep ringing while the user chooses the length for all of them. */
+    private fun chooseAllLength() {
+        performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
+        animateTo(0f, back = true)
+        onChooseAllLength?.invoke()
+    }
+
     private fun completeAll() {
         if (done) return
         done = true
@@ -464,7 +550,10 @@ internal class AlarmSlider(context: Context) : View(context) {
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(snoozeAction, SNOOZE_LABEL))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(dismissAction, DISMISS_LABEL))
         info.addAction(AccessibilityNodeInfo.AccessibilityAction(lengthAction, "Escolher o tempo da soneca"))
-        if (queued() > 1) info.addAction(AccessibilityNodeInfo.AccessibilityAction(snoozeAllAction, "Soneca em todos"))
+        if (queued() > 1) {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(snoozeAllAction, "Soneca em todos"))
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(allLengthAction, "Escolher o tempo da soneca de todos"))
+        }
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
@@ -472,6 +561,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         dismissAction -> { complete(1); true }
         snoozeAllAction -> { completeAll(); true }
         lengthAction -> { if (!done) chooseLength(); true }
+        allLengthAction -> { if (!done) chooseAllLength(); true }
         else -> super.performAccessibilityAction(action, arguments)
     }
 
