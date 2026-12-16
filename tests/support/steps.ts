@@ -1,4 +1,4 @@
-import type { StepResult, ToolCall } from '../../src/chatgpt/stream';
+import type { StepResult, ToolCall } from '../../src/assistant/stream';
 
 /** A model step that only answers with text. */
 export const reply = (text: string, extra: Partial<StepResult> = {}): StepResult =>

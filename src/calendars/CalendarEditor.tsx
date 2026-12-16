@@ -1,0 +1,52 @@
+import { useState } from 'react';
+import { ScrollView, View } from 'react-native';
+import { type Calendar, canCreateIn } from '../model';
+import { saveError } from '../shared/text';
+import { Button, ConfirmDialog, Field, FormActions, Icon, s, Section, SettingsGroup, Toggle, Txt, useTheme } from '../ui';
+import { Colors } from './CalendarFields';
+import { calendarOrigin } from './CalendarList';
+
+export function CalendarEditor({ original, calendars, useCount, existing, save, remove, close }: {
+  original: Calendar; calendars: Calendar[]; useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
+}) {
+  const t = useTheme();
+  const [draft, set] = useState(original);
+  const creatable = canCreateIn(draft);
+  const otherOutOfOffice = calendars.find(calendar => calendar.outOfOffice && calendar.id !== draft.id);
+  const otherPreferred = calendars.find(calendar => calendar.preferred && calendar.id !== draft.id && canCreateIn(calendar)); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
+  const action = async (run: () => Promise<void>) => {
+    setBusy(true); setError(undefined);
+    try { await run(); close(); } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
+  };
+  return <View style={s.screen}><ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
+    <Section title="Dados da agenda"><Field label="Nome" value={draft.name} onChangeText={name => set(d => ({ ...d, name }))} maxLength={60} />
+      <Colors value={draft.color} change={color => set(d => ({ ...d, color }))} />
+    </Section>
+    <View style={[s.row, { gap: 10, paddingHorizontal: 4 }]}>
+      <Icon name={draft.googleSource ? 'logo-google' : draft.imported ? 'document-text-outline' : 'phone-portrait-outline'} size={18} color={t.muted} />
+      <View style={{ flex: 1 }}><Txt size={13} muted>{calendarOrigin(draft)}{creatable ? '' : '. Mostra os eventos, mas não recebe compromissos novos.'}</Txt></View>
+    </View>
+    <SettingsGroup title="Uso da agenda">
+      {creatable && <Toggle icon="star-outline" label="Agenda preferencial" value={!!draft.preferred} onChange={preferred => set(d => ({ ...d, preferred }))}
+        hint={draft.preferred || !otherPreferred ? 'Compromissos novos começam nesta agenda.' : `Hoje é ${otherPreferred.name}. Ativar aqui troca a preferencial.`} />}
+      <Toggle icon="briefcase-outline" label="Afetada pelo Fora do escritório" value={!!draft.outOfOffice}
+        onChange={outOfOffice => set(d => ({ ...d, outOfOffice }))}
+        hint={draft.outOfOffice || !otherOutOfOffice ? 'O Fora do escritório é registrado nesta agenda. Só uma agenda pode ter esta opção.'
+          : `Hoje é ${otherOutOfOffice.name}. Só uma agenda pode ter esta opção: ativar aqui troca a agenda.`} />
+    </SettingsGroup>
+  </ScrollView>
+  <FormActions error={error}>
+    <View style={s.wrap}>
+      {existing && !draft.googleSource && <Button variant="danger" title="Excluir agenda" disabled={busy} onPress={() => {
+        if (useCount) { setError('Mova ou exclua os compromissos desta agenda antes de excluí-la.'); return; }
+        setConfirmRemoval(true);
+      }} />}
+      <Button title="Salvar agenda" busy={busy} style={{ flexGrow: 1 }}
+        onPress={() => { if (!draft.name.trim()) setError('Informe um nome.'); else void action(() => save({ ...draft, name: draft.name.trim() })); }} />
+    </View>
+  </FormActions>
+  {confirmRemoval && <ConfirmDialog title="Excluir agenda?" description={draft.name} confirmLabel="Excluir" danger icon="trash-outline"
+    close={() => setConfirmRemoval(false)} confirm={() => void action(remove)} />}
+  </View>;
+}

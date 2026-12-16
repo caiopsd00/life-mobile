@@ -1,0 +1,63 @@
+import { DateTime } from 'luxon';
+import { useState } from 'react';
+import { Pressable, View } from 'react-native';
+import { dayKey, weekdayLabels } from '../model';
+import { Button, IconButton, Txt } from './basics';
+import { ModalCard } from './modals';
+import { s } from './styles';
+import { Icon, useTheme } from './theme';
+
+export function CalendarGrid({ month, changeMonth, select, startDay, endDay, compact, counts, todayDay }: {
+  month: DateTime; changeMonth: (month: DateTime) => void; select: (day: string) => void; startDay?: string; endDay?: string;
+  compact?: boolean; counts?: ReadonlyMap<string, number>; todayDay?: string;
+}) {
+  const t = useTheme();
+  const first = month.startOf('month').startOf('week');
+  return <View style={{ gap: compact ? 2 : 4 }}>
+    {!compact && <View style={s.between}>
+      <IconButton icon="chevron-back" label="Mês anterior" onPress={() => changeMonth(month.minus({ months: 1 }))} />
+      <Txt bold>{month.setLocale('pt-BR').toFormat('LLLL yyyy')}</Txt>
+      <IconButton icon="chevron-forward" label="Próximo mês" onPress={() => changeMonth(month.plus({ months: 1 }))} />
+    </View>}
+    <View style={{ flexDirection: 'row' }}>{weekdayLabels.map(w => <View key={w} style={{ flex: 1, alignItems: 'center' }}>
+      <Txt size={11} muted>{w}</Txt>
+    </View>)}</View>
+    {Array.from({ length: 6 }, (_, row) => <View key={row} style={{ flexDirection: 'row' }}>
+      {Array.from({ length: 7 }, (_, col) => {
+        const date = first.plus({ days: row * 7 + col });
+        const day = dayKey(date);
+        const boundary = day === startDay || day === endDay;
+        const inRange = !!(startDay && endDay && day > startDay && day < endDay);
+        const count = counts?.get(day) ?? 0;
+        const current = day === todayDay;
+        const label = date.toFormat('dd/MM/yyyy');
+        const details = count === 1 ? '1 compromisso' : `${count} compromissos`;
+        return <Pressable key={day} accessibilityRole="button" accessibilityLabel={compact && counts && date.month === month.month ? `${label}, ${details}` : label}
+          accessibilityState={{ selected: boundary || inRange }} onPress={() => select(day)}
+          style={{ flex: 1, height: compact ? 32 : 41, alignItems: 'center', justifyContent: 'center',
+            borderRadius: compact ? 8 : boundary ? 22 : 0, backgroundColor: boundary ? t.primary : inRange || current ? t.tint : 'transparent' }}>
+          <Txt bold={boundary || current} size={compact ? 13 : 15} muted={date.month !== month.month && !inRange}
+            color={boundary ? t.onPrimary : inRange || current ? t.accent : undefined}>{date.day}</Txt>
+          {compact && <View style={{ height: 11 }}>
+            {count > 0 && <Txt size={9} color={boundary ? t.onPrimary : t.muted}>{count > 99 ? '99+' : count}</Txt>}
+          </View>}
+        </Pressable>;
+      })}
+    </View>)}
+  </View>;
+}
+export function DateField({ label, value, change, clear }: { label: string; value: string; change: (v: string) => void; clear?: boolean }) {
+  const [month, setMonth] = useState<DateTime>();
+  const t = useTheme();
+  const open = () => setMonth((value ? DateTime.fromISO(value) : DateTime.local()).startOf('month'));
+  return <View style={{ gap: 7, flex: 1 }}><Txt size={13} bold>{label}</Txt>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
+      <Txt bold>{value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar'}</Txt><Icon name="calendar-outline" size={17} />
+    </Pressable>
+    {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
+      <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />
+      <View style={s.row}>{clear && <Button style={{ flex: 1 }} variant="secondary" title="Limpar" onPress={() => { change(''); setMonth(undefined); }} />}
+        <Button style={{ flex: 1 }} variant="secondary" title="Fechar" onPress={() => setMonth(undefined)} /></View>
+    </ModalCard>}
+  </View>;
+}

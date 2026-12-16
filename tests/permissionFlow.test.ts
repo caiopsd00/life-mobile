@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { nextPermission, permissionAfterGrant, type SetupStatus } from '../src/permissionFlow';
+import { nextPermission, permissionAfterGrant, type SetupStatus } from '../src/permissions/permissionFlow';
 
 const complete: SetupStatus = {
   notifications: true, exact: true, fullScreen: true, overlay: true, alarmChannel: true, alarmHeadsUp: true,

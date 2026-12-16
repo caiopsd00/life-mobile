@@ -4,43 +4,47 @@ import { DateTime } from 'luxon';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { agendaGridCache } from './agendaQueries';
-import { AlarmList, type AlarmTab } from './AlarmListView';
-import { AndroidPermissions } from './AndroidPermissions';
-import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from './agendaLayout';
-import { ViewSettings, type SettingsView } from './ViewSettings';
-import { matchesAlarmSelection } from './agendaSelection';
-import { CalendarEditor, EntryEditor } from './Editor';
-import { EventAlarmEditor } from './EventAlarmEditor';
-import { editorBack } from './editorBack';
-import { occurrenceDraft, recurringOccurrence, shiftEntry, type RecurringAction, type RecurringScope } from './recurringEvents';
-import { editImportedTiming } from './icalSchedule';
-import { createMeetForGoogleEvent, googleCalendarAvailable, moveGoogleEventToAgenda, removeGoogleEvent, sendQueuedGoogleCreation, stopGoogleCreation, syncGoogleCalendars } from './googleCalendar/sync';
-import { entryEditBlock } from './googleCalendar/projection';
-import { Avatar, ProfilePhotoButton } from './ProfileAvatar';
-import { DrawerItem, WorkspaceDrawer } from './WorkspaceDrawer';
-import { Brand } from './Brand';
-import { ExitDialog, Profile } from './Profile';
-import { SignIn } from './SignIn';
-import { readProfilePhoto, type ProfilePhoto } from './profilePhoto';
-import { alarms, configureAlerts, loadAlarm, restoreSavedAlarm, takeQuickAlarmsSaved } from './alarms';
-import * as auth from './auth';
-import { alarmSource, changeEntryAlert, colors, dayKey, entryAlerts, eventAlarms, eventStatus, reminderCalendarLabel, freshEntry, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm } from './model';
-import { CalendarList } from './CalendarList';
-import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries, type ReviewField, type ReviewItem } from './review';
-import { ReviewSetup } from './ReviewSetup';
+import { agendaGridCache } from './agenda/agendaQueries';
+import { AlarmList, type AlarmTab } from './alarms/AlarmListView';
+import { AndroidPermissions } from './permissions/AndroidPermissions';
+import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from './settings/displaySettings';
+import { ViewSettings, type SettingsView } from './settings/ViewSettings';
+import { matchesAlarmSelection } from './agenda/agendaSelection';
+import { CalendarEditor } from './calendars/CalendarEditor';
+import { EntryEditor } from './editor/Editor';
+import { EventAlarmEditor } from './alarms/EventAlarmEditor';
+import { editorBack } from './editor/editorBack';
+import { Avatar, ProfilePhotoButton } from './account/ProfileAvatar';
+import { DrawerItem, WorkspaceDrawer } from './workspace/WorkspaceDrawer';
+import { Brand } from './ui/Brand';
+import { ExitDialog, Profile } from './account/Profile';
+import { SignIn } from './account/SignIn';
+import { useProfilePhoto } from './account/useProfilePhoto';
+import { alarms, loadAlarm, restoreSavedAlarm } from './alarms/alarms';
+import * as auth from './account/auth';
+import {
+  alarmSource, colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
+} from './model';
 import * as db from './storage';
-import { useLocalQuery } from './useLocalQuery';
-import { activationNotice, changedAlarmEntries, dismissNextRing, onlyGroupChanged, quickAlarm, quickAlarmTime, setAlarmActive, type AlarmCardState } from './alarmList';
-import { waitLabel } from './alarmLabels';
-import { creationDefaults } from './creationDefaults';
-import { Button, Card, Chip, ErrorLabel, FormActions, Icon, IconButton, LoadState, TimePickerDialog, Txt, s, useTheme, type IconName } from './ui';
+import { useLocalQuery } from './shared/useLocalQuery';
+import { alarmActions } from './alarms/alarmActions';
+import { onlyGroupChanged } from './alarms/alarmEdits';
+import { quickAlarm } from './alarms/quickAlarm';
+import { waitLabel } from './alarms/alarmLabels';
+import { creationDefaults, newCommitment } from './settings/creationDefaults';
+import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme, type IconName } from './ui';
+import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
+import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
+import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
+import { recordActions } from './workspace/recordActions';
+import { ReviewScreen } from './review/ReviewScreen';
+import { useAlertPlan } from './workspace/useAlertPlan';
+import { useGoogleSync } from './workspace/useGoogleSync';
+import { useReview } from './review/useReview';
 
-const Agenda = lazy(() => import('./Agenda').then(module => ({ default: module.Agenda })));
-const Timeline = lazy(() => import('./Timeline').then(module => ({ default: module.Timeline })));
-const Assistant = lazy(() => import('./Assistant').then(module => ({ default: module.Assistant })));
-const GoogleCalendarSync = lazy(() => import('./GoogleCalendarSync').then(module => ({ default: module.GoogleCalendarSync })));
-const ImportCalendars = lazy(() => import('./ImportCalendars').then(module => ({ default: module.ImportCalendars })));
+const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
+const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
+const Assistant = lazy(() => import('./assistant/Assistant').then(module => ({ default: module.Assistant })));
 
 type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'profile';
 const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
@@ -53,12 +57,6 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
 };
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
 const initialPage = primary[0];
-const calendarTabs = [
-  { id: 'list', label: 'Agendas' },
-  { id: 'import', label: 'Importar' },
-  { id: 'google', label: 'Google Agenda' },
-] as const;
-type CalendarTab = (typeof calendarTabs)[number]['id'];
 /** One alarm of a commitment, open on its own. */
 type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string };
 type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
@@ -66,8 +64,6 @@ type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
     /** The alarm whose link opened this commitment; going back returns to it. */
     from?: EventAlarmState };
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
-/** The review of what one screen shows. Until the fields are chosen, the first step asks for them. */
-type ReviewSession = { key: symbol; screen: FilteredScreen; items: ReviewItem[] | null; index: number; fields?: ReadonlySet<ReviewField> };
 const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
 
@@ -93,6 +89,7 @@ function Root() {
     setAccount(verified);
     await auth.writeSession(verified, 'active');
     setSession('active');
+    void alarms?.restoreEventNotices().catch(() => undefined);
   }, []);
   const leave = async (status: 'locked' | 'signedOut') => {
     if (!account) return;
@@ -110,41 +107,37 @@ function Root() {
 function Workspace({ account, accountChanged, leave }: {
   account: auth.Account; accountChanged: (value: auth.Account) => void; leave: (status: 'locked' | 'signedOut') => Promise<void>;
 }) {
-  const t = useTheme(); const [page, setPage] = useState<Page>(initialPage); const [selected, select] = useState(today);
+  const t = useTheme();
+  const { top } = useSafeAreaInsets();
+  const [page, setPage] = useState<Page>(initialPage);
+  const [selected, select] = useState(today);
   const [agendaVisited, setAgendaVisited] = useState(false);
-  const [display, setDisplay] = useState(defaultDisplaySettings);
-  const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
-  const eventAlarmDefaults = useMemo(() => ({ ...defaults.alarm, alarmOffset: defaults.event.alarmOffset }), [defaults]);
-  // Mount the views only with the saved settings, so the agenda does not load twice.
-  const [displayLoaded, setDisplayLoaded] = useState(false);
-  const { agenda: agendaView, timeline: timelineFilters, screens } = display;
-  const displayChanged = useRef(false);
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
-  const [importOpened, setImportOpened] = useState(false);
-  const [drawer, setDrawer] = useState(false); const [editor, setEditor] = useState<EditorState>();
+  const [drawer, setDrawer] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exitOpen, setExitOpen] = useState(false);
+  const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
+  const [editor, setEditor] = useState<EditorState>();
   /** Back one step: from a commitment opened by its alarm to the alarm, and from there to the screen underneath. */
   const closeEditor = useCallback(() => setEditor(current => current?.type === 'entry' ? current.from : undefined), []);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [alarmTab, setAlarmTab] = useState<AlarmTab>('all');
-  const [openAlarmGroup, setOpenAlarmGroup] = useState<string>();
-  const [createdAlarm, setCreatedAlarm] = useState<string>();
-  const showCreatedAlarm = (entry: Entry) => { setAlarmTab('all'); setCreatedAlarm(entry.id); };
-  const [quickTime, setQuickTime] = useState<string>();
-  const [quickError, setQuickError] = useState<string>();
-  const savingQuickAlarm = useRef(false);
-  const [quickBusy, setQuickBusy] = useState(false);
-  const [alarmNotice, setAlarmNotice] = useState<{ text: string; undo?: () => Promise<void> }>();
-  // While alarms are selected, the back button clears the selection and the new alarm button gives way to the actions.
-  const alarmSelection = useRef<() => void>(undefined);
-  const [alarmSelecting, setAlarmSelecting] = useState(false);
+
+  const [display, setDisplay] = useState(defaultDisplaySettings);
+  // Mount the views only with the saved settings, so the agenda does not load twice.
+  const [displayLoaded, setDisplayLoaded] = useState(false);
+  const displayChanged = useRef(false);
   useEffect(() => {
-    if (!alarmNotice) return;
-    const timer = setTimeout(() => setAlarmNotice(undefined), alarmNotice.undo ? 8500 : 5500);
-    return () => clearTimeout(timer);
-  }, [alarmNotice]);
-  const [exitOpen, setExitOpen] = useState(false);
-  const openExit = () => { setDrawer(false); setExitOpen(true); };
+    let disposed = false;
+    void db.loadDisplaySettings().then(saved => {
+      if (!disposed && saved && !displayChanged.current) setDisplay(saved);
+    }).catch(() => { /* The default remains available. */ }).finally(() => { if (!disposed) setDisplayLoaded(true); });
+    return () => { disposed = true; };
+  }, []);
+  const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
+  const eventAlarmDefaults = useMemo(() => ({ ...defaults.alarm, alarmOffset: defaults.event.alarmOffset }), [defaults]);
+  const { agenda: agendaView, timeline: timelineFilters, screens } = display;
+
+  const profilePhoto = useProfilePhoto(account);
   const [lockError, setLockError] = useState<string>();
   const locking = useRef(false);
   const lockApp = async () => {
@@ -156,40 +149,10 @@ function Workspace({ account, accountChanged, leave }: {
     catch { setLockError('Não foi possível bloquear o Life. Tente novamente.'); }
     finally { locking.current = false; }
   };
-  const [review, setReview] = useState<ReviewSession>();
-  // The fields chosen last, kept apart for commitments and alarms while the app is open.
-  const reviewChoices = useRef<{ events: ReviewField[]; alarms: ReviewField[] }>({ events: [], alarms: [] });
-  // "This and following" ends a series and continues it in a new one.
-  const continuedSeries = useRef(new Map<string, string>());
-  const [data, setData] = useState<Awaited<ReturnType<typeof db.loadOverview>>>(); const [error, setError] = useState<string>();
-  const calendars = data?.calendars;
-  // Each screen shows the agendas of its own filter.
-  const agendaCalendars = useMemo(() => calendars && screenCalendars('agenda', calendars, screens.agenda), [calendars, screens.agenda]);
-  const timelineCalendars = useMemo(() => calendars && screenCalendars('timeline', calendars, screens.timeline), [calendars, screens.timeline]);
-  const selection = screens.agenda.selection;
-  const defaultGridCache = useMemo(() => agendaVisited && agendaCalendars ? agendaGridCache(agendaCalendars, selection, '', t.accent, account.id) : undefined,
-    [agendaVisited, agendaCalendars, selection.alarm, selection.inPerson, selection.unassigned, t.accent, account.id]);
-  const [alarmError, setAlarmError] = useState<string>();
-  const [alarmRevision, setAlarmRevision] = useState(0);
-  const lastAlarmRequest = useRef<{ data: NonNullable<typeof data>; revision: number; done: Promise<void> }>(null);
-  useEffect(() => {
-    let disposed = false;
-    void db.loadDisplaySettings().then(saved => {
-      if (!disposed && saved && !displayChanged.current) setDisplay(saved);
-    }).catch(() => { /* The default remains available. */ }).finally(() => { if (!disposed) setDisplayLoaded(true); });
-    return () => { disposed = true; };
-  }, []);
-  const [profilePhoto, setProfilePhoto] = useState<ProfilePhoto>();
-  useEffect(() => {
-    let disposed = false;
-    const idle = requestIdleCallback(() => {
-      void readProfilePhoto(account.id).then(photo => {
-        if (!disposed) setProfilePhoto(photo);
-      }).catch(() => { /* The avatar uses the local fallback. */ });
-    }, { timeout: 800 });
-    return () => { disposed = true; cancelIdleCallback(idle); };
-  }, [account.id]);
-  const [googleRevision, setGoogleRevision] = useState(0);
+
+  // What the database holds, the plan of alerts Android has from it and what Google sends.
+  const [data, setData] = useState<db.Overview>();
+  const [error, setError] = useState<string>();
   const readLocal = useCallback(async () => {
     const next = await db.loadOverview();
     setData(previous => previous?.revision === next.revision && previous.calendars === next.calendars ? previous : next);
@@ -199,96 +162,77 @@ function Workspace({ account, accountChanged, leave }: {
   const refresh = useCallback(() => {
     void readLocal().catch(() => setError('Não foi possível ler o banco local.'));
   }, [readLocal]);
-  const refreshAlarms = useCallback(() => setAlarmRevision(value => value + 1), []);
-  const scheduleAlerts = useCallback((next: NonNullable<typeof data>, revision: number) => {
-    const previous = lastAlarmRequest.current;
-    if (!alarms) return;
-    if (previous?.revision === revision && previous.data.revision === next.revision
-      && previous.data.calendars.length === next.calendars.length
-      && previous.data.calendars.every((calendar, index) => calendar.id === next.calendars[index].id && calendar.mode === next.calendars[index].mode
-        && reminderCalendarLabel(calendar) === reminderCalendarLabel(next.calendars[index]))) return previous.done;
-    const done = configureAlerts().then(() => {
-      if (takeQuickAlarmsSaved()) refresh();
-      if (lastAlarmRequest.current?.done === done) setAlarmError(undefined);
-    }).catch(() => {
-      if (lastAlarmRequest.current?.done !== done) return;
-      lastAlarmRequest.current = null;
-      setAlarmError('Os dados estão salvos. O Android não confirmou os alertas. Tente armá-los novamente.');
-    });
-    lastAlarmRequest.current = { data: next, revision, done };
-    return done;
-  }, [refresh]);
+  const plan = useAlertPlan(data, refresh);
+  const google = useGoogleSync(refresh);
+  const revision = data?.revision ?? 0;
+  const calendars = data?.calendars;
+
+  // Each screen shows the agendas of its own filter.
+  const agendaCalendars = useMemo(() => calendars && screenCalendars('agenda', calendars, screens.agenda), [calendars, screens.agenda]);
+  const timelineCalendars = useMemo(() => calendars && screenCalendars('timeline', calendars, screens.timeline), [calendars, screens.timeline]);
+  const selection = screens.agenda.selection;
+  const defaultGridCache = useMemo(() => agendaVisited && agendaCalendars ? agendaGridCache(agendaCalendars, selection, '', t.accent, account.id) : undefined,
+    [agendaVisited, agendaCalendars, selection.alarm, selection.inPerson, selection.unassigned, t.accent, account.id]);
+
+  const [alarmTab, setAlarmTab] = useState<AlarmTab>('all');
+  const [openAlarmGroup, setOpenAlarmGroup] = useState<string>();
+  const [createdAlarm, setCreatedAlarm] = useState<string>();
+  const showCreatedAlarm = (entry: Entry) => { setAlarmTab('all'); setCreatedAlarm(entry.id); };
+  const [alarmNotice, notifyAlarm] = useAlarmNotice();
+  const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
+  // While alarms are selected, the back button clears the selection and the new alarm button gives way to the actions.
+  const alarmSelection = useRef<() => void>(undefined);
+  const [alarmSelecting, setAlarmSelecting] = useState(false);
+  const alarmList = useLocalQuery(data && page === 'alarms'
+    ? JSON.stringify(data.calendars.map(c => [c.id, c.mode])) : undefined, revision, () => db.loadAlarmEntries(data!));
+  const visibleAlarms = useMemo(() => {
+    if (!calendars || !alarmList.value) return [];
+    const shown = new Map(screenCalendars('alarms', calendars, screens.alarms).map(calendar => [calendar.id, calendar]));
+    return alarmList.value.filter(entry => matchesAlarmSelection(entry,
+      entry.calendarId === null ? undefined : shown.get(entry.calendarId), screens.alarms.selection.unassigned, screens.alarms.standalone));
+  }, [calendars, alarmList.value, screens.alarms]);
+
+  const review = useReview({ data, alarms: alarmList.value && visibleAlarms, agendaCalendars, agendaSelection: selection,
+    timelineCalendars, timelineScreen: screens.timeline, timelineStatuses: timelineFilters.statuses });
+  const { close: closeReview } = review;
+
   // Runs when the app opens, returns or is unlocked: a tap on an alarm notification opens that alarm.
   const openTappedAlarm = useCallback(async () => {
-    const source = alarms?.takeOpenedAlarm?.();
+    const source = alarms?.takeOpenedAlarm();
     if (!source) return;
     const target = await loadAlarm(source).catch(() => undefined);
     const show = () => {
-      setDrawer(false); setSettingsOpen(false); setQuickTime(undefined); setExitOpen(false); setReview(undefined);
+      setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview();
       setPage('alarms');
       setEditor(target && alarmEditor(target.entry, target.alarm.id));
-      if (!target) setAlarmNotice({ text: 'Este despertador não existe mais.' });
+      if (!target) notifyAlarm({ text: 'Este despertador não existe mais.' });
     };
     if (!editorBack.current?.(show)) show();
-  }, []);
-  useEffect(() => { void openTappedAlarm(); }, [openTappedAlarm]);
-  const startup = useRef(true);
+  }, [closeReview, notifyAlarm]);
+  const { resend: resendPlan } = plan;
   useEffect(() => {
-    if (!data || !alarms) return;
-    // Android keeps the last plan while the first screen reads its local alarms.
-    let idle: ReturnType<typeof requestIdleCallback> | undefined;
-    const plan = () => { idle = requestIdleCallback(() => { startup.current = false; void scheduleAlerts(data, alarmRevision); }, { timeout: 1000 }); };
-    const timer = startup.current ? setTimeout(plan, 2500) : undefined;
-    if (!timer) plan();
-    return () => { clearTimeout(timer); if (idle !== undefined) cancelIdleCallback(idle); };
-  }, [data, alarmRevision, scheduleAlerts]);
-  useEffect(() => {
-    let disposed = false;
-    let syncing = false;
-    let readyForOnline = false;
-    const updateOnline = () => {
-      if (!readyForOnline || !googleCalendarAvailable || syncing) return;
-      syncing = true;
-      void syncGoogleCalendars().then(result => {
-        if (disposed || !result.accounts) return;
-        if (result.changed) refresh();
-        setGoogleRevision(value => value + 1);
-      }).catch(() => { if (!disposed) refresh(); }).finally(() => { syncing = false; });
-    };
     const resume = () => {
       refresh();
       // Alarms created on event notifications while the app was closed enter the agenda now.
-      if (alarms?.quickAlarms?.().length) refreshAlarms();
-      updateOnline();
+      if (alarms?.quickAlarms().length) resendPlan();
       void openTappedAlarm();
     };
     refresh();
-    let initialSync: ReturnType<typeof requestIdleCallback> | undefined;
-    const firstSync = setTimeout(() => {
-      initialSync = requestIdleCallback(() => {
-        readyForOnline = true;
-        if (AppState.currentState !== 'background') updateOnline();
-      }, { timeout: 1000 });
-    }, 3000);
+    void openTappedAlarm();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
-    const poll = googleCalendarAvailable ? setInterval(() => {
-      if (AppState.currentState === 'active') updateOnline();
-    }, 120_000) : undefined;
-    return () => {
-      disposed = true; clearTimeout(firstSync);
-      if (initialSync !== undefined) cancelIdleCallback(initialSync);
-      listener.remove(); clearInterval(poll);
-    };
-  }, [refresh, refreshAlarms, openTappedAlarm]);
-  const covered = !!(review || editor);
+    return () => listener.remove();
+  }, [refresh, resendPlan, openTappedAlarm]);
+
+  const covered = !!(review.session || editor);
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
   // Under an editor the page keeps its height: shrinking with the keyboard would move its scroll.
   const [pageHeight, setPageHeight] = useState<number>();
+  const reviewing = !!review.session;
   const leaveTop = useCallback(() => {
     // In the review, closing one event goes to the next; the back button leaves the review.
-    const exit = review ? () => setReview(undefined) : undefined;
+    const exit = reviewing ? closeReview : undefined;
     if (!editorBack.current?.(exit)) (exit ?? closeEditor)();
-  }, [review, closeEditor]);
+  }, [reviewing, closeReview, closeEditor]);
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawer) { setDrawer(false); return true; }
@@ -300,262 +244,145 @@ function Workspace({ account, accountChanged, leave }: {
     });
     return () => back.remove();
   }, [calendarTab, drawer, covered, leaveTop, page]);
-  const revision = data?.revision ?? 0;
-  const alarmList = useLocalQuery(data && page === 'alarms'
-    ? JSON.stringify(data.calendars.map(c => [c.id, c.mode])) : undefined, revision, () => db.loadAlarmEntries(data!));
+
   const unassigned = useLocalQuery(settingsOpen ? `unassigned:${page}` : undefined, revision, () => db.hasUnassignedEntries(page === 'alarms'));
   const count = useLocalQuery(editor?.type === 'calendar' ? editor.value.id : undefined, revision,
     () => db.calendarUseCount(editor!.value.id));
-  const visibleAlarms = useMemo(() => {
-    if (!data || !alarmList.value) return [];
-    const calendars = new Map(screenCalendars('alarms', data.calendars, screens.alarms).map(calendar => [calendar.id, calendar]));
-    return alarmList.value.filter(entry => matchesAlarmSelection(entry,
-      entry.calendarId === null ? undefined : calendars.get(entry.calendarId), screens.alarms.selection.unassigned, screens.alarms.standalone));
-  }, [data?.calendars, alarmList.value, screens.alarms]);
+  const contextId = review.session ? review.item?.occurrenceEntryId : editor && editor.type !== 'calendar' ? editor.value.id : undefined;
+  // Each step reads the commitment again: the one before may have changed another alarm of it.
+  const context = useLocalQuery(review.session ? contextId && `${review.session.index}:${contextId}` : contextId, revision, () => db.loadEntryContext(contextId!));
+  const eventAlarm = useMemo(() => {
+    const alarmId = editor?.type === 'alarm' ? editor.alarmId : undefined;
+    const entry = alarmId ? context.value?.entry : undefined;
+    const calendar = calendars?.find(item => item.id === entry?.calendarId);
+    const alarm = entry && entryAlerts(entry, calendar).alarm ? eventAlarms(entry).find(item => item.id === alarmId) : undefined;
+    return entry && alarm && { entry, alarm, calendar };
+  }, [editor, context.value, calendars]);
+  // The commitment, opened from this alarm, was deleted or lost the alarm: there is nothing to go back to but the list.
+  const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
+  useEffect(() => { if (eventAlarmGone) setEditor(undefined); }, [eventAlarmGone]);
+
+  const write = async (job: () => Promise<unknown>) => {
+    await job();
+    // The plan is sent in the background; a failure appears in the alarm banner.
+    void plan.send(await readLocal());
+  };
+  const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
+    seriesContinued: review.seriesContinued });
+  const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged: () => setAlarmQueueRevision(value => value + 1),
+    rearm: () => void readLocal().then(plan.send).catch(refresh) });
+
+  /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
+  const changeDisplay = (change: Partial<DisplaySettings>) => {
+    displayChanged.current = true;
+    setDisplay(current => ({ ...current, ...change }));
+    void db.saveDisplaySettings({ ...display, ...change }).catch(() => undefined);
+  };
   const applySettings = async (next: DisplaySettings) => {
     await db.saveDisplaySettings(next);
     displayChanged.current = true;
     // The native queue keeps the default snooze used by snoozed groups.
-    if (creationDefaults(next.defaults).alarm.snooze !== defaults.alarm.snooze) refreshAlarms();
+    if (creationDefaults(next.defaults).alarm.snooze !== defaults.alarm.snooze) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.
-    if (data?.calendars.some(calendar => !calendar.visible)) await readLocal();
-    if (next.timeline !== timelineFilters || next.screens.timeline !== screens.timeline) {
-      setTimelinePosition(undefined);
-    }
+    if (calendars?.some(calendar => !calendar.visible)) await readLocal();
+    if (next.timeline !== timelineFilters || next.screens.timeline !== screens.timeline) setTimelinePosition(undefined);
     setDisplay(next);
   };
-  const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
-  const startReview = () => {
-    continuedSeries.current.clear();
-    setReview({ key: Symbol(), screen: reviewScreen, items: null, index: 0 });
-    setDrawer(false);
-  };
-  const reviewKey = review?.key;
-  const [reviewRetry, retryReview] = useState(0);
-  const [reviewError, setReviewError] = useState(false);
-  const reviewedScreen = review?.screen;
-  const reviewAlarms = reviewedScreen === 'alarms' ? alarmList.value && visibleAlarms : undefined;
-  useEffect(() => {
-    if (!reviewKey || !data || reviewedScreen === 'alarms' && !reviewAlarms) return;
-    const request = new AbortController();
-    setReviewError(false);
-    const idle = requestIdleCallback(() => {
-      const now = DateTime.local();
-      const read = async (): Promise<ReviewItem[] | undefined> => {
-        if (reviewAlarms) return alarmReviewQueue(reviewAlarms, now);
-        if (reviewedScreen === 'agenda') {
-          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), agendaReviewFilter(agendaCalendars!, selection), now, request.signal);
-        }
-        const entries = await db.loadTimelineCandidates('9999-12-31');
-        return reviewFromPages([withSeries(entries)], timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', screens.timeline)),
-          now, request.signal, timelineFilters.statuses);
-      };
-      void read().then(items => {
-        if (!items || request.signal.aborted) return;
-        setReview(current => {
-          if (!current || current.key !== reviewKey) return current;
-          return { ...current, items: current.items && current.fields ? updateReviewQueue(current.items, current.index, items, continuedSeries.current) : items };
-        });
-      }).catch(() => { if (!request.signal.aborted) setReviewError(true); });
-    }, { timeout: 700 });
-    return () => { request.abort(); cancelIdleCallback(idle); };
-  }, [reviewKey, reviewedScreen, data, reviewAlarms, agendaCalendars, selection, timelineCalendars, screens.timeline, timelineFilters.statuses, reviewRetry]);
-  const reviewItem = review?.fields && review.items?.[review.index];
-  const nextReview = () => {
-    if (!review?.items) return;
-    const index = review.index + 1;
-    setReview(current => current?.key === review.key ? { ...current, index } : current);
-    if (review.items.slice(index).some(item => item.endsAt <= Date.now())) retryReview(value => value + 1);
-  };
-  const contextId = review ? reviewItem?.occurrenceEntryId : editor && editor.type !== 'calendar' ? editor.value.id : undefined;
-  // Each step reads the commitment again: the one before may have changed another alarm of it.
-  const context = useLocalQuery(review ? contextId && `${review.index}:${contextId}` : contextId, revision, () => db.loadEntryContext(contextId!));
-  const reviewEntry = review ? context.value?.entry : undefined;
-  const entryParent = context.value?.parent;
-  const entryExists = !!context.value?.entry;
-  const eventAlarm = useMemo(() => {
-    const alarmId = editor?.type === 'alarm' ? editor.alarmId : undefined;
-    const entry = alarmId ? context.value?.entry : undefined;
-    const calendar = data?.calendars.find(item => item.id === entry?.calendarId);
-    const alarm = entry && entryAlerts(entry, calendar).alarm ? eventAlarms(entry).find(item => item.id === alarmId) : undefined;
-    return entry && alarm && { entry, alarm, calendar };
-  }, [editor, context.value, data?.calendars]);
-  // The commitment, opened from this alarm, was deleted or lost the alarm: there is nothing to go back to but the list.
-  const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
-  useEffect(() => { if (eventAlarmGone) setEditor(undefined); }, [eventAlarmGone]);
-  const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
-    if (!data) return;
-    if (page === 'calendars') {
-      setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[data.calendars.length % colors.length], mode: 'silent', visible: true,
-        order: data.calendars.length } }); return;
-    }
-    if (page === 'alarms') {
-      setQuickError(undefined);
-      setQuickTime(quickAlarmTime());
-      return;
-    }
-    const calendar = preferredCreationCalendar(data.calendars);
-    // Commitments go to Google agendas the Life writes to, or to agendas created in the Life.
-    if (!calendar) { navigate('calendars'); return; }
-    const fresh = freshEntry(randomUUID(), calendar.id, day);
-    let record: Entry = { ...fresh, ...defaults.alarm, offsets: defaults.event.offsets, alarmOffset: defaults.event.alarmOffset, mode: 'silent' };
-    if (defaults.event.notify) record = changeEntryAlert(record, calendar, 'notification', true);
-    if (defaults.event.wake) record = changeEntryAlert(record, calendar, 'alarm', true);
-    // A commitment created from the Cronograma should appear there.
-    if (page === 'timeline') Object.assign(record, { attendance: 'inPerson', includeInTimeline: true });
-    const start = time ? DateTime.fromISO(`${day}T${time}`) : DateTime.fromISO(`${fresh.startDay}T${fresh.startTime}`);
-    const end = start.plus({ minutes: defaults.event.duration });
-    Object.assign(record, { startDay: dayKey(start), startTime: start.toFormat('HH:mm'), endDay: dayKey(end), endTime: end.toFormat('HH:mm') });
-    setEditor({ type: 'entry', value: record });
-  };
-  const open = (value: Entry, occurrence?: string, occurrenceStatus?: string) => setEditor({ type: 'entry', value, occurrence, occurrenceStatus });
-  const write = async (job: () => Promise<unknown>) => {
-    await job();
-    // The plan is sent in the background; a failure appears in the alarm banner.
-    void scheduleAlerts(await readLocal(), alarmRevision);
-  };
-  const confirmQuickAlarm = async (time: string) => {
-    if (savingQuickAlarm.current) return;
-    savingQuickAlarm.current = true;
-    setQuickBusy(true); setQuickError(undefined);
-    try {
-      const entry = quickAlarm(randomUUID(), time, defaults.alarm);
-      await db.saveEntry(entry);
-      // The editor starts from the saved entry. The stored alert is armed before opening it.
-      try { await scheduleAlerts(await readLocal(), alarmRevision); }
-      catch { setAlarmError('O alarme foi salvo. Não foi possível atualizar os disparos no Android.'); }
-      const now = DateTime.local();
-      const next = nextAlarmFiring(entry, now);
-      setAlarmNotice({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo' });
-      setQuickTime(undefined);
-      showCreatedAlarm(entry);
-      setEditor({ type: 'entry', value: entry, alreadySaved: true });
-    } catch {
-      setQuickError('Não foi possível salvar o despertador. Tente novamente.');
-    } finally {
-      savingQuickAlarm.current = false;
-      setQuickBusy(false);
-    }
-  };
-  /** Re-reads the agenda and sends the new plan of alerts to Android in the background. */
-  const rearmInBackground = () => void readLocal().then(next => scheduleAlerts(next, alarmRevision)).catch(refresh);
-  const removeAlarm = async ({ entry, alarm }: Pick<AlarmCardState, 'entry' | 'alarm'>) => {
-    const removed = await db.removeAlarmCard(entry.id, alarm.id);
-    setAlarmNotice({ text: 'Alarme excluído', undo: async () => {
-      await db.restoreAlarmCard(removed);
-      rearmInBackground();
-    } });
-    rearmInBackground();
-  };
-  // Several alarms at once. They go one by one; undoing puts them back in the opposite order, so the alarms of
-  // the same commitment return as they were.
-  const removeAlarms = async (cards: Pick<AlarmCardState, 'entry' | 'alarm'>[]) => {
-    const removed: Awaited<ReturnType<typeof db.removeAlarmCard>>[] = [];
-    try {
-      for (const { entry, alarm } of cards) removed.push(await db.removeAlarmCard(entry.id, alarm.id));
-    } finally {
-      if (removed.length) setAlarmNotice({ text: removed.length === 1 ? 'Alarme excluído' : `${removed.length} alarmes excluídos`, undo: async () => {
-        for (const item of [...removed].reverse()) await db.restoreAlarmCard(item);
-        rearmInBackground();
-      } });
-      rearmInBackground();
-    }
-  };
-  const changeAlarms = (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry, after?: () => Promise<void>) => write(async () => {
-    for (const entry of changedAlarmEntries(cards, change)) await db.saveEntry(entry);
-    await after?.();
-  });
-  /** Sends the commitments waiting in the Google outbox; a failure leaves them there for the next sync. */
-  const sendGoogleOutbox = () => void sendQueuedGoogleCreation().then(result => {
-    if (result.changed) refresh();
-    setGoogleRevision(value => value + 1);
-  }).catch(() => undefined);
-  /** Saves a record; notifications or a color changed in a Google event leave for Google right away. */
-  const saveRecord = async (entry: Entry, original?: Entry) => {
-    if (await db.saveEntry(entry, original)) sendGoogleOutbox();
-  };
-  /** A Google event is deleted in Google first; any other record only in the Life. */
-  const removeRecord = (entry: Entry, notify?: boolean) => write(() => entry.googleSource ? removeGoogleEvent(entry.id, undefined, notify) : db.deleteEntry(entry.id));
-  /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it. */
-  const moveCalendar = async (id: string, calendarId: string, notify?: boolean) => {
-    await write(() => moveGoogleEventToAgenda(id, calendarId, notify));
-    void syncGoogleCalendars().then(result => {
-      if (result.changed) refresh();
-      setGoogleRevision(value => value + 1);
-    }).catch(() => undefined);
-  };
-  /** Changes a series; deleting part of a Google series goes to Google first. */
-  const changeSeries = (action: RecurringAction, done?: () => Promise<void>) => write(async () => {
-    if (action.scope === 'following' && action.newId) continuedSeries.current.set(action.series.id, action.newId);
-    if (!action.edited && action.series.googleSource) await removeGoogleEvent(action.original.id, action, action.notify);
-    else if (await db.changeRecurringEvent(action)) sendGoogleOutbox();
-    await done?.();
-  });
-  /** Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. */
-  const moveRecord = async (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) => {
-    const { entry, parent } = await db.loadEntryContext(item.entry.id);
-    if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');
-    const home = data?.calendars.find(c => c.id === entry.calendarId);
-    if (entry.googleSource && !home?.googleWritable) throw new Error('Esta agenda do Google não recebe alterações do Life.');
-    const blocked = entryEditBlock(parent ?? entry, home);
-    if (blocked) throw new Error(blocked);
-    const told = notify !== undefined ? { googleNotify: notify } : {};
-    if (!scope) return write(() => saveRecord({ ...editImportedTiming(entry, shiftEntry(entry, shift)), ...told }, entry));
-    const occurrence = parent ? undefined : recurringOccurrence(entry, item.day, item.statusKey);
-    const edited = { ...shiftEntry(occurrenceDraft(entry, occurrence, parent), shift), ...told };
-    await changeSeries({ series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined });
-  };
-  const publish = async (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean) => {
-    await db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail, quiet);
-    refresh();
-    sendGoogleOutbox();
-  };
-  const createMeet = async (id: string) => {
-    await createMeetForGoogleEvent(id, randomUUID());
-    await readLocal();
-  };
-  const managedEditorEntry = editor?.type === 'entry' && (editor.value.googleSource || editor.value.googlePending)
-    ? context.value?.entry : undefined;
   const navigate = (p: Page) => {
     if (p === 'agenda') setAgendaVisited(true);
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
-    if (p === 'calendars' && page !== 'calendars') { setCalendarTab('list'); setImportOpened(false); }
+    if (p === 'calendars' && page !== 'calendars') setCalendarTab('list');
     setPage(p); setDrawer(false); setEditor(undefined);
   };
-  const closeReview = () => setReview(undefined);
-  /** An alarm switched on in the review rings again even if its next ring had been dismissed. */
-  const reviveReviewed = async (entry?: Entry) => {
-    const alarmId = reviewItem?.alarmId;
-    if (!entry || !alarmId || !reviewEntry) return;
-    const find = (item: Entry) => eventAlarms(item).find(alarm => alarm.id === alarmId);
-    const on = (item: Entry) => item.enabled && find(item) && find(item)!.alarmEnabled !== false;
-    const alarm = find(entry);
-    if (alarm && on(entry) && !on(reviewEntry)) await restoreSavedAlarm(alarmSource(reviewEntry, alarm));
+  const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
+    if (!calendars) return;
+    if (page === 'calendars') {
+      setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[calendars.length % colors.length], mode: 'silent', visible: true,
+        order: calendars.length } });
+      return;
+    }
+    if (page === 'alarms') { setQuickAlarmOpen(true); return; }
+    const calendar = preferredCreationCalendar(calendars);
+    // Commitments go to Google agendas the Life writes to, or to agendas created in the Life.
+    if (!calendar) { navigate('calendars'); return; }
+    // A commitment created from the Cronograma should appear there.
+    setEditor({ type: 'entry', value: newCommitment(randomUUID(), calendar, day, defaults, { time, inTimeline: page === 'timeline' }) });
   };
+  const saveQuickAlarm = async (time: string) => {
+    const entry = quickAlarm(randomUUID(), time, defaults.alarm);
+    await db.saveEntry(entry);
+    // The editor starts from the saved entry. The stored alert is armed before opening it.
+    try { await plan.send(await readLocal()); }
+    catch { plan.setError('O alarme foi salvo. Não foi possível atualizar os disparos no Android.'); }
+    const now = DateTime.local();
+    const next = nextAlarmFiring(entry, now);
+    notifyAlarm({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo' });
+    setQuickAlarmOpen(false);
+    showCreatedAlarm(entry);
+    setEditor({ type: 'entry', value: entry, alreadySaved: true });
+  };
+  const open = (value: Entry, occurrence?: string, occurrenceStatus?: string) => setEditor({ type: 'entry', value, occurrence, occurrenceStatus });
+  /** A commitment finished in the Cronograma leaves the screen, which then opens again at the current moment. */
+  const leftTimeline = (before: Entry, after: Entry | undefined, occurrence?: string) => {
+    if (page === 'timeline' && (!after || eventStatus(after, occurrence) === 'done' && eventStatus(before, occurrence) !== 'done')) setTimelinePosition(undefined);
+  };
+
   const assistantVisible = page === 'assistant' && !covered;
-  const { top } = useSafeAreaInsets();
-  const [assistantKeyboard, setAssistantKeyboard] = useState(false);
-  useEffect(() => {
-    if (!assistantVisible) { setAssistantKeyboard(false); return; }
-    setAssistantKeyboard(Keyboard.isVisible());
-    const show = Keyboard.addListener('keyboardDidShow', () => setAssistantKeyboard(true));
-    const hide = Keyboard.addListener('keyboardDidHide', () => setAssistantKeyboard(false));
-    return () => { show.remove(); hide.remove(); };
-  }, [assistantVisible]);
-  const heading = review ? reviewTitles[review.screen] : editor ? editor.type === 'calendar' ? 'Configurar agenda' : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso' : nav[page].name;
+  const assistantKeyboard = useKeyboardVisible(assistantVisible);
+  const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
+  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
+    : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso';
   const ready = data && displayLoaded;
   const loading = <>
     {error && <View style={[s.body, !data && s.screen]}><ErrorLabel message={error} /><Button title="Tentar de novo" onPress={refresh} /></View>}
     {!error && !ready && <ActivityIndicator style={{ flex: 1 }} color={t.accent} />}
   </>;
-  return <WorkspaceDrawer open={drawer} onChange={setDrawer} swipeEnabled={!editor && !review && !settingsOpen && !quickTime && !exitOpen}
+  const editorScreen = () => {
+    if (!data || !editor) return null;
+    if (editor.type === 'calendar') {
+      if (count.value === undefined) return <LoadState error={count.error} retry={count.retry} />;
+      return <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
+        calendars={data.calendars} close={closeEditor} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />;
+    }
+    if (editor.type === 'alarm') {
+      if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
+      return <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
+        save={e => write(async () => {
+          await records.save(e, eventAlarm.entry);
+          if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
+        })} remove={() => alarmListActions.remove([eventAlarm])}
+        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
+    }
+    if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
+    // A Google event follows what the sync brings while it is open.
+    const followsGoogle = editor.value.googleSource || editor.value.googlePending;
+    const parent = context.value?.parent;
+    return <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
+      occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
+      existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
+      changeRecurring={async action => {
+        await records.changeSeries(action);
+        leftTimeline(editor.value, action.edited, editor.occurrenceStatus);
+      }}
+      save={async e => {
+        await write(async () => {
+          await records.save(e, editor.value);
+          if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
+        });
+        leftTimeline(editor.value, e, editor.occurrenceStatus);
+      }}
+      remove={(_id, notify) => records.remove(editor.value, notify)}
+      publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
+  };
+
+  return <WorkspaceDrawer open={drawer} onChange={setDrawer} swipeEnabled={!covered && !settingsOpen && !quickAlarmOpen && !exitOpen}
     menu={<>
       <Brand />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 18 }}>
         <DrawerItem icon="lock-closed-outline" label="Bloquear App" onPress={() => void lockApp()} />
         <ErrorLabel message={lockError} />
         <DrawerItem icon="sync-outline" label="Sincronizar Agendas" onPress={() => { navigate('calendars'); setCalendarTab('google'); }} />
-        <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={startReview} />
+        <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -575,8 +402,8 @@ function Workspace({ account, accountChanged, leave }: {
         onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
       {!covered && <View style={{ marginLeft: 4 }}><ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} /></View>}
     </View>
-    {alarmError && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
-      <ErrorLabel message={alarmError} /><Chip text="Tentar armar novamente" onPress={refreshAlarms} />
+    {plan.error && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
+      <ErrorLabel message={plan.error} /><Chip text="Tentar armar novamente" onPress={plan.resend} />
     </View>}
     <View style={[s.screen, { overflow: 'hidden' }]}>
       {/* The page stays mounted and laid out under the editor, so going back finds it where it was, with no reload. */}
@@ -586,75 +413,26 @@ function Workspace({ account, accountChanged, leave }: {
       {ready && <View style={s.screen}>
         <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
-            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => { displayChanged.current = true; setDisplay(current => ({ ...current, agenda })); }} add={(d, time) => create(d, time)} move={moveRecord} covered={covered} />}
+            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
+            add={(d, time) => create(d, time)} move={records.moveTime} covered={covered} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
-            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} changeZoom={zoom => {
-              // The pinch is kept on the phone, so the Timeline opens at the same scale and row height.
-              const next = { ...display, timeline: { ...display.timeline, ...zoom } };
-              displayChanged.current = true;
-              setDisplay(next);
-              void db.saveDisplaySettings(next).catch(() => undefined);
-            }} />}
+            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
-            openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} remove={removeAlarm} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
-            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={setAlarmError}
-            setActive={(entry, alarm, active) => write(async () => {
-              const updated = setAlarmActive(entry, alarm, active);
-              await db.saveEntry(updated);
-              if (active) {
-                await alarms?.restoreDispensed?.(alarmSource(updated, alarm));
-                setAlarmNotice({ text: activationNotice(updated, alarm.id) });
-              }
-            })}
-            undoPostpone={source => write(async () => {
-              await alarms?.cancelSnooze?.(source);
-              await alarms?.restoreDispensed?.(source);
-            })}
-            dismiss={({ entry, alarm, source, nextAt, nextDay }) => write(async () => {
-              await db.saveEntry(dismissNextRing(entry, alarm, nextDay!));
-              await alarms?.dismissAlarm?.(source, nextAt!);
-            })}
-            removeMany={removeAlarms} notify={text => setAlarmNotice({ text })}
-            onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }}
-            setActiveMany={(cards, active) => changeAlarms(cards, (entry, alarm) => setAlarmActive(entry, alarm, active), async () => {
-              if (active) for (const card of cards) await alarms?.restoreDispensed?.(card.source);
-            })}
-            dismissMany={cards => changeAlarms(cards, (entry, alarm) => dismissNextRing(entry, alarm, cards.find(card => card.entry.id === entry.id && card.alarm.id === alarm.id)!.nextDay!),
-              async () => { for (const card of cards) await alarms?.dismissAlarm?.(card.source, card.nextAt!); })}
-            editMany={changeAlarms} /> :
+            openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
+            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError} notify={text => notifyAlarm({ text })}
+            actions={alarmListActions} queueRevision={alarmQueueRevision}
+            onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
-          {page === 'calendars' && <View style={s.screen}>
-            <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomColor: t.border, borderBottomWidth: 1 }]}>
-              {calendarTabs.map(({ id, label }) => <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: calendarTab === id }}
-                onPress={() => { if (id === 'import') setImportOpened(true); setCalendarTab(id); }} style={{ flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center',
-                  borderRadius: 10, paddingHorizontal: 4, backgroundColor: calendarTab === id ? t.primary : t.alt }}>
-                <Txt bold size={13} color={calendarTab === id ? t.onPrimary : undefined}>{label}</Txt>
-              </Pressable>)}
-            </View>
-            <View style={{ flex: 1, display: calendarTab === 'list' ? 'flex' : 'none' }}>
-              <CalendarList calendars={data.calendars} open={c => setEditor({ type: 'calendar', value: c })} add={() => create()}
-                connectGoogle={() => setCalendarTab('google')}
-                reorder={ids => write(() => db.saveCalendarOrder(ids))} choosePreferred={id => write(() => db.savePreferredCalendar(id))} />
-            </View>
-            <View style={{ flex: 1, display: calendarTab === 'import' ? 'flex' : 'none' }}>
-              {importOpened && <ImportCalendars viewCalendars={() => setCalendarTab('list')} save={async calendars => {
-                const result = await db.importCalendars(calendars);
-                refresh();
-                return result;
-              }} />}
-            </View>
-            <View style={{ flex: 1, display: calendarTab === 'google' ? 'flex' : 'none' }}>
-              {calendarTab === 'google' && <GoogleCalendarSync revision={googleRevision} updated={refresh} />}
-            </View>
-          </View>}
+          {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
+            open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} />}
           {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars}
             eventSaved={async () => {
-              void scheduleAlerts(await readLocal(), alarmRevision);
+              void plan.send(await readLocal());
               // Commitments the assistant saved in a Google agenda wait in the outbox.
-              sendGoogleOutbox();
+              google.sendOutbox();
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={openExit} photo={profilePhoto} />}
+          {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
           style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
@@ -662,7 +440,7 @@ function Workspace({ account, accountChanged, leave }: {
           <Icon name="add" color={t.onPrimary} size={27} />
         </Pressable>}
       </View>}
-        {!(assistantVisible && assistantKeyboard) && <View accessibilityRole="tablist"
+        {!assistantKeyboard && <View accessibilityRole="tablist"
           style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           {primary.map(p => <Pressable key={p} accessibilityRole="tab" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
             android_ripple={{ color: t.tint, borderless: true, radius: 36 }}
@@ -674,74 +452,13 @@ function Workspace({ account, accountChanged, leave }: {
       </View>
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
-        {ready && (review ? !review.items && (reviewError || review.screen === 'alarms' && alarmList.error) ?
-      <View style={s.body}><ErrorLabel message="Não consegui carregar a revisão." /><Button title="Tentar novamente" onPress={() => { alarmList.retry(); retryReview(v => v + 1); }} /></View>
-      : !review.fields || !review.items ? <ReviewSetup alarms={review.screen === 'alarms'} items={review.items ?? undefined}
-        initial={reviewChoices.current[review.screen === 'alarms' ? 'alarms' : 'events']}
-        start={fields => {
-          reviewChoices.current[review.screen === 'alarms' ? 'alarms' : 'events'] = fields;
-          setReview(current => current?.items ? { ...current, fields: new Set(fields), items: current.items.filter(item => reviewable(item, fields)) } : current);
-        }} /> : <>
-      {reviewItem && <View style={[s.between, { paddingHorizontal: 16, paddingVertical: 12, gap: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Txt bold size={18} lines={2}>{reviewItem.title.trim() || 'Sem título'}</Txt>
-          <Txt muted size={14}>{reviewItem.when}</Txt>
-        </View>
-        <Txt muted size={13}>{review.index + 1} de {review.items.length}</Txt>
-      </View>}
-      {reviewItem && !context.value ? <LoadState error={context.error} retry={context.retry} /> : reviewItem && reviewEntry ?
-        <EntryEditor key={`${review.index}:${reviewItem.id}`} alarmDefaults={eventAlarmDefaults} original={reviewEntry} parent={entryParent} calendars={data.calendars} revision={revision} existing
-        occurrence={reviewItem.occurrenceDay} occurrenceStatus={reviewItem.statusKey} timelineDefault={entryParent?.includeInTimeline}
-        review={{ fields: review.fields, alarmId: reviewItem.alarmId, skip: nextReview }}
-        changeRecurring={action => changeSeries(action, () => reviveReviewed(action.edited))}
-        close={nextReview} save={e => write(async () => { await saveRecord(e, reviewEntry); await reviveReviewed(e); })} remove={(_id, notify) => removeRecord(reviewEntry, notify)}
-        publish={publish} createMeet={createMeet} moveCalendar={moveCalendar} cancelPublish={id => write(() => stopGoogleCreation(id))} /> : <>
-        <View style={[s.screen, s.body]}><Card><Txt bold>{reviewItem ? 'Este item não existe mais' : 'Revisão concluída'}</Txt>
-          {!reviewItem && <Txt muted>{review.items.length === 1 ? 'Você passou pelo único item.' : `Você passou pelos ${review.items.length} itens.`}</Txt>}</Card></View>
-        <FormActions><Button title={reviewItem ? 'Pular' : 'Fechar revisão'} onPress={reviewItem ? nextReview : closeReview} /></FormActions>
-      </>}
-    </> : editor ? editor.type === 'alarm' ? !eventAlarm ? <LoadState error={context.error} retry={context.retry} />
-      : <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
-        save={e => write(async () => {
-          await saveRecord(e, eventAlarm.entry);
-          if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
-        })} remove={() => removeAlarm(eventAlarm)}
-        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />
-      : editor.type === 'entry' ?
-      !context.value && !editor.alreadySaved ? <LoadState error={context.error} retry={context.retry} /> : <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={managedEditorEntry ?? editor.value} occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
-        parent={entryParent}
-        changeRecurring={async action => {
-          await changeSeries(action);
-          if (page === 'timeline' && (!action.edited ||
-            eventStatus(action.edited, editor.occurrenceStatus) === 'done' && eventStatus(editor.value, editor.occurrenceStatus) !== 'done')) {
-            setTimelinePosition(undefined);
-          }
-        }}
-        existing={entryExists || !!editor.alreadySaved} timelineDefault={entryParent?.includeInTimeline} initialAlarmId={editor.alarmId}
-        close={closeEditor} save={async e => {
-          await write(async () => {
-            await saveRecord(e, editor.value);
-            if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
-          });
-          if (page === 'timeline' && eventStatus(e, editor.occurrenceStatus) === 'done' &&
-            eventStatus(editor.value, editor.occurrenceStatus) !== 'done') setTimelinePosition(undefined);
-        }} remove={(_id, notify) => removeRecord(editor.value, notify)}
-        publish={publish} createMeet={createMeet} moveCalendar={moveCalendar} cancelPublish={id => write(() => stopGoogleCreation(id))} /> :
-      count.value === undefined ? <LoadState error={count.error} retry={count.retry} /> : <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
-        calendars={data.calendars} close={closeEditor} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} /> : null)}
+        {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
+          alarmDefaults={eventAlarmDefaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
       </View>}
     </View>
-    {page === 'alarms' && alarmNotice && <View accessibilityLiveRegion="polite"
-      style={[s.between, { position: 'absolute', left: 12, right: 12, bottom: editor ? 80 : 130, paddingHorizontal: 14,
-        minHeight: 48, paddingVertical: 5, backgroundColor: t.surface, borderColor: t.border, borderWidth: 1, borderRadius: 18, elevation: 8 }]}>
-      <View style={{ flex: 1 }}><Txt size={14}>{alarmNotice.text}</Txt></View>
-      {alarmNotice.undo && <Pressable accessibilityRole="button" hitSlop={6} style={{ padding: 10 }} onPress={() => {
-        setAlarmNotice(undefined);
-        void alarmNotice.undo?.().catch(() => setAlarmError('Não foi possível desfazer a exclusão do despertador.'));
-      }}><Txt size={14} bold color={t.accent}>Desfazer</Txt></Pressable>}
-    </View>}
-    {quickTime && <TimePickerDialog title="Horário do despertador" value={quickTime} busy={quickBusy} error={quickError}
-      close={() => { if (!savingQuickAlarm.current) setQuickTime(undefined); }} confirm={time => void confirmQuickAlarm(time)} />}
+    {page === 'alarms' && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130} close={() => notifyAlarm(undefined)}
+      undoFailed={() => plan.setError('Não foi possível desfazer. Confira o despertador na lista.')} />}
+    {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}
       hasUnassigned={!!unassigned.value}
@@ -749,4 +466,17 @@ function Workspace({ account, accountChanged, leave }: {
     {exitOpen && <ExitDialog close={() => setExitOpen(false)} leave={leave} />}
   </KeyboardAvoidingView>
   </WorkspaceDrawer>;
+}
+
+/** Whether the keyboard is up, while the screen that cares about it is visible. */
+function useKeyboardVisible(watching: boolean) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!watching) { setVisible(false); return; }
+    setVisible(Keyboard.isVisible());
+    const show = Keyboard.addListener('keyboardDidShow', () => setVisible(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setVisible(false));
+    return () => { show.remove(); hide.remove(); };
+  }, [watching]);
+  return watching && visible;
 }

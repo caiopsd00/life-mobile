@@ -56,10 +56,10 @@ vi.mock('expo-image-manipulator', () => {
   return { ImageManipulator: { manipulate }, SaveFormat: { JPEG: 'jpeg' } };
 });
 
-import { photoScale, pickPhotos } from '../src/chatgpt/attachments';
-import { answerChat, messagesWithPhotos, type Respond } from '../src/chatgpt/chat';
+import { photoScale, pickPhotos } from '../src/assistant/attachments';
+import { answerChat, messagesWithPhotos, type Respond } from '../src/assistant/chat';
 import { reply } from './support/steps';
-import { contextText, type Attachment, type Message, type UserMessage } from '../src/chatgpt/history';
+import { contextText, type Attachment, type Message, type UserMessage } from '../src/assistant/history';
 
 const photo = (key: string): Attachment => ({ kind: 'image', key, name: `${key}.jpg`, mime: 'image/jpeg', size: 1000 });
 const asked = (count: number, prefix: string, text = 'Crie todos'): UserMessage =>

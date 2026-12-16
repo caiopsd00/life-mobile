@@ -45,8 +45,8 @@ internal class AlarmSlider(context: Context) : View(context) {
     private val scaled = resources.displayMetrics.scaledDensity
     private fun dp(value: Float) = value * density
 
-    private val snoozeColor = Color.rgb(202, 226, 17)
-    private val dismissColor = Color.rgb(242, 142, 130)
+    private val snoozeColor = RingColors.LIME
+    private val dismissColor = RingColors.CORAL
     private val trackColor = Color.rgb(36, 40, 45)
     private val borderColor = Color.rgb(54, 59, 66)
     private val knobIcon = Color.rgb(21, 23, 25)

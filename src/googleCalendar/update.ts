@@ -1,6 +1,8 @@
 import { defaultGuestPermissions, entryAlerts, maxNotificationAdvance, notificationClock, type Entry, type GuestPermissions } from '../model';
-import type { GoogleAttendee, GoogleDate, GoogleEvent, GoogleReminder } from './api';
-import { guestEmails } from './people';
+import { guestEmails } from '../model/guests';
+import type {
+  GoogleAttendee, GoogleDate, GoogleEvent, GoogleEventFields, GooglePush, GooglePushJob, GoogleReminder, GoogleReminders, GoogleWhen,
+} from './types';
 import { googleSchedule } from './schedule';
 
 /**
@@ -8,22 +10,6 @@ import { googleSchedule } from './schedule';
  * Calendar: title, description, location, date and time, repetition, the screen notifications (Google's popup
  * reminders) and the event color. Status, alarms, modality and the timeline are the Life's own and never leave the phone.
  */
-export type GoogleReminders = { useDefault: boolean; overrides?: GoogleReminder[] };
-/** Google's own fields of an event; `null` clears one, as Google's PATCH expects. */
-type GoogleWhen = { date?: string | null; dateTime?: string | null; timeZone?: string | null };
-export type GoogleEventFields = { summary?: string; description?: string; location?: string; start?: GoogleWhen; end?: GoogleWhen; recurrence?: string[];
-  attendees?: GoogleAttendee[];
-  /** With only the user's own attendee entry: Google then changes just the user's answer. */
-  attendeesOmitted?: boolean;
-  transparency?: 'opaque' | 'transparent'; visibility?: 'default' | 'private' | 'public';
-  /** null removes the video call. */
-  conferenceData?: null;
-  guestsCanModify?: boolean; guestsCanInviteOthers?: boolean; guestsCanSeeOtherGuests?: boolean };
-/** A change waiting to reach Google, kept on the entry until Google confirms it. */
-export type GooglePush = { fields?: GoogleEventFields; reminders?: GoogleReminders; colorId?: string | null; problem?: string; blocked?: boolean;
-  /** Google e-mails the guests about this change, as when "Send" is chosen in Google Agenda. */
-  notify?: boolean };
-export type GooglePushJob = { entryId: string; eventId: string; body: GoogleEventFields & Pick<GooglePush, 'reminders' | 'colorId'>; notify?: boolean };
 
 const emailKey = (email: string) => email.trim().toLowerCase();
 
@@ -168,7 +154,7 @@ const minutesOfDay = (time: string) => {
  * The Life's screen notifications of an event as Google stores them: minutes before the start. An all-day
  * event starts at midnight, so its notifications count back from there and cannot fall later in the day.
  */
-export function googlePopupMinutes(entry: Entry): number[] {
+function googlePopupMinutes(entry: Entry): number[] {
   if (!entryAlerts(entry).notification) return [];
   const clock = entry.allDay ? minutesOfDay(notificationClock(entry)) : 0;
   const minutes = [...new Set((entry.offsets.length ? entry.offsets : [0]).map(offset => offset - clock))].sort((a, b) => a - b);
@@ -181,7 +167,7 @@ export function googlePopupMinutes(entry: Entry): number[] {
 
 const reminderKey = (reminders: GoogleReminder[]) =>
   [...new Set(reminders.map(item => `${item.method}:${item.minutes}`))].sort().join(',');
-export const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
+const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
 
 function checkedOverrides(entry: Entry, emails: number[]) {
   const popups = googlePopupMinutes(entry);

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { calendarGroup, defaultScreenFilter, screenCalendars, screenSelection } from '../src/agendaLayout';
+import { calendarGroup, defaultScreenFilter, screenCalendars, screenSelection } from '../src/settings/displaySettings';
 import type { Calendar } from '../src/model';
 
 const agenda = (id: string, data: Partial<Calendar> = {}): Calendar => ({ id, name: id, color: '#cae211', mode: 'silent', visible: true, ...data });

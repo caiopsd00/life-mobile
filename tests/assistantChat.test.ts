@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
-import { answerChat, compactConversation, type AgendaTools, type Respond } from '../src/chatgpt/chat';
-import { prepareBatch, type BatchRecord } from '../src/chatgpt/batch';
-import { creationDefaults } from '../src/creationDefaults';
+import { answerChat, compactConversation, type AgendaTools, type Respond } from '../src/assistant/chat';
+import { prepareBatch, type BatchRecord } from '../src/assistant/batch';
+import { creationDefaults } from '../src/settings/creationDefaults';
 import { freshEntry, type Calendar } from '../src/model';
-import { contextText, type Attachment, type UserMessage } from '../src/chatgpt/history';
-import { readChatStream } from '../src/chatgpt/stream';
+import { contextText, type Attachment, type UserMessage } from '../src/assistant/history';
+import { readChatStream } from '../src/assistant/stream';
 import { calling, delta, frame, reply, stream } from './support/steps';
 
 const file: Attachment = { kind: 'file', name: 'agenda.pdf', key: 'fixture.pdf', size: 100, mime: 'application/pdf' };

@@ -1,8 +1,11 @@
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { freshEntry, type Calendar } from '../src/model';
-import { addGoogleMeetConference, createGoogleEvent, type GoogleEvent } from '../src/googleCalendar/api';
-import { confirmedOutOfOffice, googleCreateBody, isLifeCreation, isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../src/googleCalendar/create';
+import { addGoogleMeetConference, createGoogleEvent } from '../src/googleCalendar/api';
+import type { GoogleEvent } from '../src/googleCalendar/types';
+import {
+  confirmedOutOfOffice, googleCreateBody, isLifeCreation, isWorkspaceAccount, preferredOutOfOfficeCalendar,
+} from '../src/googleCalendar/create';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
 import { googleAllDayOffsets } from '../src/googleCalendar/update';
 
@@ -212,7 +215,7 @@ it('avisa os participantes só quando pedido, ao excluir e ao alterar, e aceita 
 
 it('cria no Google com avisos por e-mail, convidados opcionais, permissões e repetição por vezes ou dia da semana', async () => {
   const { countedUntil, monthlyWeekOptions, occurrences } = await import('../src/model');
-  const { repeatLabel } = await import('../src/alarmLabels');
+  const { repeatLabel } = await import('../src/alarms/alarmLabels');
   const timed = { ...entry, allDay: false, frequency: 'none' as const, weekdays: [], until: '', startTime: '10:00', endTime: '11:00', endDay: entry.startDay };
   const invited = googleCreateBody({ ...timed, guests: 'ana@example.com, bia@example.com', optionalGuests: ['BIA@example.com'],
     guestPermissions: { modify: true, invite: false, seeList: true }, emailReminders: [1440] }, false, true);
@@ -252,8 +255,20 @@ it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcion
     fields: { attendees: [{ email: 'me@example.com', responseStatus: 'declined', comment: 'Viajando' }], attendeesOmitted: true } });
 });
 
+it('trata como organizador o evento de uma agenda secundária, que o Google assina com o endereço da própria agenda', async () => {
+  const { editingRights } = await import('../src/googleCalendar/rights');
+  const family = { id: 'familia', name: 'Família', color: '#60a5fa', mode: 'silent' as const, visible: true,
+    googleSource: 'familia@group.calendar.google.com', googleWritable: true, googleWriteAccount: 'eu@empresa.com' };
+  const event = { ...freshEntry('jantar', family.id, '2027-01-07'), googleSource: family.googleSource, googleEventId: 'jantar',
+    googleDetails: { reminders: [], usesDefaultReminders: true, organizer: { email: family.googleSource } } };
+  expect(editingRights(event, family)).toMatchObject({ organizes: true, movable: true, guests: true, locked: false });
+  const invitation = { ...event, googleDetails: { ...event.googleDetails, organizer: { email: 'chefe@empresa.com' } } };
+  expect(editingRights(invitation, family)).toMatchObject({ writable: true, organizes: false, movable: false, guests: false, locked: true });
+  expect(editingRights(event, { ...family, googleWritable: false })).toMatchObject({ writable: false, movable: false, locked: true, block: undefined });
+});
+
 it('segue as permissões do Google: convidado sem permissão e evento travado não mudam título nem horário', async () => {
-  const { googleEditBlock, googleEventEditable } = await import('../src/googleCalendar/projection');
+  const { googleEditBlock, googleEventEditable } = await import('../src/googleCalendar/rights');
   const { stageGoogleEdit } = await import('../src/googleCalendar/update');
   const owners = ['eu@empresa.com', 'eu@empresa.com'];
   const guest = { organizer: { email: 'Chefe@Empresa.com', displayName: 'Chefe' } };

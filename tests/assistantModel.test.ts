@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { requestChat } from '../src/chatgpt/assistant';
+import { requestChat } from '../src/assistant/request';
 import { delta, frame } from './support/steps';
 
 const mocks = vi.hoisted(() => ({
@@ -14,11 +14,10 @@ vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
-vi.mock('../src/chatgpt/attachments', () => ({ encodeAttachment: vi.fn() }));
-vi.mock('../src/chatgpt/readPreference', () => ({ readAssistantLookups: async () => true }));
-vi.mock('../src/chatgpt/openrouter', async original => ({
-  ...await original<typeof import('../src/chatgpt/openrouter')>(), readApiKey: mocks.key, readSettings: mocks.settings,
-}));
+vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: vi.fn() }));
+vi.mock('../src/assistant/readPreference', () => ({ readAssistantLookups: async () => true }));
+vi.mock('../src/assistant/keys', () => ({ readApiKey: mocks.key }));
+vi.mock('../src/assistant/settings', () => ({ readSettings: mocks.settings }));
 
 const scope = { profile: 'profile', account: 'openrouter' };
 const input = { role: 'user', text: 'Quero um despertador', attachments: [], id: 4, at: 1 };

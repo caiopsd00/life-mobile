@@ -9,6 +9,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -54,23 +55,30 @@ class LifeAlarmsModule : Module() {
         // broadcast did not already; afterwards, opening the app does nothing.
         OnCreate {
             val app = appContext.reactContext?.applicationContext ?: return@OnCreate
-            Thread { runCatching { AlarmQueue.restoreNoticesOnce(app) }.onFailure { android.util.Log.w(LOG_TAG, "Avisos não restaurados.", it) } }.start()
+            Thread { runCatching { AlarmQueue.restoreNoticesOnce(app) }.onFailure { Log.w(LOG_TAG, "Avisos não restaurados.", it) } }.start()
         }
         Function("takeOpenedAlarm") { OpenedAlarm.take(context) }
-        Function("status") { AlarmQueue.status(context) }
+        Function("status") { AlarmSystem.status(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
         Function("dismissals") { AlarmQueue.dismissals(context) }
         Function("quickAlarms") { AlarmQueue.quickRequests(context) }
         AsyncFunction("acknowledgeQuickAlarms") { keys: List<String> -> AlarmQueue.acknowledgeQuickAlarms(context, keys) }
+        AsyncFunction("eventNotices") { ->
+            EventReminders.shown(context).map { mapOf("tag" to it.tag, "source" to it.source, "start" to it.start.toDouble()) }
+        }
+        AsyncFunction("restoreEventNotices") { -> EventReminders.restore(context) }
+        AsyncFunction("restoreEventNoticesOnce") { -> AlarmQueue.restoreEventsOnce(context) }
+        AsyncFunction("removeEventNotices") { tags: List<String> -> EventReminders.remove(context, tags) }
         AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
         AsyncFunction("postponeAlarm") { source: String, at: Double, minutes: Int -> AlarmQueue.postpone(context, source, at.toLong(), minutes) }
         AsyncFunction("dismissAlarm") { source: String, at: Double -> AlarmQueue.dismiss(context, source, at.toLong()) }
+        AsyncFunction("undoDismissal") { source: String, at: Double -> AlarmQueue.undoDismissal(context, source, at.toLong()) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
         AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
             AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())
-            AlarmQueue.status(context)
+            AlarmSystem.status(context)
         }
         Function("completeRenewal") { request: String, success: Boolean ->
             AlarmRenewalService.complete(request, success)
@@ -91,7 +99,7 @@ class LifeAlarmsModule : Module() {
                 try {
                     activity.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, AlarmQueue.channel(context, mode)))
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, AlarmSystem.channel(context, mode)))
                 } catch (_: ActivityNotFoundException) {
                     openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS, withPackageUri = false)
                 }
@@ -104,7 +112,7 @@ class LifeAlarmsModule : Module() {
             } else false
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("requestOverlay") { ->
-            if (!AlarmQueue.canOpenOverApps(context)) {
+            if (!AlarmSystem.canOpenOverApps(context)) {
                 openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
                 true
             } else false

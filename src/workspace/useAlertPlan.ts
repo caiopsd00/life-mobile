@@ -1,0 +1,44 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../alarms/alarms';
+import { reminderCalendarLabel } from '../model';
+import type { Overview } from '../storage';
+
+/** Whether two readings of the agenda give Android the same plan of alerts. */
+const samePlan = (a: Overview, b: Overview) => a.revision === b.revision && a.calendars.length === b.calendars.length
+  && a.calendars.every((calendar, index) => calendar.id === b.calendars[index].id && calendar.mode === b.calendars[index].mode
+    && reminderCalendarLabel(calendar) === reminderCalendarLabel(b.calendars[index]));
+
+/** Keeps Android with the plan of alerts of what the agenda has now; a failure stays in `error` until a plan gets through. */
+export function useAlertPlan(data: Overview | undefined, refresh: () => void) {
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const last = useRef<{ data: Overview; attempt: number; done: Promise<void> }>(null);
+  const send = useCallback((next: Overview) => {
+    if (!alarms) return;
+    const previous = last.current;
+    if (previous?.attempt === attempt && samePlan(previous.data, next)) return previous.done;
+    const done = configureAlerts().then(() => {
+      if (takeQuickAlarmsSaved()) refresh();
+      if (last.current?.done === done) setError(undefined);
+    }).catch(() => {
+      if (last.current?.done !== done) return;
+      last.current = null;
+      setError('Os dados estão salvos. O Android não confirmou os alertas. Tente armá-los novamente.');
+    });
+    last.current = { data: next, attempt, done };
+    return done;
+  }, [refresh, attempt]);
+  /** Sends the plan again even if the agenda is the same. */
+  const resend = useCallback(() => setAttempt(value => value + 1), []);
+  const startup = useRef(true);
+  useEffect(() => {
+    if (!data || !alarms) return;
+    // Android keeps the last plan while the first screen reads its local alarms.
+    let idle: ReturnType<typeof requestIdleCallback> | undefined;
+    const plan = () => { idle = requestIdleCallback(() => { startup.current = false; void send(data); }, { timeout: 1000 }); };
+    const timer = startup.current ? setTimeout(plan, 2500) : undefined;
+    if (!timer) plan();
+    return () => { clearTimeout(timer); if (idle !== undefined) cancelIdleCallback(idle); };
+  }, [data, send]);
+  return { error, setError, send, resend };
+}

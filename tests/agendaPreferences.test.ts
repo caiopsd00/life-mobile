@@ -1,10 +1,14 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { parseCalendarFile } from '../src/calendarImport';
+import { parseCalendarFile } from '../src/model/calendarImport';
 import { localGoogleEventSettings } from '../src/googleCalendar/update';
-import { editImportedTiming, moveImportedException } from '../src/icalSchedule';
-import { alarmPauseFor, alertJobs, appearsInTimeline, changeEntryAlert, entryAlerts, freshEntry, hasAlarm, legacyEntry, maxRingMinutes, maxSnooze, newEventAlarm,
-  nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry } from '../src/model';
+import { editImportedTiming } from '../src/model/icalSchedule';
+import { moveException } from '../src/model/recurringEvents';
+import {
+  alarmPauseFor, appearsInTimeline, changeEntryAlert, entryAlerts, freshEntry, hasAlarm, legacyEntry, maxRingMinutes, maxSnooze, newEventAlarm,
+  nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry,
+} from '../src/model';
+import { alertJobs } from './support/alerts';
 
 const at = (stamp: string) => DateTime.fromISO(stamp, { zone: 'America/Sao_Paulo' });
 const calendar: Calendar = { id: 'calendar', name: 'Agenda de teste', color: '#60a5fa', mode: 'silent', visible: true };
@@ -212,5 +216,5 @@ END:VCALENDAR`;
   const next = occurrences(changed, at('2027-01-04'), at('2027-02-01'));
   expect(next.map(o => o.start.toFormat('dd/MM HH:mm'))).toEqual(['04/01 10:00', '25/01 10:00']);
   expect(next[0].end.toFormat('HH:mm')).toBe('11:30');
-  expect(moveImportedException(child, original, changed)).toMatchObject({ startDay: '2027-01-19', startTime: '12:00' });
+  expect(moveException(child, original, changed)).toMatchObject({ startDay: '2027-01-19', startTime: '12:00' });
 });

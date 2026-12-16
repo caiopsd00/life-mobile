@@ -13,18 +13,23 @@ internal const val QUICK_ALARM = "life.alarm.QUICK_ALARM"
 
 /** Agenda notifications, with one-tap buttons that create an alarm 1 hour and 30 minutes before the event. */
 internal object EventReminders {
-    /** An event entered the group: brings back, in silence, the others still ahead whose notification was closed. */
-    fun complete(context: Context, entered: List<JSONObject>) {
-        val posted = AlarmQueue.notify(context).activeNotifications.map { it.tag }.toHashSet()
-        entered.mapTo(posted) { it.getString("id") }
-        for (job in AlarmQueue.noticedEvents(context, entered)) if (job.getString("id") !in posted) post(context, job, quiet = true)
+    private const val ID = 1
+
+    /**
+     * Brings back, in silence, every event already notified and still ahead whose notification is gone. Only after an
+     * installation or a sign-in: a new reminder comes alone, so the ones the user closed stay closed.
+     */
+    fun restore(context: Context) {
+        val posted = AlarmSystem.notify(context).activeNotifications.map { it.tag }.toHashSet()
+        for (job in AlarmQueue.noticedEvents(context)) if (eventTag(job) !in posted) post(context, job, quiet = true)
+        NoticeGroups.sync(context)
     }
 
     fun post(context: Context, job: JSONObject, quiet: Boolean = false) {
         val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
         val dateFormat = android.text.format.DateFormat.getMediumDateFormat(context)
         @Suppress("DEPRECATION")
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmQueue.channel(context, REMINDER))
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, REMINDER))
             else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
         val reminder = job.optJSONObject("reminder")
         reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { builder.setSubText(it) }
@@ -42,8 +47,16 @@ internal object EventReminders {
         val notification = NoticeGroups.join(context, builder, NoticeGroup.EVENTS, start, quiet).setSmallIcon(R.drawable.life_notification)
             .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
             .setContentText(when_).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-            .setContentIntent(AlarmQueue.launch(context)).build()
-        AlarmQueue.notify(context).notify(job.optString("id"), 1, notification)
+            .setContentIntent(AlarmSystem.launch(context)).build()
+        AlarmSystem.notify(context).notify(eventTag(job), ID, notification)
+    }
+
+    /** The event notifications on screen, for the app to say which ones no longer match the agenda. */
+    fun shown(context: Context): List<EventNotice> = AlarmSystem.notify(context).activeNotifications.mapNotNull { eventNotice(it.tag) }
+
+    fun remove(context: Context, tags: List<String>) {
+        for (tag in tags) if (eventNotice(tag) != null) AlarmSystem.notify(context).cancel(tag, ID)
+        NoticeGroups.sync(context)
     }
 
     /** A tap on a button. One that already exists only redraws the notification, without changing anything. */

@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { alertJobs, effectiveMode, freshEntry, layoutOverlap, nextAlarmTime, occurrences, planAlerts, validateEntry, type Calendar, type Entry } from '../src/model';
+import { effectiveMode, freshEntry, nextAlarmTime, occurrences, validateEntry, type Calendar, type Entry } from '../src/model';
+import { alertJobs, planAlerts } from './support/alerts';
 
 const at = (iso: string, zone = 'America/Sao_Paulo') => DateTime.fromISO(iso, { zone });
 const calendar: Calendar = { id: 'calendar', name: 'Agenda de teste', color: '#60a5fa', mode: 'silent', visible: true };
@@ -40,9 +41,6 @@ describe('agenda local', () => {
     expect(validateEntry(build({ zone: 'fake/zone' }))).toMatch(/fuso/);
     expect(validateEntry(build({ startTime: '27:00' }))).toMatch(/horário/);
     expect(validateEntry(build({ endTime: '08:59' }))).toMatch(/término/);
-  });
-  it('organiza sobreposições sem deixar uma coluna reservada para o próximo grupo', () => {
-    expect(layoutOverlap([{ start: 540, end: 600 }, { start: 570, end: 620 }, { start: 620, end: 650 }]).map(o => [o.column, o.columns])).toEqual([[0, 2], [1, 2], [0, 1]]);
   });
 });
 

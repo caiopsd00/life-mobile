@@ -1,0 +1,165 @@
+import type * as SQLite from 'expo-sqlite';
+import { DateTime } from 'luxon';
+import {
+  type ActionSpec, type Approval, type AssistantAction, matchesTarget, previewEdit, reviewedProposal, type Target, targetOccurrences,
+  validateActionEntry,
+} from '../assistant/actions';
+import { type ChatScope, pendingAssistantAction } from '../assistant/history';
+import { type Calendar, dayKey, repeats } from '../model';
+import { recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
+import { uiSlice } from '../shared/uiSlice';
+import { entrySeries, ordinaryWindow } from './entryQueries';
+import { readChatMessage, saveResolvedMessage } from './assistantChat';
+import { assistantRow, type AssistantRow, assistantSelect, calendarExists, createApproved } from './assistantRows';
+import { database, writeTransaction } from './connection';
+import { decodeEntry } from './entries';
+import { deleteEntryRow } from './entryRows';
+import { writeEntry } from './entryWrites';
+import { applyRecurringMutation } from './recurringWrites';
+
+type Applied = NonNullable<AssistantAction['result']>;
+const recordLabel = { alarm: 'Despertador', event: 'Compromisso' } as const;
+const scopeLabel: Record<RecurringScope, string> = {
+  this: 'Esta ocorrência', following: 'Esta ocorrência e as seguintes', all: 'Toda a série', until: 'Esta ocorrência até o dia escolhido',
+};
+
+/** A search shows at most this many occurrences, read from the database in pages. */
+const matchLimit = 48;
+const matchPage = 80;
+
+async function matchAssistantEntries(db: SQLite.SQLiteDatabase, action: ActionSpec) {
+  const { selector } = action;
+  const start = selector.targetDay && DateTime.fromISO(selector.targetDay).minus({ days: 2 });
+  const end = selector.targetDay && DateTime.fromISO(selector.throughDay ?? selector.targetDay).plus({ days: 2 });
+  const dateCondition = start && end ? `AND e.id IN (
+    SELECT id FROM entries WHERE ${ordinaryWindow} UNION ALL SELECT id FROM entries WHERE ${entrySeries}
+  )` : '';
+  const dates = start && end ? [dayKey(start), dayKey(end)] : [];
+  const kind = action.kind === 'alarm' ? "= 'alarm'" : "<> 'alarm'";
+  const matched: Target[] = [];
+  let cursor = 0;
+  const slice = uiSlice();
+  while (matched.length <= matchLimit) {
+    const rows = await db.getAllAsync<AssistantRow>(`${assistantSelect}
+      WHERE e.rowid > ? AND json_extract(e.body, '$.kind') ${kind} ${dateCondition}
+      ORDER BY e.rowid LIMIT ${matchPage}`, cursor, ...dates);
+    for (const row of rows) {
+      const entry = decodeEntry(row);
+      if (!matchesTarget(entry, row.calendarName, selector)) continue;
+      for (const item of targetOccurrences(entry, selector)) {
+        matched.push({ ...item, entry, revision: row.revision, calendar: row.calendarName ?? undefined });
+        if (matched.length > matchLimit) break;
+      }
+      if (matched.length > matchLimit) break;
+      if (slice.due()) await slice.pause();
+    }
+    if (rows.length < matchPage) break;
+    cursor = rows[rows.length - 1].rowid;
+  }
+  matched.sort((a, b) => a.day.localeCompare(b.day) || a.time.localeCompare(b.time) || a.entry.title.localeCompare(b.entry.title));
+  return { items: matched.slice(0, matchLimit), hasMore: matched.length > matchLimit };
+}
+
+export async function loadAssistantTargets(action: ActionSpec) {
+  if (action.operation !== 'edit' && action.operation !== 'delete') throw new Error('Esta ação não precisa selecionar um registro.');
+  return matchAssistantEntries(await database(), action);
+}
+
+export async function loadAssistantParent(id: string) {
+  const row = await assistantRow(await database(), id);
+  return row ? { entry: decodeEntry(row), revision: row.revision } : null;
+}
+
+export async function resolveAssistantAction(scope: ChatScope, messageId: number, approval: Approval | null, newId: string) {
+  return writeTransaction(async db => {
+    const message = await readChatMessage(db, scope, messageId);
+    const action = message?.role === 'assistant' ? pendingAssistantAction(message) : undefined;
+    if (!message || message.role !== 'assistant' || !action || action.state !== 'pending') throw new Error('Esta ação já foi resolvida.');
+    if (!approval) {
+      message.action = { ...action, state: 'denied', result: { message: 'Ação negada.' } };
+    } else {
+      const result = await applyAssistantAction(db, action, approval, newId, DateTime.local());
+      message.action = { ...action, state: 'confirmed', result };
+    }
+    delete message.proposal;
+    await saveResolvedMessage(db, scope, message);
+    return message;
+  });
+}
+
+async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval, newId: string, now: DateTime): Promise<Applied> {
+  if (action.operation === 'view') {
+    const { items, hasMore } = await matchAssistantEntries(db, action);
+    return { message: items.length ? `${items.length} resultado(s)${hasMore ? ' · refine os filtros para ver outros' : ''}.` : 'Nenhum registro encontrado para esse pedido.',
+      entries: items.map(({ detail }) => detail), hasMore };
+  }
+  const calendarId = approval.edited ? approval.edited.entry.calendarId : approval.calendarId;
+  if (calendarId && (calendarId === 'alarms' || !await calendarExists(db, calendarId))) {
+    throw new Error('A agenda escolhida não está disponível.');
+  }
+  return action.operation === 'create' ? createProposed(db, action, approval, calendarId ?? null, now)
+    : changeProposed(db, action, approval, calendarId ?? null, newId, now);
+}
+
+async function createProposed(db: SQLite.SQLiteDatabase, { kind, entry: proposed }: ActionSpec, approval: Approval, calendarId: string | null, now: DateTime): Promise<Applied> {
+  if (!proposed || proposed.kind !== kind || kind === 'event' && !calendarId) throw new Error('Revise os dados e escolha a agenda.');
+  const entry = { ...reviewedProposal(proposed, approval.edited), calendarId: kind === 'event' ? calendarId : null };
+  const trigger = DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone });
+  if (kind === 'alarm' && +trigger <= +now) throw new Error('O horário desta proposta já passou. Edite a proposta para escolher outro horário.');
+  validateActionEntry(entry);
+  const toGoogle = await createApproved(db, entry);
+  return { message: `${recordLabel[kind]} salvo no Life${toGoogle ? ' e na fila de envio ao Google Agenda' : ''}.`, entries: [entry] };
+}
+
+/** Edits or deletes the record the user approved, as long as it, and its series, are still as the proposal showed them. */
+async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval, calendarId: string | null, newId: string, now: DateTime): Promise<Applied> {
+  const { kind, operation } = action;
+  const selected = approval.targetId ? await assistantRow(db, approval.targetId) : undefined;
+  if (!selected || selected.revision !== approval.targetRevision) throw new Error('O registro mudou. Atualize a proposta antes de confirmar.');
+  const target = decodeEntry(selected);
+  if ((target.kind === 'alarm') !== (kind === 'alarm') || !matchesTarget(target, selected.calendarName, action.selector)
+    || !targetOccurrences(target, action.selector).some(occurrence => occurrence.occurrenceDay === approval.occurrenceDay
+      && occurrence.occurrenceKey === approval.occurrenceKey)) {
+    throw new Error('O registro escolhido não corresponde ao pedido.');
+  }
+  if (target.googleSource || target.googlePending) throw new Error('Edite ou exclua este compromisso pelo Google Agenda.');
+  const parent = target.icalParentId ? await assistantRow(db, target.icalParentId) : undefined;
+  if (parent?.revision !== approval.parentRevision) throw new Error('A série mudou. Atualize a proposta antes de confirmar.');
+  const series = parent ? decodeEntry(parent) : target;
+  if (series.googleSource || series.googlePending) throw new Error('Edite ou exclua esta série pelo Google Agenda.');
+  const seriesAction = kind === 'event' && (repeats(series) || !!parent);
+  if (seriesAction && (!approval.scope || approval.scope !== 'all' && !approval.occurrenceDay && !parent)) {
+    throw new Error('Escolha a data da ocorrência e quais eventos da série quer alterar.');
+  }
+  const originalCalendar = operation === 'edit' && target.calendarId ? await db.getFirstAsync<{ body: string }>(
+    'SELECT body FROM calendars WHERE id = ?', target.calendarId) : undefined;
+  const preview = operation === 'edit' ? {
+    ...previewEdit(action, target, parent ? series : undefined, approval, now, originalCalendar ? JSON.parse(originalCalendar.body) as Calendar : undefined),
+    calendarId: kind === 'alarm' ? null : approval.calendarId ?? target.calendarId,
+  } : undefined;
+  if (preview && JSON.stringify(preview) !== approval.editSnapshot) {
+    throw new Error('A prévia mudou. Atualize a proposta antes de confirmar.');
+  }
+  const edited = preview && { ...reviewedProposal(preview, approval.edited),
+    calendarId: kind === 'alarm' ? null : approval.edited ? calendarId : preview.calendarId };
+  if (edited?.kind === 'alarm' && edited.enabled && edited.frequency === 'none' && approval.edited &&
+    (edited.startDay !== target.startDay || edited.startTime !== target.startTime || !target.enabled) &&
+    +DateTime.fromISO(`${edited.startDay}T${edited.startTime}`, { zone: edited.zone }) <= +now) {
+    throw new Error('Escolha um horário futuro para o despertador.');
+  }
+  if (seriesAction) {
+    const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(series, approval.occurrenceDay, approval.occurrenceKey) : undefined;
+    if (approval.scope !== 'all' && !occurrence && !parent) throw new Error('A ocorrência escolhida não está mais disponível.');
+    await applyRecurringMutation(db, {
+      series, original: target, occurrence, scope: approval.scope!, edited, newId,
+      keepImportedRepeat: approval.edited?.keepImportedRepeat ?? action.changes?.frequency == null,
+    });
+  } else if (edited) {
+    await writeEntry(db, edited);
+  } else {
+    await deleteEntryRow(db, target.id);
+  }
+  const appliedScope = seriesAction ? scopeLabel[approval.scope!] : '';
+  const message = operation === 'delete' ? `${recordLabel[kind]} excluído do Life.` : `${recordLabel[kind]} atualizado no Life.`;
+  return { message: appliedScope ? `${message} ${appliedScope}.` : message, entries: edited ? [edited] : undefined };
+}

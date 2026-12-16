@@ -1,0 +1,152 @@
+import type * as SQLite from 'expo-sqlite';
+import { alarmGroupNames } from '../alarms/alarmGroups';
+import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
+import { type Entry, legacyEntry } from '../model';
+import { uiSlice } from '../shared/uiSlice';
+import {
+  alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, reminderIds, timelineIds,
+} from './entryQueries';
+import type { Overview } from './calendars';
+import { database } from './connection';
+
+export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; revision: number };
+
+// Every write to an entry or its Google outbox row gets a new change revision
+// (see the agenda_change_* triggers), so the revision identifies a decoded body.
+// Reusing the same Entry object also keeps the per-entry occurrence and alert caches.
+const entrySelect = `SELECT e.id, e.rowid, e.body, o.attempted, o.problem, coalesce(ch.revision, 0) AS revision FROM entries e
+  LEFT JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
+const decoded = new Map<string, { revision: number; attempted: number | null; problem: string | null; entry: Entry }>();
+const decodedLimit = 4096;
+export function decodeEntry(row: EntryRow) {
+  let cached = decoded.get(row.id);
+  if (cached?.revision !== row.revision || cached.attempted !== row.attempted || cached.problem !== row.problem) {
+    const entry = legacyEntry(JSON.parse(row.body) as Entry);
+    if (row.attempted !== null) entry.googlePending = { attempted: !!row.attempted, problem: row.problem };
+    cached = { revision: row.revision, attempted: row.attempted, problem: row.problem, entry };
+  }
+  decoded.delete(row.id);
+  decoded.set(row.id, cached);
+  if (decoded.size > decodedLimit) decoded.delete(decoded.keys().next().value!);
+  return cached.entry;
+}
+
+async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
+  const rows = await (await database()).getAllAsync<EntryRow>(sql, ...params);
+  const entries: Entry[] = [];
+  const slice = uiSlice();
+  for (const row of rows) {
+    if (slice.due()) await slice.pause();
+    entries.push(decodeEntry(row));
+  }
+  return entries;
+}
+
+const windows = new Map<string, Promise<Entry[]>>();
+export function loadEntriesBetween(earliest: string, latest: string, revision: number, timeline = false) {
+  const key = JSON.stringify([earliest, latest, revision, timeline]);
+  let result = windows.get(key);
+  if (!result) {
+    const window = `SELECT id FROM entries WHERE ${ordinaryWindow} UNION ALL SELECT id FROM entries WHERE ${entrySeries}`;
+    result = queryEntries(timeline ? `WITH chosen AS (SELECT id FROM (${window}) WHERE id IN (${timelineIds})) ${entrySelect} WHERE e.id IN (
+        SELECT id FROM chosen UNION ALL SELECT ${entryParent} FROM entries WHERE id IN (SELECT id FROM chosen)
+      ) ORDER BY e.rowid` : `${entrySelect} WHERE e.id IN (${window}) ORDER BY e.rowid`, earliest, latest);
+  }
+  windows.delete(key);
+  windows.set(key, result);
+  if (windows.size > 16) windows.delete(windows.keys().next().value!);
+  const request = result;
+  void request.catch(() => { if (windows.get(key) === request) windows.delete(key); });
+  return request;
+}
+
+export function loadTimelineCandidates(latest: string) {
+  return queryEntries(`${entrySelect} WHERE e.id IN (${timelineIds})
+    AND (${entrySeriesOnE} OR json_extract(e.body, '$.startDay') <= ?) ORDER BY e.rowid`, latest);
+}
+
+const alarmLists = new Map<boolean, { key: string; request: Promise<Entry[]> }>();
+export function loadAlarmEntries(overview: Overview, earliestReminder?: string) {
+  const listOnly = earliestReminder === undefined;
+  const key = JSON.stringify([overview.revision, earliestReminder, overview.calendars.map(c => [c.id, c.mode])]);
+  const cached = alarmLists.get(listOnly);
+  if (cached?.key === key) return cached.request;
+  // Keep old alarm sources available for snoozes. One-off reminders more than
+  // two days in the past have no valid future dispatch.
+  const request = listOnly
+    ? queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds}) ORDER BY e.rowid`)
+    : queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds} UNION ALL ${reminderIds}) ORDER BY e.rowid`, earliestReminder);
+  alarmLists.set(listOnly, { key, request });
+  void request.catch(() => { if (alarmLists.get(listOnly)?.request === request) alarmLists.delete(listOnly); });
+  return request;
+}
+
+export async function loadAlarmGroupNames() {
+  const db = await database();
+  const rows = await db.getAllAsync<{ name: string }>(`
+    SELECT json_extract(body, '$.alarmGroup') AS name FROM entries
+      WHERE json_type(body, '$.alarmGroup') = 'text'
+    UNION
+    SELECT CASE WHEN alarm.type = 'object' THEN json_extract(alarm.value, '$.alarmGroup') END AS name
+      FROM entries JOIN json_each(entries.body, '$.alarms') AS alarm
+    ORDER BY name COLLATE NOCASE`);
+  return alarmGroupNames(rows.map(row => row.name).filter(name => typeof name === 'string'));
+}
+
+/** A record with the series it belongs to, when it is an occurrence kept apart. */
+export type EntryContext = { entry?: Entry; parent?: Entry };
+export async function loadEntryContext(id: string): Promise<EntryContext> {
+  const items = await queryEntries(`${entrySelect} WHERE e.id = ? OR e.id = (
+    SELECT ${entryParent} FROM entries WHERE id = ?
+  )`, id, id);
+  const entry = items.find(item => item.id === id);
+  return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
+}
+
+export async function hasUnassignedEntries(alarmsOnly: boolean) {
+  return !!await (await database()).getFirstAsync(`SELECT 1 FROM entries WHERE calendar_id IS NULL AND ${entryKind} <> 'alarm'
+    ${alarmsOnly ? `AND ${entryMode} = 'alarm'` : ''} LIMIT 1`);
+}
+
+export async function loadGuestSuggestions(calendarId: string) {
+  const rows = await (await database()).getAllAsync<{ guests: string | null; contacts: string | null; attendees: string | null }>(`
+    SELECT json_extract(body, '$.guests') AS guests, json_extract(body, '$.guestContacts') AS contacts,
+      json_extract(body, '$.googleDetails.attendees') AS attendees
+    FROM entries WHERE calendar_id = ? AND (
+      json_extract(body, '$.guests') <> '' OR json_array_length(body, '$.guestContacts') > 0
+      OR json_array_length(body, '$.googleDetails.attendees') > 0
+    ) ORDER BY rowid`, calendarId);
+  const contacts: ContactSuggestion[] = [];
+  const slice = uiSlice();
+  for (const row of rows) {
+    if (slice.due()) await slice.pause();
+    if (row.contacts) for (const contact of JSON.parse(row.contacts) as ContactSuggestion[]) contacts.push(contact);
+    if (row.attendees) for (const guest of JSON.parse(row.attendees) as { email?: string; displayName?: string }[]) {
+      if (guest.email) contacts.push({ email: guest.email, name: guest.displayName });
+    }
+    if (row.guests) for (const email of guestEmails(row.guests).filter(isGuestEmail)) contacts.push({ email });
+  }
+  return mergeSuggestions(contacts);
+}
+
+export async function* reviewEntryPages(earliest: string) {
+  const db = await database();
+  let cursor = 0;
+  while (true) {
+    const rows = await db.getAllAsync<EntryRow & { seriesId: string | null }>(`${entrySelect.replace(' FROM entries e', `, (
+      SELECT id FROM entries AS parent WHERE parent.id = json_extract(e.body, '$.icalParentId')
+    ) AS seriesId FROM entries e`)} WHERE e.rowid > ? AND (
+      ${entrySeriesOnE}
+      OR ${entryEndOnE} >= ?
+    ) ORDER BY e.rowid LIMIT 96`, cursor, earliest);
+    if (!rows.length) return;
+    cursor = rows[rows.length - 1].rowid;
+    yield rows.map(row => ({ entry: decodeEntry(row), seriesId: row.seriesId ?? row.id }));
+    if (rows.length < 96) return;
+  }
+}
+
+/** Standalone alarms, for the assistant's searches. */
+export function loadStandaloneAlarms() {
+  return queryEntries(`${entrySelect} WHERE json_extract(e.body, '$.kind') = 'alarm' ORDER BY e.rowid`);
+}

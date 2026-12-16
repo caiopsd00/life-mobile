@@ -1,11 +1,12 @@
 import ICAL from 'ical.js';
 import { DateTime } from 'luxon';
-import { calendarEventId, readCalendarComponents } from '../calendarImport';
+import { calendarEventId, readCalendarComponents } from '../model/calendarImport';
+import { isIcalZone } from '../model/icalSchedule';
+import { maxNotificationAdvance, type Entry } from '../model';
+import { uiSlice } from '../shared/uiSlice';
 import { isLifeCreation, type GoogleCreationLink } from './create';
-import { isIcalZone } from '../icalSchedule';
-import { maxNotificationAdvance, type Calendar, type Entry } from '../model';
-import { uiSlice } from '../uiSlice';
-import { googleMeetStatus, googleVideoLink, type GoogleCalendar, type GoogleDate, type GoogleEvent, type GoogleReminder } from './api';
+import { googleMeetStatus, googleVideoLink } from './meet';
+import type { GoogleCalendar, GoogleDate, GoogleEvent, GoogleEventDetails } from './types';
 import { editableGoogleFields, localGoogleEventSettings } from './update';
 
 export function mergeGoogleEvents(previous: GoogleEvent[], changes: GoogleEvent[]) {
@@ -117,43 +118,6 @@ function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, cale
   return new ICAL.Component(ICAL.parse(component.toString()));
 }
 
-export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'organizer' | 'creator' | 'attachments' | 'htmlLink' | 'eventType' | 'outOfOfficeProperties'
-  | 'guestsCanModify' | 'guestsCanInviteOthers' | 'guestsCanSeeOtherGuests' | 'locked'> & {
-  reminders: GoogleReminder[];
-  usesDefaultReminders: boolean;
-  color?: string;
-  colorId?: string;
-  conference?: NonNullable<GoogleEvent['conferenceData']>['entryPoints'];
-};
-
-/**
- * Whether the user may change the event's own fields (title, description, place, date, time and repetition), as Google
- * Agenda allows: when this agenda organizes the event, or when its organizer let guests modify it. A locked copy changes
- * nothing. `owners` are this agenda's addresses (its Google id and the account that writes to it), compared with the
- * organizer when Google did not say whether the organizer is this agenda.
- */
-export function googleEventEditable(details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined,
-  owners: (string | null | undefined)[]) {
-  if (!details || details.locked) return !details?.locked;
-  if (details.guestsCanModify || details.organizer?.self) return true;
-  const organizer = details.organizer?.email?.toLowerCase();
-  return !organizer || owners.some(owner => owner?.toLowerCase() === organizer);
-}
-
-/** Why the event's own fields cannot change, in the words the Life shows; nothing when they can. */
-export function googleEditBlock(details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined,
-  owners: (string | null | undefined)[]) {
-  if (googleEventEditable(details, owners)) return undefined;
-  if (details?.locked) return 'O Google Agenda travou este evento: título, data, horário, local, descrição e repetição não mudam.';
-  const organizer = details?.organizer?.displayName || details?.organizer?.email;
-  return `No Google Agenda, só quem organiza este evento${organizer ? ` (${organizer})` : ''} muda título, data, horário, local, descrição, `
-    + 'repetição, disponibilidade, visibilidade e videochamada. Você muda sua resposta, as notificações, a cor e as preferências do Life.';
-}
-
-/** The same, for a commitment of a Google agenda: compared with the agenda's id and the account that writes to it. */
-export const entryEditBlock = (entry: Pick<Entry, 'googleDetails' | 'googleSource'>, calendar?: Pick<Calendar, 'googleWriteAccount' | 'googleSource'>) =>
-  entry.googleSource ? googleEditBlock(entry.googleDetails, [calendar?.googleWriteAccount, calendar?.googleSource ?? entry.googleSource]) : undefined;
-
 export function googleEventDetails(event: GoogleEvent, calendar: Pick<GoogleCalendar, 'defaultReminders'>, master: GoogleEvent | undefined,
   colors: Record<string, { background?: string }>): GoogleEventDetails {
   const ownReminders = event.reminders ?? master?.reminders;
@@ -183,7 +147,7 @@ export function googleEventDetails(event: GoogleEvent, calendar: Pick<GoogleCale
  * when they share a time of day, the Life shows them as days before at that time (900 minutes is 1 day before at
  * 09:00), as Google Agenda does. Both forms ring at the same moment.
  */
-export function googleNotificationSettings(details: GoogleEventDetails | undefined, allDay = false): Pick<Entry, 'mode' | 'offsets' | 'notifyWithAlarm' | 'notificationTime'> {
+function googleNotificationSettings(details: GoogleEventDetails | undefined, allDay = false): Pick<Entry, 'mode' | 'offsets' | 'notifyWithAlarm' | 'notificationTime'> {
   const minutes = [...new Set((details?.reminders ?? []).flatMap(item => item.method === 'popup' ? [item.minutes!] : []))].sort((a, b) => a - b);
   const clocks = new Set(minutes.map(value => (1440 - value % 1440) % 1440));
   const clock = allDay && clocks.size === 1 ? [...clocks][0] : 0;

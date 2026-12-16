@@ -1,0 +1,152 @@
+import { DateTime } from 'luxon';
+import { findImportedOccurrences } from './icalSchedule';
+import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm } from './alarmSettings';
+import { civil, dayKey, zoned } from './dates';
+import { effectiveMode, entryAlerts, notificationClock } from './entries';
+import { entryOccurrences, localOccurrences } from './recurrence';
+import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence } from './types';
+
+export function standaloneWeekdays(entry: Entry) {
+  if (entry.frequency === 'daily') return [1, 2, 3, 4, 5, 6, 7];
+  if (entry.frequency === 'weekly') return entry.weekdays.length ? entry.weekdays : [civil(entry.startDay).weekday];
+  return [];
+}
+
+export function scheduleStandaloneAlarm(entry: Entry, now: DateTime = DateTime.local()): Entry {
+  const here = now.setZone(entry.zone);
+  let day = here.startOf('day');
+  const weekdays = standaloneWeekdays(entry);
+  if (+zoned(dayKey(day), entry.startTime, entry.zone) <= +here) day = day.plus({ days: 1 });
+  if (weekdays.length) {
+    const waiting = Math.min(...weekdays.map(weekday => (weekday - day.weekday + 7) % 7));
+    day = day.plus({ days: waiting });
+  }
+  const startDay = dayKey(day);
+  return { ...entry, startDay, endDay: startDay, weekdays, frequency: weekdays.length ? 'weekly' : 'none', interval: 1, until: '', alarmOffset: 0 };
+}
+
+const alertReserve = 32;
+// Agenda reminders only plan the next five weeks. A yearly series used to keep 32
+// years of jobs, which made the native queue large and slow to rewrite. The plan
+// renews before the horizon ends, and alarms keep their full reserve.
+const reminderHorizon = 35 * 86_400_000;
+
+function* upcomingOccurrences(entry: Entry, from: DateTime, to: DateTime | undefined,
+  accept: (item: Occurrence) => boolean, limit: number) {
+  if (entry.recurrenceRange || entry.recurrenceShift) {
+    yield* entryOccurrences(entry, from, to, accept, limit);
+    return;
+  }
+  if (entry.icalSchedule) {
+    yield* findImportedOccurrences(entry, from, to, accept, limit);
+    return;
+  }
+  for (const occurrence of localOccurrences(entry, from, to)) {
+    if (!accept(occurrence)) continue;
+    yield occurrence;
+    if (--limit === 0) return;
+  }
+}
+
+function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: number,
+  limit: number, pause?: AlarmPauseWindow, extraLead = 0, skipDay?: string) {
+  const advance = (offset + extraLead) * 60_000;
+  const lead = extraLead * 60_000;
+  const after = isAlarmPaused(pause, +now) ? (pause?.endBefore ?? Infinity) - 1 : +now;
+  // With no end date there is no valid time after the pause starts. Bound the
+  // recurrence search itself so it never scans a series indefinitely.
+  const before = pause && pause.endBefore === undefined ? (pause.startAt ?? -Infinity) - lead : Infinity;
+  if (after >= before) return;
+  const from = DateTime.fromMillis(after + advance, { zone: entry.zone });
+  const until = Number.isFinite(before) ? DateTime.fromMillis(before + advance, { zone: entry.zone }) : undefined;
+  const timeOf = (item: Occurrence) => +(entry.allDay ? zoned(item.day, clock, entry.zone) : item.start) - advance;
+  const accept = (item: Occurrence) => {
+    const at = timeOf(item);
+    return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
+      && !entry.completed.includes(item.day) && item.day !== skipDay;
+  };
+  for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
+    entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {
+    yield { at: timeOf(item), key: item.key, item };
+  }
+}
+
+function alarmFirings(entry: Entry, alarm: EventAlarm, now: DateTime, offset: number, limit: number, lead = 0) {
+  return upcomingFirings(entry, now, alarm.alarmTime, offset, limit, alarmPauseWindow(alarm, entry.zone), lead, alarm.alarmSkipDay);
+}
+
+export function nextAlarmTime(entry: Entry, now: DateTime, minutes?: number, alarm = eventAlarms(entry)[0]) {
+  if (!entry.enabled || alarm.alarmEnabled === false) return;
+  return alarmFirings(entry, alarm, now, minutes ?? alarm.alarmOffset ?? 0, 1).next().value?.at;
+}
+
+/** The next ring and the occurrence day it belongs to, ignoring whether the alarm is switched on. */
+export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms(entry)[0]) {
+  const next = alarmFirings(entry, alarm, now, alarm.alarmOffset ?? 0, 1).next().value;
+  return next && { at: next.at, day: next.item.day };
+}
+
+export function reminderCalendarLabel(calendar?: Calendar) {
+  return calendar?.googlePrimaryAccount || calendar?.name || undefined;
+}
+
+export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: DateTime): { jobs: AlertJob[]; replenishAt?: number } {
+  let replenishAt: number | undefined;
+  const horizon = +now + reminderHorizon;
+  function reserve<T extends { at: number }>(firings: Iterable<T>, until = Infinity) {
+    const slots: T[] = [];
+    let beyond: T | undefined;
+    for (const firing of firings) {
+      // Keep at least the next firing, even when it is past the horizon.
+      if (slots.length && firing.at > until) { beyond = firing; break; }
+      slots.push(firing);
+    }
+    if (beyond && slots.length <= alertReserve) {
+      replenishAt = Math.min(replenishAt ?? Infinity, +now + reminderHorizon * 3 / 4, beyond.at - 60_000);
+    }
+    if (slots.length > alertReserve) {
+      const extra = slots.pop()!;
+      // Wake several slots before the end of the reserve, with a periodic
+      // Android job as a fallback. A long gap still needs only one future slot.
+      const early = slots[alertReserve * 3 / 4 - 1].at;
+      replenishAt = Math.min(replenishAt ?? Infinity, early, extra.at - 60_000);
+    }
+    return slots;
+  }
+  if (!e.enabled || (e.calendarId !== null && !calendar)) return { jobs: [], replenishAt };
+  const mode = effectiveMode(e, calendar);
+  if (mode === 'silent') return { jobs: [], replenishAt };
+  const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
+  const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
+  const limit = alertReserve + 1;
+  const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset =>
+    reserve(upcomingFirings(e, now, notificationClock(e), offset, limit), horizon).map(({ at, key, item }) => ({
+      ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
+      reminder: {
+        calendar: reminderCalendarLabel(calendar), start: +item.start, end: +item.end,
+        allDay: e.allDay ? { first: dayKey(item.start), last: dayKey(item.end.minus({ days: 1 })) } : undefined,
+      },
+    })));
+  const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
+    if (alarm.alarmEnabled === false) return [];
+    const source = alarmSource(e, alarm);
+    const title = alarmTitle(e, alarm);
+    const group = alarm.alarmGroup?.trim().replace(/\s+/g, ' ') || undefined;
+    const offset = alarm.alarmOffset ?? 0;
+    const lead = alarm.alarmNoticeOffset;
+    const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
+    const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
+      id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
+      sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
+      toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
+      ...(group && { group }), ...(lead != null && { noticeLead: lead }),
+    }));
+    if (lead != null) {
+      for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
+        scheduled.push({ ...settings, source, title, at, alarmAt: at + lead * 60_000, mode: 'notification', id: `${idFor(key)}:notice` });
+      }
+    }
+    return scheduled;
+  });
+  return { jobs: [...notifications, ...alarms], replenishAt };
+}

@@ -11,30 +11,23 @@ import android.util.Log
 internal const val NOTICE_CLEANUP = "life.notice.CLEANUP"
 
 /**
- * The Life's notifications in three bundles that never mix: agenda events, upcoming alarms and snoozed alarms.
- * Android bundles an app's loose notifications into a single group, so each one names its group, and every group
- * with notifications has its own summary; an empty group loses its summary.
+ * Android bundles an app's loose notifications into a single group, so each one names its group, and every group with
+ * notifications has its own summary; an empty group loses its summary.
  */
-internal enum class NoticeGroup(val key: String, val title: String) {
-    EVENTS("life.group.events", "Eventos"),
-    UPCOMING("life.group.upcoming", "Próximos despertadores"),
-    SNOOZED("life.group.snoozed", "Despertadores em soneca"),
-}
-
 internal object NoticeGroups {
     private const val SUMMARY_TAG = "life-group-summary:"
     private const val SUMMARY_ID = 2
 
     /**
-     * Puts a notification in its group, ordered by its time [at]; dismissing it lets the group drop its summary once empty.
+     * Puts a notification in its group, ordered by its time [at] and, at the same time, by the [original] one; dismissing it lets the group drop its summary once empty.
      * A [quiet] one only completes the group: it makes no sound.
      */
-    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean): Notification.Builder {
+    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean, original: Long = at): Notification.Builder {
         if (quiet && Build.VERSION.SDK_INT >= 26) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
         // The text already shows the time of the ring or the event; the notification time only orders the group (see sync).
-        val key = at.toString().padStart(15, '0')
+        val key = listOf(at, original).joinToString(":") { it.toString().padStart(15, '0') }
         // Without the list of notifications this one still goes out; sync then puts the group in order.
-        val nearer = runCatching { AlarmQueue.notify(context).activeNotifications.map { it.notification } }.getOrDefault(emptyList())
+        val nearer = runCatching { AlarmSystem.notify(context).activeNotifications.map { it.notification } }.getOrDefault(emptyList())
             .filter { it.group == group.key && (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 && (it.sortKey ?: "") < key }
         builder.setWhen(noticeTime(nearer.map { it.`when` }, System.currentTimeMillis())).setShowWhen(false)
         return builder.setGroup(group.key).setSortKey(key).setOnlyAlertOnce(quiet)
@@ -49,7 +42,7 @@ internal object NoticeGroups {
      * lists the nearest ring or event first: a notification out of place is posted again, in silence, with another time.
      */
     @Synchronized fun sync(context: Context) {
-        val manager = AlarmQueue.notify(context)
+        val manager = AlarmSystem.notify(context)
         try {
             val posted = manager.activeNotifications
             for (group in NoticeGroup.entries) {
@@ -70,10 +63,12 @@ internal object NoticeGroups {
                     Notification.Builder(context, children.first().notification.channelId)
                         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 } else Notification.Builder(context)
-                val summary = builder.setSmallIcon(R.drawable.life_notification)
+                // Android puts the group with the newest summary on top.
+                val summary = builder.setWhen(System.currentTimeMillis() - group.ordinal).setShowWhen(false)
+                    .setSmallIcon(R.drawable.life_notification)
                     .setContentTitle(group.title).setSubText(group.title)
                     .setGroup(group.key).setGroupSummary(true).setOnlyAlertOnce(true).setAutoCancel(true)
-                    .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(AlarmQueue.launch(context))
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(AlarmSystem.launch(context))
                     .build()
                 manager.notify(tag, SUMMARY_ID, summary)
             }

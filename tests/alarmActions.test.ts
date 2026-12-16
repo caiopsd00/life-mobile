@@ -1,0 +1,58 @@
+import { DateTime } from 'luxon';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { type Entry, alarmSource, freshEntry, newEventAlarm } from '../src/model';
+
+const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[] }));
+vi.mock('../src/alarms/alarms', () => ({ alarms: {
+  dismissAlarm: async (source: string, at: number) => { mocks.calls.push(`dispensa ${source} ${at}`); },
+  undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
+} }));
+vi.mock('../src/storage', () => ({
+  saveEntry: async (entry: Entry) => { mocks.entries.set(entry.id, entry); },
+  loadEntryContext: async (id: string) => ({ entry: mocks.entries.get(id) }),
+}));
+
+import { alarmActions, type AlarmNotice } from '../src/alarms/alarmActions';
+import { alarmCards } from '../src/alarms/alarmList';
+
+const now = DateTime.local().set({ hour: 10, minute: 0, second: 0, millisecond: 0 });
+const day = now.toFormat('yyyy-MM-dd');
+const once: Entry = { ...freshEntry('once', null, day, 'alarm'), startTime: '11:00', endTime: '11:00', alarmTime: '11:00' };
+const meeting: Entry = { ...freshEntry('meeting', 'work', day), startTime: '12:00', endTime: '13:00', mode: 'alarm',
+  alarms: [{ ...newEventAlarm('first'), alarmOffset: 0 }, { ...newEventAlarm('second'), alarmOffset: 30 }] };
+let notice: AlarmNotice | undefined;
+const actions = alarmActions({ write: async job => { await job(); }, rearm: () => undefined, notify: next => { notice = next; }, queueChanged: () => undefined });
+const cards = (snoozedUntil?: number) => alarmCards([...mocks.entries.values()], now,
+  snoozedUntil ? new Map([['once', { source: 'once', at: snoozedUntil, original: +now.plus({ hours: 1 }) }]]) : undefined);
+
+beforeEach(() => { mocks.entries = new Map([[once.id, once], [meeting.id, meeting]]); mocks.calls = []; notice = undefined; });
+
+it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', async () => {
+  const chosen = cards();
+  expect(chosen).toHaveLength(3);
+  await actions.dismiss(chosen, 1);
+  expect(notice!.text).toBe('3 despertadores dispensados · 1 não toca nas próximas 12 horas');
+  expect(mocks.entries.get('once')!.enabled).toBe(false);
+  expect(mocks.entries.get('meeting')!.alarms!.map(alarm => alarm.alarmSkipDay)).toEqual([day, day]);
+  mocks.entries.set('meeting', { ...mocks.entries.get('meeting')!, title: 'Novo título' });
+  await notice!.undo!();
+  expect(mocks.entries.get('once')).toEqual(once);
+  expect(mocks.entries.get('meeting')).toMatchObject({ title: 'Novo título', alarms: meeting.alarms });
+  expect(mocks.calls.filter(call => call.startsWith('desfaz'))).toHaveLength(3);
+});
+
+it('desativa e devolve também a soneca que esperava; sem pedir, não mostra aviso', async () => {
+  const until = +now.plus({ minutes: 20 });
+  const card = cards(until).find(item => item.source === 'once')!;
+  await actions.setActive([card], false, 'none');
+  expect(notice).toBeUndefined();
+  await actions.setActive([card], false, 'undo');
+  expect(notice!.text).toBe('Despertador das 11:00 desativado');
+  mocks.calls = [];
+  await notice!.undo!();
+  expect(mocks.entries.get('once')!.enabled).toBe(true);
+  expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
+  // Uma soneca encerrada não muda a agenda: só o Android a devolve.
+  await actions.stopSnooze(card, true);
+  expect(notice!.text).toBe('Soneca desativada');
+});

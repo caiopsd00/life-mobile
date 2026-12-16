@@ -1,0 +1,162 @@
+import type * as SQLite from 'expo-sqlite';
+import type { Calendar } from '../model';
+import { entryQueryIndexes } from './entryQueries';
+
+type Migration = (db: SQLite.SQLiteDatabase) => Promise<unknown>;
+
+/** One step per version of the database: the first creates version 1. A step that was released never changes; a new one goes at the end. */
+const migrations: Migration[] = [
+  // 1
+  async db => {
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS calendars (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY NOT NULL, calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE RESTRICT, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS entries_calendar_id ON entries(calendar_id);`);
+  },
+  // 2
+  async db => {
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS google_accounts (email TEXT PRIMARY KEY NOT NULL, synced_at INTEGER, problem TEXT);
+      CREATE TABLE IF NOT EXISTS google_sources (id TEXT PRIMARY KEY NOT NULL, account_email TEXT NOT NULL, rank INTEGER NOT NULL, sync_token TEXT);
+      CREATE TABLE IF NOT EXISTS google_events (source_id TEXT NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (source_id, event_id));
+      CREATE INDEX IF NOT EXISTS entries_google_source ON entries (json_extract(body, '$.googleSource'));`);
+  },
+  // 3
+  async db => {
+    await db.execAsync(`ALTER TABLE google_accounts ADD COLUMN can_create INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE google_sources ADD COLUMN write_email TEXT;
+      CREATE TABLE google_creations (source_id TEXT NOT NULL, remote_id TEXT NOT NULL, entry_id TEXT NOT NULL UNIQUE,
+        confirmed INTEGER NOT NULL DEFAULT 0, canonical_id TEXT, PRIMARY KEY (source_id, remote_id));
+      CREATE TABLE google_outbox (entry_id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL,
+        attempted INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, problem TEXT);`);
+  },
+  // 4
+  async db => {
+    await db.execAsync(`CREATE TABLE entries_v4 (id TEXT PRIMARY KEY NOT NULL, calendar_id TEXT REFERENCES calendars(id) ON DELETE RESTRICT, body TEXT NOT NULL);
+      INSERT INTO entries_v4 (id, calendar_id, body)
+        SELECT e.id, c.id, CASE WHEN e.calendar_id IS NOT NULL AND c.id IS NULL
+        THEN json_set(e.body, '$.calendarId', NULL) ELSE e.body END
+        FROM entries e LEFT JOIN calendars c ON c.id = e.calendar_id;
+      DROP TABLE entries;
+      ALTER TABLE entries_v4 RENAME TO entries;
+      CREATE INDEX entries_calendar_id ON entries(calendar_id);
+      CREATE INDEX entries_google_source ON entries (json_extract(body, '$.googleSource'));`);
+    const presets = await db.getAllAsync<{ id: string; body: string }>(`SELECT id, body FROM calendars
+      WHERE id = 'alarms' OR (json_extract(body, '$.googleSource') IS NULL AND (
+        (id = 'personal' AND json_extract(body, '$.name') = 'Pessoal') OR
+        (id = 'work' AND json_extract(body, '$.name') = 'Trabalho')
+      ))`);
+    for (const { id, body } of presets) {
+      const calendar = JSON.parse(body) as Calendar;
+      await db.runAsync(`UPDATE entries SET calendar_id = NULL, body = json_set(body, '$.calendarId', NULL, '$.mode',
+        CASE json_extract(body, '$.mode') WHEN 'inherit' THEN ? ELSE json_extract(body, '$.mode') END,
+        '$.color', COALESCE(NULLIF(json_extract(body, '$.color'), ''), ?))
+        WHERE calendar_id = ?`, calendar.mode, calendar.color, id);
+      await db.runAsync('DELETE FROM calendars WHERE id = ?', id);
+    }
+  },
+  // 5
+  async db => {
+    await db.execAsync(`CREATE TABLE agenda_entry_changes (
+      revision INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE);`);
+    for (const [table, column] of [['entries', 'id'], ['google_outbox', 'entry_id']]) {
+      for (const [operation, row] of [['INSERT', 'NEW'], ['UPDATE', 'NEW'], ['DELETE', 'OLD']]) {
+        await db.execAsync(`CREATE TRIGGER agenda_change_${table}_${operation.toLowerCase()} AFTER ${operation} ON ${table}
+          BEGIN
+            DELETE FROM agenda_entry_changes WHERE id = ${row}.${column};
+            INSERT INTO agenda_entry_changes (id) VALUES (${row}.${column});
+          END;`);
+      }
+    }
+  },
+  // 6
+  async db => {
+    await db.execAsync(`ALTER TABLE google_sources ADD COLUMN primary_account_email TEXT;`);
+  },
+  // 7
+  async db => {
+    await db.execAsync(`UPDATE entries SET body = json_remove(body, '$.purpose')
+      WHERE json_type(body, '$.purpose') IS NOT NULL;`);
+  },
+  // 8
+  async db => {
+    // Rebuild the Google cache with conference details before modifying existing conferences.
+    await db.execAsync(`ALTER TABLE google_sources ADD COLUMN meet_supported INTEGER NOT NULL DEFAULT 0;
+      UPDATE google_sources SET sync_token = NULL;`);
+  },
+  // 9
+  async db => {
+    await db.execAsync(`CREATE TABLE display_settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);`);
+  },
+  // 10
+  async db => {
+    await db.execAsync(`ALTER TABLE google_accounts ADD COLUMN contacts_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE google_accounts ADD COLUMN directory_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE google_sources ADD COLUMN reminder_defaults TEXT;
+      ALTER TABLE google_outbox ADD COLUMN invite_email TEXT;
+      UPDATE google_sources SET sync_token = NULL;`);
+  },
+  // 11
+  async db => {
+    // Preserve any event whose calendar was previously deleted without enforcement.
+    await db.execAsync(`UPDATE entries SET calendar_id = NULL, body = json_set(body, '$.calendarId', NULL)
+      WHERE calendar_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM calendars WHERE calendars.id = entries.calendar_id);`);
+    if (await db.getFirstAsync('PRAGMA foreign_key_check')) throw new Error('O banco tem vínculos inválidos.');
+  },
+  // 12
+  async db => {
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_memory (
+      profile TEXT NOT NULL, account TEXT NOT NULL, summary TEXT NOT NULL, through_id INTEGER NOT NULL,
+      PRIMARY KEY (profile, account)
+    );
+    CREATE TABLE IF NOT EXISTS assistant_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS assistant_messages_by_chat ON assistant_messages (profile, account, id);`);
+  },
+  // 13
+  async db => {
+    await db.execAsync(entryQueryIndexes);
+  },
+  // 14
+  async db => {
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS agenda_grid_cache (
+      key TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, saved_at INTEGER NOT NULL, body TEXT NOT NULL);`);
+  },
+  // 15
+  async db => {
+    // Agendas no longer carry an alert behavior. Commitments that followed it keep it as their own.
+    await db.runAsync(`UPDATE entries SET body = json_set(body, '$.mode', (SELECT json_extract(c.body, '$.mode') FROM calendars c WHERE c.id = entries.calendar_id))
+      WHERE json_extract(body, '$.mode') = 'inherit' AND calendar_id IS NOT NULL
+        AND (SELECT json_extract(c.body, '$.mode') FROM calendars c WHERE c.id = entries.calendar_id) IN ('notification', 'alarm')`);
+    await db.runAsync(`UPDATE calendars SET body = json_set(body, '$.mode', 'silent') WHERE json_extract(body, '$.mode') <> 'silent'`);
+    // Calendars read from .ics files are copies: new commitments go to Google or to agendas created in the Life.
+    await db.runAsync(`UPDATE calendars SET body = json_set(body, '$.imported', json('true'))
+      WHERE json_extract(body, '$.googleSource') IS NULL AND EXISTS (SELECT 1 FROM entries e
+        WHERE e.calendar_id = calendars.id AND json_extract(e.body, '$.icalSchedule') IS NOT NULL)`);
+  },
+  // 16
+  async db => {
+    // Reads every Google event again to learn who may change it: the organizer's own copy and Google's lock.
+    await db.execAsync('UPDATE google_sources SET sync_token = NULL;');
+  },
+  // 17
+  async db => {
+    // The cost of each answer, kept apart from the conversation so that "Nova" never erases what was spent.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_costs (
+      profile TEXT NOT NULL, account TEXT NOT NULL, message_id INTEGER NOT NULL, at INTEGER NOT NULL, model TEXT, total REAL,
+      PRIMARY KEY (profile, account, message_id)
+    );
+    INSERT OR IGNORE INTO assistant_costs SELECT profile, account, id, at, json_extract(body, '$.cost.model'), json_extract(body, '$.cost.total')
+      FROM assistant_messages WHERE json_type(body, '$.cost') IS NOT NULL;`);
+  },
+];
+
+/** Brings the database to the current version, one transaction per step, so an interrupted update resumes where it stopped. */
+export async function migrate(db: SQLite.SQLiteDatabase) {
+  const current = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
+  for (let version = current; version < migrations.length; version++) {
+    await db.withTransactionAsync(async () => {
+      await migrations[version](db);
+      await db.execAsync(`PRAGMA user_version = ${version + 1};`);
+    });
+  }
+}

@@ -1,11 +1,15 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { agendaEntryFilter, type AgendaEntry } from '../src/agendaView';
-import { parseCalendarFile } from '../src/calendarImport';
+import { agendaEntryFilter, type AgendaEntry } from '../src/agenda/agendaView';
+import { parseCalendarFile } from '../src/model/calendarImport';
 import { localGoogleEventSettings } from '../src/googleCalendar/update';
-import { eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus } from '../src/model';
-import { barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom, timelineShift,
-  timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from '../src/timelineView';
+import {
+  eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus,
+} from '../src/model';
+import {
+  barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
+  timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
+} from '../src/timeline/timelineView';
 
 const zone = 'America/Sao_Paulo';
 const date = (value: string) => DateTime.fromISO(value, { zone });
@@ -19,21 +23,21 @@ const entry = (id: string, day: string, fields: Partial<Entry> = {}): Entry => (
 const wrap = (...entries: Entry[]): AgendaEntry[] => entries.map(item => ({ entry: item, calendar }));
 const now = date('2028-04-20T13:00');
 
-it('starts at the oldest open event, moves after completion, and stops at today', () => {
+it('starts at the oldest open event, moves after completion, and stops at today', async () => {
   const past = entry('past', '2028-04-09');
   const doing = entry('doing', '2028-04-14', { status: 'inProgress' });
   const future = entry('future', '2028-04-24');
   const finish = (item: Entry): Entry => ({ ...item, status: 'done' });
   expect(eventStatus(past)).toBe('pending');
-  expect(timelineStart(wrap(future, doing, past), active, now).toISO()).toBe(date('2028-04-09T09:00').toISO());
-  expect(timelineStart(wrap(future, finish(past), doing), active, now).toISODate()).toBe('2028-04-14');
-  expect(timelineStart(wrap(future, finish(past), finish(doing)), active, now).toISO()).toBe(now.startOf('day').toISO());
+  expect((await timelineStart(wrap(future, doing, past), active, now)).toISO()).toBe(date('2028-04-09T09:00').toISO());
+  expect((await timelineStart(wrap(future, finish(past), doing), active, now)).toISODate()).toBe('2028-04-14');
+  expect((await timelineStart(wrap(future, finish(past), finish(doing)), active, now)).toISO()).toBe(now.startOf('day').toISO());
   const range = timelineBoundaries(date('2028-04-09'), 'days');
-  expect(projectTimeline(wrap(future, finish(past), doing), range, active, '#fff').map(item => item.entry.id)).toEqual(['doing', 'future']);
-  expect(projectTimeline(wrap(future, finish(past), doing), range, ['done'], '#fff').map(item => item.entry.id)).toEqual(['past']);
+  expect((await projectTimeline(wrap(future, finish(past), doing), range, active, '#fff')).map(item => item.entry.id)).toEqual(['doing', 'future']);
+  expect((await projectTimeline(wrap(future, finish(past), doing), range, ['done'], '#fff')).map(item => item.entry.id)).toEqual(['past']);
 });
 
-it('only counts the in-person timeline events in the selected agendas', () => {
+it('only counts the in-person timeline events in the selected agendas', async () => {
   const items = [
     entry('pending', '2028-04-09', { includeInTimeline: false }),
     entry('pending online', '2028-04-10', { attendance: 'online' }),
@@ -44,10 +48,10 @@ it('only counts the in-person timeline events in the selected agendas', () => {
   const include = agendaEntryFilter(items, [calendar, { ...calendar, id: 'hidden', visible: false }], selection, 'pending', true);
   const eligible = items.flatMap(item => include(item) ?? []);
   expect(eligible.map(item => item.entry.id)).toEqual(['pending visit']);
-  expect(timelineStart(eligible, active, now).toISODate()).toBe('2028-04-13');
+  expect((await timelineStart(eligible, active, now)).toISODate()).toBe('2028-04-13');
 });
 
-it('preserves status on Google sync and completes a single imported recurring occurrence', () => {
+it('preserves status on Google sync and completes a single imported recurring occurrence', async () => {
   const fixture = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'X-WR-TIMEZONE:America/Sao_Paulo', 'BEGIN:VEVENT', 'UID:fixture',
     'SUMMARY:Visita', 'DTSTART:20280408T120000Z', 'DTEND:20280408T130000Z', 'RRULE:FREQ=DAILY;COUNT=4',
@@ -55,13 +59,13 @@ it('preserves status on Google sync and completes a single imported recurring oc
   ].join('\r\n');
   const [loaded] = parseCalendarFile('fixture.ics', new TextEncoder().encode(fixture))[0].groups[0];
   const range = timelineBoundaries(date('2028-04-08'), 'days');
-  const first = projectTimeline(wrap(loaded), range, active, '#fff')[0];
+  const [first] = await projectTimeline(wrap(loaded), range, active, '#fff');
   const statusKey = occurrenceStatusKey(first)!;
   const edited: Entry = { ...loaded, occurrenceStatuses: { [statusKey]: 'done' } };
   expect(localGoogleEventSettings(edited).occurrenceStatuses).toEqual(edited.occurrenceStatuses);
-  expect(timelineStart(wrap(edited), active, now).toISODate()).toBe('2028-04-10');
-  expect(projectTimeline(wrap(edited), range, ['done'], '#fff').map(item => item.day)).toEqual(['2028-04-08']);
-  expect(timelineStart(wrap({ ...edited, status: 'done', occurrenceStatuses: { [statusKey]: 'inProgress' } }), active, now).toISODate()).toBe('2028-04-08');
+  expect((await timelineStart(wrap(edited), active, now)).toISODate()).toBe('2028-04-10');
+  expect((await projectTimeline(wrap(edited), range, ['done'], '#fff')).map(item => item.day)).toEqual(['2028-04-08']);
+  expect((await timelineStart(wrap({ ...edited, status: 'done', occurrenceStatuses: { [statusKey]: 'inProgress' } }), active, now)).toISODate()).toBe('2028-04-08');
 });
 
 it('places today at the left edge at every scale and aligns monthly boundaries', () => {

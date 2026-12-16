@@ -1,10 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { defaultGuestPermissions, validateEntry, type Calendar, type Entry } from '../model';
-import { guestEmails, isGuestEmail } from './people';
-import { googleMeetRequest, type GoogleEvent } from './api';
+import { guestEmails, isGuestEmail } from '../model/guests';
+import { googleMeetRequest } from './meet';
+import type { GoogleEvent, GoogleReminders } from './types';
 import { googleSchedule } from './schedule';
-import { googleColorId, googleCreateReminders, permissionFields, type GoogleReminders } from './update';
+import { googleColorId, googleCreateReminders, permissionFields } from './update';
 
 export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; extendedProperties: { private: { lifeCreation: string } | { vidaCreation: string } };
   /** Guests carried over from a series split in the Life are not notified again; this stays in the Life. */

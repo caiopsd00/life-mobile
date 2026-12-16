@@ -1,9 +1,11 @@
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
-import { parseCalendarFile } from '../src/calendarImport';
-import { listGoogleChanges, type GoogleEvent } from '../src/googleCalendar/api';
+import { parseCalendarFile } from '../src/model/calendarImport';
+import { listGoogleChanges } from '../src/googleCalendar/api';
+import type { GoogleEvent } from '../src/googleCalendar/types';
 import { keepLocalGooglePreferences, mergeGoogleEvents, projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { alertJobs, occurrences } from '../src/model';
+import { occurrences } from '../src/model';
+import { alertJobs } from './support/alerts';
 
 const calendar = { id: 'work@example.com', summary: 'Trabalho', timeZone: 'America/New_York' };
 const master: GoogleEvent = {

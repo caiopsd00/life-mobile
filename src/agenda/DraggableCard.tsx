@@ -1,0 +1,90 @@
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { PanResponder, Vibration, View, type ViewStyle } from 'react-native';
+import { useTheme } from '../ui';
+import type { ShownOccurrence } from './agendaView';
+
+const holdToDrag = 450;
+const dragSnapMinutes = 15;
+export type Drop = { item: ShownOccurrence; days: number; minutes: number };
+export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void };
+
+/**
+ * A card that opens on a tap and, held for a moment, can be dragged to another time or day, as in calendar apps.
+ * Before the hold completes, moving the finger scrolls the grid as usual.
+ */
+export function DraggableCard({ item, label, style, open, drag, stamp, children }: {
+  item: ShownOccurrence; label: string; style: ViewStyle; open: (item: ShownOccurrence) => void; drag?: DragControl; stamp: number;
+  children: (moved?: string) => ReactNode;
+}) {
+  const t = useTheme();
+  const [pressed, setPressed] = useState(false);
+  const [moved, setMoved] = useState<{ days: number; minutes: number }>();
+  const props = useRef({ item, open, drag, stamp });
+  props.current = { item, open, drag, stamp };
+  const gesture = useRef({ timer: undefined as ReturnType<typeof setTimeout> | undefined, active: false, travelled: false, days: 0, minutes: 0 });
+  useEffect(() => () => clearTimeout(gesture.current.timer), []);
+  const responder = useMemo(() => {
+    const finish = (released: boolean) => {
+      const current = gesture.current;
+      clearTimeout(current.timer);
+      setPressed(false);
+      const { item, open, drag } = props.current;
+      if (current.active) {
+        current.active = false;
+        setMoved(undefined);
+        drag?.end();
+        if (released && (current.days || current.minutes)) drag?.drop({ item, days: current.days, minutes: current.minutes });
+      } else if (released && !current.travelled) {
+        open(item);
+      }
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      // Until the hold completes, the grid may still take the touch to scroll.
+      onShouldBlockNativeResponder: () => false,
+      onPanResponderTerminationRequest: () => !gesture.current.active,
+      onPanResponderGrant: () => {
+        const current = gesture.current;
+        Object.assign(current, { active: false, travelled: false, days: 0, minutes: 0 });
+        setPressed(true);
+        if (!props.current.drag) return;
+        current.timer = setTimeout(() => {
+          if (current.travelled) return;
+          current.active = true;
+          Vibration.vibrate(20);
+          props.current.drag?.start(props.current.stamp);
+          setMoved({ days: 0, minutes: 0 });
+        }, holdToDrag);
+      },
+      onPanResponderMove: (_, { dx, dy }) => {
+        const current = gesture.current;
+        const drag = props.current.drag;
+        if (!current.active || !drag) {
+          if (Math.abs(dx) > 8 || Math.abs(dy) > 8) { current.travelled = true; clearTimeout(current.timer); setPressed(false); }
+          return;
+        }
+        const days = Math.round(dx / drag.columnWidth);
+        const minutes = Math.round(dy / drag.hourHeight * 60 / dragSnapMinutes) * dragSnapMinutes;
+        if (days === current.days && minutes === current.minutes) return;
+        Object.assign(current, { days, minutes });
+        setMoved({ days, minutes });
+      },
+      onPanResponderRelease: () => finish(true),
+      onPanResponderTerminate: () => finish(false),
+    });
+  }, []);
+  const target = moved && (() => {
+    const start = item.start.toLocal().plus(moved);
+    const end = item.end.toLocal().plus(moved);
+    return `${moved.days ? `${start.setLocale('pt-BR').toFormat('ccc dd/MM')} · ` : ''}${start.toFormat('HH:mm')} – ${end.toFormat('HH:mm')}`;
+  })();
+  return <View {...responder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={label}
+    accessibilityHint={drag ? 'Toque para abrir. Segure e arraste para mudar o horário ou o dia.' : undefined}
+    accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => open(item)}
+    style={[style, { opacity: (Number(style.opacity ?? 1)) * (pressed && !moved ? 0.75 : 1) }, moved && {
+      transform: [{ translateX: moved.days * (drag?.columnWidth ?? 0) }, { translateY: moved.minutes / 60 * (drag?.hourHeight ?? 0) }],
+      zIndex: 20, elevation: 8, opacity: 0.92, borderWidth: 2, borderColor: t.accent,
+    }]}>
+    {children(target)}
+  </View>;
+}

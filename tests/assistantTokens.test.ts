@@ -1,10 +1,12 @@
 import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
-import { answerChat, compactConversation, contextTokens, splitForCompaction, systemPrompt, type AgendaTools, type Respond } from '../src/chatgpt/chat';
-import { contextText, type AssistantMessage, type Message, type UserMessage } from '../src/chatgpt/history';
-import { reduceToolOutput } from '../src/chatgpt/toolOutput';
-import { prepareBatch } from '../src/chatgpt/batch';
-import { creationDefaults } from '../src/creationDefaults';
+import {
+  answerChat, compactConversation, contextTokens, splitForCompaction, systemPrompt, type AgendaTools, type Respond,
+} from '../src/assistant/chat';
+import { contextText, type AssistantMessage, type Message, type UserMessage } from '../src/assistant/history';
+import { reduceToolOutput } from '../src/assistant/toolOutput';
+import { prepareBatch } from '../src/assistant/batch';
+import { creationDefaults } from '../src/settings/creationDefaults';
 import type { Calendar } from '../src/model';
 import { calling, reply as answer } from './support/steps';
 

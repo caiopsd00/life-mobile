@@ -31,11 +31,12 @@ class LifeGoogleCalendarModule : Module() {
         Name("LifeGoogleCalendar")
 
         AsyncFunction("connect") { promise: Promise ->
-            pickAccount(CALENDAR_SCOPE, promise)
+            pickAccount(promise)
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("pickProfile") { promise: Promise ->
-            pickAccount(PROFILE_SCOPE, promise)
+        // Never opens a window: the profile is part of the consent asked for when the account is connected.
+        AsyncFunction("authorizeProfile") { email: String, promise: Promise ->
+            authorizeAccount(email, false, PROFILE_SCOPE, promise)
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("authorize") { email: String, interactive: Boolean, promise: Promise ->
@@ -91,13 +92,13 @@ class LifeGoogleCalendarModule : Module() {
         }
     }
 
-    private fun pickAccount(scope: String, promise: Promise) {
+    private fun pickAccount(promise: Promise) {
         val activity = appContext.currentActivity
         if (activity == null || pending != null) {
             promise.reject("ERR_GOOGLE_BUSY", "Não foi possível abrir o seletor de contas agora.", null)
             return
         }
-        val operation = Operation(promise, true, scope = scope)
+        val operation = Operation(promise, true)
         pending = operation
         try {
             val picker = AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"), null, null, null, null)
@@ -124,9 +125,12 @@ class LifeGoogleCalendarModule : Module() {
             return
         }
         try {
+            // Connecting an account asks for its photo in the same window; the agenda works even without it.
+            val withProfile = operation.interactive && operation.scope == CALENDAR_SCOPE
+            val scopes = listOfNotNull(operation.scope, PROFILE_SCOPE.takeIf { withProfile })
             val request = AuthorizationRequest.builder()
                 .setAccount(Account(email, "com.google"))
-                .setRequestedScopes(listOf(Scope(operation.scope)))
+                .setRequestedScopes(scopes.map(::Scope))
                 .setOptOutIncludingGrantedScopes(true)
                 .build()
             authorizationTimeout = Runnable {

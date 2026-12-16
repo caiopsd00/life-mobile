@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { freeTime, searchAgenda } from '../src/chatgpt/agenda-read';
-import { batchSummary, prepareBatch, type BatchContext, type BatchRecord } from '../src/chatgpt/batch';
-import { creationDefaults } from '../src/creationDefaults';
+import { freeTime, searchAgenda } from '../src/assistant/agendaRead';
+import { batchSummary, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
+import { creationDefaults } from '../src/settings/creationDefaults';
 import { freshEntry, type Calendar, type Entry } from '../src/model';
 
 const zone = 'America/Sao_Paulo';

@@ -1,0 +1,50 @@
+import type { Calendar, Entry } from '../model';
+import { database, writeTransaction } from './connection';
+import { parseEntry } from './entryRows';
+import { googleWriteAccess } from './googleAccess';
+import { changedInSync } from './googleEventRows';
+
+export type GoogleMove = { entryId: string; sourceId: string; eventId: string; destination: string; email: string };
+
+/**
+ * What moving a Google event to another agenda needs: both agendas written by the same Google account, as Google
+ * requires, and no change of the event still on its way to Google. A series moves whole.
+ */
+export async function planGoogleMove(entryId: string, calendarId: string): Promise<GoogleMove> {
+  const db = await database();
+  const row = await db.getFirstAsync<{ body: string }>(`SELECT body FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') IS NOT NULL`, entryId);
+  if (!row) throw changedInSync();
+  const entry = parseEntry(row.body);
+  if (entry.icalParentId) throw new Error('A agenda de uma série muda para a série inteira. Abra a série e escolha Todos os eventos.');
+  if (entry.googlePush) throw new Error('Espere as alterações deste evento chegarem ao Google antes de mudar a agenda.');
+  const target = await db.getFirstAsync<{ body: string }>('SELECT body FROM calendars WHERE id = ?', calendarId);
+  const destination = target && (JSON.parse(target.body) as Calendar).googleSource;
+  const from = (await googleWriteAccess(db, entry.googleSource!))?.email;
+  const to = destination && (await googleWriteAccess(db, destination))?.email;
+  if (!destination || !from || from !== to) throw new Error('Escolha uma agenda do Google que receba envios pela mesma conta desta agenda.');
+  return { entryId, sourceId: entry.googleSource!, eventId: entry.googleEventId!, destination, email: from };
+}
+
+/**
+ * After Google moved an event to another agenda: the entry and Google's stored copy follow it, so the next sync of
+ * either agenda keeps the Life's own settings (alarms, timeline, status) instead of replacing the entry.
+ */
+export async function finishGoogleMove(move: GoogleMove) {
+  await writeTransaction(async transaction => {
+    const calendar = await transaction.getFirstAsync<{ id: string }>("SELECT id FROM calendars WHERE json_extract(body, '$.googleSource') = ?", move.destination);
+    if (!calendar) throw changedInSync();
+    const rows = await transaction.getAllAsync<{ id: string; body: string }>(`SELECT id, body FROM entries
+      WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?) AND json_extract(body, '$.googleSource') = ?`, move.entryId, move.entryId, move.sourceId);
+    for (const row of rows) {
+      const moved = { ...JSON.parse(row.body) as Entry, googleSource: move.destination, calendarId: calendar.id };
+      await transaction.runAsync('UPDATE entries SET calendar_id = ?, body = ? WHERE id = ?', calendar.id, JSON.stringify(moved), row.id);
+    }
+    const family = `(event_id = ? OR json_extract(body, '$.recurringEventId') = ?)`;
+    await transaction.runAsync(`DELETE FROM google_events WHERE source_id = ? AND ${family}`, move.destination, move.eventId, move.eventId);
+    await transaction.runAsync(`UPDATE google_events SET source_id = ? WHERE source_id = ? AND ${family}`, move.destination, move.sourceId, move.eventId, move.eventId);
+    // The destination's sync finds the event under this entry, as it does for an event the Life created.
+    await transaction.runAsync(`INSERT INTO google_creations (source_id, remote_id, entry_id, confirmed) VALUES (?, ?, ?, 1)
+      ON CONFLICT(entry_id) DO UPDATE SET source_id = excluded.source_id, remote_id = excluded.remote_id, confirmed = 1`,
+    move.destination, move.eventId, move.entryId);
+  });
+}

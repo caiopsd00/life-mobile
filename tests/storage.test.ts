@@ -6,7 +6,7 @@ import { DateTime } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { freshEntry, newEventAlarm, type Calendar } from '../src/model';
-import type { GoogleEvent } from '../src/googleCalendar/api';
+import type { GoogleEvent } from '../src/googleCalendar/types';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
 
@@ -176,7 +176,7 @@ it('manda todo o histórico desde o último resumo, soma o custo e separa o hist
   expect((await storage.readChatPage(other)).messages).toHaveLength(2);
 });
 
-it('confirma uma proposta uma vez e preserva o evento ao apagar a conversa', async () => {
+it('confirma uma vez a proposta de uma conversa antiga e preserva o evento ao apagar a conversa', async () => {
   const storage = await setup();
   const scope = { profile: 'owner', account: 'primary' };
   await storage.saveCalendar(calendar);
@@ -185,11 +185,11 @@ it('confirma uma proposta uma vez e preserva o evento ao apagar a conversa', asy
   await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta',
     proposal: { state: 'pending', entry: draft } });
   expect((await snapshotForTest(storage)).entries).toEqual([]);
-  await expect(storage.resolveChatProposal({ ...scope, account: 'other' }, pending.id, calendar.id)).rejects.toThrow();
-  const attempts = await Promise.allSettled([storage.resolveChatProposal(scope, pending.id, calendar.id),
-    storage.resolveChatProposal(scope, pending.id, calendar.id)]);
+  const confirm = (chat: typeof scope) => storage.resolveAssistantAction(chat, pending.id, { calendarId: calendar.id }, 'unused');
+  await expect(confirm({ ...scope, account: 'other' })).rejects.toThrow();
+  const attempts = await Promise.allSettled([confirm(scope), confirm(scope)]);
   expect(attempts.map(result => result.status)).toEqual(['fulfilled', 'rejected']);
-  expect((await storage.readChatPage(scope)).messages[0]).toMatchObject({ proposal: { state: 'saved' } });
+  expect((await storage.readChatPage(scope)).messages[0]).toMatchObject({ action: { state: 'confirmed', entry: { id: draft.id } } });
   await storage.clearAssistantChat(scope);
   expect((await snapshotForTest(storage)).entries).toMatchObject([{ id: draft.id, calendarId: calendar.id, mode: 'silent' }]);
 });
@@ -256,8 +256,8 @@ it('lê os corpos do Google só para famílias ligadas ao delta e preserva vínc
 
 it('executa CRUD de compromisso e despertador só após confirmar, com a consulta restrita ao histórico local', async () => {
   const { DateTime } = await import('luxon');
-  const { makeAction, previewEdit } = await import('../src/chatgpt/actions');
-  const { contextText } = await import('../src/chatgpt/history');
+  const { makeAction, previewEdit } = await import('../src/assistant/actions');
+  const { contextText } = await import('../src/assistant/history');
   const storage = await setup();
   await storage.saveCalendar(calendar);
   const profile = { profile: 'owner', account: 'primary' };
@@ -323,7 +323,7 @@ it('executa CRUD de compromisso e despertador só após confirmar, com a consult
 
 it('exige escopo para excluir série, aplica só a ocorrência escolhida e bloqueia edição do Google', async () => {
   const { DateTime } = await import('luxon');
-  const { makeAction, targetOccurrences } = await import('../src/chatgpt/actions');
+  const { makeAction, targetOccurrences } = await import('../src/assistant/actions');
   const storage = await setup();
   await storage.saveCalendar(calendar);
   const profile = { profile: 'owner', account: 'primary' };
@@ -448,7 +448,7 @@ it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudanç
 it('muda no Google só a ocorrência, a série a partir dela ou a série inteira, como o Google Agenda pergunta', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -535,7 +535,7 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
 it('salva só o que é do Life numa ocorrência de série em que outra pessoa organiza', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const { editedGoogleEntry, googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
   const { changeEntryAlert } = await import('../src/model');
   const storage = await setup();
   const email = 'fixture@example.com';
@@ -594,7 +594,7 @@ it('muda um evento do Google para outra agenda da mesma conta mantendo o que é 
 it('muda e exclui no Google "este evento até" o dia escolhido, uma ocorrência por vez, sem dividir a série', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -639,7 +639,7 @@ it('muda e exclui no Google "este evento até" o dia escolhido, uma ocorrência 
 it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a série inteira', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { recurringOccurrence } = await import('../src/recurringEvents');
+  const { recurringOccurrence } = await import('../src/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -689,7 +689,7 @@ it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a s�
 });
 
 it('guarda um filtro para cada tela e leva para todas o que antes era ocultado de uma vez', async () => {
-  const { defaultDisplaySettings, screenCalendars } = await import('../src/agendaLayout');
+  const { defaultDisplaySettings, screenCalendars } = await import('../src/settings/displaySettings');
   const storage = await setup();
   const work = { ...calendar, id: 'work', name: 'Trabalho' };
   await storage.saveCalendar(calendar);
@@ -737,7 +737,7 @@ it('persists only current agenda blocks and caps the offline cache', async () =>
 
 it('opens a new agenda cache from SQLite with the complete recurring events', async () => {
   const storage = await setup();
-  const { agendaGridCache } = await import('../src/agendaQueries');
+  const { agendaGridCache } = await import('../src/agenda/agendaQueries');
   vi.stubGlobal('requestIdleCallback', (callback: () => void) => { callback(); return 1; });
   const selected = DateTime.fromISO('2026-12-10');
   const selection = { alarm: false, inPerson: false, unassigned: true };

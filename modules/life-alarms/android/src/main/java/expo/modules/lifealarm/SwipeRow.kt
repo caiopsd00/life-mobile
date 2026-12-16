@@ -34,8 +34,6 @@ internal class SwipeRow(context: Context, private val card: View) : FrameLayout(
     private val density = resources.displayMetrics.density
     private fun dp(value: Float) = value * density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val lime = Color.rgb(202, 226, 17)
-    private val coral = Color.rgb(242, 142, 130)
 
     private fun side(label: String, color: Int, gravity: Int) = TextView(context).apply {
         text = label
@@ -48,8 +46,8 @@ internal class SwipeRow(context: Context, private val card: View) : FrameLayout(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     /** Shown at the right as the card goes left, and at the left as it goes right. */
-    private val snoozeSide = side(SNOOZE_HINT, lime, Gravity.END)
-    private val dismissSide = side("Desativar", coral, Gravity.START)
+    private val snoozeSide = side(SNOOZE_HINT, RingColors.LIME, Gravity.END)
+    private val dismissSide = side("Desativar", RingColors.CORAL, Gravity.START)
 
     private var downX = 0f
     private var downY = 0f

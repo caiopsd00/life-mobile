@@ -207,29 +207,82 @@ fun main() {
     intoPause.replace(listOf(alarm("pill", 7 * hour)), laterSources, JSONObject().put("pill", JSONObject().put("startAt", 8 * hour)), 0L, 0L)
     check(intoPause.postpone("pill", 7 * hour, 60, 0L) == null && intoPause.jobs.single().getLong("at") == 7 * hour)
     println("Próximo despertador adiado OK")
-    // Whole notification groups: upcoming alarms of the next 2 hours and snoozes, both in order.
+    // Postponed alarms leave the upcoming ones and wait in order.
     val bundles = AlarmTurns()
     val bundleSources = JSONObject().put("late", "v1").put("soon", "v1").put("far", "v1").put("meeting", "v1").put("holiday", "v1")
     bundles.replace(listOf(alarm("late", 2 * hour), alarm("soon", hour), alarm("far", 2 * hour + 1)), bundleSources, JSONObject(), 0L, 0L)
-    check(bundles.upcoming(0L).map { it.getString("id") } == listOf("soon", "late"))
     check(bundles.postpone("late", 2 * hour, 60, 0L) != null && bundles.postpone("soon", hour, 90, 0L) != null)
-    check(bundles.upcoming(0L).isEmpty() && bundles.snoozes(0L).map { it.getString("source") } == listOf("soon", "late"))
+    check(bundles.snoozes(0L).map { it.getString("source") } == listOf("soon", "late"))
     // Turning one off in the app records it, as its notification does.
     check(!bundles.dismissWaiting("soon", hour, minute) && bundles.dismissWaiting("soon", 150 * minute, minute))
     check(bundles.snoozes(0L).single().getString("source") == "late" && bundles.dismissals().single().getString("how") == "upcoming")
+    // "Desfazer" brings the same ring back: a postponed one as it was and an upcoming one, until it can no longer ring.
+    check(bundles.undoDismissal("soon", 150 * minute, minute)!!.has(POSTPONED) && bundles.dismissals().isEmpty())
+    check(bundles.snoozes(0L).map { it.getString("source") } == listOf("soon", "late") && bundles.undoDismissal("soon", 150 * minute, minute) == null)
+    val lone = AlarmTurns(JSONObject().put("jobs", JSONArray(listOf(alarm("once", hour)))))
+    check(lone.dismissWaiting("once", hour, minute) && lone.undoable().single().getString("id") == "once")
+    check(AlarmTurns(JSONObject(lone.encode().toString())).undoDismissal("once", hour, 2 * hour) == null)
+    check(lone.undoDismissal("once", hour, minute) != null && lone.jobs.single().getString("id") == "once")
+    check(bundles.dismissWaiting("soon", 150 * minute, minute))
     // Events already notified: the latest reminder of each one still ahead and unchanged.
     fun event(id: String, source: String, start: Long, details: JSONObject = JSONObject()) = JSONObject().put("id", id).put("source", source)
         .put("signature", "v1").put("reminder", details.put("start", start).put("end", start + hour))
     val notified = listOf(event("meeting:120", "meeting", 5 * hour), event("meeting:30", "meeting", 5 * hour), event("started", "meeting", hour),
         event("today", "holiday", hour, JSONObject().put("allDay", JSONObject())), event("moved", "late", 6 * hour).put("signature", "v0"),
         event("removed", "gone", 6 * hour))
+    // A later reminder of the same occurrence takes the place of the earlier notification; another occurrence has its own.
+    check(eventTag(notified[0]) == eventTag(notified[1]) && eventTag(notified[0]) != eventTag(notified[2]))
+    // The app reads the event back from the notification, even when its id has colons; other notifications are not events.
+    val eventJob = JSONObject().put("source", "google:a:b").put("reminder", JSONObject().put("start", hour))
+    check(eventNotice(eventTag(eventJob)) == EventNotice(eventTag(eventJob), "google:a:b", hour))
+    check(listOf(null, "life-alarm-notice:false:x:1", "life-event:x:0").all { eventNotice(it) == null })
     check(bundles.noticedEvents(notified, hour + minute).map { it.getString("id") } == listOf("today", "meeting:30"))
-    // After an update Android drops the notifications: the upcoming group comes back only once a notice was delivered, with
-    // the noticed alarm even beyond 2 hours, and nothing else beyond them.
-    val upcomingJobs = JSONArray(listOf(alarm("soon", hour), alarm("late", 3 * hour), alarm("other", 4 * hour)))
-    check(AlarmTurns(JSONObject().put("jobs", upcomingJobs)).noticedUpcoming(0L).isEmpty())
-    val noticed = JSONArray().put(JSONObject().put("id", "late:notice").put("at", 2 * hour).put("handledAt", 0L))
-    check(AlarmTurns(JSONObject().put("jobs", upcomingJobs).put("handled", noticed)).noticedUpcoming(0L).map { it.getString("id") } == listOf("soon", "late"))
+    // Two groups of alarms by how soon they ring. At 21:49, with a snooze for 21:52, one postponed to 22:29 and others postponed
+    // to 10:00 of the next day, only the first two show, each in its group.
+    fun noticed(id: String, at: Long, lead: Int = 120) = alarm(id, at).put("noticeLead", lead)
+    fun clock(hours: Int, minutes: Int) = hours * hour + minutes * minute
+    fun ids(jobs: List<JSONObject>) = jobs.map { it.getString("source") }
+    fun groups(jobs: List<JSONObject>, now: Long) = jobs.map { it.getString("source") to alarmGroup(it.getLong("at"), now) }
+    val night = clock(21, 49)
+    val tomorrow = clock(34, 0)
+    val morning = listOf("carrot" to clock(32, 45), "workout" to clock(32, 30), "bath" to clock(31, 0), "candle" to clock(31, 15))
+    val shade = AlarmTurns()
+    val shadeSources = JSONObject().put("cookie", "v1").put("movie", "v1").put("confirm", "v1")
+    for ((id, _) in morning) shadeSources.put(id, "v1")
+    val shadePlan = morning.map { (id, at) -> noticed(id, at) } + noticed("movie", clock(21, 59)) + noticed("confirm", tomorrow) + alarm("cookie", clock(21, 42))
+    shade.replace(shadePlan, shadeSources, JSONObject(), clock(21, 0), 0L)
+    shade.collect(ALARM, clock(21, 42))
+    check(shade.finish(checkNotNull(shade.selectAlarm(clock(21, 42))), clock(21, 42), snooze = true) != null)
+    check(shade.postpone("movie", clock(21, 59), 30, night) == clock(22, 29))
+    for ((id, at) in morning) check(shade.postpone(id, at, ((tomorrow - at) / minute).toInt(), night) == tomorrow)
+    check(groups(shade.enterGroups(night), night) == listOf("cookie" to NoticeGroup.NEAR, "movie" to NoticeGroup.LATER))
+    // The postponed one moves to the first group at 21:59, once, even if the app restarted.
+    check(shade.enterGroups(night).isEmpty() && shade.nextGroupChange(night) == clock(21, 59))
+    val restarted = AlarmTurns(JSONObject(shade.encode().toString()))
+    check(restarted.enterGroups(clock(21, 51)).isEmpty())
+    check(ids(restarted.enterGroups(clock(21, 59))) == listOf("movie") && restarted.enterGroups(clock(21, 59)).isEmpty())
+    // The ones of the next day come at 8:00, in the order of their own times, and change groups at 9:30.
+    check(restarted.dismissWaiting("cookie", clock(21, 52), night) && restarted.dismissWaiting("movie", clock(22, 29), night))
+    check(restarted.nextGroupChange(clock(23, 0)) == clock(32, 0))
+    check(ids(restarted.enterGroups(clock(32, 0))) == listOf("bath", "candle", "workout", "carrot", "confirm"))
+    check(restarted.nextGroupChange(clock(32, 0)) == clock(33, 30))
+    check(groups(restarted.enterGroups(clock(33, 30)), clock(33, 30)).all { it.second == NoticeGroup.NEAR })
+    check(restarted.nextGroupChange(clock(33, 30)) == null)
+    // Snoozes that return together also keep the order of their own times.
+    restarted.collect(ALARM, tomorrow)
+    check(ids(restarted.waiting(ALARM)).first() == "bath")
+    restarted.snoozeAll(checkNotNull(restarted.selectAlarm(tomorrow)), tomorrow)
+    check(ids(restarted.snoozes(tomorrow)) == listOf("bath", "candle", "workout", "carrot", "confirm"))
+    // An alarm without a notice never calls by itself, but shows with the others of its group; a longer notice is respected.
+    val mixed = AlarmTurns(JSONObject().put("jobs", JSONArray(listOf(alarm("mute", hour), noticed("short", 80 * minute, 70), noticed("early", 5 * hour, 240)))))
+    check(mixed.enterGroups(0L).isEmpty() && mixed.nextGroupChange(0L) == 10 * minute)
+    check(ids(mixed.enterGroups(10 * minute)) == listOf("mute", "short") && mixed.enterGroups(10 * minute).isEmpty())
+    // The notice itself still goes out when the plan showed the group a moment before.
+    check(ids(mixed.enterGroups(10 * minute, setOf("short"))) == listOf("mute", "short"))
+    check(ids(mixed.enterGroups(50 * minute)) == listOf("mute", "short") && ids(mixed.enterGroups(hour + minute)) == listOf("early"))
+    // After an update Android drops the notifications: the same groups come back.
+    shade.forgetGroups()
+    check(ids(shade.enterGroups(night)) == listOf("cookie", "movie"))
     // One UI orders by the notification time: only the notifications out of place get another one, as few as possible.
     val clock = 100_000_000L
     check(noticeRankTimes(listOf(clock - 10, clock - 20, clock - 30), clock).isEmpty())

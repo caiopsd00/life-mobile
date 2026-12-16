@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
-import { calendarOccurrenceId } from '../calendarImport';
+import { calendarOccurrenceId } from '../model/calendarImport';
 import type { RecurrencePoint } from '../model';
-import type { GoogleEvent } from './api';
+import type { GoogleEvent } from './types';
 
 /**
  * Edits of one occurrence, or of an occurrence and the ones after it, in a Google series, done as Google Agenda

@@ -4,8 +4,10 @@ import { webcrypto } from 'node:crypto';
 import { createContext, runInContext } from 'node:vm';
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { authenticate, linkBiometric, readAccount, readSession, register, unlinkBiometric, unlockBiometric, writeSession, type Account } from '../src/auth';
-import { passwordInvocation, passwordScript, type DerivePassword } from '../src/passwordCrypto';
+import {
+  authenticate, linkBiometric, readAccount, readSession, register, unlinkBiometric, unlockBiometric, writeSession, type Account,
+} from '../src/account/auth';
+import { passwordInvocation, passwordScript, type DerivePassword } from '../src/account/passwordCrypto';
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async () => null),

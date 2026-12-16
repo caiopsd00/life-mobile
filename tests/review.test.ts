@@ -1,10 +1,12 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { matchesAgendaSelection } from '../src/agendaSelection';
-import { parseCalendarFile } from '../src/calendarImport';
-import { projectAgenda } from '../src/agendaView';
+import { matchesAgendaSelection } from '../src/agenda/agendaSelection';
+import { parseCalendarFile } from '../src/model/calendarImport';
+import { agendaEntryFilter, projectAgenda } from '../src/agenda/agendaView';
 import { freshEntry, newEventAlarm, nextOccurrence, occurrences, type Calendar, type Entry } from '../src/model';
-import { agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries } from '../src/review';
+import {
+  agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries,
+} from '../src/review/review';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-04T08:00', { zone });
@@ -54,10 +56,8 @@ it('deixa eventos antigos fora do cronograma e aplica a escolha da série às ex
   const online = event('online', '2027-01-07', { icalParentId: series.id, attendance: 'online' });
   const excluded = event('excluded', '2027-01-08', { icalParentId: series.id, includeInTimeline: false });
   const old = event('old', '2027-01-09');
-  const from = now.startOf('day');
-  const to = from.plus({ days: 7 });
   const entries = [series, exception, online, excluded, old];
-  const show = (timeline: boolean) => projectAgenda(entries, [calendar], selection, from, to, { timeline, query: '', color: '#cae211' }).map(o => o.entry.id);
+  const show = (timeline: boolean) => entries.filter(agendaEntryFilter(entries, [calendar], selection, '', timeline)).map(entry => entry.id);
   expect(show(false)).toEqual(['series', 'exception', 'online', 'excluded', 'old']);
   expect(show(true)).toEqual(['series', 'exception']);
 });
@@ -88,7 +88,7 @@ it('revisa uma série importada uma vez e usa sua exceção movida para ordenar'
   expect(queue[0]).toMatchObject({ occurrenceEntryId: exception.id, occurrenceDay: '2027-01-07' });
 });
 
-it('retoma regras importadas em janelas sobrepostas e ao voltar, preservando fuso, datas excluídas e RDATE', () => {
+it('retoma regras importadas em janelas sobrepostas e ao voltar, preservando fuso, datas excluídas e RDATE', async () => {
   const ics = [
     'BEGIN:VCALENDAR', 'VERSION:2.0',
     'BEGIN:VEVENT', 'UID:cached', 'SUMMARY:Série', 'DTSTART;TZID=America/New_York:20260301T090000', 'DTEND;TZID=America/New_York:20260301T100000',
@@ -107,7 +107,7 @@ it('retoma regras importadas em janelas sobrepostas e ao voltar, preservando fus
       expect(nextOccurrence(entry, at(to))?.start.toMillis()).toBe(nextOccurrence({ ...entry }, at(to))?.start.toMillis());
     }
   }
-  const view = projectAgenda(entries, [imported.calendar], selection, at(8), at(25), { query: '', color: '#cae211' });
+  const view = await projectAgenda(entries, [imported.calendar], selection, at(8), at(25), '', '#cae211');
   expect(view.filter(o => !o.entry.allDay).map(o => o.start.toUTC().toFormat('dd HH:mm'))).toEqual(['10 13:00', '15 13:00', '22 13:00']);
   expect(view.filter(o => o.entry.allDay).map(o => o.day)).toEqual(['2026-03-18']);
 });

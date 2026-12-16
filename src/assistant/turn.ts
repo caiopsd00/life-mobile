@@ -1,0 +1,67 @@
+import { updateChatReply } from '../storage';
+import { errorMessage } from '../shared/text';
+import { requestChat } from './request';
+import { type AssistantMessage, type ChatMessage, type ChatScope, photoCount } from './history';
+
+/** A connection with no sign of life for this long is dropped; a long answer that keeps streaming is never cut. */
+const silentLimit = 180_000;
+/** Each photo adds a few seconds before the first sign of life, while they upload. */
+const photoUpload = 6_000;
+
+type Reply = ChatMessage & AssistantMessage;
+
+/**
+ * Answers a message already saved with its pending reply, showing the text as it arrives. The reply is saved at each
+ * step and at the end, complete or with what interrupted it.
+ */
+export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: ChatMessage; pending: Reply }, job: AbortController,
+  show: { reply: (message: Reply) => void; stage: (label: string) => void }) {
+  let reply = pending;
+  // What arrived since the last saved step.
+  let reasoning = '';
+  let text = '';
+  let frame: number | undefined;
+  const clearFrame = () => { if (frame !== undefined) cancelAnimationFrame(frame); frame = undefined; };
+  let silence: ReturnType<typeof setTimeout> | undefined;
+  const listen = (ms = silentLimit) => { clearTimeout(silence); silence = setTimeout(() => job.abort(), ms); };
+  /** Back to the last saved step: what had arrived after it will come again. */
+  const drop = (stage: string) => { clearFrame(); text = ''; show.reply(reply); show.stage(stage); };
+  const save = async (update: Partial<AssistantMessage>) => {
+    reply = { ...reply, ...update };
+    await updateChatReply(scope, reply);
+  };
+  const checkStopped = () => { if (job.signal.aborted) throw new Error('Envio interrompido.'); };
+  listen(silentLimit + photoCount(sent) * photoUpload);
+  try {
+    checkStopped();
+    const result = await requestChat(scope, sent.id, job.signal, progress => {
+      if (job.signal.aborted) return;
+      listen();
+      if (progress.stage === 'retry') { reasoning = ''; drop('Tentando novamente…'); return; }
+      if (progress.stage === 'step') { drop('Analisando os resultados…'); return; }
+      show.stage(progress.stage === 'tool' ? progress.label ?? 'Preparando a proposta…' : progress.stage === 'reasoning' ? 'Pensando…' : 'Respondendo…');
+      if (progress.update) {
+        reply = { ...reply, ...progress.update };
+        reasoning = '';
+        show.reply(reply);
+      }
+      if (!progress.text) return;
+      if (progress.stage === 'reasoning') reasoning += progress.text;
+      if (progress.stage === 'answer') text += progress.text;
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        show.reply({ ...reply, text, reasoning: [reply.reasoning, reasoning].filter(Boolean).join('\n\n') });
+      });
+    }, save);
+    clearFrame();
+    checkStopped();
+    await save(result);
+  } catch (error) {
+    clearFrame();
+    await save({ status: 'error', error: job.signal.aborted ? 'Resposta interrompida. Você pode continuar a conversa.'
+      : errorMessage(error, 'Não foi possível concluir esta ação.') });
+  } finally {
+    clearTimeout(silence);
+  }
+  show.reply(reply);
+}

@@ -24,7 +24,7 @@ internal object AlarmRenewal {
     private var running = false
 
     @Synchronized fun update(context: Context, enabled: Boolean, replenishAt: Long, urgent: Boolean = false) {
-        if (running || !AlarmQueue.unlocked(context)) return
+        if (running || !AlarmSystem.unlocked(context)) return
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (!enabled) {
             scheduler.cancel(JOB_ID)
@@ -62,7 +62,7 @@ class AlarmRenewalService : JobService() {
     private val timeout = Runnable { finish(success = false) }
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (!AlarmQueue.unlocked(this)) return false
+        if (!AlarmSystem.unlocked(this)) return false
         val react = (application as? ReactApplication)?.reactHost ?: return false
         AlarmRenewal.started()
         current = params

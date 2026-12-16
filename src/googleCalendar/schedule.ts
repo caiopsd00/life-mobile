@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import type { Entry } from '../model';
-import type { GoogleDate } from './api';
+import type { GoogleDate } from './types';
 
 const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
 

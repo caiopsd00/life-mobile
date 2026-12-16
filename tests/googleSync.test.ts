@@ -120,7 +120,7 @@ it('mantém o bloqueio pendente se a única credencial for de alguém com acesso
 });
 
 it('envia ao Google as notificações e a cor mudadas no Life e só bloqueia o que o Google recusou', async () => {
-  const { GoogleCalendarHttpError } = await import('../src/googleCalendar/api');
+  const { GoogleCalendarHttpError } = await import('../src/googleCalendar/http');
   const changed = { entryId: 'changed', eventId: 'event-a', body: { reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] }, colorId: '11' }, notify: true };
   const refused = { entryId: 'refused', eventId: 'event-b', body: { colorId: null } };
   const later = { entryId: 'later', eventId: 'event-c', body: { colorId: '2' } };

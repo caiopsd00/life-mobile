@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { dialValue } from '../src/clockDial';
+import { dialValue } from '../src/ui/clockDial';
 
 const rings = { outer: 100, inner: 62 };
 // A point on the face at a given minute (0 at the top, clockwise).

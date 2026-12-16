@@ -1,0 +1,90 @@
+import type { RecurringAction } from '../model/recurringEvents';
+import * as db from '../storage';
+import { queue, writeCredential } from './access';
+import { addGoogleMeetConference, deleteGoogleEvent, moveGoogleEvent, patchGoogleEvent } from './api';
+import { googleRefused } from './http';
+import type { GoogleEvent } from './types';
+
+/** What the user does to one Google event that cannot wait for the next sync: it happens in Google first, and then in the Life. */
+
+export const createMeetForGoogleEvent = (entryId: string, requestId: string) => queue(async () => {
+  const target = await db.googleMeetTarget(entryId);
+  if (!target) throw new Error('Sincronize o evento em uma agenda Google com permissão de escrita e suporte ao Meet.');
+  const { accessToken } = await writeCredential(target.email);
+  try {
+    const event = await addGoogleMeetConference(accessToken, target.sourceId, target.eventId, requestId);
+    await db.saveGoogleConference(entryId, target.sourceId, event);
+  } catch (error) {
+    if (googleRefused(error, 412)) {
+      throw new Error('O evento mudou no Google durante a solicitação. Tente criar o Meet novamente.');
+    }
+    if (googleRefused(error, 400, 401, 403)) {
+      throw new Error('O Google recusou o Meet. Confira a permissão de escrita e as regras desta agenda.');
+    }
+    throw error;
+  }
+});
+
+/**
+ * Deletes a Google event, or the chosen part of a series, in Google right away and then in the Life. Without a
+ * connection nothing changes, so a deleted event never comes back with the next sync.
+ */
+export const removeGoogleEvent = (entryId: string, action?: RecurringAction, notify = false) => queue(async () => {
+  const plans = action?.scope === 'until' ? await db.planGoogleRangeDeletion(action) : [await db.planGoogleDeletion(entryId, action)];
+  const { accessToken } = await writeCredential(plans[0].email);
+  // Each occurrence finishes on its own: if one fails, the ones already deleted stay deleted in both places.
+  for (const [index, plan] of plans.entries()) {
+    try {
+      if (plan.recurrence) {
+        const series = await patchGoogleEvent(accessToken, plan.sourceId, plan.eventId, { recurrence: plan.recurrence }, notify);
+        await db.finishGoogleDeletion(plan, series);
+        await dropStrandedOccurrences(accessToken, plan.sourceId, series);
+      } else {
+        await deleteGoogleEvent(accessToken, plan.sourceId, plan.eventId, notify);
+        await db.finishGoogleDeletion(plan);
+      }
+    } catch (error) {
+      // Already gone from Google: the Life only catches up.
+      if (googleRefused(error, 404) && !plan.recurrence) { await db.finishGoogleDeletion(plan); continue; }
+      const done = plans.length > 1 && index ? ` ${index} de ${plans.length} ocorrências já foram excluídas.` : '';
+      if (googleRefused(error, 400, 403)) {
+        throw new Error(`O Google recusou a exclusão. Confira a permissão de escrita desta agenda.${done}`);
+      }
+      if (done && error instanceof Error) throw new Error(`${error.message}${done}`);
+      throw error;
+    }
+  }
+});
+
+/** Moves a Google event, or a whole series, to another agenda of the same account, e-mailing the guests only if asked. */
+export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, notify = false) => queue(async () => {
+  const plan = await db.planGoogleMove(entryId, calendarId);
+  const { accessToken } = await writeCredential(plan.email);
+  try {
+    await moveGoogleEvent(accessToken, plan.sourceId, plan.eventId, plan.destination, notify);
+  } catch (error) {
+    if (googleRefused(error, 400, 403)) {
+      throw new Error('O Google recusou a mudança de agenda. Só o organizador muda a agenda, e só de eventos comuns.');
+    }
+    throw error;
+  }
+  await db.finishGoogleMove(plan);
+});
+
+/**
+ * After the Life shortens a series in Google, deletes the occurrences of it that had been changed on their own and
+ * now fall after its end, as Google Agenda does with "this and following"; Google would keep them as stray copies.
+ */
+export async function dropStrandedOccurrences(token: string, sourceId: string, series: GoogleEvent) {
+  const gone: string[] = [];
+  for (const eventId of await db.strandedGoogleExceptions(sourceId, series)) {
+    try {
+      await deleteGoogleEvent(token, sourceId, eventId);
+      gone.push(eventId);
+    } catch (error) {
+      if (googleRefused(error, 404)) gone.push(eventId);
+      else break;
+    }
+  }
+  await db.cancelStoredGoogleOccurrences(sourceId, gone);
+}

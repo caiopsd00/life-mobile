@@ -1,0 +1,92 @@
+package expo.modules.lifealarm
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+class AlarmReceiver : BroadcastReceiver() {
+    companion object {
+        private val worker = Executors.newSingleThreadExecutor()
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == FIRED && intent.getStringExtra("mode") == ALARM) {
+            // Start from the exact-alarm broadcast before doing storage work.
+            // That broadcast is exempt from foreground-service start restrictions.
+            val ring = Intent(context, RingService::class.java).setAction(RESUME_RINGING)
+            try {
+                RingStartup.acquire(context, ring)
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(ring) else context.startService(ring)
+                AlarmDiagnostics.mark(context, "receivedAt")
+            } catch (error: RuntimeException) {
+                RingStartup.release(ring)
+                Log.w(LOG_TAG, "O Android recusou a abertura do serviço de toque.", error)
+                AlarmDiagnostics.mark(context, "receivedAt")
+                AlarmDiagnostics.failure(context, "Abertura do serviço", error)
+                inBackground { AlarmQueue.collect(context, ALARM) }
+            }
+            return
+        }
+        when (intent.action) {
+            DISMISS_UPCOMING, DISMISS_SNOOZE -> {
+                val id = intent.getStringExtra("id") ?: return
+                val at = intent.getLongExtra("at", 0L)
+                if (at <= 0L) return
+                inBackground { AlarmQueue.dismissNotice(context, id, at, snoozed = intent.action == DISMISS_SNOOZE) }
+            }
+            QUICK_ALARM -> inBackground { EventReminders.create(context, intent) }
+            EXTEND_SNOOZE -> {
+                val minutes = intent.getIntExtra("minutes", 0)
+                val at = intent.getLongExtra("at", 0L).takeIf { it > 0 }
+                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, minutes, at) }
+            }
+            POSTPONE_ALARM -> {
+                val source = intent.getStringExtra("source") ?: return
+                val at = intent.getLongExtra("at", 0L)
+                val minutes = intent.getIntExtra("minutes", 0)
+                inBackground { AlarmQueue.postpone(context, source, at, minutes) }
+            }
+            FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
+            NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }
+            else -> inBackground {
+                AlarmQueue.rearm(context)
+                if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+                    intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AlarmQueue.restoreNoticesOnce(context)
+                if (AlarmSystem.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
+            }
+        }
+    }
+
+    private fun inBackground(block: () -> Unit) {
+        val result = goAsync()
+        worker.execute {
+            try { block() }
+            catch (error: RuntimeException) { Log.e(LOG_TAG, "Falha ao processar alertas.", error) }
+            finally { result.finish() }
+        }
+    }
+
+    private fun deliverReminders(context: Context) {
+        val status = AlarmSystem.status(context)
+        if (status["notifications"] != true || status["reminderChannel"] != true) return
+        val due = AlarmQueue.collect(context, REMINDER)
+        val delivered = mutableListOf<JSONObject>()
+        try {
+            val (notices, events) = due.partition { it.optLong("alarmAt") > 0 }
+            AlarmQueue.deliverAlarmNotices(context, notices)
+            delivered.addAll(notices)
+            for (job in events) {
+                EventReminders.post(context, job)
+                delivered.add(job)
+            }
+            if (events.isNotEmpty()) AlarmQueue.noticedEvents(context, events)
+        } finally {
+            AlarmQueue.finishReminders(context, delivered)
+            NoticeGroups.sync(context)
+        }
+    }
+}

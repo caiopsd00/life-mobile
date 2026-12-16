@@ -1,10 +1,17 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { agendaBufferDays, agendaCardBounds, agendaDisplayItems, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset, agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaSteps, agendaViewSettings, agendaVisibleDays, blendColor, currentMinute, minuteInDay, presentCalendarGrid, readableText } from '../src/agendaLayout';
-import { agendaListSections } from '../src/agendaSchedule';
-import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agendaView';
-import { matchesAlarmSelection } from '../src/agendaSelection';
-import { alertJobs, freshEntry, type Calendar } from '../src/model';
+import {
+  agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
+  agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
+} from '../src/agenda/agendaScroll';
+import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
+import { agendaSteps, agendaViewSettings } from '../src/settings/displaySettings';
+import { blendColor, readableText } from '../src/agenda/cardColors';
+import { agendaListSections } from '../src/agenda/agendaSchedule';
+import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agenda/agendaView';
+import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
+import { freshEntry, type Calendar } from '../src/model';
+import { alertJobs } from './support/alerts';
 
 it('puts appointments that start together side by side', () => {
   const items = [{ id: 'a', start: 0, end: 60 }, { id: 'b', start: 10, end: 40 }];
@@ -147,7 +154,7 @@ it('reuses nearby dates without eagerly projecting the entire agenda and evicts 
   let reads = 0;
   const cache = createAgendaDayCache(async (from, to) => {
     reads++;
-    return projectAgenda([entry], [calendar], selection, from, to, { query: 'Daily', color: '#fff' });
+    return projectAgenda([entry], [calendar], selection, from, to, 'Daily', '#fff');
   });
   expect(cache.peek(date)).toBeUndefined();
   await Promise.all([cache.read(date, 1), cache.read(date, 1)]);
@@ -162,7 +169,7 @@ it('reuses nearby dates without eagerly projecting the entire agenda and evicts 
   expect(reads).toBe(2);
   const next = date.plus({ days: 1 });
   await cache.read(next, 2);
-  expect(cache.peek(next)).toEqual(projectAgenda([entry], [calendar], selection, next, next.plus({ days: 1 }), { query: 'Daily', color: '#fff' }));
+  expect(cache.peek(next)).toEqual(await projectAgenda([entry], [calendar], selection, next, next.plus({ days: 1 }), 'Daily', '#fff'));
   expect(agendaBufferDays).toBe(10);
   const buffered = Array.from({ length: 7 + agendaBufferDays * 2 }, (_, i) => date.plus({ days: i - agendaBufferDays }));
   for (const day of buffered) await cache.read(day, 2);
@@ -235,7 +242,7 @@ it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada o
   ]);
 });
 
-it('counts only the projected agenda occurrences that overlap each date in the picked month', () => {
+it('counts only the projected agenda occurrences that overlap each date in the picked month', async () => {
   const month = DateTime.fromISO('2028-04-01', { zone: 'America/Sao_Paulo' });
   const calendar: Calendar = { id: 'calendar', name: 'Visível', color: '#eee', mode: 'silent', visible: true };
   const hidden = { ...calendar, id: 'hidden', visible: false };
@@ -243,7 +250,21 @@ it('counts only the projected agenda occurrences that overlap each date in the p
     startDay: '2028-04-01', endDay: '2028-04-01', startTime: '11:00', endTime: '12:00', frequency: 'daily' as const, until: '2028-04-03' };
   const span = { ...timed, id: 'span', frequency: 'none' as const, startDay: '2028-03-31', endDay: '2028-04-02', endTime: '00:00' };
   const selection = { alarm: false, inPerson: false, unassigned: true };
-  const items = projectAgenda([timed, span, { ...timed, id: 'hidden', calendarId: hidden.id }], [calendar, hidden], selection,
-    month, month.plus({ months: 1 }), { query: '', color: '#fff' });
+  const items = await projectAgenda([timed, span, { ...timed, id: 'hidden', calendarId: hidden.id }], [calendar, hidden], selection,
+    month, month.plus({ months: 1 }), '', '#fff');
   expect([...agendaMonthCounts(items, month)]).toEqual([['2028-04-01', 2], ['2028-04-02', 1], ['2028-04-03', 1]]);
+});
+
+it('desenha o compromisso de vários dias como uma barra só, na mesma linha, e para antes do dia em que a linha vira +N', () => {
+  const at = (day: number, hour = 0) => DateTime.fromObject({ year: 2026, month: 12, day, hour });
+  const event = (key: string, start: DateTime, end: DateTime) => ({ key, start, end, entry: { allDay: false } });
+  const trip = event('viagem', at(24), at(27));
+  const visit = event('visita', at(24), at(26));
+  const single = event('um dia', at(25), at(26));
+  const columns = [24, 25, 26].map(day => ({ index: day, items: [single, visit, trip].filter(item => +item.start < +at(day + 1) && +item.end > +at(day)) }));
+  const { bars, hidden } = dayBars(columns, 2);
+  expect(bars.map(({ item, first, last, row }) => [item.key, first, last, row])).toEqual([['viagem', 24, 26, 0], ['visita', 24, 24, 1]]);
+  expect([...hidden]).toEqual([[25, 2]]);
+  // Como no Google Agenda, só o que dura 24 horas ou mais sai da grade de horas.
+  expect([spansDays(event('foco', at(24, 16), at(25, 8))), spansDays(event('férias', at(24, 16), at(25, 16)))]).toEqual([false, true]);
 });

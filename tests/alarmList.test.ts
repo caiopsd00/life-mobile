@@ -1,8 +1,13 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { activationNotice, alarmCards, alarmDispatchKey, bulkPostponeMoves, changedAlarmEntries, dismissedCards, dismissNextRing, editAlarmInBulk, groupAlarmCards, nextClockTime, nextRingCards, onlyGroupChanged, postponedLabel, quickAlarm, quickAlarmTime, saveEventAlarm, setAlarmActive, snoozesBySource } from '../src/alarmList';
-import { builtInDefaults } from '../src/creationDefaults';
-import { eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
+import { activationNotice } from '../src/alarms/alarmLabels';
+import { alarmCards, alarmDispatchKey, groupAlarmCards, nextRingCards, snoozesBySource } from '../src/alarms/alarmList';
+import { bulkPostponeMoves, nextClockTime, postponedLabel } from '../src/alarms/postpone';
+import { changedAlarmEntries, dismissNextRing, editAlarmInBulk, onlyGroupChanged, saveEventAlarm, setAlarmActive } from '../src/alarms/alarmEdits';
+import { dismissedCards } from '../src/alarms/dismissals';
+import { quickAlarm, quickAlarmTime } from '../src/alarms/quickAlarm';
+import { builtInDefaults } from '../src/settings/creationDefaults';
+import { alarmSource, eventAlarms, freshEntry, nextAlarmFiring, type Entry } from '../src/model';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-07T23:05', { zone }); // quinta-feira
@@ -29,10 +34,24 @@ it('em Só próximos mostra só os ligados, na ordem do próximo toque, com a so
     alarm('manha', { startTime: '07:00', ...daily }),
     alarm('desligado', { startTime: '06:00', ...daily, enabled: false }),
     alarm('soneca', { startTime: '10:05', ...daily }),
-  ], now, snoozesBySource([{ source: 'soneca', at: +now + 10 * 60_000 }]));
+  ], now, snoozesBySource([{ source: 'soneca', at: +now + 10 * 60_000, original: +now }]));
   expect(nextRingCards(cards).map(card => card.title)).toEqual(['soneca', 'manha', 'noite']);
   // A switch just moved counts before the list reloads.
   expect(nextRingCards(cards, card => card.title !== 'manha').map(card => card.title)).toEqual(['soneca', 'noite']);
+});
+
+it('em Só próximos, os adiados para o mesmo horário ficam na ordem do horário original, mesmo passando da meia-noite', () => {
+  const daily = { frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  const until = +DateTime.fromISO('2027-01-08T10:00', { zone });
+  const late = +DateTime.fromISO('2027-01-08T00:30', { zone });
+  const ownTime = (source: string, day: string) => +DateTime.fromISO(`2027-01-${day}T${source.slice(2)}`, { zone });
+  const cards = alarmCards([
+    alarm('a 08:45', { startTime: '08:45', ...daily }), alarm('b 08:30', { startTime: '08:30', ...daily }),
+    alarm('c 10:00', { startTime: '10:00', ...daily }), alarm('d 07:00', { startTime: '07:00', ...daily }),
+    alarm('e 00:10', { startTime: '00:10', ...daily }), alarm('f 23:50', { startTime: '23:50', ...daily }),
+  ], now, snoozesBySource([...['a 08:45', 'b 08:30', 'd 07:00'].map(source => ({ source, at: until, original: ownTime(source, '08') })),
+    { source: 'e 00:10', at: late, original: ownTime('e 00:10', '08') }, { source: 'f 23:50', at: late, original: ownTime('f 23:50', '07') }]));
+  expect(nextRingCards(cards).map(card => card.title)).toEqual(['f 23:50', 'e 00:10', 'd 07:00', 'b 08:30', 'a 08:45', 'c 10:00']);
 });
 
 it('mostra desligado o despertador único que já tocou e religa para a próxima ocorrência', () => {
@@ -69,7 +88,7 @@ it('permite dispensar só o próximo toque e mostra a soneca pendente', () => {
   const once = alarm('agora', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:06' });
   expect(dismissNextRing(once, eventAlarms(once)[0], '2027-01-07').enabled).toBe(false);
   const snoozed = alarmCards([alarm('soneca', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:00' })], now,
-    snoozesBySource([{ source: 'soneca', at: +now.plus({ minutes: 12 }) }]))[0];
+    snoozesBySource([{ source: 'soneca', at: +now.plus({ minutes: 12 }), original: +now }]))[0];
   expect(snoozed).toMatchObject({ active: true, dismissible: false });
 });
 
@@ -78,9 +97,22 @@ it('mostra o despertador adiado com o novo horário e mantém o seguinte no hor�
   const from = alarmCards([daily], now)[0].nextAt!;
   expect(postponedLabel(from, 180, now)).toBe('amanhã às 09:00');
   expect(postponedLabel(+now, 30, now)).toBe('às 23:35');
-  const [card] = alarmCards([daily], now, snoozesBySource([{ source: 'remedio', at: from + 180 * 60_000, postponedFrom: from }]),
+  const [card] = alarmCards([daily], now, snoozesBySource([{ source: 'remedio', at: from + 180 * 60_000, original: from, postponedFrom: from }]),
     new Set([alarmDispatchKey('remedio', from)]));
   expect(card).toMatchObject({ active: true, dismissible: false, snoozedUntil: from + 180 * 60_000, postponedFrom: from, nextDay: '2027-01-09' });
+});
+
+it('o despertador de evento adiado ou em soneca mostra o próprio horário, e não o do evento nem o do próximo toque', () => {
+  const event = { ...freshEntry('filme', 'agenda', '2027-01-07'), zone, title: 'Filme', startTime: '23:59', endTime: '23:59',
+    mode: 'alarm' as const, alarmOffset: 120 };
+  const original = +DateTime.fromISO('2027-01-07T21:59', { zone });
+  const card = (entry: Entry, postponedFrom?: number) => alarmCards([entry], now, snoozesBySource([
+    { source: alarmSource(entry, eventAlarms(entry)[0]), at: +now.plus({ minutes: 10 }), original, postponedFrom }]))[0];
+  expect(card(event, original)).toMatchObject({ time: '21:59', dayLabel: 'Hoje', active: true });
+  expect(card(event)).toMatchObject({ time: '21:59', dayLabel: 'Hoje' });
+  // The series rings again tomorrow, at another time.
+  const series = { ...event, startDay: '2027-01-08', endDay: '2027-01-08', startTime: '10:30', endTime: '11:00', frequency: 'daily' as const };
+  expect(card(series, original)).toMatchObject({ time: '21:59', dayLabel: 'Hoje', nextDay: '2027-01-08' });
 });
 
 it('tira da lista o despertador de um compromisso único que já passou e o mostra de novo se o compromisso se repetir', () => {
@@ -197,7 +229,8 @@ it('edita em massa só os ajustes marcados e mantém o horário de cada desperta
 
 it('adia em massa por um tempo ou todos para o mesmo horário, com as sonecas juntas uma vez só', () => {
   const daily = (id: string, startTime: string) => alarm(id, { startTime, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
-  const snoozed = snoozesBySource([{ source: 'a', at: +now.plus({ minutes: 5 }) }, { source: 'b', at: +now.plus({ minutes: 5 }) }]);
+  const snoozed = snoozesBySource([['a', 5], ['b', 15]].map(([source, ago]) => (
+    { source: String(source), at: +now.plus({ minutes: 5 }), original: +now.minus({ minutes: Number(ago) }) })));
   const cards = alarmCards([daily('a', '23:00'), daily('b', '22:50'), daily('cedo', '06:00'), daily('tarde', '21:00')], now, snoozed);
   const by = bulkPostponeMoves(cards, { minutes: 30 });
   expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['b', 30]]);

@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { fitEffort, formatCost, formatPrice, formatRate, parseCatalog, providerModels, saveApiKey, saveManagementKey } from '../src/chatgpt/openrouter';
+import { saveApiKey, saveManagementKey } from '../src/assistant/keys';
+import { fitEffort, parseCatalog, providerModels } from '../src/assistant/models';
+import { formatCost, formatPrice, formatRate } from '../src/assistant/prices';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), setItem: vi.fn(), getItem: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
