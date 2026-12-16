@@ -10,12 +10,13 @@ import { nextRingLabel, repeatLabel } from './alarmLabels';
 import type { AlarmActions } from './alarmActions';
 import { saveEventAlarm } from './alarmEdits';
 import { pendingSnooze } from './alarms';
-import { PostponeButton } from './PostponeAlarm';
+import { MoveButton } from './MoveAlarm';
+import { RingAgainButton } from './RingAgain';
 
 /** One alarm of a commitment, edited like a clock alarm; the commitment itself opens from its link. */
-export function EventAlarmEditor({ entry, alarm: saved, calendar, save, postpone, remove, openEvent, close }: {
+export function EventAlarmEditor({ entry, alarm: saved, calendar, save, rings, remove, openEvent, close }: {
   entry: Entry; alarm: EventAlarm; calendar?: Calendar;
-  save: (entry: Entry) => Promise<void>; postpone: AlarmActions['postpone']; remove: () => Promise<void>; openEvent: (day?: string) => void; close: () => void;
+  save: (entry: Entry) => Promise<void>; rings: Pick<AlarmActions, 'move' | 'ringAgain'>; remove: () => Promise<void>; openEvent: (day?: string) => void; close: () => void;
 }) {
   const t = useTheme();
   // Until the first change, the screen follows the saved alarm, which the commitment may have just changed.
@@ -54,11 +55,12 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, postpone
     <ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
       <View style={{ alignItems: 'center', gap: 2, paddingVertical: 10 }}>
         {at && <Text style={{ fontSize: 58, lineHeight: 68, fontWeight: '700', color: t.text }}>{at.toFormat('HH:mm')}</Text>}
-        <Txt bold>{at ? `${snooze ? snooze.postponedFrom ? 'Adiado · ' : 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
+        <Txt bold>{at ? `${snooze ? snooze.postponedFrom ? 'Deslocado · ' : 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
         <Txt muted size={13}>{repeatLabel(entry)}</Txt>
         {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false) &&
-          <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring}
-            waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={postpone} />}
+          <MoveButton title={alarmTitle(entry, alarm)} source={source} at={ring}
+            waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={rings.move} />}
+        {!edited && !snooze && <RingAgainButton entry={entry} alarm={saved} apply={rings.ringAgain} />}
       </View>
       <SettingsGroup title="Compromisso">
         <SettingRow icon="calendar-outline" label={entry.title} hint={when} onPress={openLink}

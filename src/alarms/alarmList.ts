@@ -4,8 +4,11 @@ import { setAlarmActive } from './alarmEdits';
 import { alarmGroupName, groupKey } from './alarmGroups';
 import { repeatLabel, relativeDay, weekdayNames } from './alarmLabels';
 
-/** An alarm waiting to ring again. `original`: its own time; `postponedFrom`: the same, of one postponed before it rang. */
-export type Snooze = { source: string; at: number; original: number; postponedFrom?: number };
+/**
+ * An alarm waiting to ring again. `original`: its own time; `postponedFrom`: the same, of one moved to another time; `again`:
+ * it rings once more today because the user asked, even if it is switched off.
+ */
+export type Snooze = { source: string; at: number; original: number; postponedFrom?: number; again?: boolean };
 
 /** The next return of each alarm. */
 export const snoozesBySource = (snoozes: Snooze[]) =>
@@ -73,7 +76,8 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
       const switchedOn = setAlarmActive(entry, alarm, true, now);
       return nextAlarmFiring(switchedOn, now, eventAlarms(switchedOn).find(item => item.id === alarm.id) ?? alarm);
     });
-    const snooze = saved ? snoozes.get(source) : undefined;
+    const waiting = snoozes.get(source);
+    const snooze = saved || waiting?.again ? waiting : undefined;
     const snoozedUntil = snooze?.at;
     // While a ring waits postponed or snoozed, the card is about that ring: a repeated alarm's next one may have another time.
     const shownAt = snooze?.original ?? would?.at;
@@ -82,7 +86,7 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
     const [hours, minutes] = time.split(':').map(Number);
     const repeating = entry.frequency !== 'none' || !!entry.icalSeries;
     const day = shown && relativeDay(shown, now);
-    const active = saved && (next !== undefined || snoozedUntil !== undefined);
+    const active = next !== undefined || snoozedUntil !== undefined;
     // A commitment's alarm that will never ring again (a single event that has passed) leaves the list; it stays in the
     // event and comes back if the event repeats or the alarm moves to the future. A clock alarm stays, as in clock apps.
     if (!standalone && would === undefined && snoozedUntil === undefined) return [];
@@ -119,5 +123,5 @@ export function groupAlarmCards(cards: AlarmCardState[]) {
   return [...groups.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || a.title.localeCompare(b.title, 'pt-BR'));
 }
 
-/** The ring the list postpones or dismisses, however far ahead: the one already waiting in a snooze or postponed, or the next. */
+/** The ring the list moves or dismisses, however far ahead: the one already waiting in a snooze or moved, or the next. */
 export const waitingRing = (card: AlarmCardState) => card.active ? card.snoozedUntil ?? card.nextAt : undefined;

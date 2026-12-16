@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, FlatList, Pressable, SectionList, Switch, View } from 'react-native';
-import type { Calendar, Entry } from '../model';
+import { AppState, FlatList, Pressable, SectionList, Switch, Text, View } from 'react-native';
+import { passedAlarmJob, type Calendar, type Entry } from '../model';
 import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../ui';
 import { plural, type AlarmActions } from './alarmActions';
 import { alarms } from './alarms';
@@ -13,7 +13,8 @@ import { BulkAlarmEdit } from './AlarmBulkEdit';
 import { AlarmCard, type AlarmCardActions } from './AlarmCard';
 import { nextRingLabel, waitLabel } from './alarmLabels';
 import { readNextOnly, saveNextOnly } from './alarmListPreference';
-import { BulkPostponeDialog, PostponeDialog } from './PostponeAlarm';
+import { BulkMoveDialog, MoveAlarmDialog } from './MoveAlarm';
+import { RingAgainDialog } from './RingAgain';
 
 /**
  * The list draws the cards 20 at a time and stays 4 screens, about 20 cards, ahead of the one being read, so the next
@@ -36,7 +37,7 @@ function BulkAction({ icon, label, disabled, danger, onPress }: { icon: IconName
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     android_ripple={{ color: t.tint, borderless: true }} style={{ flex: 1, alignItems: 'center', gap: 3, paddingVertical: 8, opacity: disabled ? 0.5 : 1 }}>
     <Icon name={icon} size={22} color={color} />
-    <Txt size={11} bold color={color}>{label}</Txt>
+    <Text style={{ color, fontSize: 11, fontWeight: '700', textAlign: 'center' }}>{label}</Text>
   </Pressable>;
 }
 
@@ -59,7 +60,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
 }) {
   const t = useTheme(); const [sending, setSending] = useState<string>();
   const operation = useRef(false);
-  const [toPostpone, setToPostpone] = useState<AlarmCardState>();
+  const [toMove, setToMove] = useState<AlarmCardState>();
   // The switch moves at once; the saved value replaces it when the list reloads.
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
   useEffect(() => setOptimistic({}), [entries]);
@@ -106,7 +107,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const toggleAlarm = (card: AlarmCardState, active: boolean) => {
     if (operation.current) return;
     setOptimistic(current => ({ ...current, [card.source]: active }));
-    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm ? 'undo' : 'none').catch(error => {
+    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm || card.snoozedUntil !== undefined ? 'undo' : 'none').catch(error => {
       setOptimistic(current => { const { [card.source]: _, ...rest } = current; return rest; });
       throw error;
     }), 'Não foi possível alterar o despertador.');
@@ -145,7 +146,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   }, [cards, tab, openGroup, nextOnly, optimistic]);
   // Holding a card selects it; then a tap adds or removes others, as in the clock app.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const [bulk, setBulk] = useState<'delete' | 'postpone' | 'edit'>();
+  const [bulk, setBulk] = useState<'delete' | 'move' | 'again' | 'edit'>();
   const clearSelection = useCallback(() => { setSelected(new Set()); setBulk(undefined); }, []);
   const selecting = selected.size > 0;
   const reportSelection = useRef(onSelection);
@@ -165,6 +166,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const isOn = (card: AlarmCardState) => optimistic[card.source] ?? card.active;
   const anyOn = chosen.some(isOn);
   const soon = chosen.filter(card => isOn(card) && waitingRing(card) !== undefined);
+  // Those whose time already passed today can ring once more; one that already waits has "Deslocar".
+  const passed = useMemo(() => alarms ? chosen.filter(card => card.snoozedUntil === undefined && passedAlarmJob(card.entry, card.alarm, now)) : [], [chosen, now]);
   const runBulk = async (job: () => Promise<void>, failure: string) => {
     if (operation.current) return;
     operation.current = true;
@@ -172,16 +175,16 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     try { await job(); clearSelection(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); tick(); }
   };
   const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.length - soon.length), 'Não foi possível dispensar os despertadores.');
-  const switchChosen = () => void runBulk(() => actions.setActive(chosen, !anyOn, anyOn && everyAlarm ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
+  const switchChosen = () => void runBulk(() => actions.setActive(chosen, !anyOn, anyOn && (everyAlarm || chosen.some(card => card.snoozedUntil !== undefined)) ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
   // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
   const current = useRef<AlarmCardActions>(undefined);
   current.current = {
-    open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.source), postpone: setToPostpone,
+    open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.source), move: setToMove,
     dismiss: card => void dismiss(card), stopSnooze: card => void stopSnooze(card), toggle: toggleAlarm,
     remove: card => run(card.source, () => actions.remove([card]), 'Não foi possível excluir o despertador.'),
   };
   const act = useMemo<AlarmCardActions>(() => ({
-    open: card => current.current!.open(card), select: card => current.current!.select(card), postpone: card => current.current!.postpone(card),
+    open: card => current.current!.open(card), select: card => current.current!.select(card), move: card => current.current!.move(card),
     dismiss: card => current.current!.dismiss(card), stopSnooze: card => current.current!.stopSnooze(card),
     toggle: (card, active) => current.current!.toggle(card, active), remove: card => current.current!.remove(card),
   }), []);
@@ -284,7 +287,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.source)} now={now} act={act} />
     </View>} />}
     {selecting && tab !== 'dismissed' && <View style={{ flexDirection: 'row', paddingHorizontal: 6, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
-      {!!alarms && <BulkAction icon="time-outline" label="Adiar" disabled={!soon.length || !!sending} onPress={() => setBulk('postpone')} />}
+      {!!alarms && <BulkAction icon="time-outline" label="Deslocar" disabled={!soon.length || !!sending} onPress={() => setBulk('move')} />}
+      {passed.length > 0 && <BulkAction icon="refresh-outline" label="Reativar hoje" disabled={!!sending} onPress={() => setBulk('again')} />}
       <BulkAction icon="alarm-outline" label="Dispensar" disabled={!soon.length || !!sending} onPress={dismissChosen} />
       <BulkAction icon={anyOn ? 'power-outline' : 'power'} label={anyOn ? 'Desativar' : 'Ativar'} disabled={!!sending} onPress={switchChosen} />
       <BulkAction icon="create-outline" label="Editar" disabled={!!sending} onPress={() => setBulk('edit')} />
@@ -295,14 +299,17 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         : `${chosen.slice(0, 3).map(card => card.title).join(', ')}${chosen.length > 3 ? ` e mais ${chosen.length - 3}` : ''} saem da lista. Você pode desfazer logo em seguida.`}
       confirmLabel="Excluir" danger icon="trash-outline" close={() => setBulk(undefined)}
       confirm={() => void runBulk(() => actions.remove(chosen), 'Não foi possível excluir todos os despertadores. Os que saíram podem ser desfeitos.')} />}
-    {bulk === 'postpone' && <BulkPostponeDialog cards={soon} total={chosen.length} apply={actions.postpone} close={() => setBulk(undefined)} done={clearSelection} />}
+    {bulk === 'move' && soon.length > 0 && <BulkMoveDialog cards={soon} total={chosen.length} close={() => setBulk(undefined)}
+      apply={async moves => { await actions.move(moves); clearSelection(); }} />}
+    {bulk === 'again' && passed.length > 0 && <RingAgainDialog passed={passed} total={chosen.length} close={() => setBulk(undefined)}
+      apply={async (cards, at) => { await actions.ringAgain(cards, at); clearSelection(); }} />}
     {bulk === 'edit' && <BulkAlarmEdit cards={chosen} close={() => setBulk(undefined)}
       save={change => runBulk(async () => {
         await actions.edit(chosen, change);
         notify(plural(chosen.length, 'despertador alterado', 'despertadores alterados'));
       }, 'Não foi possível alterar os despertadores.')} />}
-    {toPostpone && <PostponeDialog title={toPostpone.title} source={toPostpone.source} at={(toPostpone.snoozedUntil ?? toPostpone.nextAt)!}
-      waiting={toPostpone.snoozedUntil !== undefined} postponedFrom={toPostpone.postponedFrom} apply={actions.postpone}
-      undo={() => actions.undoPostpone(toPostpone.source).finally(tick)} close={() => setToPostpone(undefined)} />}
+    {toMove && <MoveAlarmDialog title={toMove.title} source={toMove.source} at={(toMove.snoozedUntil ?? toMove.nextAt)!}
+      waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} apply={actions.move}
+      undo={() => actions.undoMove(toMove.source).finally(tick)} close={() => setToMove(undefined)} />}
   </>;
 }

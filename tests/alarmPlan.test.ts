@@ -3,8 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { freshEntry } from '../src/model';
 
 const mocks = vi.hoisted(() => ({ replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
-  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan,
+  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
 vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadAlarmEntries: mocks.entries, loadDisplaySettings: mocks.display,
@@ -23,6 +23,23 @@ it('manda a soneca padrão do app em cada despertador, para a fila nativa juntar
   expect(jobs.filter((job: { mode: string }) => job.mode === 'alarm')).toEqual(
     expect.arrayContaining([expect.objectContaining({ snooze: 5, groupSnooze: 7 })]));
   expect(jobs.every((job: { mode: string; groupSnooze?: number }) => job.mode !== 'alarm' || job.groupSnooze === 7)).toBe(true);
+});
+
+it('mantém válido o despertador desligado que toca mais uma vez hoje, até ele mudar', async () => {
+  const off = { ...freshEntry('off', null, '2027-01-07', 'alarm'), startTime: '07:00', enabled: false };
+  mocks.entries.mockResolvedValue([off, { ...off, id: 'outro' }]);
+  mocks.reactivated.mockReturnValue(['off']);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const signatures = async () => { await configureAlerts(); return JSON.parse(mocks.replacePlan.mock.lastCall![1]); };
+  const first = await signatures();
+  expect(Object.keys(first)).toEqual(['off']);
+  mocks.entries.mockResolvedValue([{ ...off, title: 'Outro nome' }]);
+  expect(await signatures()).toEqual(first);
+  for (const changed of [{ ...off, startTime: '08:00' }, { ...off, enabled: true }]) {
+    mocks.entries.mockResolvedValue([changed]);
+    expect((await signatures()).off).not.toBe(first.off);
+  }
+  mocks.reactivated.mockReturnValue([]);
 });
 
 it('salva o despertador criado na notificação do evento antes do plano e só então o Android descarta o dele', async () => {

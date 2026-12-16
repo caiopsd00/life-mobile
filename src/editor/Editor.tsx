@@ -6,7 +6,8 @@ import { AlarmControls } from '../alarms/AlarmSettings';
 import { WeekdayCircles } from '../alarms/AlarmFields';
 import { CalendarPicker } from '../calendars/CalendarFields';
 import type { AlarmActions } from '../alarms/alarmActions';
-import { PostponeButton } from '../alarms/PostponeAlarm';
+import { MoveButton } from '../alarms/MoveAlarm';
+import { RingAgainButton } from '../alarms/RingAgain';
 import { nextRingLabel, repeatLabel } from '../alarms/alarmLabels';
 import { alarmGroupName } from '../alarms/alarmGroups';
 import { onlyGroupChanged, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
@@ -58,12 +59,12 @@ type EntryEditorActions = {
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, postpone, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, rings, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
   original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
   /** Starting settings for alarms added to a commitment. */
   alarmDefaults?: Partial<EventAlarm>;
-  /** Postpones the next ring of the saved alarm; without it the button does not show. */
-  postpone?: AlarmActions['postpone'];
+  /** Moves the next ring of the saved alarm or rings it once more today; without them the buttons do not show. */
+  rings?: Pick<AlarmActions, 'move' | 'ringAgain'>;
   close: () => void;
   /** One step of a review: only the chosen fields show; `alarmId` narrows it to one alarm of the commitment. */
   review?: { fields: ReadonlySet<ReviewField>; alarmId?: string; skip: () => void };
@@ -463,12 +464,13 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       <WeekdayCircles selected={standaloneWeekdays(draft)} toggle={toggleWeekday} />
       {!review && <View style={[s.between, { paddingHorizontal: 4 }]}>
         <View style={{ flex: 1, gap: 2 }}>
-          <Txt bold>{snooze?.postponedFrom ? 'Toque adiado' : 'Próximo alarme'}</Txt>
-          <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Adiado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
+          <Txt bold>{snooze?.postponedFrom ? 'Toque deslocado' : 'Próximo alarme'}</Txt>
+          <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Deslocado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
-          {postpone && upcomingRing !== undefined &&
-            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing}
-              waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={postpone} />}
+          {rings && upcomingRing !== undefined &&
+            <MoveButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing}
+              waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={rings.move} />}
+          {rings && savedAlarm && !snooze && <RingAgainButton entry={original} alarm={eventAlarms(original)[0]} apply={rings.ringAgain} />}
         </View>
         <Txt muted size={13}>{repeatLabel(draft)}</Txt>
       </View>}

@@ -25,5 +25,5 @@ export {
   maxRepeatCount, monthlyWeekOptions, firstMonthlyWeekday, countedUntil, withCountedUntil, repeats, recurrencePointFor, occurrences, nextOccurrence,
 } from './recurrence';
 export {
-  standaloneWeekdays, scheduleStandaloneAlarm, nextAlarmTime, nextAlarmFiring, reminderCalendarLabel, planEntryAlerts,
+  standaloneWeekdays, scheduleStandaloneAlarm, nextAlarmTime, nextAlarmFiring, passedAlarmJob, reminderCalendarLabel, planEntryAlerts,
 } from './alertPlan';

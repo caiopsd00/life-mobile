@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
-import type { Entry, EventAlarm } from '../model';
+import { alarmSource, passedAlarmJob, type Entry, type EventAlarm } from '../model';
 import * as db from '../storage';
-import { alarms } from './alarms';
+import { alarms, ringAgainToday } from './alarms';
 import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarmEntries, dismissNextRing, restoreRing, setAlarmActive } from './alarmEdits';
 import type { AlarmCardState } from './alarmList';
-import type { PostponeMove } from './postpone';
+import type { RingMove } from './move';
 
 export type AlarmNotice = { text: string; undo?: () => Promise<void> };
 type AlarmRef = Pick<AlarmCardState, 'entry' | 'alarm'>;
@@ -47,6 +47,17 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
     queueChanged();
   };
 
+  /** The notice of rings that now wait for `at`. `stayed`: the chosen ones that could not change. */
+  const changedTo = (verb: 'deslocado' | 'reativado', at: number, count: number, stayed: number, back: () => Promise<boolean>) => {
+    queueChanged();
+    const text = `${count === 1 && !stayed ? `${verb[0].toUpperCase()}${verb.slice(1)}` : plural(count, `despertador ${verb}`, `despertadores ${verb}s`)} para ${ringTime(at)}`;
+    notify({ text: stayed ? `${text} · ${plural(stayed, 'não pôde mudar', 'não puderam mudar')}` : text, undo: async () => {
+      const undone = await back();
+      queueChanged();
+      if (!undone) throw new Error('O horário anterior já passou.');
+    } });
+  };
+
   return {
     /** Skips the next ring of each alarm, postponed or snoozed ones included. `left`: the chosen ones that were off. */
     async dismiss(cards: AlarmCardState[], left = 0) {
@@ -65,28 +76,35 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
       await dismissRings([card]);
       notify({ text: 'Soneca desativada', undo: undo([], [card]) });
     },
-    /** Moves the rings later, or a postponed one closer to its own time. `left`: the chosen ones that had nowhere to move. */
-    async postpone(moves: PostponeMove[], left = 0) {
-      const moved: PostponeMove[] = [];
+    /** Takes the rings to another time, earlier or later, all to the same one. */
+    async move(moves: RingMove[]) {
+      const moved: RingMove[] = [];
       for (const move of moves) {
-        try { if (await alarms?.postponeAlarm(move.source, move.at, move.minutes)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
+        try { if (await alarms?.moveAlarm(move.source, move.at, move.to)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
       }
-      if (!moved.length) throw new Error('Nenhum despertador adiado.');
-      queueChanged();
-      const stayed = moves.length - moved.length + left;
-      const text = moved.length === 1 && !stayed ? `Adiado para ${ringTime(moved[0].at + moved[0].minutes * 60_000)}`
-        : plural(moved.length, 'despertador adiado', 'despertadores adiados');
-      notify({ text: stayed ? `${text} · ${plural(stayed, 'não pôde ser adiado', 'não puderam ser adiados')}` : text, undo: async () => {
-        let failed = false;
-        for (const move of moved) {
+      if (!moved.length) throw new Error('Nenhum despertador deslocado.');
+      changedTo('deslocado', moved[0].to, moved.length, moves.length - moved.length, async () => {
+        let undone = true;
+        for (const { source, at, to, waiting } of moved) {
           // Once its time passed the ring could not go back: it keeps the new time, never lost.
-          const back = move.at > Date.now() && (move.waiting
-            ? await alarms?.postponeAlarm(move.source, move.at + move.minutes * 60_000, -move.minutes) : await alarms?.cancelSnooze(move.source));
-          if (!back) failed = true;
+          if (!(at > Date.now() && await (waiting ? alarms?.moveAlarm(source, to, at) : alarms?.cancelSnooze(source)))) undone = false;
         }
-        queueChanged();
-        if (failed) throw new Error('O horário anterior já passou.');
-      } });
+        return undone;
+      });
+    },
+    /** Rings once more, today at `at`, alarms whose time already passed today. Nothing changes in the agenda. */
+    async ringAgain(passed: AlarmRef[], at: number) {
+      const again: string[] = [];
+      for (const { entry, alarm } of passed) {
+        const job = passedAlarmJob(entry, alarm, DateTime.local());
+        try { if (job && await ringAgainToday(job, at)) again.push(alarmSource(entry, alarm)); } catch { /* Counted with the ones that stayed. */ }
+      }
+      if (!again.length) throw new Error('Nenhum despertador reativado.');
+      changedTo('reativado', at, again.length, passed.length - again.length, async () => {
+        let undone = true;
+        for (const source of again) if (!await alarms?.cancelSnooze(source)) undone = false;
+        return undone;
+      });
     },
     async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo') {
       const snoozed = active ? [] : cards.filter(card => card.snoozedUntil !== undefined);
@@ -102,8 +120,8 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         : active ? activationNotice(setAlarmActive(entry, alarm, true), alarm.id) : `Despertador das ${time} desativado`;
       notify({ text, undo: notice === 'undo' ? undo(cards, snoozed) : undefined });
     },
-    /** Cancels a postponed ring; the alarm goes back to its own time when it is still ahead. */
-    undoPostpone: (source: string) => write(async () => {
+    /** Takes a moved ring back to the alarm's own time, when it is still ahead. */
+    undoMove: (source: string) => write(async () => {
       await alarms?.cancelSnooze(source);
       await alarms?.restoreDispensed(source);
     }),

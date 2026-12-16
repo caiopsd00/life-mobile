@@ -117,12 +117,12 @@ fun main() {
     check(AlarmTurns(JSONObject(group.encode().toString())).run { extendSnoozes(setOf("near"), 15 * minute, 30, 6 * minute) &&
         queueSnoozes(both, 15 * minute, 6 * minute).single().getString("source") == "third" })
     // On the notification of one alarm, it moves alone, even with another returning at the same time.
-    check(AlarmTurns(JSONObject(group.encode().toString())).run { postpone("near", 15 * minute, 60, 6 * minute) == 75 * minute &&
+    check(AlarmTurns(JSONObject(group.encode().toString())).run { move("near", 15 * minute, 75 * minute, 6 * minute) &&
         snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
             setOf("long" to 30 * minute, "near" to 75 * minute, "third" to 15 * minute) })
     // "Desfazer" takes it back to the time it had, unless that time passed.
-    check(AlarmTurns(JSONObject(group.encode().toString())).run { postpone("near", 15 * minute, 60, 6 * minute) != null &&
-        postpone("near", 75 * minute, -60, 16 * minute) == null && postpone("near", 75 * minute, -60, 7 * minute) == 15 * minute })
+    check(AlarmTurns(JSONObject(group.encode().toString())).run { move("near", 15 * minute, 75 * minute, 6 * minute) &&
+        !move("near", 75 * minute, 15 * minute, 16 * minute) && move("near", 75 * minute, 15 * minute, 7 * minute) })
     check(group.extendSnoozes(both, 15 * minute, 30, 6 * minute))
     check(group.snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
         setOf("long" to 30 * minute, "near" to 45 * minute, "third" to 45 * minute))
@@ -186,23 +186,29 @@ fun main() {
     check(summaryGroups(rows).map { (at, members) -> at to members.map { it.title } } ==
         listOf(21 * minute to listOf("Despertador", "Academia"), 120 * minute to listOf("Remédio"), null to listOf("Pausado")))
     println("Fila inteira em soneca OK")
-    // Postponing moves one occurrence, counted from its own time. It survives a new plan and waits on its own.
+    // Moving takes one occurrence to another time. It survives a new plan and waits on its own.
     val later = AlarmTurns()
     val laterSources = JSONObject().put("pill", "v1").put("gym", "v1")
     val plan = listOf(alarm("pill", 7 * hour), alarm("gym", 8 * hour), alarm("pill-next", 31 * hour).put("source", "pill"))
     later.replace(plan, laterSources, JSONObject(), 0L, 0L)
-    check(later.postpone("pill", 7 * hour + 1, 60, 0L) == null)
-    check(later.postpone("pill", 7 * hour, 60, 0L) == 8 * hour && later.postpone("pill", 8 * hour, 120, 0L) == 10 * hour)
-    // A postponed alarm may ring earlier than chosen, but only after its own time; one never postponed may not.
-    check(later.postpone("pill", 10 * hour, -90, 0L) == 8 * hour + 30 * minute && later.postpone("pill", 8 * hour + 30 * minute, 90, 0L) == 10 * hour)
-    check(later.postpone("pill", 10 * hour, -180, 0L) == null && later.postpone("gym", 8 * hour, -30, 0L) == null)
+    check(!later.move("pill", 7 * hour + 1, 8 * hour, 0L) && !later.move("pill", 7 * hour, 0L, 0L))
+    check(later.move("pill", 7 * hour, 8 * hour, 0L) && later.move("pill", 8 * hour, 10 * hour, 0L))
+    // Also before its own time, which then does not ring again; taken to that time, it is no longer moved.
+    val sooner = AlarmTurns(JSONObject(later.encode().toString()))
+    check(sooner.move("pill", 10 * hour, 6 * hour, 0L))
+    sooner.collect(ALARM, 6 * hour)
+    check(sooner.finish(checkNotNull(sooner.selectAlarm(6 * hour)), 6 * hour, snooze = false) != null)
+    sooner.replace(plan, laterSources, JSONObject(), 6 * hour + minute, 0L)
+    check(sooner.jobs.filter { it.getString("source") == "pill" }.map { it.getLong("at") } == listOf(31 * hour))
+    val home = AlarmTurns(JSONObject(later.encode().toString()))
+    check(home.move("pill", 10 * hour, 7 * hour, 0L) && home.snoozes(0L).isEmpty() && home.dispensed(0L).isEmpty())
     val postponed = AlarmTurns(JSONObject(later.encode().toString()))
     postponed.replace(plan, laterSources, JSONObject(), minute, 0L)
     check(postponed.jobs.map { it.getString("source") to it.getLong("at") }.toSet() == setOf("pill" to 10 * hour, "gym" to 8 * hour, "pill" to 31 * hour))
     check(postponed.dispensed(minute).single().getLong("at") == 7 * hour)
     postponed.collect(ALARM, 8 * hour)
     check(postponed.finish(checkNotNull(postponed.selectAlarm(8 * hour)), 8 * hour, snooze = true) != null)
-    check(postponed.postpone("gym", 8 * hour + 10 * minute, 30, 8 * hour) != null && postponed.jobs.single { it.has(POSTPONED) }.getLong("at") == 10 * hour)
+    check(postponed.move("gym", 8 * hour + 10 * minute, 8 * hour + 40 * minute, 8 * hour) && postponed.jobs.single { it.has(POSTPONED) }.getLong("at") == 10 * hour)
     check(!postponed.resnooze(setOf("pill"), 5, 8 * hour))
     // Once it rings it is a common alarm: its snooze joins the others.
     postponed.collect(ALARM, 10 * hour)
@@ -211,31 +217,49 @@ fun main() {
     // Editing the alarm cancels its postponed ring and brings the original time back.
     val edited = AlarmTurns()
     edited.replace(plan, laterSources, JSONObject(), 0L, 0L)
-    check(edited.postpone("pill", 7 * hour, 60, 0L) != null)
+    check(edited.move("pill", 7 * hour, 8 * hour, 0L))
     edited.replace(plan, JSONObject().put("pill", "v2").put("gym", "v1"), JSONObject(), minute, 0L)
     check(edited.jobs.filter { it.getString("source") == "pill" }.map { it.getLong("at") } == listOf(7 * hour, 31 * hour))
     // Going back to its own time needs no new plan from the app; once that time passed, nothing comes back.
     val undone = AlarmTurns()
     undone.replace(plan, laterSources, JSONObject(), 0L, 0L)
-    check(undone.postpone("pill", 7 * hour, 60, 0L) != null && undone.cancelSnooze("pill", minute))
+    check(undone.move("pill", 7 * hour, 8 * hour, 0L) && undone.cancelSnooze("pill", minute))
     check(undone.jobs.filter { it.getString("source") == "pill" }.map { it.getLong("at") }.sorted() == listOf(7 * hour, 31 * hour))
     check(undone.dispensed(minute).isEmpty() && undone.snoozes(minute).isEmpty())
-    check(undone.postpone("pill", 7 * hour, 60, 0L) != null && undone.cancelSnooze("pill", 7 * hour + minute))
+    check(undone.move("pill", 7 * hour, 8 * hour, 0L) && undone.cancelSnooze("pill", 7 * hour + minute))
     check(undone.jobs.none { it.getString("source") == "pill" && it.getLong("at") < 31 * hour })
     // Dismissed before it rings, or moved into its alarm's pause.
     val nextPill = postponed.jobs.single { it.getLong("at") == 31 * hour }
-    check(postponed.postpone("pill", 31 * hour, 60, 11 * hour) == 32 * hour)
+    check(postponed.move("pill", 31 * hour, 32 * hour, 11 * hour))
     check(postponed.dismissPending("${nextPill.getString("id")}:snooze:${11 * hour}", 32 * hour, snoozed = true, now = 12 * hour))
     check(postponed.dismissals().first().getString("how") == "upcoming")
     val intoPause = AlarmTurns()
     intoPause.replace(listOf(alarm("pill", 7 * hour)), laterSources, JSONObject().put("pill", JSONObject().put("startAt", 8 * hour)), 0L, 0L)
-    check(intoPause.postpone("pill", 7 * hour, 60, 0L) == null && intoPause.jobs.single().getLong("at") == 7 * hour)
-    println("Próximo despertador adiado OK")
+    check(!intoPause.move("pill", 7 * hour, 8 * hour, 0L) && intoPause.jobs.single().getLong("at") == 7 * hour)
+    println("Próximo despertador deslocado OK")
+    // "Reativar hoje": one that is off rings once more, snoozes as any other and, once turned off, leaves nothing behind.
+    val again = AlarmTurns()
+    again.replace(listOf(alarm("gym", 8 * hour)), JSONObject().put("gym", "v1"), JSONObject(), 0L, 0L)
+    val passed = alarm("pill", 7 * hour)
+    check(!again.ringAgain(passed, 9 * hour, 9 * hour) && again.ringAgain(passed, 10 * hour, 9 * hour) && !again.ringAgain(passed, 11 * hour, 9 * hour))
+    val offSources = JSONObject().put("gym", "v1").put("pill", "off")
+    again.replace(emptyList(), offSources, JSONObject(), 9 * hour, 0L)
+    check(again.snoozes(9 * hour).single().run { getLong("at") == 10 * hour && getLong(POSTPONED) == 7 * hour } && again.reactivated() == listOf("pill"))
+    again.collect(ALARM, 10 * hour)
+    check(!again.ringAgain(passed, 11 * hour, 10 * hour))
+    check(again.finish(checkNotNull(again.selectAlarm(10 * hour)), 10 * hour, snooze = true)?.snoozed != null && again.reactivated() == listOf("pill"))
+    again.replace(emptyList(), offSources, JSONObject(), 10 * hour + minute, 0L)
+    check(again.cancelSnooze("pill", 10 * hour + 2 * minute) && again.reactivated().isEmpty() && again.jobs.none { it.getString("source") == "pill" })
+    // Edited or deleted, the alarm loses it.
+    check(again.ringAgain(passed, 12 * hour, 11 * hour))
+    again.replace(emptyList(), JSONObject().put("gym", "v1"), JSONObject(), 11 * hour, 0L)
+    check(again.snoozes(11 * hour).isEmpty())
+    println("Reativar hoje OK")
     // Postponed alarms leave the upcoming ones and wait in order.
     val bundles = AlarmTurns()
     val bundleSources = JSONObject().put("late", "v1").put("soon", "v1").put("far", "v1").put("meeting", "v1").put("holiday", "v1")
     bundles.replace(listOf(alarm("late", 2 * hour), alarm("soon", hour), alarm("far", 2 * hour + 1)), bundleSources, JSONObject(), 0L, 0L)
-    check(bundles.postpone("late", 2 * hour, 60, 0L) != null && bundles.postpone("soon", hour, 90, 0L) != null)
+    check(bundles.move("late", 2 * hour, 3 * hour, 0L) && bundles.move("soon", hour, 150 * minute, 0L))
     check(bundles.snoozes(0L).map { it.getString("source") } == listOf("soon", "late"))
     // Turning one off in the app records it, as its notification does.
     check(!bundles.dismissWaiting("soon", hour, minute) && bundles.dismissWaiting("soon", 150 * minute, minute))
@@ -277,8 +301,8 @@ fun main() {
     shade.replace(shadePlan, shadeSources, JSONObject(), clock(21, 0), 0L)
     shade.collect(ALARM, clock(21, 42))
     check(shade.finish(checkNotNull(shade.selectAlarm(clock(21, 42))), clock(21, 42), snooze = true) != null)
-    check(shade.postpone("movie", clock(21, 59), 30, night) == clock(22, 29))
-    for ((id, at) in morning) check(shade.postpone(id, at, ((tomorrow - at) / minute).toInt(), night) == tomorrow)
+    check(shade.move("movie", clock(21, 59), clock(22, 29), night))
+    for ((id, at) in morning) check(shade.move(id, at, tomorrow, night))
     check(groups(shade.enterGroups(night), night) == listOf("cookie" to NoticeGroup.NEAR, "movie" to NoticeGroup.LATER))
     // The postponed one moves to the first group at 21:59, once, even if the app restarted.
     check(shade.enterGroups(night).isEmpty() && shade.nextGroupChange(night) == clock(21, 59))
@@ -339,7 +363,7 @@ fun main() {
     check(quick.quickRequests().single().getLong("at") == day - hour)
     quick.collect(ALARM, day - hour)
     check(quick.finish(checkNotNull(quick.selectAlarm(day - hour)), day - hour, snooze = true, chosen = 30)?.snoozed?.getLong("at") == day - 30 * minute)
-    check(quick.snoozes(day - hour).single().run { quick.postpone(getString("source"), getLong("at"), 10, day - hour) } == day - 20 * minute)
+    check(quick.snoozes(day - hour).single().run { quick.move(getString("source"), getLong("at"), day - 20 * minute, day - hour) })
     // A snooze pushed into its alarm's pause ends, as when snoozing into it.
     val paused = AlarmTurns()
     paused.replace(listOf(alarm("pausado", day)), JSONObject().put("pausado", "v1"),
@@ -369,7 +393,7 @@ fun main() {
     check(notice("2026-12-10 16:00", snoozed = false, postponed = false) == "16:00")
     check(notice("2026-12-11 07:00", snoozed = false, postponed = false) == "11/12 · 07:00")
     check(notice("2026-12-10 12:10", snoozed = true, postponed = false) == "Até 12:10")
-    check(notice("2026-12-10 13:00", snoozed = true, postponed = true) == "Adiado para 13:00")
+    check(notice("2026-12-10 13:00", snoozed = true, postponed = true) == "Deslocado para 13:00")
     println("Horários e datas de lembretes OK")
     println("Fila persistente: recuperação, ordem, soneca, deduplicação e lembretes em lote OK")
 }

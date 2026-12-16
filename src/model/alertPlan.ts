@@ -86,6 +86,35 @@ export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms
   return next && { at: next.at, day: next.item.day };
 }
 
+/** The ring of one alarm, with the settings Android needs to play it without the app. */
+function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; key: string }): AlertJob {
+  const offset = alarm.alarmOffset ?? 0;
+  return {
+    id: alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`, at,
+    source: alarmSource(entry, alarm), title: alarmTitle(entry, alarm), mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
+    sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
+    toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
+    ...(alarm.alarmNoticeOffset != null && { noticeLead: alarm.alarmNoticeOffset }),
+  };
+}
+
+/** The last ring of this alarm whose time passed today, even if the alarm is off or that ring was dismissed. */
+export function passedAlarmJob(entry: Entry, alarm: EventAlarm, now: DateTime): AlertJob | undefined {
+  const here = now.setZone(entry.zone);
+  const today = dayKey(here);
+  const weekdays = standaloneWeekdays(entry);
+  // Switched off or dismissed, a clock alarm has no ring; edited after its time, a repeated one only starts on its next day.
+  const on = entry.kind !== 'alarm' ? entry : { ...entry, enabled: true, skipDay: '', weekdays,
+    ...(entry.startDay > today && weekdays.includes(here.weekday) ? { startDay: today, endDay: today } : {}) };
+  let passed: AlertJob | undefined;
+  for (const firing of upcomingFirings(on, now.startOf('day').minus(1), alarm.alarmTime, alarm.alarmOffset ?? 0, alertReserve,
+    alarmPauseWindow(alarm, entry.zone))) {
+    if (firing.at > +now) break;
+    passed = alarmJob(entry, alarm, firing);
+  }
+  return passed;
+}
+
 export function reminderCalendarLabel(calendar?: Calendar) {
   return calendar?.googlePrimaryAccount || calendar?.name || undefined;
 }
@@ -129,20 +158,13 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
     })));
   const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
     if (alarm.alarmEnabled === false) return [];
-    const source = alarmSource(e, alarm);
-    const title = alarmTitle(e, alarm);
     const offset = alarm.alarmOffset ?? 0;
     const lead = alarm.alarmNoticeOffset;
-    const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
-    const scheduled: AlertJob[] = reserve(alarmFirings(e, alarm, now, offset, limit)).map(({ at, key }) => ({
-      id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
-      sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
-      toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
-      ...(lead != null && { noticeLead: lead }),
-    }));
+    const scheduled = reserve(alarmFirings(e, alarm, now, offset, limit)).map(firing => alarmJob(e, alarm, firing));
     if (lead != null) {
-      for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
-        scheduled.push({ ...settings, source, title, at, alarmAt: at + lead * 60_000, mode: 'notification', id: `${idFor(key)}:notice` });
+      for (const firing of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {
+        const { id, source, title } = alarmJob(e, alarm, firing);
+        scheduled.push({ ...settings, source, title, at: firing.at, alarmAt: firing.at + lead * 60_000, mode: 'notification', id: `${id}:notice` });
       }
     }
     return scheduled;

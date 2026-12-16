@@ -1,14 +1,14 @@
 import { DateTime } from 'luxon';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { type Entry, alarmSource, freshEntry, newEventAlarm } from '../src/model';
+import { type Entry, alarmSource, eventAlarms, freshEntry, newEventAlarm } from '../src/model';
 
 const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[] }));
 vi.mock('../src/alarms/alarms', () => ({ alarms: {
   dismissAlarm: async (source: string, at: number) => { mocks.calls.push(`dispensa ${source} ${at}`); },
   undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
-  postponeAlarm: async (source: string, at: number, minutes: number) => { mocks.calls.push(`adia ${source} ${at} ${minutes}`); return source !== 'preso'; },
+  moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
   cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
-} }));
+}, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
 vi.mock('../src/storage', () => ({
   saveEntry: async (entry: Entry) => { mocks.entries.set(entry.id, entry); },
   loadEntryContext: async (id: string) => ({ entry: mocks.entries.get(id) }),
@@ -65,22 +65,38 @@ it('desativa e devolve também a soneca que esperava; sem pedir, não mostra avi
   expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
 });
 
-it('adia sem confirmar e desfaz: o toque volta ao próprio horário, e a soneca, ao que ela tinha', async () => {
+it('desloca para antes ou depois sem confirmar e desfaz: o toque volta ao próprio horário, e a soneca, ao que ela tinha', async () => {
   const at = Date.now() + 600_000;
-  const move = (source: string, waiting: boolean, time = at) => ({ source, at: time, minutes: 30, waiting });
-  await actions.postpone([move('toque', false)]);
-  expect(notice!.text).toContain(`Adiado para ${DateTime.fromMillis(at + 1_800_000).toFormat('HH:mm')}`);
-  await actions.postpone([move('toque', false), move('soneca', true), move('preso', true)], 1);
-  expect(notice!.text).toBe('2 despertadores adiados · 2 não puderam ser adiados');
+  const to = at - 300_000;
+  const move = (source: string, waiting: boolean, time = at) => ({ source, at: time, to, waiting });
+  await actions.move([move('toque', false)]);
+  expect(notice!.text).toContain(`Deslocado para ${DateTime.fromMillis(to).toFormat('HH:mm')}`);
+  await actions.move([move('toque', false), move('soneca', true), move('preso', true)]);
+  expect(notice!.text).toMatch(/^2 despertadores deslocados para .* · 1 não pôde mudar$/);
   mocks.calls = [];
   await notice!.undo!();
-  expect(mocks.calls).toEqual(['volta toque', `adia soneca ${at + 1_800_000} -30`]);
+  expect(mocks.calls).toEqual(['volta toque', `desloca soneca ${to} ${at}`]);
   // Com o horário anterior já passado, o toque fica no novo em vez de se perder.
-  await actions.postpone([move('toque', false, Date.now() - 1)]);
+  await actions.move([move('toque', false, Date.now() - 1)]);
   mocks.calls = [];
   await expect(notice!.undo!()).rejects.toThrow();
   expect(mocks.calls).toEqual([]);
   notice = undefined;
-  await expect(actions.postpone([move('preso', true)])).rejects.toThrow();
+  await expect(actions.move([move('preso', true)])).rejects.toThrow();
   expect(notice).toBeUndefined();
+});
+
+it('reativa hoje só o despertador que já passou, sem mexer na agenda, e desfaz', async () => {
+  const start = DateTime.local().startOf('day');
+  const card = (id: string, startDay: string) => {
+    const entry: Entry = { ...once, id, startDay, endDay: startDay, startTime: '00:00', enabled: false };
+    return { entry, alarm: eventAlarms(entry)[0] };
+  };
+  const at = Date.now() + 600_000;
+  await actions.ringAgain([card('passou', start.toFormat('yyyy-MM-dd')), card('ontem', start.minus({ days: 1 }).toFormat('yyyy-MM-dd'))], at);
+  expect(mocks.calls).toEqual([`reativa passou ${at}`]);
+  expect(notice!.text).toMatch(/^1 despertador reativado para .* · 1 não pôde mudar$/);
+  expect([...mocks.entries.values()]).toEqual([once, meeting]);
+  await notice!.undo!();
+  expect(mocks.calls.at(-1)).toBe('volta passou');
 });

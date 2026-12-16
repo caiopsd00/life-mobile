@@ -186,7 +186,7 @@ export function TimeField({ label, value, change, large, hero }: {
   </View>;
 }
 /** Hours and minutes, and days [withDays], on wheels with + and − above each one; − and + move by an hour or five minutes. */
-export function DurationWheels({ value, change, min = 0, max, withDays }: {
+function DurationWheels({ value, change, min = 0, max, withDays }: {
   value: number; change: (minutes: number) => void; min?: number; max: number; withDays?: boolean;
 }) {
   const [jump, setJump] = useState(0);

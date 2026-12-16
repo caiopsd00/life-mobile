@@ -33,8 +33,12 @@ export const alarms = requireOptionalNativeModule<{
   openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
   /** Snoozes waiting to ring again, by alarm source. */
   snoozes: () => Snooze[];
-  /** Moves only the ring at this time; a waiting one also takes negative minutes. False when it no longer waits or falls in a pause. */
-  postponeAlarm: (source: string, at: number, minutes: number) => Promise<boolean>;
+  /** Moves only the ring at this time to `to`, earlier or later. False when it no longer waits, or `to` passed or falls in a pause. */
+  moveAlarm: (source: string, at: number, to: number) => Promise<boolean>;
+  /** Rings once more, at this time, an alarm (`AlertJob`) whose own time passed. False while it rings or waits, or in a pause. */
+  ringAgain: (job: string, at: number) => Promise<boolean>;
+  /** The sources of the alarms `ringAgain` still keeps, waiting, ringing or snoozed. */
+  reactivated: () => string[];
   /** Turns off the next ring at this time, a postponed one or a snooze, and records it among the dismissed ones. */
   dismissAlarm: (source: string, at: number) => Promise<boolean>;
   /** Brings back a ring `dismissAlarm` turned off, as it was; false when it can no longer ring. */
@@ -73,10 +77,30 @@ export async function restoreSavedAlarm(source: string) {
   if (pendingSnooze(source)?.postponedFrom === undefined) await alarms?.restoreDispensed(source);
 }
 
+/** Rings an alarm once more today, with the app's default snooze, as every alarm of the plan carries. */
+export async function ringAgainToday(job: AlertJob, at: number) {
+  const groupSnooze = creationDefaults((await loadDisplaySettings())?.defaults).alarm.snooze;
+  return !!await alarms?.ringAgain(JSON.stringify({ ...job, groupSnooze }), at);
+}
+
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
 
 let queue = Promise.resolve<AlarmStatus | null>(null);
 const timingFingerprints = new WeakMap<Entry, string>();
+/**
+ * Invalidates queued turns and snoozes when the occurrence was removed or moved. It stays the same when only the title or
+ * visual settings change.
+ */
+function timingFingerprint(entry: Entry) {
+  let timing = timingFingerprints.get(entry);
+  if (!timing) {
+    timing = fingerprint([entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.allDay, entry.zone,
+      entry.frequency, entry.interval, entry.weekdays, entry.until, entry.skipDay, entry.completed,
+      entry.icalSchedule, entry.recurrenceRange, entry.recurrenceShift]);
+    timingFingerprints.set(entry, timing);
+  }
+  return timing;
+}
 const signatureCache = new WeakMap<Entry, Map<string, string>>();
 function cachedFingerprint(entry: Entry, id: string, value: () => unknown) {
   let known = signatureCache.get(entry);
@@ -171,19 +195,10 @@ export function configureAlerts() {
         jobs.push(job.mode === 'alarm' ? { ...job, groupSnooze } : job.reminder && !job.reminder.allDay ? { ...job, quickAlarm } : job);
       }
       if (cached.plan.replenishAt !== undefined) replenishAt = Math.min(replenishAt ?? Infinity, cached.plan.replenishAt);
-      // Invalidate queued turns/snoozes when the occurrence was removed or moved.
-      // Keep the signature stable when only the title or visual settings change.
-      let timing = timingFingerprints.get(entry);
-      if (!timing) {
-        timing = fingerprint([entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.allDay, entry.zone,
-          entry.frequency, entry.interval, entry.weekdays, entry.until, entry.skipDay, entry.completed,
-          entry.icalSchedule, entry.recurrenceRange, entry.recurrenceShift]);
-        timingFingerprints.set(entry, timing);
-      }
+      const timing = timingFingerprint(entry);
       const notification = entryAlerts(entry, calendar).notification;
       if (notification) {
-        const known = timing;
-        signatures[entry.id] = cachedFingerprint(entry, entry.id, () => [known, entry.offsets, entry.notificationTime ?? entry.alarmTime]);
+        signatures[entry.id] = cachedFingerprint(entry, entry.id, () => [timing, entry.offsets, entry.notificationTime ?? entry.alarmTime]);
       }
       if (mode !== 'alarm') continue;
       for (const alarm of eventAlarms(entry)) {
@@ -191,12 +206,17 @@ export function configureAlerts() {
         const id = alarmSource(entry, alarm);
         const pause = alarmPauseWindow(alarm, entry.zone);
         if (pause) pauses[id] = pause;
-        const known = timing;
         const previous = signatures[id];
         // The alarm signature folds in the notification signature when both share an id.
         signatures[id] = cachedFingerprint(entry, `${id}\u0000${previous ?? ''}`,
-          () => [known, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, previous]);
+          () => [timing, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, previous]);
       }
+    }
+    // An alarm that is off but rings once more today stays valid until it is edited, switched on or deleted.
+    const again = new Set(native.reactivated());
+    for (const entry of again.size ? entries : []) for (const alarm of eventAlarms(entry)) {
+      const id = alarmSource(entry, alarm);
+      if (again.has(id)) signatures[id] ??= fingerprint(['off', timingFingerprint(entry), alarm.alarmTime, alarm.alarmOffset]);
     }
     jobs.sort((a, b) => a.at - b.at);
     const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0);

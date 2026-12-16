@@ -24,10 +24,12 @@ internal const val PRESENTED = "presented"
 /** The app's default snooze, used when the alarms snoozed together have different snoozes. */
 internal const val GROUP_SNOOZE = "groupSnooze"
 /**
- * The original time of an upcoming alarm the user postponed. It waits like a snooze, but on its own: another alarm
- * that rings neither brings it along nor changes its time.
+ * The original time of an alarm the user moved to another one, earlier or later. It waits like a snooze, but on its
+ * own: another alarm that rings neither brings it along nor changes its time.
  */
 internal const val POSTPONED = "postponedFrom"
+/** Marks a ring the user asked for once more today, after the alarm's own time, until it is turned off. */
+internal const val AGAIN = "again"
 /** The original time of a common snooze, for the order among those that return together. */
 private const val ORIGINAL = "originalAt"
 /** Minutes before the ring from which an alarm is in the notifications; absent when its notice is off. */
@@ -253,30 +255,45 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     }
 
     /**
-     * Postpones one upcoming alarm, counted from its own time, and resolves to the new time. The repetition stays as it
-     * is: only this occurrence moves. A snooze also moves alone, even when others return at the same time: several only
-     * move together when the user asks for all of them.
-     * One already postponed also takes negative [minutes], to ring earlier but still after its own time, and so does a
-     * snooze, to go back to the time it had.
-     * Nothing changes when the alarm is no longer waiting or the new time falls in its pause.
+     * Takes one upcoming alarm to another time, earlier or later. The repetition stays as it is: only this occurrence
+     * moves. A snooze also moves alone, even when others return at the same time: several only move together when the user
+     * asks for all of them. A moved one taken to its own time is no longer moved.
+     * Nothing changes when the alarm is no longer waiting or the new time already passed or falls in its pause.
      */
-    fun postpone(source: String, at: Long, minutes: Int, now: Long): Long? {
+    fun move(source: String, at: Long, to: Long, now: Long): Boolean {
         val job = jobs.firstOrNull {
             idleAlarm(it) && it.getString("source") == source && it.getLong("at") == at
-        } ?: return null
-        val later = at + minutes * 60_000L
-        val earliest = job.optLong(POSTPONED, if (job.optBoolean("snoozed")) now else Long.MAX_VALUE)
-        if (minutes == 0 || minutes < 0 && later <= earliest || later <= now || inPause(later, pauses.optJSONObject(source))) return null
+        } ?: return false
+        if (to == at || to <= now || inPause(to, pauses.optJSONObject(source))) return false
         if (job.optBoolean("snoozed")) {
-            job.put("at", later)
-            return later
+            if (job.optLong(POSTPONED) == to) backToOwnTime(listOf(job), now) else job.put("at", to)
+            return true
         }
         // The app's next plan still has this occurrence: its identity stays recorded, as when it is dismissed.
         handled = handled + handledEntry(job, now).put("dispensed", true).put("source", source)
         jobs = jobs.filterNot { it === job } + JSONObject(job.toString()).put("id", "${job.getString("id")}:snooze:$now")
-            .put("at", later).put("snoozed", true).put(POSTPONED, at).put("signature", signatures.optString(source))
-        return later
+            .put("at", to).put("snoozed", true).put(POSTPONED, at).put("signature", signatures.optString(source))
+        return true
     }
+
+    /**
+     * "Reativar hoje": [job], whose own time passed, rings once more at [at], alone and once, even if the alarm is switched
+     * off. Nothing changes while it rings or already waits for another time, or when [at] passed or falls in its pause.
+     */
+    fun ringAgain(job: JSONObject, at: Long, now: Long): Boolean {
+        val source = job.getString("source")
+        if (at <= now || inPause(at, pauses.optJSONObject(source)) || jobs.any { other ->
+                other.getString("source") == source && other.optString("mode") == ALARM && (!idleAlarm(other) || other.optBoolean("snoozed"))
+            }) return false
+        // One switched off is not in the plan: from the next one on, the app sends its signature too.
+        if (!signatures.has(source)) signatures.put(source, "")
+        jobs = jobs + JSONObject(job.toString()).put("id", "${job.getString("id")}:snooze:$now").put("at", at)
+            .put("snoozed", true).put(POSTPONED, job.getLong("at")).put(AGAIN, true)
+        return true
+    }
+
+    /** The alarms [ringAgain] still keeps: waiting, ringing or snoozed. */
+    fun reactivated() = jobs.filter { it.optBoolean(AGAIN) }.map { it.getString("source") }.distinct()
 
     /**
      * The list after the whole queue snoozed: these alarms snooze again, counted from [now], for [minutes] or their own
@@ -380,14 +397,18 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun cancelSnooze(source: String, now: Long): Boolean {
         val cancelled = snoozes(now).filter { it.getString("source") == source }
         if (cancelled.isEmpty()) return false
-        val restored = cancelled.filter { it.has(POSTPONED) && it.getLong(POSTPONED) > now }.map { job ->
+        backToOwnTime(cancelled, now)
+        return true
+    }
+
+    private fun backToOwnTime(moved: List<JSONObject>, now: Long) {
+        val restored = moved.filter { it.has(POSTPONED) && it.getLong(POSTPONED) > now }.map { job ->
             JSONObject(job.toString()).put("id", job.getString("id").substringBefore(":snooze:")).put("at", job.getLong(POSTPONED))
                 .apply { remove("snoozed"); remove(POSTPONED); remove("signature") }
         }
         val back = restored.map { it.getString("id") to it.getLong("at") }.toHashSet()
         handled = handled.filterNot { it.optBoolean("dispensed") && (it.getString("id") to it.getLong("at")) in back }
-        jobs = jobs.filterNot { job -> cancelled.any { it === job } } + restored
-        return true
+        jobs = jobs.filterNot { job -> moved.any { it === job } } + restored
     }
 
     fun pendingAlarm(id: String, at: Long, snoozed: Boolean): JSONObject? = jobs.firstOrNull {

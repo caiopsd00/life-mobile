@@ -49,7 +49,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 val source = intent.getStringExtra("source") ?: return
                 val at = intent.getLongExtra("at", 0L)
                 val minutes = intent.getIntExtra("minutes", 0)
-                inBackground { AlarmQueue.postpone(context, source, at, minutes) }
+                inBackground { AlarmQueue.move(context, source, at, at + minutes * 60_000L) }
             }
             FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
             NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }

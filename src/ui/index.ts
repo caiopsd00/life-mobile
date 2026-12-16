@@ -5,4 +5,4 @@ export { Txt, Card, Button, IconButton, Chip, Field, Toggle, Section, ErrorLabel
 export { ModalSurface, ModalHeading, ModalCard, ConfirmDialog } from './modals';
 export { SettingsGroup, SettingRow, RadioRow, ChoiceField } from './settings';
 export { CalendarGrid, DateField } from './dates';
-export { TimePickerDialog, TimeField, DurationWheels, DurationField } from './times';
+export { TimePickerDialog, TimeField, DurationField } from './times';

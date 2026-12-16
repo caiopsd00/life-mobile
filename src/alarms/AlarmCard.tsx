@@ -56,7 +56,7 @@ function CardAction({ text, label, disabled, onPress }: { text: string; label: s
 /** What a card asks of the list. */
 export type AlarmCardActions = {
   open: (card: AlarmCardState) => void; select: (card: AlarmCardState) => void;
-  postpone: (card: AlarmCardState) => void; dismiss: (card: AlarmCardState) => void; stopSnooze: (card: AlarmCardState) => void;
+  move: (card: AlarmCardState) => void; dismiss: (card: AlarmCardState) => void; stopSnooze: (card: AlarmCardState) => void;
   toggle: (card: AlarmCardState, active: boolean) => void; remove: (card: AlarmCardState) => Promise<void>;
 };
 
@@ -75,7 +75,7 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
     !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
   ].filter(Boolean).join(' · ');
   const until = card.snoozedUntil === undefined ? undefined : DateTime.fromMillis(card.snoozedUntil);
-  const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Adiado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : until.diff(now, 'days').days < 6 ? 'ccc HH:mm' : 'dd/MM HH:mm', { locale: 'pt-BR' })}`;
+  const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Deslocado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : until.diff(now, 'days').days < 6 ? 'ccc HH:mm' : 'dd/MM HH:mm', { locale: 'pt-BR' })}`;
   const status = on ? waiting ? waiting.toLowerCase()
     : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
   return <SwipeAlarm disabled={locked || selecting} remove={() => act.remove(card)}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
@@ -98,8 +98,8 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
       <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
       {!selecting && on && waitingRing(card) !== undefined && <View style={[s.row, { gap: 10 }]}>
         {!!alarms && <>
-          <CardAction text={waiting ?? 'Adiar'} disabled={busy} onPress={() => act.postpone(card)}
-            label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Adiar o próximo toque de ${title}`} />
+          <CardAction text={waiting ?? 'Deslocar'} disabled={busy} onPress={() => act.move(card)}
+            label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Deslocar o próximo toque de ${title}`} />
           <View style={{ width: 1, height: 14, backgroundColor: t.muted }} />
         </>}
         {card.snoozedUntil !== undefined && card.postponedFrom === undefined

@@ -351,7 +351,7 @@ function Workspace({ account, accountChanged, leave }: {
         save={e => write(async () => {
           await records.save(e, eventAlarm.entry);
           if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
-        })} postpone={alarmListActions.postpone} remove={() => alarmListActions.remove([eventAlarm])}
+        })} rings={alarmListActions} remove={() => alarmListActions.remove([eventAlarm])}
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
@@ -361,7 +361,7 @@ function Workspace({ account, accountChanged, leave }: {
     return <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
-      postpone={alarmListActions.postpone}
+      rings={alarmListActions}
       changeRecurring={async action => {
         await records.changeSeries(action);
         leftTimeline(editor.value, action.edited, editor.occurrenceStatus);

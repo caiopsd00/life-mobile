@@ -11,7 +11,7 @@ internal fun alarmNoticeText(at: Long, snoozed: Boolean, postponed: Boolean, now
     val ring = Date(at)
     val hour = time.format(ring)
     val moment = if (date.format(ring) == date.format(now)) hour else "${date.format(ring)} · $hour"
-    return if (postponed) "Adiado para $moment" else if (snoozed) "Até $moment" else moment
+    return if (postponed) "Deslocado para $moment" else if (snoozed) "Até $moment" else moment
 }
 
 internal fun agendaReminderText(reminder: JSONObject, now: Date, time: DateFormat, date: DateFormat): String? {

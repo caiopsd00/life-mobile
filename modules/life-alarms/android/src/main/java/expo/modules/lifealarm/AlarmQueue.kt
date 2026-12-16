@@ -288,13 +288,24 @@ internal object AlarmQueue {
     @Synchronized fun returns(c: Context): Map<String, Long> =
         state(c).snoozes(System.currentTimeMillis()).filter { !it.has(POSTPONED) }.associate { it.getString("source") to it.getLong("at") }
 
-    /** Postpones an upcoming alarm from its notification or from the app. */
-    @Synchronized fun postpone(c: Context, source: String, at: Long, minutes: Int): Boolean {
+    /** Takes an upcoming alarm to another time, from its notification or from the app. */
+    @Synchronized fun move(c: Context, source: String, at: Long, to: Long): Boolean {
         val state = state(c)
-        state.postpone(source, at, minutes, System.currentTimeMillis()) ?: return false
+        if (!state.move(source, at, to, System.currentTimeMillis())) return false
         settle(c, state)
         return true
     }
+
+    /** "Reativar hoje": [job] comes from the app with its title and tone, which an alarm out of the plan no longer has here. */
+    @Synchronized fun ringAgain(c: Context, job: JSONObject, at: Long): Boolean {
+        val state = state(c)
+        if (!state.ringAgain(AlarmPresentation.strip(job), at, System.currentTimeMillis())) return false
+        AlarmPresentation.add(c, job, job.optString("title"), job.optString("toneUri"))
+        settle(c, state)
+        return true
+    }
+
+    @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()
 
     /** After a change in the queue: an alarm that entered a group, as when it snoozed, shows that whole group. */
     private fun settle(c: Context, state: AlarmTurns) {
@@ -379,6 +390,7 @@ internal object AlarmQueue {
                 put("at", job.getLong("at").toDouble())
                 put("original", originalTime(job).toDouble())
                 if (job.has(POSTPONED)) put(POSTPONED, job.getLong(POSTPONED).toDouble())
+                if (job.optBoolean(AGAIN)) put(AGAIN, true)
             }
         }
 
