@@ -93,8 +93,6 @@ export type AlertJob = { id: string; source: string; at: number; title: string; 
   /** Minutes before the ring from which the alarm is in the notifications; none when the user turned its notice off. */
   noticeLead?: number;
   alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails;
-  /** The alarm's group, for the list the alarm screen shows after the whole queue snoozed. */
-  group?: string;
   /** The app's default snooze, for alarms snoozed together with different snoozes. */
   groupSnooze?: number;
   /** The user's default alarm, for the buttons of an event notification that create one 1 hour or 30 minutes before. */

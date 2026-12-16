@@ -135,6 +135,7 @@ internal object AlarmQueue {
         if (state.dismissPending(id, at, snoozed, System.currentTimeMillis())) {
             persist(c, state)
             arm(c, state)
+            followQueueNotice(c, state)
         }
         AlarmNotices.cancel(c, id, at, snoozed)
     }
@@ -300,6 +301,7 @@ internal object AlarmQueue {
         val shown = state.enterGroups(System.currentTimeMillis())
         persist(c, state)
         arm(c, state)
+        followQueueNotice(c, state)
         AlarmNotices.reconcile(c, state)
         AlarmNotices.show(c, titled(c, shown))
     }
@@ -328,20 +330,28 @@ internal object AlarmQueue {
         arm(c, state)
     }
 
-    /** The snoozes returning together at [at] (every one, without it) return [minutes] later; the queue's notice follows. */
-    @Synchronized fun extendSnoozes(c: Context, minutes: Int, at: Long? = null) {
+    /** The queue's notice asked its alarms, the [sources] that return at [at], to return [minutes] later; the notice follows. */
+    @Synchronized fun extendSnoozes(c: Context, sources: Set<String>, at: Long, minutes: Int) {
         val state = state(c)
-        if (!state.extendSnoozes(minutes, System.currentTimeMillis(), at)) return
+        if (!state.extendSnoozes(sources, at, minutes, System.currentTimeMillis())) return
         // Updated before the reconciliation, which would take it for a notice whose snoozes are gone.
-        if (at != null) AlarmNotices.moveQueueNotice(c, at, at + minutes * 60_000L, snoozedAt(c, state, at + minutes * 60_000L))
+        if (AlarmNotices.queueNotice(c)?.first == at) showQueueNotice(c, state, sources, at + minutes * 60_000L)
         settle(c, state)
     }
 
-    /** The snoozes, with their titles, that return at [at]. */
-    private fun snoozedAt(c: Context, state: AlarmTurns, at: Long): List<JSONObject> =
-        titled(c, state.snoozes(System.currentTimeMillis()).filter { it.getLong("at") == at && !it.has(POSTPONED) })
+    /** An alarm that moved or ended alone leaves the queue's notice, which keeps speaking only of the others. */
+    private fun followQueueNotice(c: Context, state: AlarmTurns) {
+        val (at, sources) = AlarmNotices.queueNotice(c) ?: return
+        when (state.queueSnoozes(sources, at, System.currentTimeMillis()).size) {
+            0 -> AlarmNotices.cancelQueueNotice(c)
+            in 1 until sources.size -> showQueueNotice(c, state, sources, at)
+        }
+    }
 
-    /** The list after the whole queue snoozed: these alarms snooze again from now, for [minutes] or each one's own snooze. */
+    private fun showQueueNotice(c: Context, state: AlarmTurns, sources: Set<String>, at: Long) =
+        AlarmNotices.showQueueNotice(c, at, titled(c, state.queueSnoozes(sources, at, System.currentTimeMillis())), update = true)
+
+    /** The list after the whole queue snoozed: these alarms snooze again from now, for [minutes] or their own snooze. */
     @Synchronized fun resnooze(c: Context, sources: Set<String>, minutes: Int?): Boolean {
         val state = state(c)
         if (!state.resnooze(sources, minutes, System.currentTimeMillis())) return false

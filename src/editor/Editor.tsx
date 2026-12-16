@@ -465,7 +465,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Adiado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
           {upcomingRing !== undefined &&
-            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing} snoozed={!!snooze && !snooze.postponedFrom} postponedFrom={snooze?.postponedFrom}
+            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing} postponedFrom={snooze?.postponedFrom}
               done={() => refreshRing(value => value + 1)} />}
         </View>
         <Txt muted size={13}>{repeatLabel(draft)}</Txt>

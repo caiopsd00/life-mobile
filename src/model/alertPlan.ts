@@ -131,7 +131,6 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
     if (alarm.alarmEnabled === false) return [];
     const source = alarmSource(e, alarm);
     const title = alarmTitle(e, alarm);
-    const group = alarm.alarmGroup?.trim().replace(/\s+/g, ' ') || undefined;
     const offset = alarm.alarmOffset ?? 0;
     const lead = alarm.alarmNoticeOffset;
     const idFor = (key: string) => alarm.id === primaryAlarm ? `${key}:${offset}` : `${key}:alarm:${alarm.id}:${offset}`;
@@ -139,7 +138,7 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
       id: idFor(key), at, source, title, mode: 'alarm', vibrate: alarm.vibrate, snooze: alarm.snooze,
       sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
       toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
-      ...(group && { group }), ...(lead != null && { noticeLead: lead }),
+      ...(lead != null && { noticeLead: lead }),
     }));
     if (lead != null) {
       for (const { at, key } of reserve(alarmFirings(e, alarm, now, offset, limit, lead))) {

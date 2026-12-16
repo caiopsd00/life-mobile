@@ -31,13 +31,16 @@ import kotlin.math.sign
  * with several alarms in the queue, left and then down snoozes all of them. From there a third way goes right, closing a C:
  * it chooses a longer snooze for all of them. The ways are drawn outside the view's own bounds, so its parents must not
  * clip their children and must leave [WAY] free below it.
+ * [grabAnywhere]: the handle follows a touch that began at any point, over the list of the alarms that snoozed together.
  */
-internal class AlarmSlider(context: Context) : View(context) {
+internal class AlarmSlider(context: Context, private val grabAnywhere: Boolean = false) : View(context) {
     var onSnooze: (() -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
     var onSnoozeAll: (() -> Unit)? = null
     var onChooseLength: (() -> Unit)? = null
     var onChooseAllLength: (() -> Unit)? = null
+    /** The handle came back to the middle: the touch ended without an action, or with one that asks for the length. */
+    var onRest: (() -> Unit)? = null
     /** How many alarms are in the queue, read when the handle reaches the snooze end. */
     var queued: () -> Int = { 1 }
 
@@ -93,9 +96,14 @@ internal class AlarmSlider(context: Context) : View(context) {
     private var position = 0f
     private var dragging = false
     private var downX = 0f
+    /** How far the finger goes to take the handle to each end. */
+    private var leftReach = 1f
+    private var rightReach = 1f
     private var startPosition = 0f
     private var armed = 0
-    private var done = false
+    /** An action was chosen: the handle takes no more touches until [reset]. */
+    var done = false
+        private set
     /** Alarms in the queue when the ways opened, the down one only for several; 0 while they are closed. */
     private var count = 0
     /** How far the ways have opened, from 0 to 1, and where the handle is on them: from -1 (all) to 1 (length). */
@@ -388,7 +396,7 @@ internal class AlarmSlider(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val cx = width / 2f + position * travel
-                if (abs(event.x - cx) > knobRadius + dp(16f)) {
+                if (!grabAnywhere && abs(event.x - cx) > knobRadius + dp(16f)) {
                     // A touch on the labels only nudges the handle as a hint.
                     nudge(if (event.x < width / 2f) -1f else 1f)
                     return true
@@ -397,6 +405,9 @@ internal class AlarmSlider(context: Context) : View(context) {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = true
                 downX = event.x
+                // A touch that began near a side of the screen still reaches that end.
+                leftReach = if (grabAnywhere) reach(event.rawX) else travel
+                rightReach = if (grabAnywhere) reach(resources.displayMetrics.widthPixels - event.rawX) else travel
                 startPosition = position
                 velocity?.recycle()
                 velocity = VelocityTracker.obtain().apply { addMovement(event) }
@@ -404,12 +415,13 @@ internal class AlarmSlider(context: Context) : View(context) {
             }
             MotionEvent.ACTION_MOVE -> if (dragging) {
                 velocity?.addMovement(event)
-                val reached = (startPosition + (event.x - downX) / travel).coerceIn(-1f, 1f)
+                val moved = event.x - downX
+                val reached = (startPosition + moved / (if (moved < 0) leftReach else rightReach)).coerceIn(-1f, 1f)
                 if (count > 0) {
                     // Without a way down, going down first does not count against the climb.
                     if (count < 2) turnY = max(turnY, event.y)
-                    val moved = turnY - event.y
-                    lift = (sign(moved) * max(0f, abs(moved) - dp(10f)) / climb).coerceIn(-1f, 1f)
+                    val climbed = turnY - event.y
+                    lift = (sign(climbed) * max(0f, abs(climbed) - dp(10f)) / climb).coerceIn(-1f, 1f)
                     // At "all", going right chooses the length for all of them; meanwhile the handle stays down.
                     if (count > 1 && (lift <= -THRESHOLD || side > 0f)) {
                         openSide(event.x)
@@ -450,16 +462,19 @@ internal class AlarmSlider(context: Context) : View(context) {
                 if (event.actionMasked == MotionEvent.ACTION_UP && sideArmed) chooseAllLength()
                 else if (event.actionMasked == MotionEvent.ACTION_UP && liftArmed && side == 0f) { if (lift > 0f) chooseLength() else completeAll() }
                 // Halfway right is also a change of mind.
-                else if (side > 0f) animateTo(0f, back = true)
+                else if (side > 0f) goBack()
                 // Letting go halfway is a change of mind: nothing happens and the alarm keeps ringing.
-                else if (abs(lift) > 0.25f) animateTo(0f, back = true)
+                else if (abs(lift) > 0.25f) goBack()
                 else if (event.actionMasked == MotionEvent.ACTION_UP && (abs(position) >= THRESHOLD || flung)) complete(sign(position).toInt())
-                else animateTo(0f, back = true)
+                else goBack()
                 return true
             }
         }
         return super.onTouchEvent(event)
     }
+
+    /** The handle arms a little before the finger runs out of [room], the space up to the side of the screen. */
+    private fun reach(room: Float) = min(travel, max(dp(20f), room - dp(8f)) / THRESHOLD)
 
     private fun nudge(direction: Float) {
         if (dragging) return
@@ -472,6 +487,8 @@ internal class AlarmSlider(context: Context) : View(context) {
         }
         announceForAccessibility("Deslize o botão do meio até ${if (direction < 0) SNOOZE_LABEL else DISMISS_LABEL}.")
     }
+
+    private fun goBack() = animateTo(0f, back = true, after = onRest)
 
     private fun animateTo(target: Float, back: Boolean, after: (() -> Unit)? = null) {
         settle?.cancel()
@@ -517,14 +534,14 @@ internal class AlarmSlider(context: Context) : View(context) {
     /** The alarm keeps ringing while the user chooses, so the handle goes back to the middle. */
     private fun chooseLength() {
         performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
-        animateTo(0f, back = true)
+        goBack()
         onChooseLength?.invoke()
     }
 
     /** The alarms keep ringing while the user chooses the length for all of them. */
     private fun chooseAllLength() {
         performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
-        animateTo(0f, back = true)
+        goBack()
         onChooseAllLength?.invoke()
     }
 

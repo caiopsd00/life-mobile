@@ -21,11 +21,11 @@ internal fun closingMessage(title: String, snooze: Boolean, finished: AlarmFinis
     }
 }
 
-/** What happened to one alarm of the queue, for the list the user confirms; [group] is its alarm group in the app. */
-internal data class TurnOutcome(val source: String, val title: String, val snoozed: Boolean, val at: Long, val group: String = "")
+/** What happened to one alarm of the queue, for the list the user confirms. */
+internal data class TurnOutcome(val source: String, val title: String, val snoozed: Boolean, val at: Long)
 
 /** One alarm of the list the user confirms. [returnsAt]: when a snoozed one rings again; none if its pause ended it. */
-internal data class SummaryRow(val source: String, val title: String, val group: String, val snoozed: Boolean, val returnsAt: Long?)
+internal data class SummaryRow(val source: String, val title: String, val snoozed: Boolean, val returnsAt: Long?)
 
 /**
  * The list shown after the whole queue snoozed at once, which waits for the user's OK: the snoozed alarms first, by return
@@ -34,10 +34,9 @@ internal data class SummaryRow(val source: String, val title: String, val group:
  */
 internal fun summaryRows(outcomes: List<TurnOutcome>, returns: Map<String, Long>): List<SummaryRow> =
     outcomes.associateBy { it.source }.values.map {
-        SummaryRow(it.source, it.title.ifBlank { "Despertador" }, it.group.trim(), it.snoozed, returns[it.source]?.takeIf { _ -> it.snoozed })
+        SummaryRow(it.source, it.title.ifBlank { "Despertador" }, it.snoozed, returns[it.source]?.takeIf { _ -> it.snoozed })
     }.sortedWith(compareBy({ !it.snoozed }, { it.returnsAt ?: Long.MAX_VALUE }, { it.title }))
 
-/** The snoozed rows by alarm group, each group where its first alarm returns; those without a group come last. */
-internal fun summaryGroups(rows: List<SummaryRow>): List<Pair<String, List<SummaryRow>>> =
-    rows.filter { it.snoozed }.groupBy { it.group }.toList()
-        .sortedWith(compareBy({ it.first.isEmpty() }, { (_, group) -> group.minOf { it.returnsAt ?: Long.MAX_VALUE } }))
+/** The snoozed rows, already in order, by the minute they return: those that ring together again. Without a time, the ones that do not return. */
+internal fun summaryGroups(rows: List<SummaryRow>): List<Pair<Long?, List<SummaryRow>>> =
+    rows.filter { it.snoozed }.groupBy { row -> row.returnsAt?.let { it - it % 60_000L } }.toList()

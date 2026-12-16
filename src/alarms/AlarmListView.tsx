@@ -309,7 +309,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         notify(plural(chosen.length, 'despertador alterado', 'despertadores alterados'));
       }, 'Não foi possível alterar os despertadores.')} />}
     {toPostpone && <PostponeDialog title={toPostpone.title} source={toPostpone.source} at={(toPostpone.snoozedUntil ?? toPostpone.nextAt)!}
-      snoozed={toPostpone.snoozedUntil !== undefined && toPostpone.postponedFrom === undefined} postponedFrom={toPostpone.postponedFrom}
+      postponedFrom={toPostpone.postponedFrom}
       undo={() => actions.undoPostpone(toPostpone.source)} close={() => setToPostpone(undefined)} done={tick} />}
     {snoozeToStop && <ConfirmDialog title="Desativar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
       cancelLabel="Manter soneca" confirmLabel="Desativar" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}

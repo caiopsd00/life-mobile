@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 
 /**
- * The user's own texts of each alert (title, group, tone, event details). They stay out of the plan, which is read before
+ * The user's own texts of each alert (title, tone, event details). They stay out of the plan, which is read before
  * the first unlock, and go back to it only after the phone is unlocked.
  */
 internal object AlarmPresentation {
@@ -19,7 +19,6 @@ internal object AlarmPresentation {
         val updated = JSONObject()
         for (job in jobs) {
             val item = JSONObject().put("title", job.optString("title"))
-            job.optString("group").takeIf { it.isNotEmpty() }?.let { item.put("group", it) }
             job.optString("toneUri").takeIf { it.isNotEmpty() }?.let { item.put("toneUri", it) }
             job.optJSONObject("reminder")?.let { item.put("reminder", it) }
             job.optJSONObject("quickAlarm")?.let { item.put("quickAlarm", it) }
@@ -38,7 +37,6 @@ internal object AlarmPresentation {
             ?: saved.optJSONObject(sourceKeyOf(job)) ?: return job
         return JSONObject(job.toString()).apply {
             presentation.optString("title").takeIf { it.isNotEmpty() }?.let { put("title", it) }
-            presentation.optString("group").takeIf { it.isNotEmpty() }?.let { put("group", it) }
             presentation.optString("toneUri").takeIf { it.isNotEmpty() }?.let { put("toneUri", it) }
             presentation.optJSONObject("reminder")?.let { put("reminder", it) }
             presentation.optJSONObject("quickAlarm")?.let { put("quickAlarm", it) }
@@ -54,8 +52,6 @@ internal object AlarmPresentation {
     /** The alert as the plan keeps it. */
     fun strip(job: JSONObject) = JSONObject(job.toString()).apply {
         remove("title")
-        // The alarm group is the user's own text, as the title.
-        remove("group")
         remove("toneUri")
         remove("reminder")
         // Used only to draw the event notification; it can hold the address of the user's tone.

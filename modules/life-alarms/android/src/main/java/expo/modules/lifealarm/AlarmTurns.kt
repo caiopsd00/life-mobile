@@ -237,12 +237,16 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return true
     }
 
+    /** The snoozes of [sources] that return at [at]: the ones the notice of the queue speaks of. */
+    fun queueSnoozes(sources: Set<String>, at: Long, now: Long) =
+        pendingSnoozes().filter { at > now && it.getLong("at") == at && it.getString("source") in sources }
+
     /**
-     * "+30 min" on a snooze's notification: the snoozes that return together at [at] return later, still together; without
-     * [at], every waiting snooze. One that lands in its alarm's pause ends.
+     * "+30 min" on the notice of the whole queue in snooze: the alarms it names return later, still together, and no other
+     * one moves. One that lands in its alarm's pause ends.
      */
-    fun extendSnoozes(minutes: Int, now: Long, at: Long? = null): Boolean {
-        val group = pendingSnoozes().filter { it.getLong("at") > now && (at == null || it.getLong("at") == at) }
+    fun extendSnoozes(sources: Set<String>, at: Long, minutes: Int, now: Long): Boolean {
+        val group = queueSnoozes(sources, at, now)
         for (job in group) job.put("at", job.getLong("at") + minutes * 60_000L)
         jobs = jobs.filterNot { job -> group.any { it === job } && inPause(job.getLong("at"), pauses.optJSONObject(job.getString("source"))) }
         return group.isNotEmpty()
@@ -250,7 +254,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /**
      * Postpones one upcoming alarm, counted from its own time, and resolves to the new time. The repetition stays as it
-     * is: only this occurrence moves. A snooze takes the other snoozes with it, as they always return together.
+     * is: only this occurrence moves. A snooze also moves alone, even when others return at the same time: several only
+     * move together when the user asks for all of them.
      * One already postponed also takes negative [minutes], to ring earlier but still after its own time.
      * Nothing changes when the alarm is no longer waiting or the new time falls in its pause.
      */
@@ -261,7 +266,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         val later = at + minutes * 60_000L
         if (minutes == 0 || minutes < 0 && later <= job.optLong(POSTPONED, Long.MAX_VALUE) || later <= now || inPause(later, pauses.optJSONObject(source))) return null
         if (job.optBoolean("snoozed")) {
-            if (job.has(POSTPONED)) job.put("at", later) else extendSnoozes(minutes, now, at)
+            job.put("at", later)
             return later
         }
         // The app's next plan still has this occurrence: its identity stays recorded, as when it is dismissed.
@@ -272,14 +277,17 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     }
 
     /**
-     * The list after the whole queue snoozed: these alarms snooze again, counted from [now], for [minutes] or each one's own
-     * snooze. One that lands in its alarm's pause ends.
+     * The list after the whole queue snoozed: these alarms snooze again, counted from [now], for [minutes] or their own
+     * snooze; with different ones, the app's default, so they still return together. One that lands in its alarm's
+     * pause ends. A ring of theirs that was postponed is not in that list and stays.
      */
     fun resnooze(sources: Set<String>, minutes: Int?, now: Long): Boolean {
-        val moved = snoozes(now).filter { it.getString("source") in sources }
-        for (job in moved) job.put("at", now + (minutes ?: snoozeMinutes(job)) * 60_000L)
+        val moved = snoozes(now).filter { !it.has(POSTPONED) && it.getString("source") in sources }
+        if (moved.isEmpty()) return false
+        val length = minutes ?: moved.map { snoozeMinutes(it) }.toSet().singleOrNull() ?: snoozeMinutes(moved.first(), GROUP_SNOOZE)
+        for (job in moved) job.put("at", now + length * 60_000L)
         jobs = jobs.filterNot { job -> moved.any { it === job } && inPause(job.getLong("at"), pauses.optJSONObject(job.getString("source"))) }
-        return moved.isNotEmpty()
+        return true
     }
 
     fun presented(job: JSONObject): Boolean {
@@ -455,7 +463,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     private fun handledEntry(job: JSONObject, now: Long) =
         JSONObject().put("id", job.getString("id")).put("at", job.getLong("at")).put("handledAt", now)
 
-    /** [chosen]: a snooze length the user picked on the screen or the notification, for the whole group. */
+    /** [chosen]: a snooze length the user picked on the screen or the notification, for this alarm alone. */
     fun finish(job: JSONObject, now: Long, snooze: Boolean, chosen: Int? = null): AlarmFinish? {
         val current = jobs.firstOrNull { it.optBoolean(AWAITING) && sameOccurrence(it, job) } ?: return null
         jobs = jobs.filterNot { it === current }
@@ -468,8 +476,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             val valid = signatures.has(source) && (signature.isEmpty() || signatures.optString(source) == signature)
             if (!valid) return AlarmFinish(null, job = current)
             // The near snoozes return together, the snooze counted from this latest snooze; a longer one keeps its time.
-            // One shared snooze length keeps it; mixed lengths use the app's default.
-            val group = nearSnoozes(now, snoozeMinutes(current, GROUP_SNOOZE))
+            // One shared snooze length keeps it; mixed lengths use the app's default. A chosen length is only for this alarm.
+            val group = if (chosen == null) nearSnoozes(now, snoozeMinutes(current, GROUP_SNOOZE)) else emptyList()
             val lengths = (group + current).map { snoozeMinutes(it) }.toSet()
             val minutes = chosen ?: lengths.singleOrNull() ?: snoozeMinutes(current, GROUP_SNOOZE)
             val at = now + minutes * 60_000L

@@ -57,7 +57,7 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
         <Txt bold>{at ? `${snooze ? snooze.postponedFrom ? 'Adiado · ' : 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
         <Txt muted size={13}>{repeatLabel(entry)}</Txt>
         {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false) &&
-          <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring} snoozed={!!snooze && !snooze.postponedFrom}
+          <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring}
             done={() => refreshRing(value => value + 1)} />}
       </View>
       <SettingsGroup title="Compromisso">

@@ -12,16 +12,16 @@ vi.mock('../src/storage', () => ({
 }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
 
-it('manda a soneca padrão do app e o grupo em cada despertador, para a fila nativa juntar sonecas e mostrar os grupos', async () => {
+it('manda a soneca padrão do app em cada despertador, para a fila nativa juntar sonecas', async () => {
   vi.useFakeTimers({ now: DateTime.fromISO('2027-01-07T06:00', { zone: 'America/Sao_Paulo' }).toMillis(), toFake: ['Date'] });
   const day = '2027-01-07';
-  mocks.entries.mockResolvedValue([{ ...freshEntry('a', null, day, 'alarm'), title: 'Acordar', startTime: '07:00', snooze: 5, alarmGroup: ' Casa  cedo ' }]);
+  mocks.entries.mockResolvedValue([{ ...freshEntry('a', null, day, 'alarm'), title: 'Acordar', startTime: '07:00', snooze: 5 }]);
   mocks.display.mockResolvedValue({ defaults: { alarm: { snooze: 7 } } });
   const { configureAlerts } = await import('../src/alarms/alarms');
   await configureAlerts();
   const jobs = JSON.parse(mocks.replacePlan.mock.calls[0][0]);
   expect(jobs.filter((job: { mode: string }) => job.mode === 'alarm')).toEqual(
-    expect.arrayContaining([expect.objectContaining({ snooze: 5, groupSnooze: 7, group: 'Casa cedo' })]));
+    expect.arrayContaining([expect.objectContaining({ snooze: 5, groupSnooze: 7 })]));
   expect(jobs.every((job: { mode: string; groupSnooze?: number }) => job.mode !== 'alarm' || job.groupSnooze === 7)).toBe(true);
 });
 

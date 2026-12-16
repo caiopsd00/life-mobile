@@ -25,6 +25,7 @@ internal object AlarmNotices {
     /** The notice left by the ringing notification's "Soneca All": the whole queue's return, with longer snoozes. */
     private const val QUEUE_TAG = "life-alarm-queue"
     private const val QUEUE_AT = "life.queueAt"
+    private const val QUEUE_SOURCES = "life.queueSources"
 
     private fun tag(id: String, at: Long, snoozed: Boolean) = "$PREFIX$snoozed:$id:$at"
 
@@ -37,15 +38,16 @@ internal object AlarmNotices {
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** "+30 min" and "+60 min": the snoozes returning together at [at] return later, together, without opening the app. */
-    private fun extendAction(context: Context, minutes: Int, at: Long): PendingIntent {
+    /** "+30 min" and "+60 min" on the notice of the queue: the alarms it names, which return at [at], return later together. */
+    private fun extendAction(context: Context, minutes: Int, at: Long, sources: Array<String>): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).setAction(EXTEND_SNOOZE)
             .setData(Uri.Builder().scheme("life-alarm").authority("extend").appendPath(at.toString()).appendPath(minutes.toString()).build())
-            .putExtra("minutes", minutes).putExtra("at", at)
-        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            .putExtra("minutes", minutes).putExtra("at", at).putExtra("sources", sources)
+        // The same button may now speak of fewer alarms.
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** "+30 min" and "+60 min" on an upcoming or postponed alarm: only this occurrence of the alarm rings later, counted from its own time. */
+    /** "+30 min" and "+60 min" on the notification of one alarm, snoozed or not: only it rings later, counted from the time it shows. */
     private fun postponeAction(context: Context, job: JSONObject, minutes: Int): PendingIntent {
         val source = job.getString("source")
         val at = job.getLong("at")
@@ -105,8 +107,7 @@ internal object AlarmNotices {
             .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag))
             .apply {
                 // The same order as the alarm's card in the app: first later, then off.
-                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min",
-                    if (snoozed && !postponed) extendAction(context, minutes, at) else postponeAction(context, job, minutes)).build())
+                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
             }
             .addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
                 dismissAction(context, id, at, snoozed)).build())
@@ -125,6 +126,7 @@ internal object AlarmNotices {
         try {
             val clock = DateFormat.getTimeFormat(context).format(Date(at))
             val names = jobs.map(::title).distinct()
+            val sources = jobs.map { it.getString("source") }.toTypedArray()
             val text = "${if (jobs.size == 1) "Volta" else "Voltam"} às $clock · ${names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty()}${names.last()}"
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM)).setTimeoutAfter(remaining)
@@ -135,8 +137,8 @@ internal object AlarmNotices {
                 .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(update).setAutoCancel(true).setContentIntent(AlarmSystem.launch(context))
-                .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at) })
-                .apply { for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at)).build()) }
+                .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at); putStringArray(QUEUE_SOURCES, sources) })
+                .apply { for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at, sources)).build()) }
                 .build()
             manager.notify(QUEUE_TAG, ID, notice)
         } catch (error: RuntimeException) {
@@ -144,12 +146,14 @@ internal object AlarmNotices {
         }
     }
 
-    /** The queue's notice follows its snoozes when "+30 min" moves them from [from] to [to]. */
-    fun moveQueueNotice(context: Context, from: Long, to: Long, jobs: List<JSONObject>) {
-        val shown = runCatching { AlarmSystem.notify(context).activeNotifications.any { it.tag == QUEUE_TAG && it.notification.extras.getLong(QUEUE_AT) == from } }
-            .getOrDefault(false)
-        if (shown) showQueueNotice(context, to, jobs, update = true)
-    }
+    /** The notice of the queue on screen: when its alarms return and which ones they are. */
+    fun queueNotice(context: Context): Pair<Long, Set<String>>? = runCatching {
+        AlarmSystem.notify(context).activeNotifications.firstOrNull { it.tag == QUEUE_TAG }?.notification?.extras?.let {
+            it.getLong(QUEUE_AT) to it.getStringArray(QUEUE_SOURCES).orEmpty().toSet()
+        }
+    }.getOrNull()
+
+    fun cancelQueueNotice(context: Context) = AlarmSystem.notify(context).cancel(QUEUE_TAG, ID)
 
     fun cancel(context: Context, id: String, at: Long, snoozed: Boolean) {
         AlarmSystem.notify(context).cancel(tag(id, at, snoozed), ID)
@@ -164,10 +168,7 @@ internal object AlarmNotices {
         val manager = AlarmSystem.notify(context)
         val now = System.currentTimeMillis()
         // The queue's notice leaves once its snoozes ring, end or move.
-        manager.activeNotifications.filter { it.tag == QUEUE_TAG }.forEach { notice ->
-            val at = notice.notification.extras.getLong(QUEUE_AT)
-            if (at <= now || state.snoozes(now).none { it.getLong("at") == at && !it.has(POSTPONED) }) manager.cancel(QUEUE_TAG, ID)
-        }
+        queueNotice(context)?.let { (at, sources) -> if (state.queueSnoozes(sources, at, now).isEmpty()) cancelQueueNotice(context) }
         val posted = manager.activeNotifications.filter { it.tag?.startsWith(PREFIX) == true }
         if (posted.isEmpty()) return NoticeGroups.sync(context)
         val valid = state.jobs.asSequence()

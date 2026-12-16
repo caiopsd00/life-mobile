@@ -11,13 +11,11 @@ import { alarmDuration } from './alarmLabels';
 const maxPostpone = 12 * 60;
 
 /**
- * Postpones the next ring of one alarm, or the snoozes that return with it, by hours and minutes chosen on wheels.
+ * Postpones the next ring of one alarm, snoozed or not, by hours and minutes chosen on wheels. No other one moves.
  * An alarm already postponed opens with its current length: the length still counts from its own time.
  */
-export function PostponeDialog({ title, source, at, snoozed, postponedFrom, undo, close, done }: {
+export function PostponeDialog({ title, source, at, postponedFrom, undo, close, done }: {
   title: string; source: string; at: number;
-  /** A common snooze: all of them return together, so all of them move. */
-  snoozed: boolean;
   postponedFrom?: number;
   /** Cancels the postponement, offered while the alarm's own time is still ahead. */
   undo?: () => Promise<void>;
@@ -42,7 +40,7 @@ export function PostponeDialog({ title, source, at, snoozed, postponedFrom, undo
     if (!await alarms?.postponeAlarm(source, at, minutes - current)) throw new Error();
   }, 'Não foi possível adiar. O despertador pode já ter tocado, ou o novo horário já passou ou cai em uma pausa.');
   return <ModalCard title="Adiar despertador" icon="alarm-outline" close={close}>
-    <Txt muted>{snoozed ? 'Os despertadores em soneca que voltam junto com este vão juntos, mais tarde.' : postponedFrom === undefined ? `${title} · só o próximo toque muda.`
+    <Txt muted>{postponedFrom === undefined ? `${title} · só o próximo toque muda.`
       : `${title} · adiado de ${DateTime.fromMillis(postponedFrom).toFormat('HH:mm')} para ${DateTime.fromMillis(at).toFormat('HH:mm')}.`}</Txt>
     <Txt size={15} color={t.accent} bold>{`Toca ${ring(minutes)}`}</Txt>
     <DurationWheels value={minutes} min={min} max={maxPostpone} change={setMinutes} />
@@ -54,7 +52,7 @@ export function PostponeDialog({ title, source, at, snoozed, postponedFrom, undo
 }
 
 /** The "Adiar" button of an alarm's own screen. */
-export function PostponeButton({ done, ...alarm }: { title: string; source: string; at: number; snoozed: boolean; postponedFrom?: number; done: () => void }) {
+export function PostponeButton({ done, ...alarm }: { title: string; source: string; at: number; postponedFrom?: number; done: () => void }) {
   const [open, setOpen] = useState(false);
   if (!alarms || wasDispensed(alarm.source, alarm.at)) return null;
   return <>

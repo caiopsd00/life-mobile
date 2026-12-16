@@ -244,20 +244,20 @@ it('edita em massa só os ajustes marcados e mantém o horário de cada desperta
   expect(morning).toMatchObject({ snooze: 20, vibrate: true, startTime: '06:00', frequency: 'weekly', weekdays: [1, 3, 5], skipDay: '2027-01-08', startDay: '2027-01-08' });
 });
 
-it('adia em massa por um tempo ou todos para o mesmo horário, com as sonecas juntas uma vez só', () => {
+it('adia em massa por um tempo ou todos para o mesmo horário, cada soneca por si', () => {
   const daily = (id: string, startTime: string) => alarm(id, { startTime, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
   const snoozed = snoozesBySource([['a', 5], ['b', 15]].map(([source, ago]) => (
     { source: String(source), at: +now.plus({ minutes: 5 }), original: +now.minus({ minutes: Number(ago) }) })));
   const cards = alarmCards([daily('a', '23:00'), daily('b', '22:50'), daily('cedo', '06:00'), daily('tarde', '21:00')], now, snoozed);
   const by = bulkPostponeMoves(cards, { minutes: 30 });
-  expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['tarde', 30], ['b', 30]]);
+  expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['tarde', 30], ['b', 30], ['a', 30]]);
   expect(by.skipped).toBe(0);
   // The time alone falls on the first day that still postpones one of them; the day can also be chosen.
   const rings = cards.map(card => waitingRing(card)!);
   const target = postponeTarget('2027-01-07', '07:00', rings);
   expect(target.toISO()).toBe('2027-01-08T07:00:00.000-03:00');
   const to = bulkPostponeMoves(cards, { at: +target });
-  expect(to.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 60], ['b', 470]]);
+  expect(to.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 60], ['b', 470], ['a', 470]]);
   expect(to.skipped).toBe(1);
   const later = postponeTarget('2027-01-20', '07:00', rings);
   expect(later.toISODate()).toBe('2027-01-20');

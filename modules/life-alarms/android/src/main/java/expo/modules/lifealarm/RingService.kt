@@ -154,7 +154,7 @@ class RingService : Service() {
     }
 
     private fun record(alarm: RingingAlarm, snoozed: Boolean = true) {
-        RingScreen.outcomes += TurnOutcome(alarm.job.getString("source"), alarm.title, snoozed, System.currentTimeMillis(), alarm.job.optString("group"))
+        RingScreen.outcomes += TurnOutcome(alarm.job.getString("source"), alarm.title, snoozed, System.currentTimeMillis())
     }
 
     /**
