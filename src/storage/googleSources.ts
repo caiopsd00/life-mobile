@@ -1,7 +1,8 @@
 import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import { isLifeCreation } from '../googleCalendar/create';
 import type { PeopleSource } from '../googleCalendar/people';
-import type { Calendar, Entry } from '../model';
+import type { Calendar, Entry, SavedDefaults } from '../model';
+import { calendarDefaults, creationDefaults } from '../settings/creationDefaults';
 import { uiSlice } from '../shared/uiSlice';
 import { database, runWrite, writeTransaction } from './connection';
 import { adoptGoogleEntry, confirmCreation } from './googleCreations';
@@ -90,6 +91,8 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
   events: GoogleEvent[]; entries: Entry[]; removedEvents?: string[]; removedEntryIds?: string[];
 }) {
   await writeTransaction(async transaction => {
+    // The first sync of an agenda brings its whole history: only what arrives later was just created.
+    const followed = !!await transaction.getFirstAsync('SELECT id FROM google_sources WHERE id = ?', source.id);
     await transaction.runAsync(`INSERT INTO google_sources (id, account_email, rank, sync_token, primary_account_email, reminder_defaults) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET account_email = excluded.account_email, rank = excluded.rank, sync_token = excluded.sync_token,
         primary_account_email = excluded.primary_account_email, reminder_defaults = excluded.reminder_defaults`,
@@ -101,6 +104,9 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
       await transaction.runAsync('INSERT INTO calendars VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body', linked.id, JSON.stringify(linked));
     }
     if (!snapshot) return;
+    const general = followed ? await transaction.getFirstAsync<{ defaults: string | null }>(
+      "SELECT json_extract(body, '$.defaults') AS defaults FROM display_settings WHERE id = 1") : null;
+    const defaults = followed ? calendarDefaults(creationDefaults(general?.defaults ? JSON.parse(general.defaults) as SavedDefaults : undefined), local) : undefined;
     const projected = new Set(snapshot.entries.map(entry => entry.id));
     const existing = snapshot.removedEntryIds ?? (await transaction.getAllAsync<{ id: string }>(
       "SELECT id FROM entries WHERE json_extract(body, '$.googleSource') = ?", source.id)).map(row => row.id);
@@ -122,7 +128,7 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
         for (const entry of chunk) {
           const prior = existingById.get(entry.id);
           const series = !prior && entry.icalParentId ? existingById.get(entry.icalParentId) : undefined;
-          const next = adoptGoogleEntry(entry, prior ? JSON.parse(prior) as Entry : undefined, series ? JSON.parse(series) as Entry : undefined);
+          const next = adoptGoogleEntry(entry, prior ? JSON.parse(prior) as Entry : undefined, series ? JSON.parse(series) as Entry : undefined, defaults);
           const body = JSON.stringify(next);
           if (body !== prior) await write.executeAsync(next.id, next.calendarId, body);
         }

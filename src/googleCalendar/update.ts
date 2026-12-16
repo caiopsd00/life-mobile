@@ -84,7 +84,7 @@ export function localGoogleEventSettings(entry: Entry) {
   return {
     mode: entry.mode, offsets: entry.offsets, googleAlertOverride: entry.googleAlertOverride, alarmTime: entry.alarmTime,
     sound: entry.sound, alarmTone: entry.alarmTone, alarmPause: entry.alarmPause, alarms: entry.alarms, alarmNoticeOffset: entry.alarmNoticeOffset,
-    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, color: entry.color,
+    vibrate: entry.vibrate, snooze: entry.snooze, ringMinutes: entry.ringMinutes, rampSeconds: entry.rampSeconds, color: entry.color,
     status: entry.status, occurrenceStatuses: entry.occurrenceStatuses,
     attendance: entry.attendance, includeInTimeline: entry.includeInTimeline, timelineTitle: entry.timelineTitle, notificationTime: entry.notificationTime,
     alarmOffset: entry.alarmOffset, notifyWithAlarm: entry.notifyWithAlarm, alarmEnabled: entry.alarmEnabled, alarmSkipDay: entry.alarmSkipDay, skipDay: entry.skipDay,
@@ -93,7 +93,7 @@ export function localGoogleEventSettings(entry: Entry) {
 
 /** What a series and the occurrences Google keeps apart from it share in the Life: the alarms, the modality and the Timeline. */
 const alarmPreferences = ['alarmOffset', 'alarmTime', 'alarmNoticeOffset', 'alarmPause', 'alarmSkipDay', 'alarmEnabled',
-  'sound', 'alarmTone', 'vibrate', 'snooze', 'ringMinutes'] as const satisfies (keyof Entry)[];
+  'sound', 'alarmTone', 'vibrate', 'snooze', 'ringMinutes', 'rampSeconds'] as const satisfies (keyof Entry)[];
 const otherPreferences = ['attendance', 'includeInTimeline', 'timelineTitle'] as const satisfies (keyof Entry)[];
 
 /**
@@ -108,6 +108,13 @@ export function withSeriesPreferences(entry: Entry, source: Entry, shown?: Entry
   return { ...(alarms ? changeEntryAlert(entry, undefined, 'alarm', wakes) : entry),
     ...Object.fromEntries(keys.map(key => [key, source[key]])),
     ...(alarms ? { alarms: wakes ? eventAlarms(source) : source.alarms } : {}) };
+}
+
+/** A new occurrence of a series whose notifications exist only in the Life, which Google therefore does not send with it. */
+export function withSeriesNotifications(entry: Entry, series: Entry): Entry {
+  if (!series.googleAlertOverride || entry.allDay !== series.allDay) return entry;
+  return { ...changeEntryAlert(entry, undefined, 'notification', entryAlerts(series).notification),
+    offsets: series.offsets, notificationTime: series.notificationTime, googleAlertOverride: true };
 }
 
 /** A date or a time, with the other cleared: Google merges what a PATCH sends into what it has. */

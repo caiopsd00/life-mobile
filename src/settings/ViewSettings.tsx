@@ -1,13 +1,12 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
-import { eventStatuses, type Calendar, type EventStatus, maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze } from '../model';
-import { Button, ChoiceField, DurationField, ErrorLabel, Icon, ModalCard, type IconName, SettingsGroup, Toggle, Txt, s, useTheme } from '../ui';
-import { AlarmSoundField } from '../alarms/AlarmFields';
-import { alarmDuration, rampOptions } from '../alarms/alarmLabels';
+import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
+import { Button, ErrorLabel, Fold, Icon, ModalCard, type IconName, Toggle, Txt, s, useTheme } from '../ui';
 import {
   calendarGroup, screenGroups, type AgendaView, type CalendarGroup, type DisplaySettings, type FilteredScreen, type ScreenFilter,
 } from './displaySettings';
-import { creationDefaults, type AlarmDefaults, type EventDefaults } from './creationDefaults';
+import { creationDefaults } from './creationDefaults';
+import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';
 
 export type SettingsView = FilteredScreen;
 const groupNames: Record<CalendarGroup, string> = { mine: 'Minhas agendas', contacts: 'Contatos', others: 'Outros' };
@@ -53,17 +52,10 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   const groupList = (ids: CalendarGroup[]) => groups.filter(({ id }) => ids.includes(id))
     .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} change={setFilter} {...part(id)} />);
   const defaults = creationDefaults(draft.defaults);
-  const setAlarmDefault = (patch: Partial<AlarmDefaults>) => setDraft(current => {
+  const changeDefaults = (change: SavedDefaults) => setDraft(current => {
     const base = creationDefaults(current.defaults);
-    return { ...current, defaults: { ...base, alarm: { ...base.alarm, ...patch } } };
+    return { ...current, defaults: { alarm: { ...base.alarm, ...change.alarm }, event: { ...base.event, ...change.event } } };
   });
-  const setEventDefault = (patch: Partial<EventDefaults>) => setDraft(current => {
-    const base = creationDefaults(current.defaults);
-    return { ...current, defaults: { ...base, event: { ...base.event, ...patch } } };
-  });
-  const alarmLead = <DurationField row={{ icon: 'alarm-outline' }} label="Despertador antes do compromisso" value={defaults.event.alarmOffset}
-    max={maxAlarmAdvance} withDays displayText={defaults.event.alarmOffset ? `${alarmDuration(defaults.event.alarmOffset)} antes` : 'No horário'}
-    change={alarmOffset => setEventDefault({ alarmOffset })} />;
   const title = page === 'agenda' ? 'Configurações da agenda' : page === 'timeline' ? 'Configurações do cronograma' : 'Configurações dos despertadores';
   const applyDraft = async () => {
     if (saving.current) return;
@@ -112,35 +104,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         {groupList(['others'])}
       </Fold>}
       {page === 'agenda' && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
-        <SettingsGroup>
-          <DurationField row={{ icon: 'time-outline' }} label="Duração" value={defaults.event.duration} min={5} max={24 * 60}
-            displayText={alarmDuration(defaults.event.duration)} change={duration => setEventDefault({ duration })} />
-          <Toggle icon="notifications-outline" label="Notificar" value={defaults.event.notify} onChange={notify => setEventDefault({ notify })} />
-          {defaults.event.notify && <DurationField row={{ icon: 'time-outline' }} label="Notificar antes" value={defaults.event.offsets[0] ?? 0}
-            max={maxNotificationAdvance} withDays displayText={defaults.event.offsets[0] ? `${alarmDuration(defaults.event.offsets[0])} antes` : 'No horário'}
-            change={offset => setEventDefault({ offsets: [offset, ...defaults.event.offsets.slice(1).filter(item => item !== offset)] })} />}
-          <Toggle icon="alarm-outline" label="Tocar como despertador" value={defaults.event.wake} onChange={wake => setEventDefault({ wake })} />
-          {defaults.event.wake && alarmLead}
-        </SettingsGroup>
-        <Txt muted size={12}>O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
+        <EventDefaultsFields defaults={defaults} change={changeDefaults} />
+        <Txt muted size={12}>Uma agenda pode ter o próprio padrão, em Agendas. O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </Fold>}
       {inAlarms && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
-        <SettingsGroup>
-          <AlarmSoundField row value={defaults.alarm.sound} tone={defaults.alarm.alarmTone}
-            change={(sound, tone) => setAlarmDefault({ sound: sound === 'gentle' ? 'default' : sound, alarmTone: tone ?? null })} />
-          <Toggle icon="phone-portrait-outline" label="Vibrar" value={defaults.alarm.vibrate} onChange={vibrate => setAlarmDefault({ vibrate })} />
-          <ChoiceField row icon="volume-medium-outline" label="Aumento gradual do volume" value={String(defaults.alarm.rampSeconds ?? 0)}
-            options={rampOptions} change={seconds => setAlarmDefault({ rampSeconds: Number(seconds) })} />
-          <DurationField row={{ icon: 'alarm-outline' }} label="Soneca" value={defaults.alarm.snooze} min={1} max={maxSnooze}
-            displayText={alarmDuration(defaults.alarm.snooze)} change={snooze => setAlarmDefault({ snooze })} />
-          <DurationField row={{ icon: 'hourglass-outline' }} label="Tempo de toque" value={defaults.alarm.ringMinutes ?? 5} min={1} max={maxRingMinutes}
-            displayText={alarmDuration(defaults.alarm.ringMinutes ?? 5)} change={ringMinutes => setAlarmDefault({ ringMinutes })} />
-          <DurationField row={{ icon: 'notifications-outline' }} label="Aviso antes de tocar" value={defaults.alarm.alarmNoticeOffset ?? 120}
-            max={maxAlarmAdvance} withDays displayText={defaults.alarm.alarmNoticeOffset == null ? 'Sem aviso' : `${alarmDuration(defaults.alarm.alarmNoticeOffset)} antes`}
-            change={alarmNoticeOffset => setAlarmDefault({ alarmNoticeOffset })}
-            clear={defaults.alarm.alarmNoticeOffset == null ? undefined : () => setAlarmDefault({ alarmNoticeOffset: null })} />
-          {alarmLead}
-        </SettingsGroup>
+        <AlarmDefaultsFields defaults={defaults} change={changeDefaults} lead />
         <Txt muted size={12}>Valem para despertadores e compromissos criados daqui em diante. Cada um ainda pode ser ajustado.</Txt>
       </Fold>}
     </ScrollView>
@@ -150,21 +118,6 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
 }
 
 type FilterOption = { id: string; label: string; color?: string; checked: boolean; apply: (current: ScreenFilter, show: boolean) => ScreenFilter };
-
-/** A part of the settings that opens and closes; closed, it says what is chosen inside. */
-function Fold({ title, summary, open, toggle, children }: { title: string; summary: string; open: boolean; toggle: () => void; children: ReactNode }) {
-  const t = useTheme();
-  return <View style={{ gap: 12 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${title}. ${summary}`} accessibilityState={{ expanded: open }} onPress={toggle}
-      android_ripple={{ color: t.tint }}
-      style={[s.row, { minHeight: 52, gap: 12, paddingHorizontal: 14, borderWidth: 1, borderColor: t.border, borderRadius: 14, backgroundColor: t.alt, overflow: 'hidden' }]}>
-      <Txt bold size={16}>{title}</Txt>
-      <View style={{ flex: 1, alignItems: 'flex-end' }}><Txt muted size={12} lines={1}>{summary}</Txt></View>
-      <Icon name={open ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />
-    </Pressable>
-    {open && children}
-  </View>;
-}
 
 /** A group of agendas: the box marks or clears them all, the rest of the row opens the list. */
 function FilterGroup({ title, options, change, open, toggle }: {

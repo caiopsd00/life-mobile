@@ -559,6 +559,49 @@ it('salva só o que é do Life numa ocorrência de série em que outra pessoa or
   await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
 });
 
+it('aplica o padrão da agenda só aos eventos do Google que chegam depois da primeira sincronização', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { entryAlerts, eventAlarms } = await import('../src/model');
+  const { creationDefaults } = await import('../src/settings/creationDefaults');
+  const { defaultDisplaySettings } = await import('../src/settings/displaySettings');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 30 }] };
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: 'America/Sao_Paulo' });
+  const single = (id: string, summary = id): GoogleEvent => ({ id, iCalUID: `${id}-uid`, summary, start: at('2035-03-06', '10:00'), end: at('2035-03-06', '10:30') });
+  const weekly: GoogleEvent = { ...single('weekly'), recurrence: ['RRULE:FREQ=WEEKLY;COUNT=5'] };
+  const apart: GoogleEvent = { ...single('weekly_2'), iCalUID: 'weekly-uid', recurringEventId: 'weekly',
+    originalStartTime: at('2035-03-13', '10:00'), start: at('2035-03-13', '15:00'), end: at('2035-03-13', '15:30') };
+  const sync = async (events: GoogleEvent[]) => {
+    const projection = projectGoogleCalendar(google, events);
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: google.defaultReminders }, projection.calendar, { events, entries: projection.entries });
+    return Object.fromEntries(await Promise.all(projection.entries.map(async ({ id, googleEventId }) => [googleEventId!, (await storage.loadEntryContext(id)).entry!])));
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const before = await sync([single('antigo')]);
+  expect(entryAlerts(before.antigo)).toEqual({ alarm: false, notification: true });
+  await storage.setGoogleWriteDestination(google.id, email);
+
+  // The general defaults first, then the agenda's own over them.
+  await storage.saveDisplaySettings({ ...defaultDisplaySettings, defaults: creationDefaults({ alarm: { snooze: 7 }, event: { offsets: [10] } }) });
+  const general = await sync([single('antigo'), single('geral')]);
+  expect(general.geral).toMatchObject({ mode: 'notification', offsets: [10, 30], snooze: 7 });
+  const agenda = (await storage.loadOverview()).calendars[0];
+  await storage.saveCalendar({ ...agenda, defaults: { alarm: { rampSeconds: 90 }, event: { wake: true, alarmOffset: 45, timeline: true } } });
+  const own = await sync([single('antigo'), single('geral'), single('novo'), weekly]);
+  expect(own.novo).toMatchObject({ startTime: '10:00', endTime: '10:30', offsets: [10, 30], includeInTimeline: true });
+  expect(eventAlarms(own.novo)).toMatchObject([{ alarmOffset: 45, snooze: 7, rampSeconds: 90 }]);
+  for (const id of ['antigo', 'geral']) expect(entryAlerts(own[id]).alarm).toBe(false);
+
+  // Later changes in Google keep the defaults, an occurrence set apart follows its series and nothing goes back to Google.
+  const changed = await sync([single('antigo'), single('geral'), single('novo', 'Renomeado'), weekly, apart]);
+  expect(changed.novo).toMatchObject({ title: 'Renomeado', offsets: [10, 30] });
+  for (const id of ['novo', 'weekly_2']) expect(eventAlarms(changed[id])).toMatchObject([{ alarmOffset: 45, rampSeconds: 90 }]);
+  expect(changed.weekly_2).toMatchObject({ startTime: '15:00', offsets: [10, 30], mode: 'alarm', notifyWithAlarm: true });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+});
+
 it('leva o despertador da série às ocorrências que o Google guarda à parte, as de agora e as que chegarem depois', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const { editedGoogleEntry } = await import('../src/googleCalendar/update');

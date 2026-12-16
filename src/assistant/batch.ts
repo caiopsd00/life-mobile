@@ -1,11 +1,12 @@
 import { DateTime } from 'luxon';
 import { z } from 'zod';
-import type { CreationDefaults } from '../settings/creationDefaults';
+import { calendarDefaults } from '../settings/creationDefaults';
 import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { editReachesGoogle } from '../googleCalendar/update';
 import { entryEditBlock } from '../googleCalendar/rights';
 import {
-  canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type Entry, type EventAlarm,
+  attendanceFor, canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type CreationDefaults,
+  type Entry, type EventAlarm,
 } from '../model';
 import { errorMessage, searchKey } from '../shared/text';
 import {
@@ -108,11 +109,12 @@ function alarmExtras(entry: Entry, fields: Record<string, unknown>) {
 }
 
 function createEvent(fields: Record<string, unknown>, context: BatchContext): BatchItem {
-  const { defaults, calendars, now } = context;
+  const { calendars, now } = context;
   const away = fields.outOfOffice === true;
   const calendar = away ? preferredOutOfOfficeCalendar(calendars) : findCalendar(calendars, fields.calendar as string | null);
   if (!calendar) throw new Error(away ? 'Marque uma agenda como “Afetada pelo Fora do escritório” em Agendas.'
     : 'Nenhuma agenda recebe compromissos novos. Crie uma agenda local ou autorize o envio ao Google.');
+  const defaults = calendarDefaults(context.defaults, calendar);
   const timed = !fields.allDay && !has(fields.endTime) && !has(fields.endDay) && !has(fields.durationMinutes);
   const { notificationOffsets, wake, alarmOffset, outOfOffice: _away, ...rest } = fields;
   const spec = makeAction('event', 'create', {
@@ -120,6 +122,7 @@ function createEvent(fields: Record<string, unknown>, context: BatchContext): Ba
     durationMinutes: timed ? defaults.event.duration : rest.durationMinutes,
   }, context.newId(), now);
   let entry: Entry = { ...spec.entry!, ...defaults.alarm, calendarId: calendar.id, offsets: [], alarmOffset: defaults.event.alarmOffset, mode: 'silent' };
+  if (defaults.event.timeline && !away && !has(rest.includeInTimeline) && attendanceFor(entry) === 'inPerson') entry = { ...entry, includeInTimeline: true };
   if (away) {
     entry = { ...entry, kind: 'away', awayDeclineNew: true, busy: true };
   } else {
@@ -224,7 +227,7 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
   let after = patchEvent(before, onlyFields(rest, Object.keys(eventFields)), calendar);
   if (has(alarms)) {
     if (has(rest.wake) || has(rest.alarmOffset)) throw new Error('Use alarms ou wake e alarmOffset, apenas uma opção.');
-    after = validateActionEntry(withEventAlarms(after, alarms as EventAlarmInput[], { calendar, defaults: context.defaults.alarm, newId: context.newId,
+    after = validateActionEntry(withEventAlarms(after, alarms as EventAlarmInput[], { calendar, defaults: calendarDefaults(context.defaults, calendar).alarm, newId: context.newId,
       source: id => context.records.get(id)?.entry }));
   }
   if (has(hint)) {

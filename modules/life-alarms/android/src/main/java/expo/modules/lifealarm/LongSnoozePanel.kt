@@ -26,6 +26,8 @@ import java.util.Date
 internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(activity) {
     private var minutes = 30
     private var plural = false
+    /** When the alarms of the list already return, which the length adds to; none for an alarm that rings. */
+    private var returns = emptyList<Long>()
     /** What the longer snooze being chosen applies to: the ringing alarm, the whole queue or alarms of the list. */
     private var chosen: ((Int) -> Unit)? = null
 
@@ -126,15 +128,19 @@ internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(act
         minutes = length
         hoursText.text = (length / 60).toString()
         minutesText.text = (length % 60).toString().padStart(2, '0')
-        val back = DateFormat.getTimeFormat(context).format(Date(System.currentTimeMillis() + length * 60_000L))
-        preview.text = "${if (plural) "Voltam" else "Volta"} às $back"
-        confirm.text = "Soneca de ${snoozeLength(length)}"
+        val now = System.currentTimeMillis()
+        val clock = DateFormat.getTimeFormat(context)
+        val back = returns.ifEmpty { listOf(now) }.map { clock.format(Date(laterReturn(it, length, now))) }.distinct()
+        preview.text = if (back.size > 1) "Cada um volta ${snoozeLength(length)} mais tarde" else "${if (plural) "Voltam" else "Volta"} às ${back.single()}"
+        confirm.text = if (returns.isEmpty()) "Soneca de ${snoozeLength(length)}" else "Adiar ${snoozeLength(length)}"
     }
 
-    /** [title] says what the snooze applies to; [plural] when it is more than one alarm; [apply] runs on confirming. */
-    fun show(title: String, plural: Boolean, apply: (Int) -> Unit) {
+    /** [title] says what the snooze applies to; [plural] when it is more than one alarm; [returns] when they already return, if they
+     *  are in snooze; [apply] runs on confirming. */
+    fun show(title: String, plural: Boolean, returns: List<Long> = emptyList(), apply: (Int) -> Unit) {
         heading.text = title
         this.plural = plural
+        this.returns = returns
         chosen = apply
         choose(minutes)
         if (isOpen) return

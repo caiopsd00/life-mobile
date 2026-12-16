@@ -23,7 +23,7 @@ import {
 import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../model/guests';
 import { editImportedTiming } from '../model/icalSchedule';
 import {
-  alarmTitle, type Attendance, attendanceFor, type Calendar, canCreateIn, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
+  alarmTitle, type Attendance, attendanceFor, type Calendar, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, frequencies, type GoogleResponse,
   type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, scheduleStandaloneAlarm, standaloneWeekdays,
   timelineTitleOptions, validateEntry, withCountedUntil,
@@ -31,6 +31,7 @@ import {
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
 import type { ReviewField } from '../review/review';
 import { loadGuestSuggestions } from '../storage';
+import { builtInDefaults, calendarDefaults, eventAlarmDefaults, switchDefaults } from '../settings/creationDefaults';
 import { saveError } from '../shared/text';
 import {
   Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, Field, FormActions, Icon, s, Section, TimeField, Toggle, Txt, useTheme,
@@ -59,10 +60,10 @@ type EntryEditorActions = {
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, rings, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, defaults = builtInDefaults, rings, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
   original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
-  /** Starting settings for alarms added to a commitment. */
-  alarmDefaults?: Partial<EventAlarm>;
+  /** The general defaults: an agenda's own go over them. */
+  defaults?: CreationDefaults;
   /** Moves the next ring of the saved alarm or rings it once more today; without them the buttons do not show. */
   rings?: Pick<AlarmActions, 'move' | 'ringAgain'>;
   close: () => void;
@@ -228,6 +229,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const changeAllDay = (allDay: boolean) => set(d => ({ ...d, allDay,
     // Google counts all-day notifications back from midnight; a later time moves to the day before, as in Google Agenda.
     ...(allDay && googleBound && entryAlerts(d, calendar).notification ? { offsets: googleAllDayOffsets({ ...d, allDay }) } : {}) }));
+  // A commitment still being created takes the defaults of the agenda chosen for it.
+  const changeCalendar = (id: string | null) => set(d => ({
+    ...(!existing && !proposal && d.kind === 'event' ? switchDefaults(d, calendarDefaults(defaults, calendar),
+      calendarDefaults(defaults, calendars.find(c => c.id === id))) : d), calendarId: id }));
   const changeColor = (color: string) => set(d => googleWrite ? { ...d, color, googleColorChoice: color ? googleColorId(color) : null } : { ...d, color });
   const editAlarm = (alarm: EventAlarm, clearSkippedDay?: boolean) => set(d => {
     if (d.kind === 'alarm') {
@@ -237,7 +242,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     return { ...d, alarms: eventAlarms(d).map(item => item.id === alarm.id ? alarm : item) };
   });
   const addAlarm = () => {
-    const alarm = newEventAlarm(randomUUID(), alarmDefaults);
+    const alarm = newEventAlarm(randomUUID(), eventAlarmDefaults(calendarDefaults(defaults, calendar)));
     set(d => ({ ...d, alarms: [...eventAlarms(d), alarm] }));
     setExpandedAlarm(alarm.id);
   };
@@ -428,7 +433,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     {isEvent && shows('title') && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!fieldsLocked} onChangeText={v => update('title', v)} maxLength={140} />}
     {isEvent && shows('calendar') && <Section title="Agenda">
       <CalendarPicker calendars={pickerCalendars} selected={draft.calendarId} allowUnassigned={existing && original.calendarId === null}
-        readOnly={managed && !canMove || outOfOfficeFixed} change={id => update('calendarId', id)} />
+        readOnly={managed && !canMove || outOfOfficeFixed} change={changeCalendar} />
       {canMove && pickerCalendars.length > 1 && <Txt size={12} muted>{series.icalSeries || repeats(series)
         ? 'Mudar a agenda move a série inteira no Google Agenda, para outra agenda da mesma conta.'
         : 'Mudar a agenda move o evento no Google Agenda, para outra agenda da mesma conta.'}</Txt>}

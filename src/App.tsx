@@ -31,7 +31,7 @@ import { alarmActions } from './alarms/alarmActions';
 import { onlyGroupChanged } from './alarms/alarmEdits';
 import { quickAlarm } from './alarms/quickAlarm';
 import { waitLabel } from './alarms/alarmLabels';
-import { creationDefaults, newCommitment } from './settings/creationDefaults';
+import { calendarDefaults, creationDefaults, newCommitment } from './settings/creationDefaults';
 import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme, type IconName } from './ui';
 import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
 import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
@@ -134,7 +134,6 @@ function Workspace({ account, accountChanged, leave }: {
     return () => { disposed = true; };
   }, []);
   const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
-  const eventAlarmDefaults = useMemo(() => ({ ...defaults.alarm, alarmOffset: defaults.event.alarmOffset }), [defaults]);
   const { agenda: agendaView, timeline: timelineFilters, screens } = display;
 
   const profilePhoto = useProfilePhoto(account);
@@ -307,7 +306,7 @@ function Workspace({ account, accountChanged, leave }: {
     // Commitments go to Google agendas the Life writes to, or to agendas created in the Life.
     if (!calendar) { navigate('calendars'); return; }
     // A commitment created from the Cronograma should appear there.
-    setEditor({ type: 'entry', value: newCommitment(randomUUID(), calendar, day, defaults, { time, inTimeline: page === 'timeline' }) });
+    setEditor({ type: 'entry', value: newCommitment(randomUUID(), calendar, day, calendarDefaults(defaults, calendar), { time, inTimeline: page === 'timeline' }) });
   };
   const saveQuickAlarm = async (time: string) => {
     const entry = quickAlarm(randomUUID(), time, defaults.alarm);
@@ -343,7 +342,7 @@ function Workspace({ account, accountChanged, leave }: {
     if (editor.type === 'calendar') {
       if (count.value === undefined) return <LoadState error={count.error} retry={count.retry} />;
       return <CalendarEditor key={editor.value.id} original={editor.value} existing={data.calendars.some(c => c.id === editor.value.id)} useCount={count.value}
-        calendars={data.calendars} close={closeEditor} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />;
+        calendars={data.calendars} general={defaults} close={closeEditor} save={c => write(() => db.saveCalendar(c))} remove={() => write(() => db.deleteCalendar(editor.value.id))} />;
     }
     if (editor.type === 'alarm') {
       if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
@@ -358,7 +357,7 @@ function Workspace({ account, accountChanged, leave }: {
     // A Google event follows what the sync brings while it is open.
     const followsGoogle = editor.value.googleSource || editor.value.googlePending;
     const parent = context.value?.parent;
-    return <EntryEditor key={editor.value.id} alarmDefaults={eventAlarmDefaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
+    return <EntryEditor key={editor.value.id} defaults={defaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
       rings={alarmListActions}
@@ -455,7 +454,7 @@ function Workspace({ account, accountChanged, leave }: {
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
         {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
-          alarmDefaults={eventAlarmDefaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
+          defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
       </View>}
     </View>
     {(page === 'alarms' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130} close={() => notifyAlarm(undefined)}

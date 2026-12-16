@@ -1,7 +1,7 @@
 import { View } from 'react-native';
 import { restoreSavedAlarm } from '../alarms/alarms';
 import { EntryEditor } from '../editor/Editor';
-import { alarmSource, type Calendar, type Entry, type EventAlarm, eventAlarms } from '../model';
+import { alarmSource, type Calendar, type CreationDefaults, type Entry, eventAlarms } from '../model';
 import type { EntryContext } from '../storage';
 import { Button, Card, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
 import type { LocalQuery } from '../shared/useLocalQuery';
@@ -10,9 +10,9 @@ import { ReviewSetup } from './ReviewSetup';
 import type { Review } from './useReview';
 
 /** The review on screen: the choice of fields, then one commitment or alarm at a time, and the end of the queue. */
-export function ReviewScreen({ review, context, records, write, calendars, revision, alarmDefaults, alarmsError, retryAlarms }: {
+export function ReviewScreen({ review, context, records, write, calendars, revision, defaults, alarmsError, retryAlarms }: {
   review: Review; context: LocalQuery<EntryContext>; records: RecordActions; write: (job: () => Promise<unknown>) => Promise<void>;
-  calendars: Calendar[]; revision: number; alarmDefaults: Partial<EventAlarm>;
+  calendars: Calendar[]; revision: number; defaults: CreationDefaults;
   /** The alarm list, which a review of alarms goes through, could not be read. */
   alarmsError?: string; retryAlarms: () => void;
 }) {
@@ -51,7 +51,7 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
       <Txt muted size={13}>{session.index + 1} de {total}</Txt>
     </View>
     {!context.value ? <LoadState error={context.error} retry={context.retry} /> : entry ?
-      <EntryEditor key={`${session.index}:${item.id}`} alarmDefaults={alarmDefaults} original={entry} parent={parent} calendars={calendars} revision={revision} existing
+      <EntryEditor key={`${session.index}:${item.id}`} defaults={defaults} original={entry} parent={parent} calendars={calendars} revision={revision} existing
         occurrence={item.occurrenceDay} occurrenceStatus={item.statusKey} timelineDefault={parent?.includeInTimeline}
         review={{ fields: session.fields, alarmId: item.alarmId, skip: review.next }}
         changeRecurring={action => records.changeSeries(action, () => revive(action.edited))}

@@ -5,6 +5,7 @@
  */
 export {
   type Mode, type Kind, type Attendance, type EventStatus, type Frequency, type AlarmPause, type AlarmPauseWindow, type Calendar,
+  type AlarmDefaults, type EventDefaults, type CreationDefaults, type SavedDefaults,
   type AlarmSettings, type EventAlarm, type RecurrencePoint, type RecurrenceDates, type GoogleResponse, type GuestPermissions, type GoogleEditChoices, type Entry,
   type Occurrence, type AlertJob, type QuickAlarm,
 } from './types';

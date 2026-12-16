@@ -119,6 +119,17 @@ describe('propostas em lote', () => {
     expect(batchSummary(items).text).toBe('criar 2 despertadores');
   });
 
+  it('cria com o padrão da agenda escolhida, e o pedido vale mais que ele', () => {
+    const base = context();
+    const own = { ...base, calendars: calendars.map(calendar => calendar.name === 'Trabalho'
+      ? { ...calendar, defaults: { alarm: { snooze: 4 }, event: { duration: 25, wake: true, alarmOffset: 50, timeline: true } } } : calendar) };
+    const item = { title: 'Planejamento', startDay: '2027-03-04', startTime: '10:00', calendar: 'Trabalho' };
+    const [created, asked, other] = prepareBatch('create_events', { items: [item, { ...item, wake: false, includeInTimeline: false }, { ...item, calendar: 'Pessoal' }] }, own);
+    expect(created.entry).toMatchObject({ endTime: '10:25', mode: 'alarm', alarmOffset: 50, snooze: 4, rampSeconds: 45, includeInTimeline: true });
+    expect(asked.entry).toMatchObject({ mode: 'notification', includeInTimeline: false });
+    expect(other.entry).toMatchObject({ endTime: '11:00', mode: 'notification', snooze: 10 });
+  });
+
   it('marca o envio ao Google e recusa agendas somente leitura', () => {
     const items = prepareBatch('create_events', { items: [
       { title: 'Planejamento', startDay: '2027-03-04', startTime: '10:00', calendar: 'Trabalho' },

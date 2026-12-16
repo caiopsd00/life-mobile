@@ -1,6 +1,5 @@
 import { DateTime } from 'luxon';
-import type { AlarmDefaults } from '../settings/creationDefaults';
-import { dayKey, defaultAlarmTitle, type Entry, freshEntry, quickAlarmId, scheduleStandaloneAlarm } from '../model';
+import { type AlarmDefaults, dayKey, defaultAlarmTitle, type Entry, freshEntry, quickAlarmId, scheduleStandaloneAlarm } from '../model';
 
 export function quickAlarmTime(now = DateTime.local()) {
   return now.plus({ minutes: 5 }).toFormat('HH:mm');

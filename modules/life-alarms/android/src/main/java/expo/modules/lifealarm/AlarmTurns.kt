@@ -17,6 +17,9 @@ internal class RingingAlarm(val job: JSONObject) {
 
 internal fun snoozeMinutes(job: JSONObject, key: String = "snooze") = job.optInt(key, 10).coerceIn(1, MAX_MINUTES)
 
+/** When a snoozed alarm that returns at [at] rings after [minutes] more; one already due counts from [now]. */
+internal fun laterReturn(at: Long, minutes: Int, now: Long) = maxOf(at, now) + minutes * 60_000L
+
 internal const val MAX_DELAY = 30 * 60_000L
 internal const val AWAITING = "awaiting"
 internal const val RING_UNTIL = "ringUntil"
@@ -296,15 +299,15 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun reactivated() = jobs.filter { it.optBoolean(AGAIN) }.map { it.getString("source") }.distinct()
 
     /**
-     * The list after the whole queue snoozed: these alarms snooze again, counted from [now], for [minutes] or their own
-     * snooze; with different ones, the app's default, so they still return together. One that lands in its alarm's
-     * pause ends. A ring of theirs that was postponed is not in that list and stays.
+     * The list after the whole queue snoozed: these alarms return later than they already would, by [minutes] or their own
+     * snooze; with different ones, the app's default, so those that return together still do. Each time adds to the last.
+     * One that lands in its alarm's pause ends. A ring of theirs that was postponed is not in that list and stays.
      */
     fun resnooze(sources: Set<String>, minutes: Int?, now: Long): Boolean {
         val moved = snoozes(now).filter { !it.has(POSTPONED) && it.getString("source") in sources }
         if (moved.isEmpty()) return false
         val length = minutes ?: moved.map { snoozeMinutes(it) }.toSet().singleOrNull() ?: snoozeMinutes(moved.first(), GROUP_SNOOZE)
-        for (job in moved) job.put("at", now + length * 60_000L)
+        for (job in moved) job.put("at", laterReturn(job.getLong("at"), length, now))
         jobs = jobs.filterNot { job -> moved.any { it === job } && inPause(job.getLong("at"), pauses.optJSONObject(job.getString("source"))) }
         return true
     }

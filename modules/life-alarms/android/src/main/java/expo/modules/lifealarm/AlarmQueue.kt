@@ -362,7 +362,7 @@ internal object AlarmQueue {
     private fun showQueueNotice(c: Context, state: AlarmTurns, sources: Set<String>, at: Long) =
         AlarmNotices.showQueueNotice(c, at, titled(c, state.queueSnoozes(sources, at, System.currentTimeMillis())), update = true)
 
-    /** The list after the whole queue snoozed: these alarms snooze again from now, for [minutes] or their own snooze. */
+    /** The list after the whole queue snoozed: these alarms return later, by [minutes] or their own snooze. */
     @Synchronized fun resnooze(c: Context, sources: Set<String>, minutes: Int?): Boolean {
         val state = state(c)
         if (!state.resnooze(sources, minutes, System.currentTimeMillis())) return false

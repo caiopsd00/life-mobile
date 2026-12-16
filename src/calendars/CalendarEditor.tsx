@@ -1,19 +1,29 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { type Calendar, canCreateIn } from '../model';
+import { type Calendar, canCreateIn, type CreationDefaults, type SavedDefaults } from '../model';
+import { calendarDefaults, customizedDefaults } from '../settings/creationDefaults';
+import { AlarmDefaultsFields, EventDefaultsFields } from '../settings/DefaultsFields';
 import { saveError } from '../shared/text';
-import { Button, ConfirmDialog, Field, FormActions, Icon, s, Section, SettingsGroup, Toggle, Txt, useTheme } from '../ui';
+import { Button, ConfirmDialog, Field, Fold, FormActions, Icon, s, Section, SettingsGroup, Toggle, Txt, useTheme } from '../ui';
 import { Colors } from './CalendarFields';
 import { calendarOrigin } from './CalendarList';
 
-export function CalendarEditor({ original, calendars, useCount, existing, save, remove, close }: {
-  original: Calendar; calendars: Calendar[]; useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
+export function CalendarEditor({ original, calendars, general, useCount, existing, save, remove, close }: {
+  original: Calendar; calendars: Calendar[];
+  /** The defaults of every agenda, which this one can replace. */
+  general: CreationDefaults;
+  useCount: number; existing: boolean; save: (c: Calendar) => Promise<void>; remove: () => Promise<void>; close: () => void;
 }) {
   const t = useTheme();
   const [draft, set] = useState(original);
   const creatable = canCreateIn(draft);
   const otherOutOfOffice = calendars.find(calendar => calendar.outOfOffice && calendar.id !== draft.id);
   const otherPreferred = calendars.find(calendar => calendar.preferred && calendar.id !== draft.id && canCreateIn(calendar)); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
+  const [defaultsOpen, setDefaultsOpen] = useState(false);
+  const defaults = calendarDefaults(general, draft);
+  const changeDefaults = (change: SavedDefaults) => set(d => ({ ...d, defaults: customizedDefaults(general, d.defaults, change) }));
+  // Copies of a file receive nothing new, so nothing would ever use their defaults.
+  const receives = creatable || !!draft.googleSource;
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const action = async (run: () => Promise<void>) => {
     setBusy(true); setError(undefined);
@@ -35,6 +45,16 @@ export function CalendarEditor({ original, calendars, useCount, existing, save, 
         hint={draft.outOfOffice || !otherOutOfOffice ? 'O Fora do escritório é registrado nesta agenda. Só uma agenda pode ter esta opção.'
           : `Hoje é ${otherOutOfOffice.name}. Só uma agenda pode ter esta opção: ativar aqui troca a agenda.`} />
     </SettingsGroup>
+    {receives && <Fold title="Padrão de criação" summary={draft.defaults ? 'Personalizado' : 'Segue o padrão geral'}
+      open={defaultsOpen} toggle={() => setDefaultsOpen(open => !open)}>
+      <Txt muted size={12}>{draft.googleSource
+        ? `Vale para os compromissos novos desta agenda: ${creatable ? 'os criados no Life e ' : ''}os que chegarem do Google Agenda. Os que chegam mantêm a duração e os lembretes do Google, e o resto fica só no Life.`
+        : 'Vale para os compromissos novos desta agenda.'} O que você não mudar aqui segue o padrão geral.</Txt>
+      <EventDefaultsFields title="Compromisso" defaults={defaults} change={changeDefaults} onlyArrivals={!creatable} />
+      <AlarmDefaultsFields title="Despertador do compromisso" defaults={defaults} change={changeDefaults} />
+      {draft.defaults && <Button title="Voltar ao padrão geral" icon="refresh-outline" variant="secondary"
+        onPress={() => set(d => ({ ...d, defaults: undefined }))} />}
+    </Fold>}
   </ScrollView>
   <FormActions error={error}>
     <View style={s.wrap}>

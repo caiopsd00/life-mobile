@@ -197,7 +197,7 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
         together = members.size
         onSnooze = { resnooze(setOf(row.source), null) }
         onDismiss = { row.returnsAt?.let { dismiss(row, it) } }
-        onChooseLength = { lengths.show(row.title, plural = false) { minutes -> resnooze(setOf(row.source), minutes) } }
+        onChooseLength = { lengths.show(row.title, plural = false, listOfNotNull(row.returnsAt)) { minutes -> resnooze(setOf(row.source), minutes) } }
         onSnoozeAll = { resnooze(members.map { it.source }.toSet(), null) }
         onChooseAllLength = { postpone(time, members) }
     }
@@ -228,18 +228,21 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
 
     private fun postpone(time: String, members: List<SummaryRow>) {
         val several = members.size > 1
-        lengths.show(if (several) "Adiar os ${members.size} das $time" else members.single().title, plural = several) { minutes ->
+        lengths.show(if (several) "Adiar os ${members.size} das $time" else members.single().title, plural = several,
+            members.mapNotNull { it.returnsAt }) { minutes ->
             resnooze(members.map { it.source }.toSet(), minutes)
         }
     }
 
     private fun postponeEvery() {
-        val sources = rows().filter { it.returnsAt != null }.map { it.source }.toSet()
-        if (sources.isEmpty()) return
-        lengths.show("Adiar todos em soneca", plural = sources.size > 1) { minutes -> resnooze(sources, minutes) }
+        val waiting = rows().filter { it.returnsAt != null }
+        if (waiting.isEmpty()) return
+        lengths.show("Adiar todos em soneca", plural = waiting.size > 1, waiting.mapNotNull { it.returnsAt }) { minutes ->
+            resnooze(waiting.map { it.source }.toSet(), minutes)
+        }
     }
 
-    /** [minutes]: a longer snooze; without it, their own one. Both count from now. */
+    /** [minutes]: a longer snooze; without it, their own one. Both add to the time each one already returns. */
     private fun resnooze(sources: Set<String>, minutes: Int?) {
         runCatching { AlarmQueue.resnooze(context, sources, minutes) }.onFailure { AlarmDiagnostics.failure(context, "Soneca pela lista", it) }
         fill()

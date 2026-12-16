@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { z } from 'zod';
-import type { CreationDefaults } from '../settings/creationDefaults';
+import { calendarDefaults } from '../settings/creationDefaults';
 import {
   alarmPauseFor, attendanceFor, canCreateIn, dayKey, entryAlerts, eventStatus, isTime, nextAlarmFiring, occurrences, preferredCreationCalendar,
-  repeats, type Calendar, type Entry, type EventAlarm,
+  repeats, type Calendar, type CreationDefaults, type Entry, type EventAlarm,
 } from '../model';
 import { guestEmails } from '../model/guests';
 import { searchKey } from '../shared/text';
@@ -64,6 +64,8 @@ export function searchRange(input: Pick<SearchInput, 'fromDay' | 'toDay'>, now: 
 
 /** Agendas and the user's defaults, so the model picks real names and knows where things go. */
 export function describeCalendars(calendars: Calendar[], defaults: CreationDefaults) {
+  const newCommitment = ({ event }: CreationDefaults) => ({ durationMinutes: event.duration, notify: event.notify, notificationOffsets: event.offsets,
+    wake: event.wake, alarmOffset: event.alarmOffset, includeInTimeline: event.timeline });
   return {
     calendars: calendars.map(calendar => ({
       name: calendar.name,
@@ -73,11 +75,11 @@ export function describeCalendars(calendars: Calendar[], defaults: CreationDefau
       ...(calendar.preferred ? { preferred: true } : {}),
       ...(calendar.outOfOffice ? { outOfOffice: true } : {}),
       ...(!calendar.visible ? { hidden: true } : {}),
+      ...(calendar.defaults ? { newCommitment: newCommitment(calendarDefaults(defaults, calendar)) } : {}),
     })),
     preferredForNew: preferredCreationCalendar(calendars)?.name ?? null,
     defaults: {
-      newCommitment: { durationMinutes: defaults.event.duration, notify: defaults.event.notify, notificationOffsets: defaults.event.offsets,
-        wake: defaults.event.wake, alarmOffset: defaults.event.alarmOffset },
+      newCommitment: newCommitment(defaults),
       newAlarm: { sound: defaults.alarm.sound, vibrate: defaults.alarm.vibrate, snooze: defaults.alarm.snooze,
         ringMinutes: defaults.alarm.ringMinutes, rampSeconds: defaults.alarm.rampSeconds ?? 0, alarmNoticeOffset: defaults.alarm.alarmNoticeOffset },
     },

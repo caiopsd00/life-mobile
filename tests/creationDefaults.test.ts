@@ -1,7 +1,9 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { builtInDefaults, creationDefaults, newCommitment } from '../src/settings/creationDefaults';
-import { entryAlerts, freshEntry, planEntryAlerts, validateEntry } from '../src/model';
+import {
+  builtInDefaults, calendarDefaults, creationDefaults, customizedDefaults, newCommitment, switchDefaults, withArrivalDefaults,
+} from '../src/settings/creationDefaults';
+import { entryAlerts, freshEntry, newEventAlarm, planEntryAlerts, validateEntry, type Entry } from '../src/model';
 
 it('usa os padrões embutidos e descarta valores inválidos salvos', () => {
   expect(creationDefaults()).toEqual(builtInDefaults);
@@ -30,4 +32,46 @@ it('abre um compromisso novo no horário tocado, com os padrões do usuário', (
     offsets: [10], alarmOffset: 20, includeInTimeline: true });
   expect(entryAlerts(entry, calendar)).toEqual({ alarm: true, notification: true });
   expect(entryAlerts(newCommitment('outro', calendar, '2027-01-07', creationDefaults({ event: { notify: false } })), calendar)).toEqual({ alarm: false, notification: false });
+});
+
+it('guarda na agenda só o que difere do padrão geral e volta a segui-lo', () => {
+  const general = creationDefaults({ alarm: { snooze: 15 }, event: { duration: 45 } });
+  const tone = { uri: 'content://som', title: 'Sino' };
+  const own = customizedDefaults(general, customizedDefaults(general, undefined, { event: { wake: true } }), { alarm: { sound: 'custom', alarmTone: tone } });
+  expect(own).toEqual({ event: { wake: true }, alarm: { sound: 'custom', alarmTone: tone } });
+  // A later change of the general defaults still reaches what the agenda did not change.
+  const later = creationDefaults({ alarm: { snooze: 5 }, event: { duration: 30 } });
+  expect(calendarDefaults(later, { defaults: own })).toEqual({ alarm: { ...later.alarm, sound: 'custom', alarmTone: tone }, event: { ...later.event, wake: true } });
+  expect(customizedDefaults(general, { event: { wake: true } }, { event: { wake: false } })).toBeUndefined();
+  expect(calendarDefaults(general, {})).toBe(general);
+});
+
+it('troca o padrão ao trocar a agenda de um compromisso novo, sem mexer no que o usuário escolheu', () => {
+  const home = { id: 'casa', name: 'Casa', color: '#60a5fa', mode: 'silent' as const, visible: true };
+  const from = creationDefaults();
+  const to = creationDefaults({ alarm: { snooze: 3 }, event: { duration: 30, offsets: [10, 60], wake: true, alarmOffset: 90, timeline: true } });
+  const opened = newCommitment('novo', home, '2027-01-07', from, { time: '10:00' });
+  const switched = switchDefaults(opened, from, to);
+  expect(switched).toMatchObject({ endTime: '10:30', offsets: [10, 60], alarmOffset: 90, snooze: 3, includeInTimeline: true });
+  expect(entryAlerts(switched)).toEqual({ alarm: true, notification: true });
+  expect(switchDefaults(switched, to, from)).toMatchObject({ endTime: '11:00', offsets: [0], mode: 'notification', snooze: 10 });
+  const chosen: Entry = { ...opened, endTime: '12:00', offsets: [5], alarms: [newEventAlarm('primary', { alarmOffset: 15 })], attendance: 'online' };
+  expect(switchDefaults(chosen, from, to)).toEqual(chosen);
+});
+
+it('soma o padrão ao que o evento do Google já traz', () => {
+  const defaults = creationDefaults({ event: { offsets: [10], wake: true, alarmOffset: 60 } });
+  const arrived = (extra: Partial<Entry>): Entry => ({ ...freshEntry('g', 'casa', '2027-01-07'), title: 'Evento', mode: 'silent', offsets: [],
+    notificationTime: '00:00', googleSource: 'casa', googleDetails: { reminders: [], usesDefaultReminders: false }, ...extra });
+  expect(withArrivalDefaults(arrived({ mode: 'notification', offsets: [30] }), defaults))
+    .toMatchObject({ offsets: [10, 30], alarmOffset: 60, googleAlertOverride: true, mode: 'alarm', notifyWithAlarm: true });
+  // Nothing to add: the notifications go on following Google.
+  expect(withArrivalDefaults(arrived({ mode: 'notification', offsets: [10, 30] }), defaults).googleAlertOverride).toBeUndefined();
+  // All day: the defaults count from 09:00, and Google's own notifications stay as they are.
+  expect(withArrivalDefaults(arrived({ allDay: true }), defaults)).toMatchObject({ offsets: [10], notificationTime: '09:00' });
+  expect(withArrivalDefaults(arrived({ allDay: true, mode: 'notification', offsets: [1440] }), defaults)).toMatchObject({ offsets: [1440], notificationTime: '00:00' });
+  for (const details of [{ eventType: 'workingLocation' }, { attendees: [{ self: true, responseStatus: 'declined' }] }]) {
+    const entry = arrived({ googleDetails: { reminders: [], usesDefaultReminders: false, ...details } });
+    expect(withArrivalDefaults(entry, defaults)).toBe(entry);
+  }
 });

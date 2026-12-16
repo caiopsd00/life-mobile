@@ -126,10 +126,15 @@ fun main() {
     check(group.extendSnoozes(both, 15 * minute, 30, 6 * minute))
     check(group.snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
         setOf("long" to 30 * minute, "near" to 45 * minute, "third" to 45 * minute))
-    // From the list the queue left: each one's own snooze, or a longer one, counted from now.
+    // From the list the queue left: each one's own snooze, or a longer one, always added to the time it already returns.
     check(group.resnooze(setOf("long"), null, 7 * minute) && group.resnooze(both, 60, 7 * minute))
     check(group.snoozes(7 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
-        setOf("long" to 17 * minute, "near" to 67 * minute, "third" to 67 * minute))
+        setOf("long" to 40 * minute, "near" to 105 * minute, "third" to 105 * minute))
+    check(group.resnooze(setOf("near"), null, 8 * minute) && group.resnooze(setOf("near"), null, 9 * minute))
+    // One already due counts from now.
+    check(group.resnooze(setOf("long"), null, 41 * minute))
+    check(group.snoozes(41 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
+        setOf("long" to 51 * minute, "near" to 125 * minute, "third" to 105 * minute))
     // A length chosen for the ringing alarm is only for it: the snooze that was near stays.
     val alone = AlarmTurns()
     alone.replace(listOf(grouped("first", 0L), grouped("second", 2 * minute)), JSONObject().put("first", "v1").put("second", "v1"), JSONObject(), 0L, 0L)

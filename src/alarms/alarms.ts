@@ -4,9 +4,9 @@ import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
   alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, occurrences, planEntryAlerts,
-  quickAlarmId, quickSource, reminderCalendarLabel, type AlertJob, type Entry, type AlarmPauseWindow, type QuickAlarm,
+  quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Entry, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
-import { creationDefaults, type AlarmDefaults } from '../settings/creationDefaults';
+import { creationDefaults } from '../settings/creationDefaults';
 import { loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
 import { uiSlice } from '../shared/uiSlice';
 import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';

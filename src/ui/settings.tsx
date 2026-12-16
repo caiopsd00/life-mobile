@@ -16,6 +16,20 @@ export function SettingsGroup({ children, title }: { children: ReactNode; title?
     </View>
   </View>;
 }
+/** A part of the settings that opens and closes; closed, it says what is chosen inside. */
+export function Fold({ title, summary, open, toggle, children }: { title: string; summary: string; open: boolean; toggle: () => void; children: ReactNode }) {
+  const t = useTheme();
+  return <View style={{ gap: 12 }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${title}. ${summary}`} accessibilityState={{ expanded: open }} onPress={toggle}
+      android_ripple={{ color: t.tint }}
+      style={[s.row, { minHeight: 52, gap: 12, paddingHorizontal: 14, borderWidth: 1, borderColor: t.border, borderRadius: 14, backgroundColor: t.alt, overflow: 'hidden' }]}>
+      <Txt bold size={16}>{title}</Txt>
+      <View style={{ flex: 1, alignItems: 'flex-end' }}><Txt muted size={12} lines={1}>{summary}</Txt></View>
+      <Icon name={open ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />
+    </Pressable>
+    {open && children}
+  </View>;
+}
 /** One setting: icon, name, current value and an action (open, toggle or custom control). */
 export function SettingRow({ icon, label, value, hint, onPress, right, accessibilityLabel, valueColor }: {
   icon?: IconName; label: string; value?: string; hint?: string; onPress?: () => void; right?: ReactNode;

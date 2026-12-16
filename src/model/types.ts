@@ -24,7 +24,28 @@ export type Calendar = {
   outOfOffice?: boolean;
   /** Copied from an .ics file: it shows events but does not receive new ones. */
   imported?: boolean;
+  /** What new commitments of this agenda start with, where it differs from the general defaults. */
+  defaults?: SavedDefaults;
 };
+/** Settings a new alarm starts with; each alarm can still change them. */
+export type AlarmDefaults = Pick<AlarmSettings, 'sound' | 'alarmTone' | 'vibrate' | 'snooze' | 'ringMinutes' | 'rampSeconds' | 'alarmNoticeOffset'>;
+/** Settings a new commitment starts with. */
+export type EventDefaults = {
+  /** Minutes between start and end. */
+  duration: number;
+  /** Notification advances in minutes. */
+  offsets: number[];
+  /** How long before the commitment its alarm rings, in minutes. */
+  alarmOffset: number;
+  notify: boolean;
+  /** New commitments also ring as an alarm. */
+  wake: boolean;
+  /** New commitments show in the Cronograma, which takes only those in person. */
+  timeline: boolean;
+};
+export type CreationDefaults = { alarm: AlarmDefaults; event: EventDefaults };
+/** Defaults as they are saved: what is absent comes from the level above. */
+export type SavedDefaults = { alarm?: Partial<AlarmDefaults>; event?: Partial<EventDefaults> };
 export type AlarmSettings = {
   alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean;
   /** The days this alarm does not ring, dismissed one by one: ISO days separated by a space (see `skippedDays`). */
