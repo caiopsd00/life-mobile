@@ -5,6 +5,7 @@ import { Linking, ScrollView, TextInput, View } from 'react-native';
 import { AlarmControls } from '../alarms/AlarmSettings';
 import { WeekdayCircles } from '../alarms/AlarmFields';
 import { CalendarPicker } from '../calendars/CalendarFields';
+import type { AlarmActions } from '../alarms/alarmActions';
 import { PostponeButton } from '../alarms/PostponeAlarm';
 import { nextRingLabel, repeatLabel } from '../alarms/alarmLabels';
 import { alarmGroupName } from '../alarms/alarmGroups';
@@ -57,10 +58,12 @@ type EntryEditorActions = {
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, alarmDefaults, postpone, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
   original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
   /** Starting settings for alarms added to a commitment. */
   alarmDefaults?: Partial<EventAlarm>;
+  /** Postpones the next ring of the saved alarm; without it the button does not show. */
+  postpone?: AlarmActions['postpone'];
   close: () => void;
   /** One step of a review: only the chosen fields show; `alarmId` narrows it to one alarm of the commitment. */
   review?: { fields: ReadonlySet<ReviewField>; alarmId?: string; skip: () => void };
@@ -182,7 +185,6 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   // Until edited, a snoozed alarm says when it rings again.
   const savedAlarm = isAlarm && existing && !proposal && edited === initial;
   const snooze = savedAlarm ? pendingSnooze(original.id) : undefined;
-  const [, refreshRing] = useState(0);
   const upcomingRing = snooze?.at ?? (savedAlarm && original.enabled ? nextAlarmFiring(original, alarmNow)?.at : undefined);
   // Filing the alarm in a group leaves it on or off, as it was.
   const groupOnly = isAlarm && existing && !proposal && onlyGroupChanged(initial, edited);
@@ -464,9 +466,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           <Txt bold>{snooze?.postponedFrom ? 'Toque adiado' : 'Próximo alarme'}</Txt>
           <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Adiado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
-          {upcomingRing !== undefined &&
-            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing} postponedFrom={snooze?.postponedFrom}
-              done={() => refreshRing(value => value + 1)} />}
+          {postpone && upcomingRing !== undefined &&
+            <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing}
+              waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={postpone} />}
         </View>
         <Txt muted size={13}>{repeatLabel(draft)}</Txt>
       </View>}

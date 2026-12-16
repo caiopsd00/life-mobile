@@ -120,6 +120,9 @@ fun main() {
     check(AlarmTurns(JSONObject(group.encode().toString())).run { postpone("near", 15 * minute, 60, 6 * minute) == 75 * minute &&
         snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
             setOf("long" to 30 * minute, "near" to 75 * minute, "third" to 15 * minute) })
+    // "Desfazer" takes it back to the time it had, unless that time passed.
+    check(AlarmTurns(JSONObject(group.encode().toString())).run { postpone("near", 15 * minute, 60, 6 * minute) != null &&
+        postpone("near", 75 * minute, -60, 16 * minute) == null && postpone("near", 75 * minute, -60, 7 * minute) == 15 * minute })
     check(group.extendSnoozes(both, 15 * minute, 30, 6 * minute))
     check(group.snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
         setOf("long" to 30 * minute, "near" to 45 * minute, "third" to 45 * minute))

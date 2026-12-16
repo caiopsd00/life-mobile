@@ -7,14 +7,15 @@ import { errorMessage } from '../shared/text';
 import { Button, ConfirmDialog, FormActions, SettingRow, SettingsGroup, Txt, s, useTheme } from '../ui';
 import { AlarmControls } from './AlarmSettings';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
+import type { AlarmActions } from './alarmActions';
 import { saveEventAlarm } from './alarmEdits';
 import { pendingSnooze } from './alarms';
 import { PostponeButton } from './PostponeAlarm';
 
 /** One alarm of a commitment, edited like a clock alarm; the commitment itself opens from its link. */
-export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, openEvent, close }: {
+export function EventAlarmEditor({ entry, alarm: saved, calendar, save, postpone, remove, openEvent, close }: {
   entry: Entry; alarm: EventAlarm; calendar?: Calendar;
-  save: (entry: Entry) => Promise<void>; remove: () => Promise<void>; openEvent: (day?: string) => void; close: () => void;
+  save: (entry: Entry) => Promise<void>; postpone: AlarmActions['postpone']; remove: () => Promise<void>; openEvent: (day?: string) => void; close: () => void;
 }) {
   const t = useTheme();
   // Until the first change, the screen follows the saved alarm, which the commitment may have just changed.
@@ -22,7 +23,6 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmRemoval, setConfirmRemoval] = useState(false);
-  const [, refreshRing] = useState(0);
   const alarm = edited ?? saved;
   const draft = saveEventAlarm(entry, alarm);
   const { leave, ask, dialog } = useUnsavedChanges({ saving: busy, close, what: 'despertador',
@@ -58,7 +58,7 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
         <Txt muted size={13}>{repeatLabel(entry)}</Txt>
         {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false) &&
           <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring}
-            done={() => refreshRing(value => value + 1)} />}
+            waiting={!!snooze} postponedFrom={snooze?.postponedFrom} apply={postpone} />}
       </View>
       <SettingsGroup title="Compromisso">
         <SettingRow icon="calendar-outline" label={entry.title} hint={when} onPress={openLink}

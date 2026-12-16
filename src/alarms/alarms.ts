@@ -33,7 +33,7 @@ export const alarms = requireOptionalNativeModule<{
   openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
   /** Snoozes waiting to ring again, by alarm source. */
   snoozes: () => Snooze[];
-  /** Postpones the ring at this time, or every snooze together; false when it no longer waits or falls in a pause. */
+  /** Moves only the ring at this time; a waiting one also takes negative minutes. False when it no longer waits or falls in a pause. */
   postponeAlarm: (source: string, at: number, minutes: number) => Promise<boolean>;
   /** Turns off the next ring at this time, a postponed one or a snooze, and records it among the dismissed ones. */
   dismissAlarm: (source: string, at: number) => Promise<boolean>;

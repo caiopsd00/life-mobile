@@ -5,6 +5,7 @@ import { alarms } from './alarms';
 import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarmEntries, dismissNextRing, restoreRing, setAlarmActive } from './alarmEdits';
 import type { AlarmCardState } from './alarmList';
+import type { PostponeMove } from './postpone';
 
 export type AlarmNotice = { text: string; undo?: () => Promise<void> };
 type AlarmRef = Pick<AlarmCardState, 'entry' | 'alarm'>;
@@ -60,10 +61,32 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         : plural(cards.length, 'despertador dispensado', 'despertadores dispensados');
       notify({ text: left ? `${text} · ${plural(left, 'já estava desligado', 'já estavam desligados')}` : text, undo: undo(upcoming, cards) });
     },
-    /** Ends a snooze the user already confirmed. `offerUndo`: the card may leave the list, so the notice has the way back. */
-    async stopSnooze(card: AlarmCardState, offerUndo: boolean) {
+    async stopSnooze(card: AlarmCardState) {
       await dismissRings([card]);
-      if (offerUndo) notify({ text: 'Soneca desativada', undo: undo([], [card]) });
+      notify({ text: 'Soneca desativada', undo: undo([], [card]) });
+    },
+    /** Moves the rings later, or a postponed one closer to its own time. `left`: the chosen ones that had nowhere to move. */
+    async postpone(moves: PostponeMove[], left = 0) {
+      const moved: PostponeMove[] = [];
+      for (const move of moves) {
+        try { if (await alarms?.postponeAlarm(move.source, move.at, move.minutes)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
+      }
+      if (!moved.length) throw new Error('Nenhum despertador adiado.');
+      queueChanged();
+      const stayed = moves.length - moved.length + left;
+      const text = moved.length === 1 && !stayed ? `Adiado para ${ringTime(moved[0].at + moved[0].minutes * 60_000)}`
+        : plural(moved.length, 'despertador adiado', 'despertadores adiados');
+      notify({ text: stayed ? `${text} · ${plural(stayed, 'não pôde ser adiado', 'não puderam ser adiados')}` : text, undo: async () => {
+        let failed = false;
+        for (const move of moved) {
+          // Once its time passed the ring could not go back: it keeps the new time, never lost.
+          const back = move.at > Date.now() && (move.waiting
+            ? await alarms?.postponeAlarm(move.source, move.at + move.minutes * 60_000, -move.minutes) : await alarms?.cancelSnooze(move.source));
+          if (!back) failed = true;
+        }
+        queueChanged();
+        if (failed) throw new Error('O horário anterior já passou.');
+      } });
     },
     async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo') {
       const snoozed = active ? [] : cards.filter(card => card.snoozedUntil !== undefined);

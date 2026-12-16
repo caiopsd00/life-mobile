@@ -59,7 +59,6 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
 }) {
   const t = useTheme(); const [sending, setSending] = useState<string>();
   const operation = useRef(false);
-  const [snoozeToStop, setSnoozeToStop] = useState<AlarmCardState>();
   const [toPostpone, setToPostpone] = useState<AlarmCardState>();
   // The switch moves at once; the saved value replaces it when the list reloads.
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
@@ -103,7 +102,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     try { await job(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); }
   };
   const dismiss = (card: AlarmCardState) => run(card.source, () => actions.dismiss([card]).finally(tick), 'Não foi possível dispensar o despertador.');
-  const stopSnooze = (card: AlarmCardState) => run(card.source, () => actions.stopSnooze(card, everyAlarm).finally(tick), 'Não foi possível desativar a soneca.');
+  const stopSnooze = (card: AlarmCardState) => run(card.source, () => actions.stopSnooze(card).finally(tick), 'Não foi possível desativar a soneca.');
   const toggleAlarm = (card: AlarmCardState, active: boolean) => {
     if (operation.current) return;
     setOptimistic(current => ({ ...current, [card.source]: active }));
@@ -178,7 +177,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const current = useRef<AlarmCardActions>(undefined);
   current.current = {
     open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.source), postpone: setToPostpone,
-    dismiss: card => void dismiss(card), stopSnooze: setSnoozeToStop, toggle: toggleAlarm,
+    dismiss: card => void dismiss(card), stopSnooze: card => void stopSnooze(card), toggle: toggleAlarm,
     remove: card => run(card.source, () => actions.remove([card]), 'Não foi possível excluir o despertador.'),
   };
   const act = useMemo<AlarmCardActions>(() => ({
@@ -296,23 +295,14 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         : `${chosen.slice(0, 3).map(card => card.title).join(', ')}${chosen.length > 3 ? ` e mais ${chosen.length - 3}` : ''} saem da lista. Você pode desfazer logo em seguida.`}
       confirmLabel="Excluir" danger icon="trash-outline" close={() => setBulk(undefined)}
       confirm={() => void runBulk(() => actions.remove(chosen), 'Não foi possível excluir todos os despertadores. Os que saíram podem ser desfeitos.')} />}
-    {bulk === 'postpone' && <BulkPostponeDialog cards={soon} total={chosen.length} close={() => setBulk(undefined)}
-      done={(moved, failed) => {
-        notify(failed ? `${plural(moved, 'despertador adiado', 'despertadores adiados')} · ${plural(failed, 'não pôde', 'não puderam')} ser adiado${failed === 1 ? '' : 's'}`
-          : plural(moved, 'despertador adiado', 'despertadores adiados'));
-        clearSelection();
-        tick();
-      }} />}
+    {bulk === 'postpone' && <BulkPostponeDialog cards={soon} total={chosen.length} apply={actions.postpone} close={() => setBulk(undefined)} done={clearSelection} />}
     {bulk === 'edit' && <BulkAlarmEdit cards={chosen} close={() => setBulk(undefined)}
       save={change => runBulk(async () => {
         await actions.edit(chosen, change);
         notify(plural(chosen.length, 'despertador alterado', 'despertadores alterados'));
       }, 'Não foi possível alterar os despertadores.')} />}
     {toPostpone && <PostponeDialog title={toPostpone.title} source={toPostpone.source} at={(toPostpone.snoozedUntil ?? toPostpone.nextAt)!}
-      postponedFrom={toPostpone.postponedFrom}
-      undo={() => actions.undoPostpone(toPostpone.source)} close={() => setToPostpone(undefined)} done={tick} />}
-    {snoozeToStop && <ConfirmDialog title="Desativar a soneca?" description={`${snoozeToStop.title} não vai tocar de novo agora.`}
-      cancelLabel="Manter soneca" confirmLabel="Desativar" danger icon="alarm-outline" close={() => setSnoozeToStop(undefined)}
-      confirm={() => void stopSnooze(snoozeToStop)} />}
+      waiting={toPostpone.snoozedUntil !== undefined} postponedFrom={toPostpone.postponedFrom} apply={actions.postpone}
+      undo={() => actions.undoPostpone(toPostpone.source).finally(tick)} close={() => setToPostpone(undefined)} />}
   </>;
 }

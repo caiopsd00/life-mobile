@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] a
 vi.mock('../src/alarms/alarms', () => ({ alarms: {
   dismissAlarm: async (source: string, at: number) => { mocks.calls.push(`dispensa ${source} ${at}`); },
   undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
+  postponeAlarm: async (source: string, at: number, minutes: number) => { mocks.calls.push(`adia ${source} ${at} ${minutes}`); return source !== 'preso'; },
+  cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
 } }));
 vi.mock('../src/storage', () => ({
   saveEntry: async (entry: Entry) => { mocks.entries.set(entry.id, entry); },
@@ -56,6 +58,29 @@ it('desativa e devolve também a soneca que esperava; sem pedir, não mostra avi
   expect(mocks.entries.get('once')!.enabled).toBe(true);
   expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
   // Uma soneca encerrada não muda a agenda: só o Android a devolve.
-  await actions.stopSnooze(card, true);
+  await actions.stopSnooze(card);
   expect(notice!.text).toBe('Soneca desativada');
+  mocks.calls = [];
+  await notice!.undo!();
+  expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
+});
+
+it('adia sem confirmar e desfaz: o toque volta ao próprio horário, e a soneca, ao que ela tinha', async () => {
+  const at = Date.now() + 600_000;
+  const move = (source: string, waiting: boolean, time = at) => ({ source, at: time, minutes: 30, waiting });
+  await actions.postpone([move('toque', false)]);
+  expect(notice!.text).toContain(`Adiado para ${DateTime.fromMillis(at + 1_800_000).toFormat('HH:mm')}`);
+  await actions.postpone([move('toque', false), move('soneca', true), move('preso', true)], 1);
+  expect(notice!.text).toBe('2 despertadores adiados · 2 não puderam ser adiados');
+  mocks.calls = [];
+  await notice!.undo!();
+  expect(mocks.calls).toEqual(['volta toque', `adia soneca ${at + 1_800_000} -30`]);
+  // Com o horário anterior já passado, o toque fica no novo em vez de se perder.
+  await actions.postpone([move('toque', false, Date.now() - 1)]);
+  mocks.calls = [];
+  await expect(notice!.undo!()).rejects.toThrow();
+  expect(mocks.calls).toEqual([]);
+  notice = undefined;
+  await expect(actions.postpone([move('preso', true)])).rejects.toThrow();
+  expect(notice).toBeUndefined();
 });

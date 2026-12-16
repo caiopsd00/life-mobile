@@ -256,7 +256,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * Postpones one upcoming alarm, counted from its own time, and resolves to the new time. The repetition stays as it
      * is: only this occurrence moves. A snooze also moves alone, even when others return at the same time: several only
      * move together when the user asks for all of them.
-     * One already postponed also takes negative [minutes], to ring earlier but still after its own time.
+     * One already postponed also takes negative [minutes], to ring earlier but still after its own time, and so does a
+     * snooze, to go back to the time it had.
      * Nothing changes when the alarm is no longer waiting or the new time falls in its pause.
      */
     fun postpone(source: String, at: Long, minutes: Int, now: Long): Long? {
@@ -264,7 +265,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             idleAlarm(it) && it.getString("source") == source && it.getLong("at") == at
         } ?: return null
         val later = at + minutes * 60_000L
-        if (minutes == 0 || minutes < 0 && later <= job.optLong(POSTPONED, Long.MAX_VALUE) || later <= now || inPause(later, pauses.optJSONObject(source))) return null
+        val earliest = job.optLong(POSTPONED, if (job.optBoolean("snoozed")) now else Long.MAX_VALUE)
+        if (minutes == 0 || minutes < 0 && later <= earliest || later <= now || inPause(later, pauses.optJSONObject(source))) return null
         if (job.optBoolean("snoozed")) {
             job.put("at", later)
             return later
