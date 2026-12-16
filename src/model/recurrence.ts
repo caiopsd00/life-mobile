@@ -1,4 +1,5 @@
 import type { DateTime } from 'luxon';
+import { skipsDay } from './alarmSettings';
 import { findImportedOccurrences, importedOccurrences, nextImportedOccurrence } from './icalSchedule';
 import { civil, dayDiff, dayKey, isTime, recurrenceInstant, shiftWallTime, zoned } from './dates';
 import type { Entry, Occurrence, RecurrencePoint } from './types';
@@ -209,7 +210,7 @@ export function* localOccurrences(e: Entry, from: DateTime, to?: DateTime, befor
     const dayAt = nextMatchingDay(e, anchor, search, last);
     if (!dayAt || +dayAt > +last) return;
     const day = dayKey(dayAt);
-    if (e.skipDay !== day) {
+    if (!skipsDay(e.skipDay, day)) {
       const start = zoned(day, e.allDay ? '00:00' : e.startTime, zone);
       const end = e.kind === 'alarm' ? start.plus({ minutes: 10 }) : zoned(dayKey(dayAt.plus({ days: span + (e.allDay ? 1 : 0) })), e.allDay ? '00:00' : e.endTime, zone);
       if (start.isValid && end.isValid && (!before || +start < +before) && (!to || +start < +to) && +end > +from) yield { entry: e, day, start, end, key: `${e.id}:${day}` };

@@ -1,8 +1,8 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { activationNotice } from '../src/alarms/alarmLabels';
-import { alarmCards, alarmDispatchKey, groupAlarmCards, nextRingCards, snoozesBySource } from '../src/alarms/alarmList';
-import { bulkPostponeMoves, nextClockTime, postponedLabel } from '../src/alarms/postpone';
+import { alarmCards, alarmDispatchKey, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, waitingRing } from '../src/alarms/alarmList';
+import { bulkPostponeMoves, postponedLabel, postponeTarget } from '../src/alarms/postpone';
 import { changedAlarmEntries, dismissNextRing, editAlarmInBulk, onlyGroupChanged, saveEventAlarm, setAlarmActive } from '../src/alarms/alarmEdits';
 import { dismissedCards } from '../src/alarms/dismissals';
 import { quickAlarm, quickAlarmTime } from '../src/alarms/quickAlarm';
@@ -36,6 +36,12 @@ it('em Só próximos mostra só os ligados, na ordem do próximo toque, com a so
     alarm('soneca', { startTime: '10:05', ...daily }),
   ], now, snoozesBySource([{ source: 'soneca', at: +now + 10 * 60_000, original: +now }]));
   expect(nextRingCards(cards).map(card => card.title)).toEqual(['soneca', 'manha', 'noite']);
+  // One of the repeated rings postponed for days: the following ones still come first.
+  const from = +DateTime.fromISO('2027-01-08T10:05', { zone });
+  const [far] = alarmCards([cards.find(card => card.title === 'soneca')!.entry], now,
+    snoozesBySource([{ source: 'soneca', at: +now.plus({ days: 5 }), original: from }]), new Set([alarmDispatchKey('soneca', from)]));
+  expect(firstRing(far)).toBe(+DateTime.fromISO('2027-01-09T10:05', { zone }));
+  expect(waitingRing(far)).toBe(+now.plus({ days: 5 }));
   // A switch just moved counts before the list reloads.
   expect(nextRingCards(cards, card => card.title !== 'manha').map(card => card.title)).toEqual(['soneca', 'noite']);
 });
@@ -80,16 +86,27 @@ it('ativar remove uma pausa em andamento, mas preserva uma pausa futura', () => 
 it('permite dispensar só o próximo toque e mostra a soneca pendente', () => {
   const daily = alarm('cedo', { startTime: '06:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
   const [card] = alarmCards([daily], now);
-  expect(card).toMatchObject({ dismissible: true, nextDay: '2027-01-08' });
-  const skipped = dismissNextRing(daily, card.alarm, card.nextDay!);
-  expect(alarmCards([skipped], now)[0]).toMatchObject({ active: true, nextDay: '2027-01-09', dayLabel: 'Todos os dias' });
-  const far = alarmCards([alarm('tarde', { startTime: '21:20', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] })], now)[0];
-  expect(far.dismissible).toBe(false);
+  expect(card).toMatchObject({ nextDay: '2027-01-08', dayLabel: 'Todos os dias' });
+  expect(waitingRing(card)).toBe(card.nextAt);
+  const skipped = dismissNextRing(daily, card.alarm, card.nextDay!, now);
+  const [after] = alarmCards([skipped], now);
+  expect(after).toMatchObject({ active: true, nextDay: '2027-01-09', dayLabel: 'Toca sábado' });
+  // Dismissing one more keeps the first one dismissed, and the days gone by are forgotten.
+  const twice = dismissNextRing(skipped, after.alarm, after.nextDay!, now);
+  expect(alarmCards([twice], now)[0]).toMatchObject({ nextDay: '2027-01-10', dayLabel: 'Toca domingo' });
+  expect(dismissNextRing(twice, after.alarm, '2027-01-10', now.plus({ days: 2 })).skipDay).toBe('2027-01-09 2027-01-10');
+  // The same card, read again after it rang, moves on to the following ring.
+  expect(alarmCards([twice], DateTime.fromISO('2027-01-10T06:01', { zone }))[0]).toMatchObject({ nextDay: '2027-01-11', dayLabel: 'Todos os dias' });
+  // One of a commitment weeks ahead too.
+  const event = { ...freshEntry('viagem', 'agenda', '2027-02-20'), zone, startTime: '10:00', endTime: '11:00', mode: 'alarm' as const, alarmOffset: 30 };
+  const [far] = alarmCards([event], now);
+  expect(waitingRing(far)).toBe(+DateTime.fromISO('2027-02-20T09:30', { zone }));
+  expect(alarmCards([dismissNextRing(event, far.alarm, far.nextDay!, now)], now)[0]).toMatchObject({ active: false, canRing: true });
   const once = alarm('agora', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:06' });
   expect(dismissNextRing(once, eventAlarms(once)[0], '2027-01-07').enabled).toBe(false);
   const snoozed = alarmCards([alarm('soneca', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '23:00' })], now,
     snoozesBySource([{ source: 'soneca', at: +now.plus({ minutes: 12 }), original: +now }]))[0];
-  expect(snoozed).toMatchObject({ active: true, dismissible: false });
+  expect(waitingRing(snoozed)).toBe(+now.plus({ minutes: 12 }));
 });
 
 it('mostra o despertador adiado com o novo horário e mantém o seguinte no horário normal', () => {
@@ -99,7 +116,7 @@ it('mostra o despertador adiado com o novo horário e mantém o seguinte no hor�
   expect(postponedLabel(+now, 30, now)).toBe('às 23:35');
   const [card] = alarmCards([daily], now, snoozesBySource([{ source: 'remedio', at: from + 180 * 60_000, original: from, postponedFrom: from }]),
     new Set([alarmDispatchKey('remedio', from)]));
-  expect(card).toMatchObject({ active: true, dismissible: false, snoozedUntil: from + 180 * 60_000, postponedFrom: from, nextDay: '2027-01-09' });
+  expect(card).toMatchObject({ active: true, snoozedUntil: from + 180 * 60_000, postponedFrom: from, nextDay: '2027-01-09' });
 });
 
 it('o despertador de evento adiado ou em soneca mostra o próprio horário, e não o do evento nem o do próximo toque', () => {
@@ -233,11 +250,16 @@ it('adia em massa por um tempo ou todos para o mesmo horário, com as sonecas ju
     { source: String(source), at: +now.plus({ minutes: 5 }), original: +now.minus({ minutes: Number(ago) }) })));
   const cards = alarmCards([daily('a', '23:00'), daily('b', '22:50'), daily('cedo', '06:00'), daily('tarde', '21:00')], now, snoozed);
   const by = bulkPostponeMoves(cards, { minutes: 30 });
-  expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['b', 30]]);
-  expect(by.skipped).toBe(1);
-  const target = nextClockTime('07:00', now);
-  expect(DateTime.fromMillis(target).toISO()).toBe('2027-01-08T07:00:00.000-03:00');
-  const to = bulkPostponeMoves(cards, { at: target });
+  expect(by.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 30], ['tarde', 30], ['b', 30]]);
+  expect(by.skipped).toBe(0);
+  // The time alone falls on the first day that still postpones one of them; the day can also be chosen.
+  const rings = cards.map(card => waitingRing(card)!);
+  const target = postponeTarget('2027-01-07', '07:00', rings);
+  expect(target.toISO()).toBe('2027-01-08T07:00:00.000-03:00');
+  const to = bulkPostponeMoves(cards, { at: +target });
   expect(to.moves.map(move => [move.source, move.minutes])).toEqual([['cedo', 60], ['b', 470]]);
-  expect(bulkPostponeMoves(cards, { at: nextClockTime('06:00', now) }).skipped).toBe(2);
+  expect(to.skipped).toBe(1);
+  const later = postponeTarget('2027-01-20', '07:00', rings);
+  expect(later.toISODate()).toBe('2027-01-20');
+  expect(bulkPostponeMoves(cards, { at: +later }).skipped).toBe(0);
 });

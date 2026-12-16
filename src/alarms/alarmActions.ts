@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import type { Entry, EventAlarm } from '../model';
 import * as db from '../storage';
 import { alarms } from './alarms';
-import { activationNotice } from './alarmLabels';
+import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarmEntries, dismissNextRing, restoreRing, setAlarmActive } from './alarmEdits';
 import type { AlarmCardState } from './alarmList';
 
@@ -10,7 +10,11 @@ export type AlarmNotice = { text: string; undo?: () => Promise<void> };
 type AlarmRef = Pick<AlarmCardState, 'entry' | 'alarm'>;
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-const clock = (at: number) => DateTime.fromMillis(at).toFormat('HH:mm');
+/** "07:00" today, or "07:00 de amanhã" and "07:00 de sexta-feira" further ahead. */
+const ringTime = (at: number, now = DateTime.local()) => {
+  const day = relativeDay(DateTime.fromMillis(at), now);
+  return `${DateTime.fromMillis(at).toFormat('HH:mm')}${day === 'Hoje' ? '' : ` de ${day.toLowerCase()}`}`;
+};
 const ring = ({ source, snoozedUntil, nextAt }: AlarmCardState) => ({ source, at: (snoozedUntil ?? nextAt)! });
 
 /** What the alarm list does: each action saves the agenda, tells Android and shows a notice, with the way back when there is one. */
@@ -43,7 +47,7 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
   };
 
   return {
-    /** Skips the next ring of each alarm, postponed or snoozed ones included. `left`: the chosen ones that had none near. */
+    /** Skips the next ring of each alarm, postponed or snoozed ones included. `left`: the chosen ones that were off. */
     async dismiss(cards: AlarmCardState[], left = 0) {
       const upcoming = cards.filter(card => card.snoozedUntil === undefined);
       const job = async () => {
@@ -52,9 +56,9 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         await dismissRings(cards);
       };
       await (upcoming.length ? write(job) : job());
-      const text = cards.length === 1 && !left ? `Toque das ${clock(ring(cards[0]).at)} dispensado`
+      const text = cards.length === 1 && !left ? `Toque das ${ringTime(ring(cards[0]).at)} dispensado`
         : plural(cards.length, 'despertador dispensado', 'despertadores dispensados');
-      notify({ text: left ? `${text} · ${plural(left, 'não toca', 'não tocam')} nas próximas 12 horas` : text, undo: undo(upcoming, cards) });
+      notify({ text: left ? `${text} · ${plural(left, 'já estava desligado', 'já estavam desligados')}` : text, undo: undo(upcoming, cards) });
     },
     /** Ends a snooze the user already confirmed. `offerUndo`: the card may leave the list, so the notice has the way back. */
     async stopSnooze(card: AlarmCardState, offerUndo: boolean) {

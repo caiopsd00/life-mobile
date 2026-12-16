@@ -1,6 +1,6 @@
 package expo.modules.lifealarm
 
-/** How far ahead the notifications reach; the list's buttons keep 12 hours (dismissWindow). */
+/** How far ahead the notifications reach; the list's buttons have no limit. */
 internal const val UPCOMING_WINDOW = 2 * 60 * 60_000L
 /** How far ahead the first group of alarms reaches. */
 internal const val NEAR_WINDOW = 30 * 60_000L

@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { type ReactNode, useState } from 'react';
 import {
   alarmPauseFor, alarmRamp, defaultAlarmNotice, defaultRingMinutes, type Entry, type EventAlarm, maxAlarmAdvance, maxRingMinutes, maxSnooze,
-  nextAlarmTime,
+  nextAlarmTime, skippedDays,
 } from '../model';
 import type { ReviewField } from '../review/review';
 import { ChoiceField, DurationField, Icon, SettingRow, SettingsGroup, TimeField, Toggle, useTheme } from '../ui';
@@ -39,7 +39,7 @@ export function AlarmControls({ entry, alarm, standalone, change, nameRow, field
       {shows('group') && <AlarmGroupField value={alarm.alarmGroup ?? ''} change={value => update('alarmGroup', value)} />}
     </SettingsGroup>}
     {shows('pause', 'ramp', 'snooze', 'ring', 'notice') && <SettingsGroup>
-      {shows('pause') && <AlarmPauseField row value={pause} zone={entry.zone} change={alarmPause => change({
+      {shows('pause') && <AlarmPauseField row value={pause} skipped={skippedDays(standalone ? entry.skipDay : alarm.alarmSkipDay)} zone={entry.zone} change={alarmPause => change({
         ...alarm, alarmPause, alarmEnabled: true, alarmSkipDay: '',
       }, true)} />}
       {!fields && <SettingRow icon="options-outline" label="Controles avançados" hint={advanced ? undefined : `Volume gradual ${rampLabel(ramp).toLowerCase()} · soneca ${alarmDuration(alarm.snooze)}`}

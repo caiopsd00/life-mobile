@@ -8,7 +8,6 @@ import { CalendarPicker } from '../calendars/CalendarFields';
 import { PostponeButton } from '../alarms/PostponeAlarm';
 import { nextRingLabel, repeatLabel } from '../alarms/alarmLabels';
 import { alarmGroupName } from '../alarms/alarmGroups';
-import { dismissWindow } from '../alarms/alarmList';
 import { onlyGroupChanged, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
 import { pendingSnooze } from '../alarms/alarms';
 import { type ProposalEdit, reviewedProposal } from '../assistant/actions';
@@ -462,10 +461,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       <WeekdayCircles selected={standaloneWeekdays(draft)} toggle={toggleWeekday} />
       {!review && <View style={[s.between, { paddingHorizontal: 4 }]}>
         <View style={{ flex: 1, gap: 2 }}>
-          <Txt bold>Próximo alarme</Txt>
+          <Txt bold>{snooze?.postponedFrom ? 'Toque adiado' : 'Próximo alarme'}</Txt>
           <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Adiado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
-          {upcomingRing !== undefined && (snooze || upcomingRing - +alarmNow <= dismissWindow) &&
+          {upcomingRing !== undefined &&
             <PostponeButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing} snoozed={!!snooze && !snooze.postponedFrom} postponedFrom={snooze?.postponedFrom}
               done={() => refreshRing(value => value + 1)} />}
         </View>

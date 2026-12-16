@@ -5,7 +5,7 @@ import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalenda
 import { editReachesGoogle } from '../googleCalendar/update';
 import { entryEditBlock } from '../googleCalendar/rights';
 import {
-  canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, validateAlarmPause, type Calendar, type Entry, type EventAlarm,
+  canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type Entry, type EventAlarm,
 } from '../model';
 import { errorMessage, searchKey } from '../shared/text';
 import {
@@ -169,6 +169,7 @@ const alarmText = (alarm: EventAlarm) => [`${alarm.alarmOffset ?? 0} min antes`,
 const shown = (key: string, value: unknown, calendars: Calendar[]) => {
   if (value === undefined || value === null || value === '') return '—';
   if (key === 'calendarId') return calendars.find(calendar => calendar.id === value)?.name ?? '—';
+  if (key === 'skipDay') return skippedDays(String(value)).join(', ');
   if (key === 'weekdays') return (value as number[]).length ? (value as number[]).map(item => weekdayNames[item]).join(', ') : '—';
   if (key === 'mode') return { silent: 'Nenhum', notification: 'Notificação', alarm: 'Despertador', inherit: 'Da agenda' }[value as string] ?? String(value);
   if (key === 'alarmPause') {

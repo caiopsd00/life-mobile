@@ -1,5 +1,6 @@
 import ICAL from 'ical.js';
 import { DateTime, IANAZone } from 'luxon';
+import { skipsDay } from './alarmSettings';
 import type { Entry, Occurrence } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
@@ -191,7 +192,7 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
       if (!startsAt.isValid || (stop && +startsAt >= +stop)) return;
       if (!overrideEnd && found.has(+startsAt)) return true;
       const day = startsAt.toISODate() ?? '';
-      if (entry.skipDay === day) return;
+      if (skipsDay(entry.skipDay, day)) return;
       let endsAt = overrideEnd ? icalDate(overrideEnd, dateZone) : time.isDate ? startsAt.plus({ days: allDaySpan }) :
         duration ? startsAt.plus({ weeks: duration.weeks, days: duration.days, hours: duration.hours, minutes: duration.minutes, seconds: duration.seconds }) :
           startsAt.plus({ milliseconds: elapsed });

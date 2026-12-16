@@ -13,7 +13,7 @@ export { dayKey, today, isDay, isTime, shiftWallTime, recurrenceInstant } from '
 export { canCreateIn, creationCalendars, preferredCreationCalendar } from './calendars';
 export {
   maxAlarmAdvance, maxSnooze, defaultAlarmTitle, defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, maxRampSeconds, rampChoices,
-  maxRingMinutes, alarmPauseFor, validateAlarmPause, selectAlarmPauseDay, alarmPauseWindow, isAlarmPaused, newEventAlarm,
+  maxRingMinutes, alarmPauseFor, skippedDays, skipsDay, skipAlsoDay, validateAlarmPause, selectAlarmPauseDay, alarmPauseWindow, isAlarmPaused, newEventAlarm,
   eventAlarms, alarmSource, alarmOfSource, quickSource, quickAlarmId, alarmTitle, validateAlarmSettings, alarmRamp,
 } from './alarmSettings';
 export {

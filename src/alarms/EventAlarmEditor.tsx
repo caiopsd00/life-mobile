@@ -7,7 +7,6 @@ import { errorMessage } from '../shared/text';
 import { Button, ConfirmDialog, FormActions, SettingRow, SettingsGroup, Txt, s, useTheme } from '../ui';
 import { AlarmControls } from './AlarmSettings';
 import { nextRingLabel, repeatLabel } from './alarmLabels';
-import { dismissWindow } from './alarmList';
 import { saveEventAlarm } from './alarmEdits';
 import { pendingSnooze } from './alarms';
 import { PostponeButton } from './PostponeAlarm';
@@ -57,7 +56,7 @@ export function EventAlarmEditor({ entry, alarm: saved, calendar, save, remove, 
         {at && <Text style={{ fontSize: 58, lineHeight: 68, fontWeight: '700', color: t.text }}>{at.toFormat('HH:mm')}</Text>}
         <Txt bold>{at ? `${snooze ? snooze.postponedFrom ? 'Adiado · ' : 'Em soneca · ' : ''}${nextRingLabel(at, now)}` : 'Sem disparo previsto'}</Txt>
         <Txt muted size={13}>{repeatLabel(entry)}</Txt>
-        {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false && ring - +now <= dismissWindow) &&
+        {!edited && ring !== undefined && (snooze || entry.enabled && saved.alarmEnabled !== false) &&
           <PostponeButton title={alarmTitle(entry, alarm)} source={source} at={ring} snoozed={!!snooze && !snooze.postponedFrom}
             done={() => refreshRing(value => value + 1)} />}
       </View>

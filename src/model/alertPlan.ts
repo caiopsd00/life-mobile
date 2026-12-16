@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { findImportedOccurrences } from './icalSchedule';
-import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm } from './alarmSettings';
+import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm, skipsDay } from './alarmSettings';
 import { civil, dayKey, zoned } from './dates';
 import { effectiveMode, entryAlerts, notificationClock } from './entries';
 import { entryOccurrences, localOccurrences } from './recurrence';
@@ -63,7 +63,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   const accept = (item: Occurrence) => {
     const at = timeOf(item);
     return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
-      && !entry.completed.includes(item.day) && item.day !== skipDay;
+      && !entry.completed.includes(item.day) && !skipsDay(skipDay, item.day);
   };
   for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
     entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {

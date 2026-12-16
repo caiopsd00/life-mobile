@@ -12,11 +12,19 @@ export const maxRampSeconds = 300;
 export const rampChoices = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
 export const maxRingMinutes = 24 * 60 - 1;
 
+/** The days dismissed in `skipDay` or `alarmSkipDay`, in order. */
+export const skippedDays = (value?: string) => value ? value.split(' ') : [];
+export const skipsDay = (value: string | undefined, day: string) => !!value?.includes(day);
+/** Dismisses one more day and forgets those before `today`, which can no longer ring. */
+export const skipAlsoDay = (value: string | undefined, day: string, today: string) =>
+  [...new Set([...skippedDays(value), day])].filter(item => item >= today || item === day).sort().join(' ');
+
 export function alarmPauseFor(entry: AlarmSettings & { kind?: Kind; skipDay?: string }): AlarmPause | undefined {
   if (entry.alarmPause) return entry.alarmPause;
   if (entry.alarmEnabled === false) return {};
   const skipped = entry.kind === 'alarm' ? entry.skipDay : entry.alarmSkipDay;
-  return skipped ? { startDay: skipped, endDay: skipped } : undefined;
+  const [day, ...others] = skippedDays(skipped);
+  return day && !others.length ? { startDay: day, endDay: day } : undefined;
 }
 
 export function validateAlarmPause(pause: AlarmPause | null | undefined) {

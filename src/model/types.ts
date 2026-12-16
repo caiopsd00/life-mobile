@@ -26,7 +26,9 @@ export type Calendar = {
   imported?: boolean;
 };
 export type AlarmSettings = {
-  alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean; alarmSkipDay?: string;
+  alarmTime: string; alarmOffset?: number; alarmNoticeOffset?: number | null; alarmEnabled?: boolean;
+  /** The days this alarm does not ring, dismissed one by one: ISO days separated by a space (see `skippedDays`). */
+  alarmSkipDay?: string;
   alarmGroup?: string;
   alarmPause?: AlarmPause | null; alarmTone?: { uri: string; title: string } | null;
   sound: 'default' | 'gentle' | 'silent' | 'custom'; vibrate: boolean; snooze: number; ringMinutes?: number;
@@ -60,7 +62,9 @@ export type Entry = AlarmSettings & GoogleEditChoices & {
   mode: Mode | 'inherit'; offsets: number[]; enabled: boolean;
   status?: EventStatus; occurrenceStatuses?: Record<string, EventStatus>;
   attendance?: Attendance; includeInTimeline?: boolean; timelineTitle?: string; awayDeclineNew?: boolean;
-  notifyWithAlarm?: boolean; notificationTime?: string; alarms?: EventAlarm[]; skipDay: string;
+  notifyWithAlarm?: boolean; notificationTime?: string; alarms?: EventAlarm[];
+  /** A clock alarm's dismissed days, as `alarmSkipDay`. */
+  skipDay: string;
   guests: string; guestContacts?: ContactSuggestion[]; meeting: string; location: string; description: string; attachment: string;
   color: string; visibility: 'default' | 'private' | 'public'; busy: boolean;
   completed: string[];

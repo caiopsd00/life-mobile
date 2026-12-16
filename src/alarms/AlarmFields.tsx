@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { useEffect, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
-import { type AlarmPause, type Entry, selectAlarmPauseDay, validateAlarmPause } from '../model';
+import { type AlarmPause, dayKey, type Entry, selectAlarmPauseDay, validateAlarmPause } from '../model';
 import { loadAlarmGroupNames } from '../storage';
 import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
@@ -62,13 +62,20 @@ export function AlarmTextField({ title, value, change }: { title: string; value:
     }} />;
 }
 
-export function AlarmPauseField({ value, zone, change, row }: { value?: AlarmPause; zone: string; change: (pause: AlarmPause | null) => void; row?: boolean }) {
+export function AlarmPauseField({ value, skipped = [], zone, change, row }: {
+  value?: AlarmPause; zone: string;
+  /** Rings dismissed one by one, shown while there is no pause. */
+  skipped?: string[];
+  change: (pause: AlarmPause | null) => void; row?: boolean;
+}) {
   const t = useTheme();
   const { height } = useWindowDimensions();
   const [editing, setEditing] = useState<{ draft: AlarmPause; month: DateTime }>();
   const [error, setError] = useState<string>();
   const close = () => setEditing(undefined);
-  const summary = alarmPauseSummary(value, zone);
+  const today = dayKey(DateTime.local().setZone(zone));
+  const dismissed = value ? [] : skipped.filter(day => day >= today);
+  const summary = dismissed.length ? `Não toca em ${dismissed.map(day => DateTime.fromISO(day).toFormat('dd/MM')).join(', ')}` : alarmPauseSummary(value, zone);
   const showDate = (day: string) => DateTime.fromISO(day).toFormat('dd/MM/yyyy');
   const open = () => {
     Keyboard.dismiss();
@@ -79,7 +86,7 @@ export function AlarmPauseField({ value, zone, change, row }: { value?: AlarmPau
   };
   const { startDay, endDay } = editing?.draft ?? {};
   return <>
-    {row ? <SettingRow icon="pause-circle-outline" label="Pausar despertador" hint={value ? summary : 'Escolha dias sem tocar; ele volta sozinho.'}
+    {row ? <SettingRow icon="pause-circle-outline" label="Pausar despertador" hint={value || dismissed.length ? summary : 'Escolha dias sem tocar; ele volta sozinho.'}
       accessibilityLabel={`Pausar despertador. ${summary}`} onPress={open}
       right={<Icon name={value ? 'chevron-forward' : 'add'} color={value ? t.muted : t.accent} size={value ? 16 : 22} />} /> :
     <Pressable accessibilityRole="button" accessibilityLabel={`Pausa do despertador. ${summary}`} style={[s.field, s.row, { borderColor: t.border, backgroundColor: t.input }]}

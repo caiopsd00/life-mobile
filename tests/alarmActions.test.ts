@@ -32,7 +32,7 @@ it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', asy
   const chosen = cards();
   expect(chosen).toHaveLength(3);
   await actions.dismiss(chosen, 1);
-  expect(notice!.text).toBe('3 despertadores dispensados · 1 não toca nas próximas 12 horas');
+  expect(notice!.text).toBe('3 despertadores dispensados · 1 já estava desligado');
   expect(mocks.entries.get('once')!.enabled).toBe(false);
   expect(mocks.entries.get('meeting')!.alarms!.map(alarm => alarm.alarmSkipDay)).toEqual([day, day]);
   mocks.entries.set('meeting', { ...mocks.entries.get('meeting')!, title: 'Novo título' });
@@ -40,6 +40,8 @@ it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', asy
   expect(mocks.entries.get('once')).toEqual(once);
   expect(mocks.entries.get('meeting')).toMatchObject({ title: 'Novo título', alarms: meeting.alarms });
   expect(mocks.calls.filter(call => call.startsWith('desfaz'))).toHaveLength(3);
+  await actions.dismiss([{ ...chosen[0], nextAt: +now.plus({ days: 1 }) }]);
+  expect(notice!.text).toBe('Toque das 10:00 de amanhã dispensado');
 });
 
 it('desativa e devolve também a soneca que esperava; sem pedir, não mostra aviso', async () => {

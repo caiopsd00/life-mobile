@@ -1,64 +1,31 @@
 import { DateTime } from 'luxon';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, AppState, FlatList, PanResponder, Pressable, SectionList, Switch, Text, Vibration, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, FlatList, Pressable, SectionList, Switch, View } from 'react-native';
 import type { Calendar, Entry } from '../model';
 import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../ui';
 import { plural, type AlarmActions } from './alarmActions';
 import { alarms } from './alarms';
 import {
-  alarmCards, alarmDispatchKey, groupAlarmCards, handledSoon, nextRingCards, snoozesBySource, type AlarmCardState, type Snooze,
+  alarmCards, alarmDispatchKey, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, waitingRing, type AlarmCardState, type Snooze,
 } from './alarmList';
 import { dismissedCards, type Dismissal } from './dismissals';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
-import { nextRingLabel, waitLabel, alarmDuration } from './alarmLabels';
+import { AlarmCard, type AlarmCardActions } from './AlarmCard';
+import { nextRingLabel, waitLabel } from './alarmLabels';
 import { readNextOnly, saveNextOnly } from './alarmListPreference';
 import { BulkPostponeDialog, PostponeDialog } from './PostponeAlarm';
 
-function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove: () => Promise<void>; children: ReactNode }) {
-  const t = useTheme();
-  const width = useRef(300);
-  const offset = useRef(new Animated.Value(0)).current;
-  const latest = useRef({ disabled, remove });
-  latest.current = { disabled, remove };
-  const committing = useRef(false);
-  const [dragging, setDragging] = useState(false);
-  const reset = () => Animated.spring(offset, { toValue: 0, useNativeDriver: true, overshootClamping: true }).start(() => setDragging(false));
-  const gesture = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, { dx, dy }) =>
-      !latest.current.disabled && !committing.current && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.5,
-    onPanResponderGrant: () => setDragging(true),
-    onPanResponderMove: (_, { dx }) => offset.setValue(dx),
-    onPanResponderTerminate: reset,
-    onPanResponderRelease: (_, { dx }) => {
-      if (Math.abs(dx) < Math.min(120, width.current * 0.34) || latest.current.disabled) { reset(); return; }
-      committing.current = true;
-      Animated.timing(offset, { toValue: Math.sign(dx) * width.current, duration: 150, useNativeDriver: true }).start(({ finished }) => {
-        if (!finished) { committing.current = false; reset(); return; }
-        void latest.current.remove().finally(() => {
-          committing.current = false;
-          reset();
-        });
-      });
-    },
-  }), [offset]);
-  return <View onLayout={event => { width.current = event.nativeEvent.layout.width; }}
-    style={{ borderRadius: 24, overflow: 'hidden', backgroundColor: dragging ? t.danger : t.background }}>
-    {dragging && <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, left: 24, right: 24,
-      flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-      <Icon name="trash-outline" size={24} color={t.background} /><Icon name="trash-outline" size={24} color={t.background} />
-    </View>}
-    <Animated.View {...gesture.panHandlers} style={{ backgroundColor: t.background, transform: [{ translateX: offset }] }}>
-      {children}
-    </Animated.View>
-  </View>;
-}
-
-/** A text action on the header line of a card, as tall to the touch as a button. */
-function CardAction({ text, label, disabled, onPress }: { text: string; label: string; disabled: boolean; onPress: () => void }) {
-  const t = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
-    hitSlop={{ top: 15, bottom: 15, left: 5, right: 5 }}><Txt size={13} bold color={t.text}>{text}</Txt></Pressable>;
-}
+/**
+ * The list draws the cards 20 at a time and stays 4 screens, about 20 cards, ahead of the one being read, so the next
+ * ones are ready before the end is near. Those left far behind are put away.
+ */
+const cardBatch = 20;
+const cardWindow = 9;
+/**
+ * The space after each row belongs to the row, never to the `gap` of the list: when the edge of what it keeps ready falls
+ * between two rows, the list finds no row there and draws all of them at once.
+ */
+const rowSpace = 10;
 
 export type AlarmTab = 'all' | 'groups' | 'dismissed';
 
@@ -164,7 +131,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   // The next alarm of every one, also those the screen filters hide, such as the agenda's.
   const upcoming = allCards.reduce<number | undefined>((first, card) => {
     if (!(optimistic[card.source] ?? card.active)) return first;
-    const at = card.snoozedUntil ?? card.nextAt;
+    const at = firstRing(card);
     return at === undefined || first !== undefined && first <= at ? first : at;
   }, undefined);
   const sections = useMemo(() => {
@@ -198,7 +165,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   });
   const isOn = (card: AlarmCardState) => optimistic[card.source] ?? card.active;
   const anyOn = chosen.some(isOn);
-  const soon = chosen.filter(card => handledSoon(card, isOn(card)));
+  const soon = chosen.filter(card => isOn(card) && waitingRing(card) !== undefined);
   const runBulk = async (job: () => Promise<void>, failure: string) => {
     if (operation.current) return;
     operation.current = true;
@@ -207,6 +174,18 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   };
   const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.length - soon.length), 'Não foi possível dispensar os despertadores.');
   const switchChosen = () => void runBulk(() => actions.setActive(chosen, !anyOn, anyOn && everyAlarm ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
+  // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
+  const current = useRef<AlarmCardActions>(undefined);
+  current.current = {
+    open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.source), postpone: setToPostpone,
+    dismiss: card => void dismiss(card), stopSnooze: setSnoozeToStop, toggle: toggleAlarm,
+    remove: card => run(card.source, () => actions.remove([card]), 'Não foi possível excluir o despertador.'),
+  };
+  const act = useMemo<AlarmCardActions>(() => ({
+    open: card => current.current!.open(card), select: card => current.current!.select(card), postpone: card => current.current!.postpone(card),
+    dismiss: card => current.current!.dismiss(card), stopSnooze: card => current.current!.stopSnooze(card),
+    toggle: (card, active) => current.current!.toggle(card, active), remove: card => current.current!.remove(card),
+  }), []);
   const list = useRef<SectionList<AlarmCardState, (typeof sections)[number]>>(null);
   const createdIndex = tab === 'all' && created ? shownCards.findIndex(card => card.source === created) : -1;
   const attempts = useRef(0);
@@ -240,8 +219,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       ))}
     </View>}
     {tab === 'dismissed' ? <FlatList style={s.screen} data={dismissed} keyExtractor={item => item.key}
-      contentContainerStyle={[s.body, { paddingBottom: 96, gap: 10 }]} initialNumToRender={10}
-      ListHeaderComponent={<View style={{ gap: 2, paddingHorizontal: 4, paddingBottom: 4 }}>
+      contentContainerStyle={[s.body, { paddingBottom: 96, gap: 0 }]} initialNumToRender={10}
+      ListHeaderComponent={<View style={{ gap: 2, paddingHorizontal: 4, paddingBottom: 4 + rowSpace }}>
         <Txt size={22} bold header>Desativados recentes</Txt>
         <Txt muted>Cada desativação nova apaga as que têm mais de 12 horas.</Txt>
         {!alarms && <Txt muted>O histórico de desativados requer o APK do Life.</Txt>}
@@ -254,7 +233,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         return <Pressable accessibilityRole={entry ? 'button' : undefined} disabled={!entry || !alarm}
           accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry ? ' Toque para editar.' : ''}`}
           onPress={() => entry && alarm && open(entry, alarm.id)} android_ripple={{ color: `${color}55` }}
-          style={[s.row, { gap: 12, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
+          style={[s.row, { marginBottom: rowSpace, gap: 12, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
           <Icon name="alarm-outline" size={20} color={color} />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Txt bold lines={2} color={entry ? undefined : t.muted}>{item.title}</Txt>
@@ -275,7 +254,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
           accessibilityState={{ expanded: section.key === openGroup }}
           onPress={() => changeGroup(section.key === openGroup ? undefined : section.key)}
           android_ripple={{ color: t.tint }}
-          style={[s.row, { minHeight: 49, paddingHorizontal: 12, borderWidth: 1, borderColor: t.border,
+          style={[s.row, { marginVertical: rowSpace, minHeight: 49, paddingHorizontal: 12, borderWidth: 1, borderColor: t.border,
             backgroundColor: t.surface, borderRadius: 14, overflow: 'hidden' }]}>
           <Icon name={section.key === openGroup ? 'folder-open-outline' : 'folder-outline'} size={18} color={t.accent} />
           <View style={s.screen}><Txt bold size={16}>{section.title}</Txt></View>
@@ -283,8 +262,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
           <Icon name={section.key === openGroup ? 'chevron-up' : 'chevron-down'} color={t.muted} size={17} />
         </Pressable>
       ) : null}
-    contentContainerStyle={[s.body, { paddingBottom: 96, gap: 10 }]} initialNumToRender={8} windowSize={5}
-    ListHeaderComponent={<View style={[s.row, { gap: 12, paddingHorizontal: 4, paddingBottom: 4 }]}>
+    contentContainerStyle={[s.body, { paddingBottom: 96, gap: 0 }]} initialNumToRender={8} maxToRenderPerBatch={cardBatch} windowSize={cardWindow}
+    ListHeaderComponent={<View style={[s.row, { gap: 12, paddingHorizontal: 4, paddingBottom: tab === 'all' ? 4 + 2 * rowSpace : 4 }]}>
       <View style={{ flex: 1, gap: 2 }}>
         <Txt size={22} bold header>{upcoming === undefined ? 'Nenhum despertador ligado' : `Próximo alarme ${waitLabel(Math.ceil((upcoming - Date.now()) / 60_000))}`}</Txt>
         {upcoming !== undefined && <Txt muted>{nextRingLabel(DateTime.fromMillis(upcoming), now).split(' · ')[0]}</Txt>}
@@ -301,62 +280,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     ListEmptyComponent={tab === 'all' && nextOnly && cards.length > 0
       ? <Card><Txt bold>Nenhum despertador vai tocar</Txt><Txt muted>Ligue um despertador ou desligue Só próximos para ver todos.</Txt></Card>
       : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
-    renderItem={({ item: card }) => {
-      const { entry, alarm, source, title } = card;
-      const calendar = entry.calendarId === null ? undefined : byId.get(entry.calendarId);
-      const standalone = entry.kind === 'alarm';
-      const on = optimistic[source] ?? card.active;
-      const color = entry.color || calendar?.color || t.accent;
-      const busy = sending === source;
-      const offset = alarm.alarmOffset ?? 0;
-      const details = [
-        !standalone && calendar?.name,
-        !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
-      ].filter(Boolean).join(' · ');
-      const until = card.snoozedUntil === undefined ? undefined : DateTime.fromMillis(card.snoozedUntil);
-      const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Adiado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : "ccc HH:mm", { locale: 'pt-BR' })}`;
-      const status = on ? waiting ? waiting.toLowerCase()
-        : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
-      const removeCard = () => run(source, () => actions.remove([card]), 'Não foi possível excluir o despertador.');
-      const picked = selected.has(source);
-      return <SwipeAlarm disabled={!!sending || selecting} remove={removeCard}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
-        accessibilityState={selecting ? { checked: picked } : undefined}
-        accessibilityActions={[{ name: 'delete', label: 'Excluir despertador' }, { name: 'longpress', label: 'Selecionar' }]}
-        onAccessibilityAction={event => {
-          if (event.nativeEvent.actionName === 'delete') void removeCard();
-          if (event.nativeEvent.actionName === 'longpress') toggleSelected(source);
-        }}
-        accessibilityLabel={`${title}, ${card.time}, ${card.pauseLabel ?? card.dayLabel}, ${status}. ${selecting ? '' : 'Toque para editar. Segure para selecionar.'}`}
-        onPress={() => selecting ? toggleSelected(source) : open(entry, alarm.id)}
-        onLongPress={() => { if (selecting || sending) return; Vibration.vibrate(15); toggleSelected(source); }}
-        android_ripple={{ color: `${color}55` }}
-        style={{ borderRadius: 24, paddingHorizontal: 18, paddingVertical: 14, gap: 4, overflow: 'hidden', borderWidth: picked ? 2 : 1,
-          backgroundColor: on ? `${color}30` : t.surface, borderColor: picked ? t.accent : on ? `${color}99` : t.border }}>
-        <View style={[s.row, { minHeight: 28 }]}>
-          {selecting && <Icon name={picked ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={picked ? t.accent : t.muted} />}
-          {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
-          <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt></View>
-          <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
-          {!selecting && on && (card.dismissible || card.snoozedUntil !== undefined) && <View style={[s.row, { gap: 10 }]}>
-            {!!alarms && <>
-              <CardAction text={waiting ?? 'Adiar'} disabled={busy} onPress={() => setToPostpone(card)}
-                label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Adiar o próximo toque de ${title}`} />
-              <View style={{ width: 1, height: 14, backgroundColor: t.muted }} />
-            </>}
-            {card.snoozedUntil !== undefined && card.postponedFrom === undefined
-              ? <CardAction text="Desativar" label={`Desativar a soneca de ${title}`} disabled={busy} onPress={() => setSnoozeToStop(card)} />
-              : <CardAction text="Dispensar" label={`Dispensar o próximo toque de ${title}`} disabled={busy} onPress={() => void dismiss(card)} />}
-          </View>}
-        </View>
-        <View style={s.between}>
-          <Text style={{ fontSize: 46, lineHeight: 54, color: on ? t.text : t.muted, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
-          <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={selecting || busy || !card.canRing && !on}
-            onValueChange={value => toggleAlarm(card, value)} trackColor={{ true: t.primary, false: t.border }}
-            thumbColor={on ? t.switchThumb : undefined} />
-        </View>
-        {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
-      </Pressable></SwipeAlarm>;
-    }} />}
+    renderItem={({ item: card }) => <View style={{ paddingBottom: rowSpace }}>
+      <AlarmCard card={card} calendar={card.entry.calendarId === null ? undefined : byId.get(card.entry.calendarId)} on={isOn(card)}
+        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.source)} now={now} act={act} />
+    </View>} />}
     {selecting && tab !== 'dismissed' && <View style={{ flexDirection: 'row', paddingHorizontal: 6, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       {!!alarms && <BulkAction icon="time-outline" label="Adiar" disabled={!soon.length || !!sending} onPress={() => setBulk('postpone')} />}
       <BulkAction icon="alarm-outline" label="Dispensar" disabled={!soon.length || !!sending} onPress={dismissChosen} />

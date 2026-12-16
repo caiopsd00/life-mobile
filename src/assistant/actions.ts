@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import {
   attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, freshEntry, isTime, maxAlarmAdvance, maxNotificationAdvance,
-  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, scheduleStandaloneAlarm, validateEntry, type Calendar, type Entry, type EventAlarm,
+  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, type Calendar, type Entry, type EventAlarm,
 } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { guestEmails, isGuestEmail } from '../model/guests';
@@ -214,9 +214,10 @@ export function patchEvent(original: Entry, fields: Fields, calendar?: Calendar)
 export function patchAlarm(original: Entry, fields: Fields, now: DateTime, creating = false) {
   const { title, startDay, startTime, weekdays, enabled, vibrate, sound, snooze, ringMinutes, alarmNoticeOffset, skipDay } = fields;
   const next = { ...original };
-  for (const [key, value] of Object.entries({ title, startTime, enabled, vibrate, sound, snooze, ringMinutes, skipDay })) {
+  for (const [key, value] of Object.entries({ title, startTime, enabled, vibrate, sound, snooze, ringMinutes })) {
     if (value != null) Object.assign(next, { [key]: value });
   }
+  if (skipDay != null) next.skipDay = skipDay && skipAlsoDay(original.skipDay, skipDay, dayKey(now.setZone(original.zone)));
   if (sound != null) next.alarmTone = undefined;
   if (alarmNoticeOffset != null) next.alarmNoticeOffset = alarmNoticeOffset === -1 ? null : alarmNoticeOffset;
   if (weekdays) { next.weekdays = unique(weekdays); next.frequency = weekdays.length ? 'weekly' : 'none'; }

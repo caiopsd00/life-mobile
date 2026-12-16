@@ -6,7 +6,7 @@ import { alarmDuration } from '../alarms/alarmLabels';
 import { EntryEditor } from '../editor/Editor';
 import { editorBack } from '../editor/editorBack';
 import {
-  attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, weekdayLabels,
+  attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, skippedDays, weekdayLabels,
   type Calendar, type Entry,
 } from '../model';
 import { recurringScopes, type RecurringScope } from '../model/recurringEvents';
@@ -47,7 +47,7 @@ function EntryDetails({ entry, calendars, showExtra = false }: { entry: Entry; c
     {alarm && <Txt size={12} muted>{entry.sound === 'silent' ? 'Sem som' : entry.alarmTone?.title ?? 'Alerta padrão'} · Vibrar {onOff(entry.vibrate)}
       {' · '}Soneca {alarmDuration(entry.snooze)} · Toque {alarmDuration(entry.ringMinutes ?? 5)}</Txt>}
     {alarm && entry.alarmNoticeOffset != null && <Txt size={12} muted>Aviso {alarmDuration(entry.alarmNoticeOffset)} antes</Txt>}
-    {alarm && !!entry.skipDay && <Txt size={12} muted>Pular {dayLabel(entry.skipDay)}</Txt>}
+    {alarm && !!entry.skipDay && <Txt size={12} muted>Pular {skippedDays(entry.skipDay).map(dayLabel).join(', ')}</Txt>}
     {!alarm && !!entry.location && <Txt size={13}>{entry.location}</Txt>}
     {!alarm && !!entry.description && <Txt size={13}>{entry.description}</Txt>}
     {!alarm && !!notices && <Txt size={12} muted>Notificar · {notices}</Txt>}

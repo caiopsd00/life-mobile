@@ -1,10 +1,10 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { View } from 'react-native';
-import { Button, DurationWheels, ErrorLabel, ModalCard, TimeField, Txt, s, useTheme } from '../ui';
+import { Button, DateField, DurationWheels, ErrorLabel, ModalCard, TimeField, Txt, s, useTheme } from '../ui';
 import { alarms, wasDispensed } from './alarms';
-import { bulkPostponeMoves, nextClockTime, postponedLabel } from './postpone';
-import type { AlarmCardState } from './alarmList';
+import { bulkPostponeMoves, postponedLabel, postponeTarget } from './postpone';
+import { waitingRing, type AlarmCardState } from './alarmList';
 import { alarmDuration } from './alarmLabels';
 
 /** The longest postponement, in minutes, as on the alarm screen. */
@@ -53,7 +53,7 @@ export function PostponeDialog({ title, source, at, snoozed, postponedFrom, undo
   </ModalCard>;
 }
 
-/** The "Adiar" button of an alarm's own screen, only while its next ring is near. */
+/** The "Adiar" button of an alarm's own screen. */
 export function PostponeButton({ done, ...alarm }: { title: string; source: string; at: number; snoozed: boolean; postponedFrom?: number; done: () => void }) {
   const [open, setOpen] = useState(false);
   if (!alarms || wasDispensed(alarm.source, alarm.at)) return null;
@@ -65,7 +65,7 @@ export function PostponeButton({ done, ...alarm }: { title: string; source: stri
 
 /**
  * Postpones several alarms together: all by the same length, each from its own time, or all to the same time.
- * Only those ringing soon or waiting in a snooze move; `total` counts the selection, to tell about the others.
+ * Only those switched on move; `total` counts the selection, to tell about the others.
  */
 export function BulkPostponeDialog({ cards, total, close, done }: {
   cards: AlarmCardState[]; total: number; close: () => void; done: (moved: number, failed: number) => void;
@@ -73,10 +73,10 @@ export function BulkPostponeDialog({ cards, total, close, done }: {
   const [busy, setBusy] = useState(false);
   const [each, setEach] = useState(30);
   const now = DateTime.local();
-  const latest = Math.max(...cards.map(card => card.snoozedUntil ?? card.nextAt ?? +now));
+  const rings = cards.map(card => waitingRing(card) ?? +now);
   // Starts half an hour after the last of them, on a round five minutes, so every one of them moves.
-  const [time, setTime] = useState(() => DateTime.fromMillis(Math.ceil((latest + 30 * 60_000) / 300_000) * 300_000).toFormat('HH:mm'));
-  const target = nextClockTime(time, now);
+  const [when, setWhen] = useState(() => DateTime.fromMillis(Math.ceil((Math.max(...rings) + 30 * 60_000) / 300_000) * 300_000));
+  const target = +when;
   const toTime = bulkPostponeMoves(cards, { at: target });
   const targetLabel = postponedLabel(target, 0, now);
   const run = async (how: { minutes: number } | { at: number }) => {
@@ -93,13 +93,16 @@ export function BulkPostponeDialog({ cards, total, close, done }: {
   };
   const others = total - cards.length;
   return <ModalCard title="Adiar despertadores" icon="time-outline" close={close}>
-    <Txt muted>{`${cards.length === 1 ? '1 despertador toca' : `${cards.length} despertadores tocam`} em breve ou ${cards.length === 1 ? 'está' : 'estão'} em soneca; só o próximo toque muda.`
-      + (others ? ` ${others === 1 ? 'O outro não toca' : `Os outros ${others} não tocam`} nas próximas 12 horas e ${others === 1 ? 'fica' : 'ficam'} como ${others === 1 ? 'está' : 'estão'}.` : '')}</Txt>
+    <Txt muted>{`Só o próximo toque ${cards.length === 1 ? 'do despertador' : `de cada um dos ${cards.length} despertadores`} muda.`
+      + (others ? ` ${others === 1 ? 'O outro está desligado e fica como está' : `Os outros ${others} estão desligados e ficam como estão`}.` : '')}</Txt>
     <Txt bold size={13}>Adiar cada um por</Txt>
     <DurationWheels value={each} min={1} max={maxPostpone} change={setEach} />
     <Button title={`Adiar cada um por ${alarmDuration(each)}`} icon="time-outline" variant="secondary" disabled={busy} onPress={() => void run({ minutes: each })} />
     <Txt bold size={13}>Adiar todos para</Txt>
-    <View style={s.row}><TimeField label="Horário" value={time} change={setTime} /></View>
+    <View style={s.row}>
+      <DateField label="Dia" value={when.toFormat('yyyy-MM-dd')} change={day => setWhen(DateTime.fromISO(`${day}T${when.toFormat('HH:mm')}`))} />
+      <TimeField label="Horário" value={when.toFormat('HH:mm')} change={time => setWhen(postponeTarget(when.toFormat('yyyy-MM-dd'), time, rings))} />
+    </View>
     {toTime.skipped > 0 && <Txt muted size={12}>{toTime.skipped === 1 ? '1 já toca' : `${toTime.skipped} já tocam`} nesse horário ou depois e {toTime.skipped === 1 ? 'fica' : 'ficam'} como {toTime.skipped === 1 ? 'está' : 'estão'}.</Txt>}
     <Button title={`Adiar todos para ${targetLabel.replace(/^às /, '')}`} icon="time-outline" busy={busy} disabled={!toTime.moves.length}
       onPress={() => void run({ at: target })} />

@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { type AlarmPause, type Calendar, dayKey, type Entry, entryAlerts, type EventAlarm, eventAlarms, scheduleStandaloneAlarm } from '../model';
+import { type AlarmPause, type Calendar, dayKey, type Entry, entryAlerts, type EventAlarm, eventAlarms, scheduleStandaloneAlarm, skipAlsoDay } from '../model';
 import type { AlarmCardState } from './alarmList';
 
 /** The entry as switching this alarm on or off saves it. Switching on always leaves a next ring when one exists. */
@@ -39,10 +39,11 @@ export function saveEventAlarm(entry: Entry, alarm: EventAlarm): Entry {
   return onlyGroupChanged(entry, change(alarm)) ? change(alarm) : change({ ...alarm, alarmEnabled: true });
 }
 
-/** Skips only the next ring; a one-time alarm simply switches off. */
-export function dismissNextRing(entry: Entry, alarm: EventAlarm, day: string): Entry {
-  if (entry.kind === 'alarm') return entry.frequency === 'none' ? { ...entry, enabled: false } : { ...entry, skipDay: day };
-  return { ...entry, alarms: eventAlarms(entry).map(item => item.id === alarm.id ? { ...item, alarmSkipDay: day } : item) };
+/** Skips only the next ring, keeping the others already dismissed; a one-time alarm simply switches off. */
+export function dismissNextRing(entry: Entry, alarm: EventAlarm, day: string, now: DateTime = DateTime.local()): Entry {
+  const skip = (value?: string) => skipAlsoDay(value, day, dayKey(now.setZone(entry.zone)));
+  if (entry.kind === 'alarm') return entry.frequency === 'none' ? { ...entry, enabled: false } : { ...entry, skipDay: skip(entry.skipDay) };
+  return { ...entry, alarms: eventAlarms(entry).map(item => item.id === alarm.id ? { ...item, alarmSkipDay: skip(item.alarmSkipDay) } : item) };
 }
 
 /** Undoes a dismissal or a switch-off: the alarm's switch and skipped day go back to what they were in `before`. */
