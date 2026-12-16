@@ -8,7 +8,7 @@ import { continuedFrom, endedBefore, googleInstanceId, googleOccurrenceEntryId }
 import { googleSchedule } from '../googleCalendar/schedule';
 import {
   editableGoogleFields, editReachesGoogle, effectiveReminders, googleFieldChanges, googleGuestEmails, googleGuestList, googleGuestPermissions,
-  permissionFields, stageGoogleEdit,
+  permissionFields, stageGoogleEdit, withSeriesPreferences,
 } from '../googleCalendar/update';
 import { type Entry, eventStatus, type Occurrence, occurrences, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
 import { maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
@@ -79,9 +79,16 @@ async function openSeries(db: SQLite.SQLiteDatabase, action: RecurringAction): P
 const shownOccurrence = ({ action, series, child }: Pick<OpenSeries, 'action' | 'series' | 'child'>) =>
   occurrenceDraft(action.original, action.occurrence, child ? series : undefined);
 
-async function changeWholeSeries({ db, action, series, children }: OpenSeries) {
+async function changeWholeSeries(open: OpenSeries) {
+  const { db, action, series, edited, children } = open;
   const next = planRecurringChange({ ...action, scope: 'all', newId: undefined }, children).updates.find(entry => entry.id === series.id);
-  return next ? writeGoogleEntry(db, next) : false;
+  // Google takes its own fields to the occurrences it keeps apart; the Life takes the alarms and its other settings. Saving
+  // "all events" without a change brings them all to what the open one shows.
+  const opened = shownOccurrence(open);
+  const unchanged = Object.entries(edited).every(([key, value]) => JSON.stringify(value) === JSON.stringify(opened[key as keyof Entry]));
+  const shown = unchanged ? undefined : opened;
+  for (const child of children) await updateEntryBody(db, withSeriesPreferences(child, edited, shown));
+  return writeGoogleEntry(db, withSeriesPreferences(next ?? series, edited, shown));
 }
 
 /** Google has no "until" choice: each occurrence changes on its own, as "this event" would, and the series stays one. */

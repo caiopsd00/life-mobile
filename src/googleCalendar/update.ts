@@ -1,4 +1,4 @@
-import { defaultGuestPermissions, entryAlerts, maxNotificationAdvance, notificationClock, type Entry, type GuestPermissions } from '../model';
+import { changeEntryAlert, defaultGuestPermissions, entryAlerts, eventAlarms, maxNotificationAdvance, notificationClock, type Entry, type GuestPermissions } from '../model';
 import { guestEmails } from '../model/guests';
 import type {
   GoogleAttendee, GoogleDate, GoogleEvent, GoogleEventFields, GooglePush, GooglePushJob, GoogleReminder, GoogleReminders, GoogleWhen,
@@ -89,6 +89,25 @@ export function localGoogleEventSettings(entry: Entry) {
     attendance: entry.attendance, includeInTimeline: entry.includeInTimeline, timelineTitle: entry.timelineTitle, notificationTime: entry.notificationTime,
     alarmOffset: entry.alarmOffset, notifyWithAlarm: entry.notifyWithAlarm, alarmEnabled: entry.alarmEnabled, alarmSkipDay: entry.alarmSkipDay, skipDay: entry.skipDay,
   };
+}
+
+/** What a series and the occurrences Google keeps apart from it share in the Life: the alarms, the modality and the Timeline. */
+const alarmPreferences = ['alarmOffset', 'alarmTime', 'alarmNoticeOffset', 'alarmPause', 'alarmSkipDay', 'alarmEnabled',
+  'sound', 'alarmTone', 'vibrate', 'snooze', 'ringMinutes'] as const satisfies (keyof Entry)[];
+const otherPreferences = ['attendance', 'includeInTimeline', 'timelineTitle'] as const satisfies (keyof Entry)[];
+
+/**
+ * One event of a series with the Life's settings of another: all of them, or only what changed in `source` since `shown`.
+ * The alarms go as a set. Notifications, color and status stay: those follow Google or belong to one occurrence.
+ */
+export function withSeriesPreferences(entry: Entry, source: Entry, shown?: Entry): Entry {
+  const changed = (key: keyof Entry) => !shown || JSON.stringify(source[key]) !== JSON.stringify(shown[key]);
+  const wakes = entryAlerts(source).alarm;
+  const alarms = !shown || entryAlerts(shown).alarm !== wakes || changed('alarms') || alarmPreferences.some(changed);
+  const keys = [...(alarms ? alarmPreferences : []), ...otherPreferences.filter(changed)];
+  return { ...(alarms ? changeEntryAlert(entry, undefined, 'alarm', wakes) : entry),
+    ...Object.fromEntries(keys.map(key => [key, source[key]])),
+    ...(alarms ? { alarms: wakes ? eventAlarms(source) : source.alarms } : {}) };
 }
 
 /** A date or a time, with the other cleared: Google merges what a PATCH sends into what it has. */

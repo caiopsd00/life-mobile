@@ -114,13 +114,15 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
     try {
       for (let start = 0; start < snapshot.entries.length; start += 200) {
         const chunk = snapshot.entries.slice(start, start + 200);
+        const ids = [...new Set(chunk.flatMap(entry => entry.icalParentId ? [entry.id, entry.icalParentId] : [entry.id]))];
         const existingEntries = await transaction.getAllAsync<{ id: string; body: string }>(
-          `SELECT id, body FROM entries WHERE id IN (${chunk.map(() => '?').join(',')})`, ...chunk.map(entry => entry.id),
+          `SELECT id, body FROM entries WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids,
         );
         const existingById = new Map(existingEntries.map(row => [row.id, row.body]));
         for (const entry of chunk) {
           const prior = existingById.get(entry.id);
-          const next = adoptGoogleEntry(entry, prior ? JSON.parse(prior) as Entry : undefined);
+          const series = !prior && entry.icalParentId ? existingById.get(entry.icalParentId) : undefined;
+          const next = adoptGoogleEntry(entry, prior ? JSON.parse(prior) as Entry : undefined, series ? JSON.parse(series) as Entry : undefined);
           const body = JSON.stringify(next);
           if (body !== prior) await write.executeAsync(next.id, next.calendarId, body);
         }

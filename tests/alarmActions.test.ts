@@ -18,7 +18,8 @@ import { alarmCards } from '../src/alarms/alarmList';
 const now = DateTime.local().set({ hour: 10, minute: 0, second: 0, millisecond: 0 });
 const day = now.toFormat('yyyy-MM-dd');
 const once: Entry = { ...freshEntry('once', null, day, 'alarm'), startTime: '11:00', endTime: '11:00', alarmTime: '11:00' };
-const meeting: Entry = { ...freshEntry('meeting', 'work', day), startTime: '12:00', endTime: '13:00', mode: 'alarm',
+// From 23:00 on, a fresh commitment for today starts tomorrow.
+const meeting: Entry = { ...freshEntry('meeting', 'work', day), startDay: day, endDay: day, startTime: '12:00', endTime: '13:00', mode: 'alarm',
   alarms: [{ ...newEventAlarm('first'), alarmOffset: 0 }, { ...newEventAlarm('second'), alarmOffset: 30 }] };
 let notice: AlarmNotice | undefined;
 const actions = alarmActions({ write: async job => { await job(); }, rearm: () => undefined, notify: next => { notice = next; }, queueChanged: () => undefined });

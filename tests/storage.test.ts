@@ -559,6 +559,57 @@ it('salva só o que é do Life numa ocorrência de série em que outra pessoa or
   await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
 });
 
+it('leva o despertador da série às ocorrências que o Google guarda à parte, as de agora e as que chegarem depois', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { editedGoogleEntry } = await import('../src/googleCalendar/update');
+  const { occurrenceDraft } = await import('../src/model/recurringEvents');
+  const { changeEntryAlert, entryAlerts, eventAlarms } = await import('../src/model');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 10 }] };
+  const at = (day: string, time: string) => ({ dateTime: `${day}T${time}:00-03:00`, timeZone: 'America/Sao_Paulo' });
+  const organizer = { email: 'organizer@example.com' };
+  const daily: GoogleEvent = { id: 'daily', iCalUID: 'daily-uid', summary: 'Daily', recurrence: ['RRULE:FREQ=DAILY;COUNT=30'],
+    start: at('2035-03-06', '10:00'), end: at('2035-03-06', '10:30'), reminders: { useDefault: true }, organizer };
+  const apart = (day: string): GoogleEvent => ({ id: `daily_${day}`, iCalUID: 'daily-uid', recurringEventId: 'daily', summary: 'Daily',
+    originalStartTime: at(day, '10:00'), start: at(day, '11:00'), end: at(day, '11:30'), reminders: { useDefault: true }, organizer });
+  const sync = async (events: GoogleEvent[]) => {
+    const projection = projectGoogleCalendar(google, events);
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: google.defaultReminders }, projection.calendar, { events, entries: projection.entries });
+    return projection.entries;
+  };
+  const idOn = (entries: { id: string; startDay: string; icalParentId?: string }[], day: string) => entries.find(entry => entry.icalParentId && entry.startDay === day)!.id;
+  const read = async (id: string) => (await storage.loadEntryContext(id)).entry!;
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const first = await sync([daily, apart('2035-03-07'), apart('2035-03-08')]);
+  await storage.setGoogleWriteDestination(google.id, email);
+  const opened = idOn(first, '2035-03-07'), sibling = idOn(first, '2035-03-08');
+
+  const wakeUp = async (id: string, scope: 'this' | 'all', value: boolean) => {
+    const { entry, parent } = await storage.loadEntryContext(id);
+    const shown = occurrenceDraft(entry!, undefined, parent);
+    const changed = { ...changeEntryAlert(shown, undefined, 'alarm', value), alarms: [newEventAlarm('primary', { alarmOffset: 45 })] };
+    return storage.changeRecurringEvent({ series: parent!, original: entry!, scope, edited: editedGoogleEntry(entry!, changed, shown, true) });
+  };
+  // Only this one: its siblings stay without an alarm.
+  await expect(wakeUp(opened, 'this', true)).resolves.toBe(false);
+  expect(entryAlerts(await read(opened))).toEqual({ alarm: true, notification: true });
+  expect(entryAlerts(await read(sibling)).alarm).toBe(false);
+  // "All events" takes the alarm to the others too, even when the open one already had it and nothing changed in it.
+  await expect(wakeUp(opened, 'all', true)).resolves.toBe(false);
+  const series = (await read(opened)).icalParentId!;
+  // The organizer moves one more occurrence, and Google starts to keep it apart.
+  const later = idOn(await sync([daily, apart('2035-03-07'), apart('2035-03-08'), apart('2035-03-09')]), '2035-03-09');
+  for (const id of [series, opened, sibling, later]) {
+    const entry = await read(id);
+    expect(entryAlerts(entry)).toEqual({ alarm: true, notification: true });
+    expect(eventAlarms(entry).map(alarm => alarm.alarmOffset)).toEqual([45]);
+  }
+  expect(await read(sibling)).toMatchObject({ startDay: '2035-03-08', startTime: '11:00', offsets: [10] });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+});
+
 it('muda um evento do Google para outra agenda da mesma conta mantendo o que é só do Life', async () => {
   const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
   const storage = await setup();

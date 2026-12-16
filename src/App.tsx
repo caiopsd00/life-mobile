@@ -250,7 +250,8 @@ function Workspace({ account, accountChanged, leave }: {
     () => db.calendarUseCount(editor!.value.id));
   const contextId = review.session ? review.item?.occurrenceEntryId : editor && editor.type !== 'calendar' ? editor.value.id : undefined;
   // Each step reads the commitment again: the one before may have changed another alarm of it.
-  const context = useLocalQuery(review.session ? contextId && `${review.session.index}:${contextId}` : contextId, revision, () => db.loadEntryContext(contextId!));
+  const context = useLocalQuery(contextId && `${review.session ? review.session.index : editor!.type}:${contextId}`, revision,
+    () => db.loadEntryContext(contextId!), true);
   const eventAlarm = useMemo(() => {
     const alarmId = editor?.type === 'alarm' ? editor.alarmId : undefined;
     const entry = alarmId ? context.value?.entry : undefined;

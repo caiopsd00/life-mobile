@@ -310,12 +310,13 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }
     if (scoped) {
       setError(undefined);
-      if (review && !pendingGuests.length && statusOnly()) {
+      if ((review || series.googleSource) && !pendingGuests.length && statusOnly()) {
         // A status belongs to this occurrence alone: there is no reach to choose.
         void applyRecurring({ action: 'save', scope: parent ? 'this' : 'all', entry: normalized });
         return;
       }
-      setConfirmation({ action: 'save', scope: !(selected || parent) || moving ? 'all' : review ? reviewScope(normalized) : 'this', entry: normalized });
+      setConfirmation({ action: 'save', scope: !(selected || parent) || moving ? 'all' : review ? reviewScope(normalized)
+        : !parent && wholeSeriesOnly(normalized) ? 'all' : 'this', entry: normalized });
       return;
     }
     const adjusted = original.icalSeries && !keepImportedRepeat ? { ...normalized, icalSchedule: undefined, icalSeries: undefined } :
@@ -334,9 +335,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   };
   const statusOnly = () => {
     const rest = (entry: Entry) => JSON.stringify({ ...entry, status: undefined, occurrenceStatuses: undefined });
-    return sameRule && rest(edited) === rest(initial);
+    return sameRule && JSON.stringify(edited) !== JSON.stringify(initial) && rest(edited) === rest(initial);
   };
-  /** In a Google series, what exists only in the Life (alarms, Timeline, status) changes the whole series. */
+  /**
+   * In a Google series, what exists only in the Life (alarms, Timeline, status) changes the whole series, or only an
+   * occurrence Google already keeps apart.
+   */
   const wholeSeriesOnly = (entry?: Entry) => {
     if (!entry || !series.googleSource) return false;
     try { return !editReachesGoogle(baseline, entry, true); } catch { return false; }
@@ -637,10 +641,11 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   {confirmation && <RecurringScopeDialog deleting={confirmation.action === 'delete'} what={oneAlarm ? 'despertador' : 'evento'}
     date={selected || parent ? occurrenceDraft(original, selected).startDay : undefined}
     notes={[...(confirmation.action === 'delete' && managed && !confirmation.entry ? ['Também exclui no Google Agenda.'] : []),
-      ...(review && wholeSeriesOnly(confirmation.entry) ? ['Esta mudança fica só no Life e, numa série do Google, vale para todos os eventos.'] : [])]}
+      ...(wholeSeriesOnly(confirmation.entry) ? [parent && !review ? 'Esta mudança fica só no Life. Vale para este evento ou para a série inteira.'
+        : 'Esta mudança fica só no Life e, numa série do Google, vale para todos os eventos.'] : [])]}
     choice={confirmation} change={choice => setConfirmation({ ...confirmation, ...choice })}
-    options={{ rangeFirst: !!review, shows: id => id === 'all' || !!(selected || parent) && !(review && (id === 'this' || wholeSeriesOnly(confirmation.entry)))
-      && (id !== 'following' || isOrganizer) }}
+    options={{ rangeFirst: !!review, shows: id => id === 'all' || !!(selected || parent) && !(review && id === 'this')
+      && (id === 'this' && !!parent || !wholeSeriesOnly(confirmation.entry)) && (id !== 'following' || isOrganizer) }}
     firstDay={() => occurrenceDraft(original, selected, parent).startDay} countUntil={() => rangeCount(confirmation)} google={managed}
     confirm={() => void applyRecurring(confirmation)} close={() => setConfirmation(undefined)} />}
   </View>;

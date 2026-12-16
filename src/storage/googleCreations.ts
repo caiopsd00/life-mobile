@@ -6,7 +6,7 @@ import {
   confirmedOutOfOffice, type GoogleCreateBody, googleCreateBody, type GoogleCreateJob, type GoogleCreationLink, isWorkspaceAccount,
 } from '../googleCalendar/create';
 import { keepLocalGooglePreferences } from '../googleCalendar/projection';
-import { creationDifference } from '../googleCalendar/update';
+import { creationDifference, withSeriesPreferences } from '../googleCalendar/update';
 import type { Entry } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
@@ -81,8 +81,10 @@ export async function noteGoogleCreationProblem(entryId: string, problem: string
   await runWrite('UPDATE google_outbox SET problem = ?, blocked = ? WHERE entry_id = ?', problem, blocked ? 1 : 0, entryId);
 }
 
-export function adoptGoogleEntry(entry: Entry, prior?: Entry): Entry {
-  if (!prior) return entry;
+/** The event as the sync brings it, with the Life's settings: its own, or its series' when Google has just started to keep the occurrence apart. */
+export function adoptGoogleEntry(entry: Entry, prior?: Entry, series?: Entry): Entry {
+  // The Timeline choice stays unset, which already follows the series.
+  if (!prior) return series ? { ...withSeriesPreferences(entry, series), includeInTimeline: entry.includeInTimeline } : entry;
   const preferred = { ...keepLocalGooglePreferences(entry, prior), guestContacts: prior.guestContacts };
   if (!entry.googleCreated) return preferred;
   const details = prior.googleLocalDetails ?? (!prior.googleSource ? {
