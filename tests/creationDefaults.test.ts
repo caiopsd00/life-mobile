@@ -37,13 +37,29 @@ it('abre um compromisso novo no horário tocado, com os padrões do usuário', (
 it('guarda na agenda só o que difere do padrão geral e volta a segui-lo', () => {
   const general = creationDefaults({ alarm: { snooze: 15 }, event: { duration: 45 } });
   const tone = { uri: 'content://som', title: 'Sino' };
-  const own = customizedDefaults(general, customizedDefaults(general, undefined, { event: { wake: true } }), { alarm: { sound: 'custom', alarmTone: tone } });
+  const home = { id: 'casa', name: 'Casa', color: '#60a5fa', mode: 'silent' as const, visible: true };
+  const awake = { ...home, defaults: customizedDefaults(general, home, { event: { wake: true } }) };
+  const own = customizedDefaults(general, awake, { alarm: { sound: 'custom', alarmTone: tone } });
   expect(own).toEqual({ event: { wake: true }, alarm: { sound: 'custom', alarmTone: tone } });
   // A later change of the general defaults still reaches what the agenda did not change.
   const later = creationDefaults({ alarm: { snooze: 5 }, event: { duration: 30 } });
-  expect(calendarDefaults(later, { defaults: own })).toEqual({ alarm: { ...later.alarm, sound: 'custom', alarmTone: tone }, event: { ...later.event, wake: true } });
-  expect(customizedDefaults(general, { event: { wake: true } }, { event: { wake: false } })).toBeUndefined();
-  expect(calendarDefaults(general, {})).toBe(general);
+  expect(calendarDefaults(later, { ...home, defaults: own })).toEqual({ alarm: { ...later.alarm, sound: 'custom', alarmTone: tone }, event: { ...later.event, wake: true } });
+  expect(customizedDefaults(general, awake, { event: { wake: false } })).toBeUndefined();
+  expect(calendarDefaults(general, home)).toBe(general);
+});
+
+it('não passa notificação nem despertador do padrão geral às agendas de contatos, só o que for ligado nelas', () => {
+  const general = creationDefaults({ alarm: { snooze: 15 }, event: { wake: true, offsets: [10] } });
+  const contact = { id: 'contato', name: 'Contato', color: '#60a5fa', mode: 'silent' as const, visible: true,
+    googleSource: 'contato@example.com', googleReadAccount: 'eu@example.com' };
+  expect(calendarDefaults(general, contact)).toEqual({ alarm: general.alarm, event: { ...general.event, notify: false, wake: false } });
+  const own = customizedDefaults(general, contact, { event: { notify: true } });
+  expect(own).toEqual({ event: { notify: true } });
+  expect(calendarDefaults(general, { ...contact, defaults: own }).event).toMatchObject({ notify: true, wake: false, offsets: [10] });
+  expect(customizedDefaults(general, { ...contact, defaults: own }, { event: { notify: false } })).toBeUndefined();
+  for (const mine of [{ ...contact, googleSource: 'eu@example.com' }, { ...contact, googleSource: undefined }]) {
+    expect(calendarDefaults(general, mine)).toBe(general);
+  }
 });
 
 it('troca o padrão ao trocar a agenda de um compromisso novo, sem mexer no que o usuário escolheu', () => {

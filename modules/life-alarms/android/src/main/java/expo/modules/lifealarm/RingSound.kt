@@ -63,6 +63,7 @@ internal class RingSound(private val context: Context) {
 
     /** [quiet]: this turn only vibrates. A tone that fails gives way to the standard one, and then to a plain beep. */
     fun start(alarm: RingingAlarm, quiet: Boolean) {
+        toneLoader.execute { runCatching { TonePreview.stop() } }
         rampStartedAt = SystemClock.elapsedRealtime()
         rampMillis = alarm.job.optInt("rampSeconds", 0).coerceIn(0, 600) * 1000L
         if (!quiet && alarm.job.optString("sound") != "silent") {

@@ -1,5 +1,5 @@
 import type { AgendaSelection } from '../agenda/agendaSelection';
-import type { Calendar, CreationDefaults } from '../model';
+import { type Calendar, calendarGroup, type CalendarGroup, type CreationDefaults } from '../model';
 import type { TimelineFilters } from '../timeline/timelineView';
 
 /** The Agenda shows the hour grid, whose days and hours change by pinching, or the list of commitments in order. */
@@ -26,20 +26,6 @@ export const defaultDisplaySettings: DisplaySettings = {
   timeline: { scale: 'days', statuses: ['pending', 'inProgress'] },
   screens: { agenda: defaultScreenFilter, timeline: defaultScreenFilter, alarms: defaultScreenFilter },
 };
-
-/** The user's agendas, those of other people, and the rest: holidays, birthdays, subscriptions and rooms. */
-export type CalendarGroup = 'mine' | 'contacts' | 'others';
-
-/** A Google agenda's id tells what it is: a person's main agenda has their e-mail as id. */
-export function calendarGroup(calendar: Calendar): CalendarGroup {
-  const id = calendar.googleSource?.toLowerCase();
-  if (!id) return 'mine';
-  const accounts = [calendar.googlePrimaryAccount, calendar.googleReadAccount, calendar.googleWriteAccount];
-  if (accounts.some(account => account?.toLowerCase() === id)) return 'mine';
-  // Agendas created in Google: the user's when the account can change them.
-  if (id.endsWith('@group.calendar.google.com')) return calendar.googleEditor ? 'mine' : 'others';
-  return id.endsWith('.calendar.google.com') || !id.includes('@') ? 'others' : 'contacts';
-}
 
 /** The groups each screen offers in its filter; the agendas of the other groups do not show there. */
 export const screenGroups: Record<FilteredScreen, readonly CalendarGroup[]> = {

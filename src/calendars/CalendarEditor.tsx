@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { type Calendar, canCreateIn, type CreationDefaults, type SavedDefaults } from '../model';
+import { type Calendar, calendarGroup, calendarNotifies, canCreateIn, type CreationDefaults, type SavedDefaults } from '../model';
 import { calendarDefaults, customizedDefaults } from '../settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from '../settings/DefaultsFields';
 import { saveError } from '../shared/text';
@@ -17,11 +17,13 @@ export function CalendarEditor({ original, calendars, general, useCount, existin
   const t = useTheme();
   const [draft, set] = useState(original);
   const creatable = canCreateIn(draft);
+  const notifies = calendarNotifies(draft);
+  const contact = calendarGroup(draft) === 'contacts';
   const otherOutOfOffice = calendars.find(calendar => calendar.outOfOffice && calendar.id !== draft.id);
   const otherPreferred = calendars.find(calendar => calendar.preferred && calendar.id !== draft.id && canCreateIn(calendar)); const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const defaults = calendarDefaults(general, draft);
-  const changeDefaults = (change: SavedDefaults) => set(d => ({ ...d, defaults: customizedDefaults(general, d.defaults, change) }));
+  const changeDefaults = (change: SavedDefaults) => set(d => ({ ...d, defaults: customizedDefaults(general, d, change) }));
   // Copies of a file receive nothing new, so nothing would ever use their defaults.
   const receives = creatable || !!draft.googleSource;
   const [confirmRemoval, setConfirmRemoval] = useState(false);
@@ -40,19 +42,24 @@ export function CalendarEditor({ original, calendars, general, useCount, existin
     <SettingsGroup title="Uso da agenda">
       {creatable && <Toggle icon="star-outline" label="Agenda preferencial" value={!!draft.preferred} onChange={preferred => set(d => ({ ...d, preferred }))}
         hint={draft.preferred || !otherPreferred ? 'Compromissos novos começam nesta agenda.' : `Hoje é ${otherPreferred.name}. Ativar aqui troca a preferencial.`} />}
+      <Toggle icon="notifications-outline" label="Notificações" value={notifies} onChange={notify => set(d => ({ ...d, notify }))}
+        hint={!notifies ? `Nenhum compromisso desta agenda notifica no Life.${draft.googleSource ? ' Nada muda no Google Agenda.' : ''} Os despertadores continuam tocando.`
+          : 'Os compromissos desta agenda notificam no Life.'} />
       <Toggle icon="briefcase-outline" label="Afetada pelo Fora do escritório" value={!!draft.outOfOffice}
         onChange={outOfOffice => set(d => ({ ...d, outOfOffice }))}
         hint={draft.outOfOffice || !otherOutOfOffice ? 'O Fora do escritório é registrado nesta agenda. Só uma agenda pode ter esta opção.'
           : `Hoje é ${otherOutOfOffice.name}. Só uma agenda pode ter esta opção: ativar aqui troca a agenda.`} />
     </SettingsGroup>
-    {receives && <Fold title="Padrão de criação" summary={draft.defaults ? 'Personalizado' : 'Segue o padrão geral'}
+    {receives && <Fold title="Padrão de criação" summary={draft.defaults ? 'Personalizado' : contact ? 'Sem notificação nem despertador' : 'Segue o padrão geral'}
       open={defaultsOpen} toggle={() => setDefaultsOpen(open => !open)}>
       <Txt muted size={12}>{draft.googleSource
         ? `Vale para os compromissos novos desta agenda: ${creatable ? 'os criados no Life e ' : ''}os que chegarem do Google Agenda. Os que chegam mantêm a duração e os lembretes do Google, e o resto fica só no Life.`
-        : 'Vale para os compromissos novos desta agenda.'} O que você não mudar aqui segue o padrão geral.</Txt>
+        : 'Vale para os compromissos novos desta agenda.'} {contact ? 'Por ser a agenda de um contato, começa sem notificação e sem despertador. O resto que você não mudar segue o padrão geral.'
+          : 'O que você não mudar aqui segue o padrão geral.'}</Txt>
+      {!notifies && defaults.event.notify && <Txt size={12} color={t.danger}>As notificações desta agenda estão desativadas em Uso da agenda. Ligue lá para elas aparecerem.</Txt>}
       <EventDefaultsFields title="Compromisso" defaults={defaults} change={changeDefaults} onlyArrivals={!creatable} />
       <AlarmDefaultsFields title="Despertador do compromisso" defaults={defaults} change={changeDefaults} />
-      {draft.defaults && <Button title="Voltar ao padrão geral" icon="refresh-outline" variant="secondary"
+      {draft.defaults && <Button title={contact ? 'Voltar ao padrão' : 'Voltar ao padrão geral'} icon="refresh-outline" variant="secondary"
         onPress={() => set(d => ({ ...d, defaults: undefined }))} />}
     </Fold>}
   </ScrollView>

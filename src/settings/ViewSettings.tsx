@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
-import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
+import { calendarGroup, type CalendarGroup, eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
 import { Button, ErrorLabel, Fold, Icon, ModalCard, type IconName, Toggle, Txt, s, useTheme } from '../ui';
 import {
-  calendarGroup, screenGroups, type AgendaView, type CalendarGroup, type DisplaySettings, type FilteredScreen, type ScreenFilter,
+  screenGroups, type AgendaView, type DisplaySettings, type FilteredScreen, type ScreenFilter,
 } from './displaySettings';
 import { creationDefaults } from './creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';

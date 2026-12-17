@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../alarms/alarms';
-import { reminderCalendarLabel } from '../model';
+import { calendarNotifies, reminderCalendarLabel } from '../model';
 import type { Overview } from '../storage';
 
 /** Whether two readings of the agenda give Android the same plan of alerts. */
 const samePlan = (a: Overview, b: Overview) => a.revision === b.revision && a.calendars.length === b.calendars.length
   && a.calendars.every((calendar, index) => calendar.id === b.calendars[index].id && calendar.mode === b.calendars[index].mode
+    && calendarNotifies(calendar) === calendarNotifies(b.calendars[index])
     && reminderCalendarLabel(calendar) === reminderCalendarLabel(b.calendars[index]));
 
 /** Keeps Android with the plan of alerts of what the agenda has now; a failure stays in `error` until a plan gets through. */

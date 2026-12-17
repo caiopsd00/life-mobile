@@ -106,7 +106,9 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
     if (!snapshot) return;
     const general = followed ? await transaction.getFirstAsync<{ defaults: string | null }>(
       "SELECT json_extract(body, '$.defaults') AS defaults FROM display_settings WHERE id = 1") : null;
-    const defaults = followed ? calendarDefaults(creationDefaults(general?.defaults ? JSON.parse(general.defaults) as SavedDefaults : undefined), local) : undefined;
+    const defaults = followed ? calendarDefaults(creationDefaults(general?.defaults ? JSON.parse(general.defaults) as SavedDefaults : undefined),
+      // The saved agenda does not carry its accounts, which tell the user's own agendas from those of contacts.
+      { ...local, googleSource: source.id, googlePrimaryAccount: source.primaryEmail ?? undefined, googleReadAccount: source.email }) : undefined;
     const projected = new Set(snapshot.entries.map(entry => entry.id));
     const existing = snapshot.removedEntryIds ?? (await transaction.getAllAsync<{ id: string }>(
       "SELECT id FROM entries WHERE json_extract(body, '$.googleSource') = ?", source.id)).map(row => row.id);

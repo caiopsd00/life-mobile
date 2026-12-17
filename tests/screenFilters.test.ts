@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { calendarGroup, defaultScreenFilter, screenCalendars, screenSelection } from '../src/settings/displaySettings';
-import type { Calendar } from '../src/model';
+import { defaultScreenFilter, screenCalendars, screenSelection } from '../src/settings/displaySettings';
+import { type Calendar, calendarGroup, calendarNotifies } from '../src/model';
 
 const agenda = (id: string, data: Partial<Calendar> = {}): Calendar => ({ id, name: id, color: '#cae211', mode: 'silent', visible: true, ...data });
 const account = 'eu@example.com';
@@ -21,6 +21,13 @@ const shown = (...args: Parameters<typeof screenCalendars>) => screenCalendars(.
 
 it('separa as agendas em minhas, contatos e outras', () => {
   expect(calendars.map(item => calendarGroup(item))).toEqual([...mine.map(() => 'mine'), 'contacts', 'others', 'others', 'others']);
+});
+
+it('só as agendas de contatos vêm sem notificações, e a escolha da pessoa vale mais', () => {
+  const silent = (notify?: boolean) => calendars.map(item => ({ ...item, notify })).filter(item => !calendarNotifies(item)).map(item => item.id);
+  expect(silent()).toEqual(['colega']);
+  expect(silent(true)).toEqual([]);
+  expect(silent(false)).toHaveLength(calendars.length);
 });
 
 it('mostra todos os grupos na Agenda e só as minhas agendas no Cronograma', () => {

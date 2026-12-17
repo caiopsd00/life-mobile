@@ -23,7 +23,7 @@ import {
 import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../model/guests';
 import { editImportedTiming } from '../model/icalSchedule';
 import {
-  alarmTitle, type Attendance, attendanceFor, type Calendar, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
+  alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, frequencies, type GoogleResponse,
   type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, scheduleStandaloneAlarm, standaloneWeekdays,
   timelineTitleOptions, validateEntry, withCountedUntil,
@@ -505,6 +505,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       change={editAlarm} remove={id => set(d => ({ ...d, alarms: eventAlarms(d).filter(item => item.id !== id) }))} add={addAlarm} />}
     {isEvent && shows('notification') && <Card>
       <Toggle label="Notificar" value={notifies} onChange={v => toggleAlert('notification', v)} />
+      {notifies && calendar && !calendarNotifies(calendar) && <Txt size={12} muted>As notificações da agenda {calendar.name} estão desativadas, então este compromisso não notifica no Life. Para notificar, ligue em Agendas.</Txt>}
       {draft.googleSource && <Txt size={12} muted>{!googleWrite
         ? 'Esta agenda não recebe alterações do Life (somente leitura ou envio não autorizado). As notificações ficam só no Life.'
         : draft.googleAlertOverride ? 'Estas notificações estão só no Life. Ao mudar qualquer uma, elas passam a valer também no Google Agenda.'

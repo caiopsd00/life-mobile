@@ -51,7 +51,7 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   agenda: { name: 'Agenda', short: 'Agenda', icon: 'calendar-outline' },
   timeline: { name: 'Cronograma', short: 'Cronograma', icon: 'git-commit-outline' },
   alarms: { name: 'Despertadores', short: 'Despertador', icon: 'alarm-outline' },
-  calendars: { name: 'Agendas', short: 'Agendas', icon: 'albums-outline' },
+  calendars: { name: 'Agendas', short: 'Agendas', icon: 'calendar-number-outline' },
   assistant: { name: 'Assistente', short: 'Assistente', icon: 'sparkles-outline' },
   profile: { name: 'Meu perfil', short: 'Perfil', icon: 'person-circle-outline' },
 };
@@ -382,7 +382,7 @@ function Workspace({ account, accountChanged, leave }: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 18 }}>
         <DrawerItem icon="lock-closed-outline" label="Bloquear App" onPress={() => void lockApp()} />
         <ErrorLabel message={lockError} />
-        <DrawerItem icon="sync-outline" label="Sincronizar Agendas" onPress={() => { navigate('calendars'); setCalendarTab('google'); }} />
+        <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}

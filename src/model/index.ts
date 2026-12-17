@@ -11,7 +11,7 @@ export {
 } from './types';
 export { eventStatuses, colors, colorNames, labels, frequencies, weekdayLabels } from './labels';
 export { dayKey, today, isDay, isTime, shiftWallTime, recurrenceInstant } from './dates';
-export { canCreateIn, creationCalendars, preferredCreationCalendar } from './calendars';
+export { canCreateIn, creationCalendars, preferredCreationCalendar, type CalendarGroup, calendarGroup, calendarNotifies } from './calendars';
 export {
   maxAlarmAdvance, maxSnooze, defaultAlarmTitle, defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, maxRampSeconds, rampChoices,
   maxRingMinutes, alarmPauseFor, skippedDays, skipsDay, skipAlsoDay, validateAlarmPause, selectAlarmPauseDay, alarmPauseWindow, isAlarmPaused, newEventAlarm,
@@ -19,7 +19,7 @@ export {
 } from './alarmSettings';
 export {
   maxNotificationAdvance, defaultGuestPermissions, effectiveMode, hasAlarm, timelineTitleOptions, timelineTitle, notificationClock,
-  entryAlerts, changeEntryAlert, attendanceFor, legacyEntry, eventStatus, occurrenceStatusKey, appearsInTimeline,
+  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, eventStatus, occurrenceStatusKey, appearsInTimeline,
   freshEntry, validateEntry,
 } from './entries';
 export {

@@ -1,5 +1,6 @@
 import { DateTime, IANAZone } from 'luxon';
 import { defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, eventAlarms, validateAlarmSettings } from './alarmSettings';
+import { calendarNotifies } from './calendars';
 import { dayKey, isDay, isTime, today, zoned } from './dates';
 import { maxRepeatCount, monthlyWeekOptions } from './recurrence';
 import type { Attendance, Calendar, Entry, EventStatus, GuestPermissions, Kind, Mode, Occurrence } from './types';
@@ -33,6 +34,9 @@ export function entryAlerts(entry: Entry, calendar?: Calendar) {
   const mode = effectiveMode(entry, calendar);
   return { alarm: mode === 'alarm', notification: mode === 'notification' || (mode === 'alarm' && entry.kind !== 'alarm' && !!entry.notifyWithAlarm) };
 }
+
+/** Whether the entry notifies on the phone: its agenda may have that off while the entry keeps its notifications. */
+export const notifiesPhone = (entry: Entry, calendar?: Calendar) => entryAlerts(entry, calendar).notification && (!calendar || calendarNotifies(calendar));
 
 export function changeEntryAlert(entry: Entry, calendar: Calendar | undefined, alert: 'alarm' | 'notification', value: boolean): Entry {
   if (entry.kind === 'alarm') return alert === 'alarm' ? { ...entry, enabled: value } : entry;

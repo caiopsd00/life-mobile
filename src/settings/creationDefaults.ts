@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import {
-  changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, entryAlerts, freshEntry, maxAlarmAdvance, maxNotificationAdvance,
+  calendarGroup, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, entryAlerts, freshEntry, maxAlarmAdvance, maxNotificationAdvance,
   maxRampSeconds, maxRingMinutes, maxSnooze, type AlarmDefaults, type Calendar, type CreationDefaults, type Entry, type SavedDefaults,
 } from '../model';
 
@@ -42,20 +42,31 @@ export function creationDefaults(saved?: SavedDefaults, base: CreationDefaults =
   };
 }
 
-/** What new commitments of an agenda start with: the general defaults, with the agenda's own over them. */
-export const calendarDefaults = (general: CreationDefaults, calendar?: Pick<Calendar, 'defaults'>) =>
-  calendar?.defaults ? creationDefaults(calendar.defaults, general) : general;
+/**
+ * What an agenda without defaults of its own starts from: the general ones, but the agendas of other people neither notify
+ * nor ring until the user asks for it there.
+ */
+const agendaBase = (general: CreationDefaults, calendar?: Calendar): CreationDefaults =>
+  calendar && calendarGroup(calendar) === 'contacts' ? { ...general, event: { ...general.event, notify: false, wake: false } } : general;
+
+/** What new commitments of an agenda start with: its base, with the agenda's own defaults over it. */
+export function calendarDefaults(general: CreationDefaults, calendar?: Calendar) {
+  const base = agendaBase(general, calendar);
+  return calendar?.defaults ? creationDefaults(calendar.defaults, base) : base;
+}
 
 /** The starting settings of an alarm added to a commitment. */
 export const eventAlarmDefaults = ({ alarm, event }: CreationDefaults) => ({ ...alarm, alarmOffset: event.alarmOffset });
 
-/** An agenda's own defaults after a change: only what differs from the general ones, or undefined when nothing does. */
-export function customizedDefaults(general: CreationDefaults, saved: SavedDefaults | undefined, change: SavedDefaults): SavedDefaults | undefined {
-  const next = creationDefaults({ alarm: { ...saved?.alarm, ...change.alarm }, event: { ...saved?.event, ...change.event } }, general);
-  const differing = <T extends object>(value: T, base: T) =>
-    Object.fromEntries(Object.entries(value).filter(([key, item]) => !same(item, base[key as keyof T]))) as Partial<T>;
-  const alarm = differing(next.alarm, general.alarm);
-  const event = differing(next.event, general.event);
+/** An agenda's own defaults after a change: only what differs from its base, or undefined when nothing does. */
+export function customizedDefaults(general: CreationDefaults, calendar: Calendar, change: SavedDefaults): SavedDefaults | undefined {
+  const base = agendaBase(general, calendar);
+  const saved = calendar.defaults;
+  const next = creationDefaults({ alarm: { ...saved?.alarm, ...change.alarm }, event: { ...saved?.event, ...change.event } }, base);
+  const differing = <T extends object>(value: T, from: T) =>
+    Object.fromEntries(Object.entries(value).filter(([key, item]) => !same(item, from[key as keyof T]))) as Partial<T>;
+  const alarm = differing(next.alarm, base.alarm);
+  const event = differing(next.event, base.event);
   // The sound and its file only make sense together.
   if ('sound' in alarm || 'alarmTone' in alarm) Object.assign(alarm, { sound: next.alarm.sound, alarmTone: next.alarm.alarmTone });
   if (!Object.keys(alarm).length && !Object.keys(event).length) return undefined;

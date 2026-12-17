@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import { calendarDefaults } from '../settings/creationDefaults';
 import {
-  alarmPauseFor, attendanceFor, canCreateIn, dayKey, entryAlerts, eventStatus, isTime, nextAlarmFiring, occurrences, preferredCreationCalendar,
+  alarmPauseFor, attendanceFor, calendarNotifies, canCreateIn, dayKey, entryAlerts, eventStatus, isTime, nextAlarmFiring, occurrences, preferredCreationCalendar,
   repeats, type Calendar, type CreationDefaults, type Entry, type EventAlarm,
 } from '../model';
 import { guestEmails } from '../model/guests';
@@ -74,8 +74,9 @@ export function describeCalendars(calendars: Calendar[], defaults: CreationDefau
       ...(calendar.googleSource && canCreateIn(calendar) ? { sendsToGoogle: true } : {}),
       ...(calendar.preferred ? { preferred: true } : {}),
       ...(calendar.outOfOffice ? { outOfOffice: true } : {}),
+      ...(!calendarNotifies(calendar) ? { notificationsOff: true } : {}),
       ...(!calendar.visible ? { hidden: true } : {}),
-      ...(calendar.defaults ? { newCommitment: newCommitment(calendarDefaults(defaults, calendar)) } : {}),
+      ...(calendarDefaults(defaults, calendar) !== defaults ? { newCommitment: newCommitment(calendarDefaults(defaults, calendar)) } : {}),
     })),
     preferredForNew: preferredCreationCalendar(calendars)?.name ?? null,
     defaults: {

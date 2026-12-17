@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { useEffect, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AppState, Keyboard, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import { type AlarmPause, dayKey, type Entry, selectAlarmPauseDay, validateAlarmPause } from '../model';
 import { loadAlarmGroupNames } from '../storage';
-import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, s, SettingRow, Txt, useTheme } from '../ui';
+import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, RadioRow, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { alarmGroupName } from './alarmGroups';
 import { alarms, type AlarmTone } from './alarms';
@@ -132,11 +132,15 @@ const sounds = [
   { sound: 'default', title: 'Alerta padrão' },
 ] as const;
 
+type SoundChoice = { sound: Entry['sound']; tone?: AlarmTone };
+
+/** The sound of an alarm: a tap on the list plays it, and only the confirmation changes it. */
 export function AlarmSoundField({ value, tone, change, row }: {
   value: Entry['sound']; tone?: AlarmTone | null; change: (sound: Entry['sound'], tone?: AlarmTone) => void; row?: boolean;
 }) {
   const t = useTheme();
-  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<SoundChoice>();
+  const open = !!draft;
   const [deviceTones, setDeviceTones] = useState<AlarmTone[]>([]);
   useEffect(() => {
     if (!open || !alarms) return;
@@ -144,33 +148,38 @@ export function AlarmSoundField({ value, tone, change, row }: {
     void alarms.listAlarmSounds().then(tones => {
       if (!disposed) setDeviceTones([...tones].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR')));
     }).catch(() => { if (!disposed) setDeviceTones([]); });
-    return () => { disposed = true; };
+    const silence = () => { void alarms?.stopAlarmSound().catch(() => undefined); };
+    const background = AppState.addEventListener('change', state => { if (state !== 'active') silence(); });
+    return () => { disposed = true; background.remove(); silence(); };
   }, [open]);
   const currentSound = value === 'gentle' ? 'default' : value;
   const name = currentSound === 'custom' ? tone?.title ?? 'Alerta padrão' :
     sounds.find(option => option.sound === currentSound)?.title ?? 'Alerta padrão';
-  const options: { sound: Entry['sound']; title: string; tone?: AlarmTone }[] = [
+  const start = () => setDraft({ sound: currentSound, tone: currentSound === 'custom' ? tone ?? undefined : undefined });
+  const close = () => setDraft(undefined);
+  const listen = ({ sound, tone }: SoundChoice) => {
+    setDraft({ sound, tone });
+    void (sound === 'silent' ? alarms?.stopAlarmSound() : alarms?.playAlarmSound(tone?.uri ?? null))?.catch(() => undefined);
+  };
+  const options: (SoundChoice & { title: string })[] = [
     ...sounds, ...deviceTones.map(option => ({ sound: 'custom' as const, title: option.title, tone: option })),
   ];
   return <View style={{ gap: row ? 0 : 7 }}>
-    {row ? <SettingRow icon="musical-notes-outline" label="Som" value={name} onPress={() => setOpen(true)} /> : <>
+    {row ? <SettingRow icon="musical-notes-outline" label="Som" value={name} onPress={start} /> : <>
     <Txt bold size={13}>Som</Txt>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Som. ${name}`} onPress={() => setOpen(true)}
+    <Pressable accessibilityRole="button" accessibilityLabel={`Som. ${name}`} onPress={start}
       style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
       <View style={s.screen}><Txt lines={2} bold>{name}</Txt></View><Icon name="chevron-down" color={t.muted} size={16} />
     </Pressable></>}
-    {open && <ModalCard title="Som do despertador" icon="volume-high-outline" close={() => setOpen(false)}>
+    {draft && <ModalCard title="Som do despertador" icon="volume-high-outline" close={close}>
+      <Txt muted size={13}>Toque num som para ouvir, no volume do alarme. Ele só muda depois de confirmar.</Txt>
       <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
         {options.map(option => {
-          const selected = option.sound === currentSound && option.tone?.uri === (currentSound === 'custom' ? tone?.uri : undefined);
-          return <Pressable key={option.tone?.uri ?? option.sound} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-            onPress={() => { change(option.sound, option.tone); setOpen(false); }}
-            style={[s.row, { minHeight: 48, paddingHorizontal: 8, borderBottomWidth: 1, borderBottomColor: t.border }]}>
-            <View style={s.screen}><Txt>{option.title}</Txt></View>
-            {selected && <Icon name="checkmark" color={t.accent} size={19} />}
-          </Pressable>;
+          const selected = option.sound === draft.sound && option.tone?.uri === draft.tone?.uri;
+          return <RadioRow key={option.tone?.uri ?? option.sound} label={option.title} selected={selected} choose={() => listen(option)} />;
         })}
       </ScrollView>
+      <Button title="Confirmar som" onPress={() => { change(draft.sound, draft.tone); close(); }} />
     </ModalCard>}
   </View>;
 }

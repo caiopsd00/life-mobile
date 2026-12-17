@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, ScrollView, View } from 'react-native';
-import { canCreateIn, creationCalendars, type Calendar } from '../model';
+import { calendarNotifies, canCreateIn, creationCalendars, type Calendar } from '../model';
 import { Button, Card, ChoiceField, ErrorLabel, Icon, SettingsGroup, Txt, s, useTheme, type IconName } from '../ui';
 
 const rowHeight = 74;
@@ -151,6 +151,7 @@ function CalendarRow({ calendar, lifted, open, handle, position, moveUp, moveDow
   const badges: { icon: IconName; label: string }[] = [
     ...(calendar.preferred && canCreateIn(calendar) ? [{ icon: 'star' as const, label: 'Preferencial' }] : []),
     ...(calendar.outOfOffice ? [{ icon: 'briefcase-outline' as const, label: 'Fora do escritório' }] : []),
+    ...(!calendarNotifies(calendar) ? [{ icon: 'notifications-off-outline' as const, label: 'Sem notificações' }] : []),
   ];
   const actions = [...(moveUp ? [{ name: 'moveUp', label: 'Mover para cima' }] : []), ...(moveDown ? [{ name: 'moveDown', label: 'Mover para baixo' }] : [])];
   return <View style={[s.row, { height: rowHeight, gap: 0, borderRadius: 16, borderWidth: 1, overflow: 'hidden',

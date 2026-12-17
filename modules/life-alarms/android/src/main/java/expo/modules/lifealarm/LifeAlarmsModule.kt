@@ -86,6 +86,8 @@ class LifeAlarmsModule : Module() {
             AlarmRenewalService.complete(request, success)
         }
         AsyncFunction("listAlarmSounds") { -> listAlarmSounds() }
+        AsyncFunction("playAlarmSound") { uri: String? -> TonePreview.play(context, uri?.let(Uri::parse)) }
+        AsyncFunction("stopAlarmSound") { -> TonePreview.stop() }
         AsyncFunction("requestExact") { ->
             if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
                 openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)

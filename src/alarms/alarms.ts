@@ -3,8 +3,8 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
-  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, occurrences, planEntryAlerts,
-  quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Entry, type AlarmPauseWindow, type QuickAlarm,
+  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, calendarNotifies, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, notifiesPhone, occurrences, planEntryAlerts,
+  quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
 import { loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
@@ -26,6 +26,9 @@ export const alarms = requireOptionalNativeModule<{
   replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number) => Promise<AlarmStatus>;
   completeRenewal: (request: string, success: boolean) => void;
   listAlarmSounds: () => Promise<AlarmTone[]>;
+  /** Plays a sound once, for the user to choose; null plays the system's alarm sound. It replaces the one that plays. */
+  playAlarmSound: (uri: string | null) => Promise<void>;
+  stopAlarmSound: () => Promise<void>;
   requestExact: () => Promise<boolean | void>;
   requestNotifications: () => Promise<void>;
   requestFullScreen: () => Promise<boolean | void>;
@@ -112,6 +115,7 @@ function cachedFingerprint(entry: Entry, id: string, value: () => unknown) {
 const planned = new WeakMap<Entry, {
   mode: string;
   calendarLabel?: string;
+  notifies: boolean;
   zone: string | null;
   from: number;
   until: number;
@@ -148,11 +152,13 @@ function startsAt(entry: Entry | undefined, start: number) {
     .some(item => +item.start === start && !entry.completed.includes(item.day));
 }
 
-/** Takes off the screen the notifications of events deleted, completed or moved to another time. */
-async function removeStaleNotices(native: NonNullable<typeof alarms>) {
+/** Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without notifications. */
+async function removeStaleNotices(native: NonNullable<typeof alarms>, calendarById: Map<string, Calendar>) {
   const stale: string[] = [];
   for (const { tag, source, start } of await native.eventNotices()) {
-    if (!startsAt((await loadEntryContext(source)).entry, start)) stale.push(tag);
+    const { entry } = await loadEntryContext(source);
+    const calendar = calendarById.get(entry?.calendarId ?? '');
+    if (!startsAt(entry, start) || (calendar && !calendarNotifies(calendar))) stale.push(tag);
   }
   if (stale.length) await native.removeEventNotices(stale);
 }
@@ -184,11 +190,12 @@ export function configureAlerts() {
       const mode = effectiveMode(entry, calendar);
       if (mode === 'silent') continue;
       const calendarLabel = reminderCalendarLabel(calendar);
+      const notifies = notifiesPhone(entry, calendar);
       let cached = planned.get(entry);
-      if (!cached || cached.mode !== mode || cached.calendarLabel !== calendarLabel || cached.zone !== now.zoneName || +now < cached.from || +now >= cached.until) {
+      if (!cached || cached.mode !== mode || cached.calendarLabel !== calendarLabel || cached.notifies !== notifies || cached.zone !== now.zoneName || +now < cached.from || +now >= cached.until) {
         const plan = planEntryAlerts(entry, calendar, now);
         const until = plan.jobs.reduce((next, job) => Math.min(next, job.at), plan.replenishAt ?? Infinity);
-        cached = { mode, calendarLabel, zone: now.zoneName, from: +now, until, plan };
+        cached = { mode, calendarLabel, notifies, zone: now.zoneName, from: +now, until, plan };
         planned.set(entry, cached);
       }
       for (const job of cached.plan.jobs) {
@@ -196,8 +203,8 @@ export function configureAlerts() {
       }
       if (cached.plan.replenishAt !== undefined) replenishAt = Math.min(replenishAt ?? Infinity, cached.plan.replenishAt);
       const timing = timingFingerprint(entry);
-      const notification = entryAlerts(entry, calendar).notification;
-      if (notification) {
+      // An alarm shares this signature: turning its agenda's notifications off must not end its snooze.
+      if (mode === 'alarm' ? entryAlerts(entry, calendar).notification : notifies) {
         signatures[entry.id] = cachedFingerprint(entry, entry.id, () => [timing, entry.offsets, entry.notificationTime ?? entry.alarmTime]);
       }
       if (mode !== 'alarm') continue;
@@ -223,7 +230,7 @@ export function configureAlerts() {
     // From here on the plan just sent rings them, so Android drops its own copies.
     if (fromNotifications.length) await native.acknowledgeQuickAlarms(fromNotifications);
     // The alerts are already armed: a notification left on screen is not a failure of the plan.
-    await removeStaleNotices(native).catch(() => undefined);
+    await removeStaleNotices(native, calendarById).catch(() => undefined);
     return status;
   });
   queue = update.catch(() => null);

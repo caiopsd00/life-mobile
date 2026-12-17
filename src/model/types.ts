@@ -22,6 +22,11 @@ export type Calendar = {
   preferred?: boolean;
   /** Fora do escritório is recorded in this agenda. */
   outOfOffice?: boolean;
+  /**
+   * The user's choice on whether its commitments notify on the phone; see `calendarNotifies` for agendas without one. Their
+   * own settings stay the same, and their alarms still ring.
+   */
+  notify?: boolean;
   /** Copied from an .ics file: it shows events but does not receive new ones. */
   imported?: boolean;
   /** What new commitments of this agenda start with, where it differs from the general defaults. */

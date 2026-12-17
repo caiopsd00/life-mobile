@@ -1,16 +1,16 @@
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
-import { freshEntry } from '../src/model';
+import { type Calendar, freshEntry } from '../src/model';
 
-const mocks = vi.hoisted(() => ({ replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
+const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
   acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
 vi.mock('../src/storage', () => ({
-  loadOverview: async () => ({ calendars: [], revision: 0 }), loadAlarmEntries: mocks.entries, loadDisplaySettings: mocks.display,
+  loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, loadDisplaySettings: mocks.display,
   loadEntryContext: mocks.context, saveEntry: mocks.save,
 }));
-afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.calendars = []; });
 
 it('manda a soneca padrão do app em cada despertador, para a fila nativa juntar sonecas', async () => {
   vi.useFakeTimers({ now: DateTime.fromISO('2027-01-07T06:00', { zone: 'America/Sao_Paulo' }).toMillis(), toFake: ['Date'] });
@@ -106,4 +106,32 @@ it('tira da barra só a notificação de evento excluído, concluído ou movido;
   const { configureAlerts } = await import('../src/alarms/alarms');
   await configureAlerts();
   expect(mocks.removeNotices.mock.calls).toEqual([[['movido', 'excluido', 'concluido']]]);
+});
+
+it('agenda sem notificações cala só os avisos dela, tira da barra os que já estavam e mantém os despertadores e a soneca', async () => {
+  const zone = 'America/Sao_Paulo';
+  vi.useFakeTimers({ now: +DateTime.fromISO('2027-01-07T06:00', { zone }), toFake: ['Date'] });
+  const agenda = (id: string, notify?: boolean): Calendar => ({ id, name: id, color: '#fff', mode: 'silent', visible: true, notify });
+  const event = (id: string, calendarId: string) => ({ ...freshEntry(id, calendarId, '2027-01-08'), zone, mode: 'notification' as const, offsets: [30] });
+  const entries = [event('aviso', 'trabalho'), { ...event('desperta', 'trabalho'), mode: 'alarm' as const, notifyWithAlarm: true, alarmNoticeOffset: null },
+    event('outro', 'pessoal')];
+  mocks.entries.mockResolvedValue(entries);
+  mocks.quick.mockReturnValue([]);
+  mocks.context.mockImplementation(async (id: string) => ({ entry: entries.find(entry => entry.id === id) }));
+  mocks.notices.mockResolvedValue(entries.map(entry => ({ tag: entry.id, source: entry.id, start: +DateTime.fromISO(`2027-01-08T${entry.startTime}`, { zone }) })));
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const plan = async (notify?: boolean) => {
+    mocks.calendars = [agenda('trabalho', notify), agenda('pessoal')];
+    await configureAlerts();
+    const [jobs, signatures] = mocks.replacePlan.mock.lastCall!.slice(0, 2).map(value => JSON.parse(value));
+    return { jobs: jobs.map((job: { source: string; mode: string }) => `${job.source}:${job.mode}`).sort(), signatures };
+  };
+  const before = await plan();
+  expect(before.jobs).toEqual(['aviso:notification', 'desperta:alarm', 'desperta:notification', 'outro:notification']);
+  expect(mocks.removeNotices).not.toHaveBeenCalled();
+  const off = await plan(false);
+  expect(off.jobs).toEqual(['desperta:alarm', 'outro:notification']);
+  expect(off.signatures).toEqual({ desperta: before.signatures.desperta, outro: before.signatures.outro });
+  expect(mocks.removeNotices.mock.calls).toEqual([[['aviso', 'desperta']]]);
+  expect(await plan(true)).toEqual(before);
 });

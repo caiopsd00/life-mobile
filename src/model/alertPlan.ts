@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { findImportedOccurrences } from './icalSchedule';
 import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm, skipsDay } from './alarmSettings';
 import { civil, dayKey, zoned } from './dates';
-import { effectiveMode, entryAlerts, notificationClock } from './entries';
+import { effectiveMode, notificationClock, notifiesPhone } from './entries';
 import { entryOccurrences, localOccurrences } from './recurrence';
 import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence } from './types';
 
@@ -148,7 +148,7 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
   const offsets = e.offsets.length ? [...new Set(e.offsets)] : [0];
   const settings = { source: e.id, title: e.title, vibrate: e.vibrate, snooze: e.snooze, sound: e.sound };
   const limit = alertReserve + 1;
-  const notifications: AlertJob[] = !entryAlerts(e, calendar).notification ? [] : offsets.flatMap(offset =>
+  const notifications: AlertJob[] = !notifiesPhone(e, calendar) ? [] : offsets.flatMap(offset =>
     reserve(upcomingFirings(e, now, notificationClock(e), offset, limit), horizon).map(({ at, key, item }) => ({
       ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
       reminder: {

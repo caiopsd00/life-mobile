@@ -113,7 +113,7 @@ it('sincroniza todos os avisos de tela, os detalhes de participantes e múltiplo
   const [entry] = projected.entries;
   expect(entry).toMatchObject({ mode: 'notification', offsets: [1440, 2880, 4320, 40320], meeting: event.hangoutLink,
     guests: attendees[0].email, googleDetails: { attendees, attachments, reminders, organizer: event.organizer, color: '#102030' } });
-  expect(alertJobs([entry], [projected.calendar], DateTime.fromISO('2027-03-01T00:00Z'))).toHaveLength(4);
+  expect(alertJobs([entry], [{ ...projected.calendar, notify: true }], DateTime.fromISO('2027-03-01T00:00Z'))).toHaveLength(4);
   expect(projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: false } }]).entries[0].mode).toBe('silent');
   const inherited = projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: true } }]).entries[0];
   // A reminder 30 minutes before an all-day event is 1 day before at 23:30, as Google Agenda shows it.

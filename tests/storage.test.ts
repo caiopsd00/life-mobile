@@ -572,9 +572,9 @@ it('aplica o padrão da agenda só aos eventos do Google que chegam depois da pr
   const weekly: GoogleEvent = { ...single('weekly'), recurrence: ['RRULE:FREQ=WEEKLY;COUNT=5'] };
   const apart: GoogleEvent = { ...single('weekly_2'), iCalUID: 'weekly-uid', recurringEventId: 'weekly',
     originalStartTime: at('2035-03-13', '10:00'), start: at('2035-03-13', '15:00'), end: at('2035-03-13', '15:30') };
-  const sync = async (events: GoogleEvent[]) => {
+  const sync = async (events: GoogleEvent[], primaryEmail: string | undefined = google.id) => {
     const projection = projectGoogleCalendar(google, events);
-    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: google.defaultReminders }, projection.calendar, { events, entries: projection.entries });
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', primaryEmail, defaults: google.defaultReminders }, projection.calendar, { events, entries: projection.entries });
     return Object.fromEntries(await Promise.all(projection.entries.map(async ({ id, googleEventId }) => [googleEventId!, (await storage.loadEntryContext(id)).entry!])));
   };
   await storage.connectGoogleAccount(email);
@@ -600,6 +600,34 @@ it('aplica o padrão da agenda só aos eventos do Google que chegam depois da pr
   for (const id of ['novo', 'weekly_2']) expect(eventAlarms(changed[id])).toMatchObject([{ alarmOffset: 45, rampSeconds: 90 }]);
   expect(changed.weekly_2).toMatchObject({ startTime: '15:00', offsets: [10, 30], mode: 'alarm', notifyWithAlarm: true });
   await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+});
+
+it('não soma notificação nem despertador do padrão geral ao que chega na agenda de um contato', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { entryAlerts } = await import('../src/model');
+  const { creationDefaults } = await import('../src/settings/creationDefaults');
+  const { defaultDisplaySettings } = await import('../src/settings/displaySettings');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'contato@example.com', summary: 'Contato', accessRole: 'reader', defaultReminders: [] };
+  const single = (id: string): GoogleEvent => ({ id, iCalUID: `${id}-uid`, summary: id, start: { dateTime: '2035-03-06T10:00:00-03:00', timeZone: 'America/Sao_Paulo' },
+    end: { dateTime: '2035-03-06T10:30:00-03:00', timeZone: 'America/Sao_Paulo' } });
+  const alertsAfterSync = async (...ids: string[]) => {
+    const events = ids.map(single);
+    const projection = projectGoogleCalendar(google, events);
+    await storage.saveGoogleSource({ id: google.id, email, rank: 1, token: 'cursor', primaryEmail: email, defaults: [] }, projection.calendar, { events, entries: projection.entries });
+    const last = projection.entries.find(entry => entry.googleEventId === ids.at(-1))!;
+    return entryAlerts((await storage.loadEntryContext(last.id)).entry!);
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.saveDisplaySettings({ ...defaultDisplaySettings, defaults: creationDefaults({ event: { wake: true } }) });
+  await alertsAfterSync('antigo');
+  await expect(alertsAfterSync('antigo', 'novo')).resolves.toEqual({ alarm: false, notification: false });
+
+  // Turned on in the agenda itself, they apply to what arrives from then on.
+  const [contact] = (await storage.loadOverview()).calendars;
+  await storage.saveCalendar({ ...contact, defaults: { event: { wake: true } } });
+  await expect(alertsAfterSync('antigo', 'novo', 'depois')).resolves.toEqual({ alarm: true, notification: false });
 });
 
 it('leva o despertador da série às ocorrências que o Google guarda à parte, as de agora e as que chegarem depois', async () => {
