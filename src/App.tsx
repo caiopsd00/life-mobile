@@ -45,14 +45,16 @@ import { useReview } from './review/useReview';
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
 const Assistant = lazy(() => import('./assistant/Assistant').then(module => ({ default: module.Assistant })));
+const AirDomoPanel = lazy(() => import('./airDomo/AirDomoPanel').then(module => ({ default: module.AirDomoPanel })));
 
-type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'profile';
+type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'airDomo' | 'profile';
 const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   agenda: { name: 'Agenda', short: 'Agenda', icon: 'calendar-outline' },
   timeline: { name: 'Cronograma', short: 'Cronograma', icon: 'git-commit-outline' },
   alarms: { name: 'Despertadores', short: 'Despertador', icon: 'alarm-outline' },
   calendars: { name: 'Agendas', short: 'Agendas', icon: 'calendar-number-outline' },
   assistant: { name: 'Assistente', short: 'Assistente', icon: 'sparkles-outline' },
+  airDomo: { name: 'Air Domo', short: 'Air Domo', icon: 'home-outline' },
   profile: { name: 'Meu perfil', short: 'Perfil', icon: 'person-circle-outline' },
 };
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
@@ -115,6 +117,8 @@ function Workspace({ account, accountChanged, leave }: {
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
   const [drawer, setDrawer] = useState(false);
+  const [airDomoReload, setAirDomoReload] = useState(0);
+  const [airDomoEditing, setAirDomoEditing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
   const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
@@ -292,6 +296,7 @@ function Workspace({ account, accountChanged, leave }: {
     if (p === 'agenda') setAgendaVisited(true);
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
     if (p === 'calendars' && page !== 'calendars') setCalendarTab('list');
+    if (p === 'airDomo') setAirDomoEditing(false);
     setPage(p); setDrawer(false); setEditor(undefined);
   };
   const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
@@ -384,6 +389,7 @@ function Workspace({ account, accountChanged, leave }: {
         <ErrorLabel message={lockError} />
         <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
+        <DrawerItem icon={nav.airDomo.icon} label={nav.airDomo.name} onPress={() => navigate('airDomo')} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -401,6 +407,10 @@ function Workspace({ account, accountChanged, leave }: {
       <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
         onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
+      {!covered && page === 'airDomo' && !airDomoEditing && <>
+        <IconButton icon="refresh" label="Recarregar painel" onPress={() => setAirDomoReload(value => value + 1)} />
+        <IconButton icon="link-outline" label="Endereço do painel" onPress={() => setAirDomoEditing(true)} />
+      </>}
       {!covered && <View style={{ marginLeft: 4 }}><ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} /></View>}
     </View>
     {plan.error && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
@@ -433,6 +443,7 @@ function Workspace({ account, accountChanged, leave }: {
               google.sendOutbox();
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
+          {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}

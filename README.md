@@ -90,6 +90,10 @@ Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico lo
 
 No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correção de horário em mensagens separadas, uma conversa longa o bastante para gerar o resumo, o ditado e o envio de uma imagem e um PDF. Troque de modelo e de nível e confira o custo em cada resposta e o total na barra. Feche e reabra o app para conferir o histórico. Troque de perfil para validar o isolamento das conversas.
 
+## Painel do Air Domo
+
+No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda no Mac (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do Mac, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, o Mac pode estar desligado, fora do carregador ou com o painel fechado.
+
 ## Organização do código
 
 `src/` é dividido por assunto, e cada pasta guarda as telas e as regras dela:
@@ -98,6 +102,7 @@ No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correç�
 - `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
 - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
 - `assistant/`: conversa, propostas e custos do Assistente.
+- `airDomo/`: a tela que abre o painel do Air Domo.
 - `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
 - `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
 
