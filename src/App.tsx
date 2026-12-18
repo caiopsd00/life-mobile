@@ -42,6 +42,7 @@ import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from './airDomo/panelApi';
+import { resumeAirDomoWatch } from './airDomo/addressStore';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
@@ -132,6 +133,7 @@ function Workspace({ account, accountChanged, leave }: {
   // Mount the views only with the saved settings, so the agenda does not load twice.
   const [displayLoaded, setDisplayLoaded] = useState(false);
   const displayChanged = useRef(false);
+  useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
   useEffect(() => {
     let disposed = false;
     void db.loadDisplaySettings().then(saved => {
