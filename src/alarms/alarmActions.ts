@@ -63,8 +63,10 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
     async dismiss(cards: AlarmCardState[], left = 0) {
       const upcoming = cards.filter(card => card.snoozedUntil === undefined);
       const job = async () => {
-        await save(upcoming, (entry, alarm) => dismissNextRing(entry, alarm,
-          upcoming.find(card => card.entry.id === entry.id && card.alarm.id === alarm.id)!.nextDay!));
+        // Each card skips its own day: in "Só próximos" two rings of one alarm can be chosen together.
+        const changed = new Map<string, Entry>();
+        for (const card of upcoming) changed.set(card.entry.id, dismissNextRing(changed.get(card.entry.id) ?? card.entry, card.alarm, card.nextDay!));
+        for (const entry of changed.values()) await db.saveEntry(entry);
         await dismissRings(cards);
       };
       await (upcoming.length ? write(job) : job());
@@ -85,9 +87,10 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
       if (!moved.length) throw new Error('Nenhum despertador deslocado.');
       changedTo('deslocado', moved[0].to, moved.length, moves.length - moved.length, async () => {
         let undone = true;
-        for (const { source, at, to, waiting } of moved) {
-          // Once its time passed the ring could not go back: it keeps the new time, never lost.
-          if (!(at > Date.now() && await (waiting ? alarms?.moveAlarm(source, to, at) : alarms?.cancelSnooze(source)))) undone = false;
+        for (const { source, at, to } of moved) {
+          // Only this ring goes back, to the time it had: a moved one returns to its own time and stops waiting, while other
+          // snoozes or moved rings of the same alarm stay. Once that time passed it keeps the new one, never lost.
+          if (!(at > Date.now() && await alarms?.moveAlarm(source, to, at))) undone = false;
         }
         return undone;
       });
@@ -106,8 +109,14 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         return undone;
       });
     },
-    async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo') {
-      const snoozed = active ? [] : cards.filter(card => card.snoozedUntil !== undefined);
+    /** `waits`: every snoozed or moved ring waiting in Android; switching off dismisses all of these alarms', not only the first. */
+    async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo', waits: readonly { source: string; at: number }[] = []) {
+      const pending = new Map(cards.filter(card => card.snoozedUntil !== undefined).map(card => [`${card.source}:${card.snoozedUntil}`, card]));
+      for (const wait of waits) {
+        const card = cards.find(item => item.source === wait.source);
+        if (card) pending.set(`${wait.source}:${wait.at}`, { ...card, snoozedUntil: wait.at });
+      }
+      const snoozed = active ? [] : [...pending.values()];
       await write(async () => {
         await save(cards, (entry, alarm) => setAlarmActive(entry, alarm, active));
         if (active) for (const card of cards) await alarms?.restoreDispensed(card.source);
@@ -120,11 +129,11 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         : active ? activationNotice(setAlarmActive(entry, alarm, true), alarm.id) : `Despertador das ${time} desativado`;
       notify({ text, undo: notice === 'undo' ? undo(cards, snoozed) : undefined });
     },
-    /** Takes a moved ring back to the alarm's own time, when it is still ahead. */
-    undoMove: (source: string) => write(async () => {
-      await alarms?.cancelSnooze(source);
-      await alarms?.restoreDispensed(source);
-    }),
+    /** Takes one moved ring, waiting at `at`, back to the alarm's own time `own`; other waiting rings of the alarm stay. */
+    async undoMove(source: string, at: number, own: number) {
+      if (!await alarms?.moveAlarm(source, at, own)) throw new Error('O horário normal já passou.');
+      queueChanged();
+    },
     edit: (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry) => write(() => save(cards, change)),
     /** The alarms go one by one; undoing puts them back in the opposite order, so those of one commitment return as they were. */
     async remove(cards: AlarmRef[]) {

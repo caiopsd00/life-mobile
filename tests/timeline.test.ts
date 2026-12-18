@@ -8,7 +8,7 @@ import {
 } from '../src/model';
 import {
   barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
-  timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
+  timelineBar, timelineDragSnap, timelineNow, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
 } from '../src/timeline/timelineView';
 
 const zone = 'America/Sao_Paulo';
@@ -139,4 +139,15 @@ it('com o mesmo início, mostra primeiro o que termina antes, e arrasta por dia 
   expect(timelineDragSnap('days', 44)!.snap(100)).toEqual({ days: 2, minutes: 0 });
   expect(timelineDragSnap('hours', 48)!.snap(-40)).toEqual({ days: 0, minutes: -45 });
   expect(timelineDragSnap('months', 72)).toBeUndefined();
+});
+
+it('desenha as barras e a linha de agora pelo horário, com um mínimo para o que é rápido', () => {
+  const days = timelineBoundaries(DateTime.fromISO('2026-12-17T00:00', { zone }), 'days');
+  const at = (text: string) => DateTime.fromISO(text, { zone });
+  // From 14:00 on the 17th to 11:00 on the 18th, in columns of 68: the bar ends before the line of 17:00.
+  const bar = timelineBar(at('2026-12-17T14:00'), at('2026-12-18T11:00'), days, 68);
+  expect([bar.left, bar.width].map(value => Math.round(value * 100) / 100)).toEqual([39.67, 59.5]);
+  expect(timelineNow(at('2026-12-18T17:00'), days, 68)).toBeCloseTo(68 + 68 * 17 / 24);
+  expect(timelineBar(at('2026-12-19T19:00'), at('2026-12-19T20:00'), days, 68).width).toBe(16);
+  expect(timelineNow(at('2026-12-16T23:00'), days, 68)).toBeUndefined();
 });

@@ -75,7 +75,8 @@ it('desloca para antes ou depois sem confirmar e desfaz: o toque volta ao própr
   expect(notice!.text).toMatch(/^2 despertadores deslocados para .* · 1 não pôde mudar$/);
   mocks.calls = [];
   await notice!.undo!();
-  expect(mocks.calls).toEqual(['volta toque', `desloca soneca ${to} ${at}`]);
+  // Só esses toques voltam: outra soneca do mesmo despertador fica.
+  expect(mocks.calls).toEqual([`desloca toque ${to} ${at}`, `desloca soneca ${to} ${at}`]);
   // Com o horário anterior já passado, o toque fica no novo em vez de se perder.
   await actions.move([move('toque', false, Date.now() - 1)]);
   mocks.calls = [];
@@ -99,4 +100,36 @@ it('reativa hoje só o despertador que já passou, sem mexer na agenda, e desfaz
   expect([...mocks.entries.values()]).toEqual([once, meeting]);
   await notice!.undo!();
   expect(mocks.calls.at(-1)).toBe('volta passou');
+});
+
+it('volta ao horário normal só o toque deslocado escolhido', async () => {
+  const at = Date.now() + 3_600_000;
+  const own = at - 1_800_000;
+  mocks.calls = [];
+  await actions.undoMove('toque', at, own);
+  expect(mocks.calls).toEqual([`desloca toque ${at} ${own}`]);
+  await expect(actions.undoMove('preso', at, own)).rejects.toThrow();
+});
+
+it('dispensa juntos dois toques do mesmo despertador, cada um no seu dia, e desfaz os dois', async () => {
+  const daily: Entry = { ...freshEntry('diario', null, day, 'alarm'), startTime: '11:00', endTime: '11:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  mocks.entries = new Map([[daily.id, daily]]);
+  const [card] = alarmCards([daily], now);
+  const tomorrow = now.plus({ days: 1 }).toFormat('yyyy-MM-dd');
+  const later = { ...card, key: `diario@2`, nextAt: card.nextAt! + 86_400_000, nextDay: tomorrow };
+  await actions.dismiss([card, later]);
+  expect(mocks.entries.get('diario')!.skipDay).toBe(`${day} ${tomorrow}`);
+  await notice!.undo!();
+  expect(mocks.entries.get('diario')!.skipDay ?? '').toBe('');
+});
+
+it('ao desativar, dispensa todos os toques que esperavam do despertador, também os deslocados, e desfaz todos', async () => {
+  const first = +now.plus({ minutes: 20 });
+  const moved = +now.plus({ days: 1, hours: 2 });
+  const card = cards(first).find(item => item.source === 'once')!;
+  await actions.setActive([card], false, 'undo', [{ source: 'once', at: first }, { source: 'once', at: moved }, { source: 'outro', at: moved }]);
+  expect(mocks.calls).toEqual([`dispensa once ${first}`, `dispensa once ${moved}`]);
+  mocks.calls = [];
+  await notice!.undo!();
+  expect(mocks.calls).toEqual([`desfaz once ${first}`, `desfaz once ${moved}`]);
 });

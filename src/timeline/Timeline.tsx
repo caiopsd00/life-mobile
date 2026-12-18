@@ -16,7 +16,7 @@ import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle,
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import {
-  barScrollTarget, offscreenRanges, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow,
+  barScrollTarget, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
   timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
 } from './timelineView';
 
@@ -80,13 +80,18 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
       boundaries, filters.statuses, t.accent));
   const items = range.value ?? empty;
   const start = boundaries[0];
-  const end = boundaries[boundaries.length - 1];
   const columns = boundaries.slice(0, -1);
   const width = col * columns.length;
   const snap = timelineDragSnap(scale, col);
   const drag = useMemo<DragControl | undefined>(() => snap && move && ({ columnWidth: col, hourHeight: 0, ...snap,
     start: () => setDragging(true), end: () => setDragging(false), drop: moving.request }), [scale, col, move, moving.request]);
-  const marker = +today >= +start && +today < +end ? timelineOffset(today, boundaries) * col : undefined;
+  // The line follows the clock, so a commitment that already ended is left behind it.
+  const [clock, setClock] = useState(() => DateTime.local());
+  useEffect(() => {
+    const timer = setInterval(() => setClock(DateTime.local()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const marker = timelineNow(clock, boundaries, col);
   // Column labels go through Intl; they only change with the period and scale.
   const headers = useMemo(() => columns.map(date => {
     const local = date.setLocale('pt-BR');
@@ -247,8 +252,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
               const key = occurrenceStatusKey(item);
               const title = timelineTitle(item.entry);
               const status = eventStatuses[eventStatus(item.entry, key)];
-              const left = Math.min(width - 32, timelineOffset(item.start, boundaries) * col);
-              const barWidth = Math.min(width - left - 2, Math.max(32, timelineOffset(item.end, boundaries) * col - left));
+              const { left, width: barWidth } = timelineBar(item.start, item.end, boundaries, col);
               const externalLabel = barWidth < 108 && left + barWidth + 75 < width;
               const { leftFrom, rightUntil } = offscreenRanges(left + 1, barWidth, viewport);
               const openItem = () => open(item.entry, item.day, key);
