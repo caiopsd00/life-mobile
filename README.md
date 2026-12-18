@@ -94,7 +94,7 @@ No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correç�
 
 No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda no Mac (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do Mac, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, o Mac pode estar desligado, fora do carregador ou com o painel fechado.
 
-**Sincronizar reservas**, no topo da tela, pede ao painel as reservas e os bloqueios de hoje em diante e mostra o que falta na agenda do dono: a agenda chamada Dono ou a escolhida ali, entre as agendas do Google que recebem eventos do Life. Só depois de "Criar na agenda" os compromissos são criados, das 14:00 da entrada às 11:00 da saída, no Cronograma e com as notificações da agenda. Reservas viram `Nome (Airbnb)`, com telefone, valor pago pelo hóspede, valor recebido e código na descrição; bloqueios viram `Observação (Airbnb)`, ou `Bloqueio (Airbnb)` sem observação. Uma reserva já está na agenda quando um compromisso dela tem o código ou ocupa os mesmos dias; um bloqueio, quando ocupa os mesmos dias.
+No painel, abaixo do resultado da etapa 0 ("Usar esses itens para atualizar a agenda") ou da etapa 2 ("Aplicar na agenda") do Airbnb manual flow, ou das etapas 7 e 8 do Teste Airbnb flow, um botão abre a tela da agenda com aqueles itens, sem buscar de novo. **Comparar com a agenda** mostra o que falta criar e o que ajustar na agenda do domo. Ela é escolhida no campo "Agenda do domo", entre as agendas do Google que recebem eventos do Life, e fica salva no aparelho; até a primeira escolha, vale a única agenda com "domo" no nome. Só depois de "Aplicar na agenda" os compromissos são criados ou ajustados, no Life e daí no Google Agenda, das 14:00 da entrada às 11:00 da saída, no Cronograma e com as notificações da agenda. Reservas viram `Nome (Airbnb)`, com telefone, valor pago pelo hóspede, valor recebido e código na descrição; bloqueios viram `Observação (Bloqueio)`, ou só `Bloqueio` sem observação. Uma reserva já está na agenda quando um compromisso dela tem o código ou ocupa os mesmos dias; um bloqueio, quando ocupa os mesmos dias. Uma alterada leva as datas novas; uma cancelada ganha `(Cancelada)` e como ficou o valor no título, e os valores da descrição mudam. Na etapa 2, o Life avisa ao painel o que aplicou, para não aparecer de novo.
 
 ## Organização do código
 
@@ -104,7 +104,7 @@ No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda n
 - `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
 - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
 - `assistant/`: conversa, propostas e custos do Assistente.
-- `airDomo/`: a tela que abre o painel do Air Domo e a sincronização das reservas com a agenda do dono.
+- `airDomo/`: a tela que abre o painel do Air Domo e a que leva os resultados dele à agenda do domo.
 - `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
 - `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
 
