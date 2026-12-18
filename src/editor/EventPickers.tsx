@@ -38,7 +38,7 @@ export function RepeatField({ entry, imported, change }: {
     { id: 'none', values: simpleRepeat('none') },
     { id: 'daily', values: simpleRepeat('daily') },
     { id: 'weekly', values: simpleRepeat('weekly') },
-    ...(weekday <= 5 ? [{ id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5] }) }] : []),
+    { id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5] }) },
     { id: 'monthly', values: simpleRepeat('monthly') },
     ...weeks.slice(0, 1).map(week => ({ id: 'monthlyWeek', values: simpleRepeat('monthly', { monthlyWeek: week }) })),
     { id: 'yearly', values: simpleRepeat('yearly') },

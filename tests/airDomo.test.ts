@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { panelAddress, samePanel } from '../src/airDomo/address';
+import { panelFileRequest } from '../src/airDomo/panelFileRequest';
 import { bookingsAsChanges, brl, domoCalendar, type PanelBookings, type PanelChange, planChanges } from '../src/airDomo/reservations';
 import type { Calendar, Entry } from '../src/model';
 import { freshEntry } from '../src/model/entries';
@@ -72,4 +73,12 @@ it('ajusta a alterada, marca a cancelada com o valor que ficou e a tira do Crono
   expect(plan.update[1]!.entry.description).toBe('Telefone: x\nO hóspede pagou: R$ 0,00\nVocê recebe: R$ 0,00\nCódigo Airbnb: HMMARIA\nChega tarde');
   expect(plan.update[0]!.label).toBe('Ana Lima (Airbnb) · 22/03 a 24/03 (antes 21/03 a 22/03)');
   expect(plan.present).toEqual([{ key: 'HMSUMIU', label: 'Sumiu (Airbnb) (Cancelada) · 02/01 a 03/01 (não estava na agenda)' }]);
+});
+
+it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', () => {
+  expect(panelFileRequest({ id: 1, type: 'openFile' })).toEqual({ id: 1, type: 'openFile' });
+  expect(panelFileRequest({ id: 2, type: 'saveFile', name: 'agente-de-resposta-2026-12-18-1500.json', text: '{}' })).toMatchObject({ name: 'agente-de-resposta-2026-12-18-1500.json' });
+  expect(panelFileRequest({ id: 3, type: 'saveFile', name: '../../etc/x.sh', text: '{}' })).toMatchObject({ name: 'air-domo.json' });
+  expect([{ type: 'openFile' }, { id: 4, type: 'saveFile', text: 'x'.repeat(1_000_001) }, { id: 5, type: 'apagar' }, null, 'texto'].map(panelFileRequest))
+    .toEqual([undefined, undefined, undefined, undefined, undefined]);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { Calendar, CreationDefaults, Entry } from '../model';
@@ -6,6 +6,8 @@ import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel } from './address';
 import { readPanelAddress, savePanelAddress } from './addressStore';
 import { type AgendaSource, agendaStages } from './panelApi';
+import { panelFileRequest } from './panelFileRequest';
+import { handlePanelFile, panelFileReply } from './panelFiles';
 import { ReservationSync } from './ReservationSync';
 
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
@@ -22,6 +24,7 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calend
   const [address, setAddress] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const page = useRef<WebView<object>>(null);
   useEffect(() => { void readPanelAddress().then(setAddress); }, []);
   // A reload from the header is also a new try after a failure.
   useEffect(() => { setFailed(false); }, [reload]);
@@ -35,7 +38,7 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calend
     <Button title="Tentar de novo" icon="refresh" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} />
     <Button title="Trocar endereço" variant="secondary" onPress={() => edit(true)} />
   </View>;
-  return <WebView key={`${address}:${reload}:${attempt}`} source={{ uri: address }} style={[s.screen, { backgroundColor: t.background }]}
+  return <WebView ref={page} key={`${address}:${reload}:${attempt}`} source={{ uri: address }} style={[s.screen, { backgroundColor: t.background }]}
     startInLoadingState renderLoading={() => <ActivityIndicator style={[StyleSheet.absoluteFill, { backgroundColor: t.background }]} color={t.accent} />}
     setSupportMultipleWindows={false} mixedContentMode="never"
     onShouldStartLoadWithRequest={request => {
@@ -47,6 +50,9 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calend
       // Only the panel's own page opens the agenda, and only says which of its runs to read.
       if (!samePanel(address, event.nativeEvent.url)) return;
       const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string }; } catch { return null; } })();
+      // Exporting and importing the agent's file: the page asks, Android's own pickers choose where, no permission needed.
+      const file = panelFileRequest(message);
+      if (file) { void handlePanelFile(file).then(result => page.current?.injectJavaScript(panelFileReply(file.id, result))); return; }
       if (message?.type === 'agenda' && agendaStages.includes(message.stage!) && Number.isInteger(message.run)) openAgenda({ stage: message.stage!, run: message.run! });
     }}
     onError={() => setFailed(true)} onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }} />;
