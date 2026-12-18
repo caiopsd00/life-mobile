@@ -129,12 +129,11 @@ export function distinctAlarmCards(cards: AlarmCardState[]) {
   return cards.filter(card => shown.has(card));
 }
 
-/** The rings after the card's first one, skipping those already dismissed in Android. */
-function* laterRings(card: AlarmCardState, dispensed: ReadonlySet<string>) {
+/** The alarm's own rings from its next one on, skipping those already dismissed in Android. */
+function* ownRings(card: AlarmCardState, dispensed: ReadonlySet<string>) {
   const { entry, alarm, source, nextAt, nextDay } = card;
   if (nextAt === undefined) return;
-  // A snooze that returns before the next ring makes that ring a second one.
-  if (nextAt !== firstRing(card) && nextAt !== card.original) yield { at: nextAt, day: nextDay! };
+  yield { at: nextAt, day: nextDay! };
   for (const ring of alarmRingsAfter(entry, alarm, DateTime.fromMillis(nextAt))) {
     if (!dispensed.has(alarmDispatchKey(source, ring.at))) yield ring;
   }
@@ -142,14 +141,33 @@ function* laterRings(card: AlarmCardState, dispensed: ReadonlySet<string>) {
 
 /**
  * "Só próximos": every ring of the alarms that will ring, one card per ring, in the order they ring, up to `count`. A
- * repeated alarm shows each of its rings, so the list has no end: it is built only as far as it was scrolled.
+ * repeated alarm shows each of its rings, so the list has no end: it is built only as far as it was scrolled. A snoozed or
+ * moved ring is a card of its own at the time it will ring, as each of `waits` (all of them, even several of one alarm);
+ * the alarm's own rings never carry it, so moving or dismissing a card acts on the ring it shows.
  */
 export function upcomingRingCards(cards: AlarmCardState[], count: number, now: DateTime,
-  isOn: (card: AlarmCardState) => boolean = card => card.active, dispensed: ReadonlySet<string> = new Set()) {
+  isOn: (card: AlarmCardState) => boolean = card => card.active, dispensed: ReadonlySet<string> = new Set(), waits?: readonly Snooze[]) {
   const label = (at: number) => relativeDay(DateTime.fromMillis(at).setZone(now.zone), now);
-  const pending = nextRingCards(cards, isOn).map((card, order) => ({
-    at: firstRing(card)!, order, card: { ...card, dayLabel: label(firstRing(card)!) }, base: card, rest: laterRings(card, dispensed),
-  }));
+  type Pending = { at: number; order: number; card: AlarmCardState; rest?: Generator<{ at: number; day: string }> };
+  const ringCard = (base: AlarmCardState, at: number, day: string, key: string): AlarmCardState => ({
+    ...base, key, nextAt: at, nextDay: day, snoozedUntil: undefined, original: undefined, postponedFrom: undefined,
+    time: DateTime.fromMillis(at).setZone(now.zone).toFormat('HH:mm'), dayLabel: label(at),
+  });
+  const pending: Pending[] = [];
+  nextRingCards(cards, isOn).forEach((card, order) => {
+    if (card.snoozedUntil !== undefined) {
+      const own = waits?.filter(wait => wait.source === card.source);
+      for (const wait of own?.length ? own : [{ source: card.source, at: card.snoozedUntil, original: card.original!, postponedFrom: card.postponedFrom }]) {
+        const shown = DateTime.fromMillis(wait.original).setZone(now.zone);
+        pending.push({ at: wait.at, order, card: { ...card, key: `${card.source}@wait@${wait.at}`, snoozedUntil: wait.at, original: wait.original,
+          postponedFrom: wait.postponedFrom, time: shown.toFormat('HH:mm'), dayLabel: label(wait.at) } });
+      }
+    }
+    const rest = ownRings(card, dispensed);
+    const first = rest.next();
+    if (!first.done) pending.push({ at: first.value.at, order, rest,
+      card: ringCard(card, first.value.at, first.value.day, card.snoozedUntil === undefined ? card.source : `${card.source}@${first.value.at}`) });
+  });
   const shown: AlarmCardState[] = [];
   while (shown.length < count && pending.length) {
     let index = 0;
@@ -158,11 +176,9 @@ export function upcomingRingCards(cards: AlarmCardState[], count: number, now: D
     }
     const item = pending[index];
     shown.push(item.card);
-    const next = item.rest.next();
-    if (next.done) { pending.splice(index, 1); continue; }
-    const at = DateTime.fromMillis(next.value.at).setZone(now.zone);
-    pending[index] = { ...item, at: next.value.at, card: { ...item.base, key: `${item.base.source}@${next.value.at}`, nextAt: next.value.at, nextDay: next.value.day,
-      snoozedUntil: undefined, original: undefined, postponedFrom: undefined, time: at.toFormat('HH:mm'), dayLabel: label(next.value.at) } };
+    const next = item.rest?.next();
+    if (!next || next.done) { pending.splice(index, 1); continue; }
+    pending[index] = { ...item, at: next.value.at, card: ringCard(item.card, next.value.at, next.value.day, `${item.card.source}@${next.value.at}`) };
   }
   return shown;
 }

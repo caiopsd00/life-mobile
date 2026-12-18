@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, Text, View } from 'react-native';
 import { occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
@@ -31,14 +31,20 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const [loading, setLoading] = useState<'past' | 'future'>();
   const [error, setError] = useState<string>();
   const busy = useRef(false);
-  // The past comes in above what is on screen; the list then moves down by what grew, so the same day stays in place.
   const list = useRef<SectionList<AgendaListRow, AgendaListSection>>(null);
-  const scrolled = useRef(0);
-  const contentHeight = useRef(0);
-  const prepended = useRef(false);
-  // The first past read lands with estimated heights; the list then goes to the first day, measured.
-  const anchored = useRef(false);
-  const retries = useRef(0);
+  // Until the user scrolls, the first day (in a search, today's line) is kept at the top: the past comes in above it, page after page.
+  const touched = useRef(false);
+  const [opening] = useState(start);
+  const [height, setHeight] = useState(0);
+  const box = useRef<ComponentRef<typeof View>>(null);
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const offset = useRef(0);
+  const keepFirstDay = () => requestAnimationFrame(() => {
+    if (touched.current || !anchor.current || !box.current) return;
+    box.current.measure((_x, _y, _w, _h, _px, top) => anchor.current?.measure((_ax, _ay, _aw, _ah, _apx, at) => {
+      if (Math.abs(at - top) > 1) list.current?.getScrollResponder()?.scrollTo({ y: Math.max(0, offset.current + at - top), animated: false });
+    }));
+  });
   const current = useRef({ range, ends });
   current.current = { range, ends };
   const read = useCallback((from: DateTime, to: DateTime) => agendaRange(from, to, revision, calendars, selection, query, color),
@@ -63,7 +69,6 @@ export function AgendaList({ start, revision, calendars, selection, query, color
         for (const item of found) merged.set(item.key, item);
         return merged;
       });
-      if (side === 'past') prepended.current = true;
       setRange({ from, to });
       if (!found.length) setEnds(previous => ({ ...previous, [side]: true }));
     } catch {
@@ -85,12 +90,6 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   }, [revision, read]);
 
   const sections = useMemo(() => agendaListSections(items.values(), range.from, range.to), [items, range]);
-  const shownSections = useRef(sections);
-  shownSections.current = sections;
-  const goToStart = () => {
-    const sectionIndex = shownSections.current.findIndex(section => section.day >= start);
-    if (sectionIndex > 0) list.current?.scrollToLocation({ sectionIndex, itemIndex: 0, viewPosition: 0, animated: false });
-  };
   const onViewable = useRef(({ viewableItems }: { viewableItems: { item?: AgendaListRow | null }[] }) => {
     const top = viewableItems.find(token => token.item)?.item;
     if (top) topDay.current?.(top.day);
@@ -98,39 +97,45 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const topDay = useRef(onTopDay);
   topDay.current = onTopDay;
   const todayKey = today();
+  // Today's line: above the first day from today on, so the past is above it and the future below; with nothing ahead, at the end.
+  const lineDay = sections.find(section => section.day >= todayKey)?.day;
+  // The day the list opened on: `start` then follows the day at the top, as the header's month does.
+  const firstDay = sections.find(section => section.day >= opening)?.day;
   const empty = ends.future && ends.past && !sections.length;
-  return <SectionList<AgendaListRow, AgendaListSection> style={s.screen} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 96, gap: 6 }}
+  return <View ref={box} style={s.screen} collapsable={false}><SectionList<AgendaListRow, AgendaListSection> style={s.screen} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 96, gap: 6 }}
     sections={sections} keyExtractor={row => row.key} stickySectionHeadersEnabled keyboardShouldPersistTaps="handled"
-    ref={list} scrollEventThrottle={16} onScroll={event => { scrolled.current = event.nativeEvent.contentOffset.y; }}
-    onContentSizeChange={(_, height) => {
-      const grew = height - contentHeight.current;
-      contentHeight.current = height;
-      if (!prepended.current) return;
-      prepended.current = false;
-      if (grew <= 0) return;
-      list.current?.getScrollResponder()?.scrollTo({ y: scrolled.current + grew, animated: false });
-      if (anchored.current) return;
-      anchored.current = true;
-      requestAnimationFrame(goToStart);
-    }}
-    // The day is near the screen by then; it fails only until its row is measured, a moment later.
-    onScrollToIndexFailed={() => { if (retries.current++ < 8) setTimeout(goToStart, 80); }}
+    ref={list} onScrollBeginDrag={() => { touched.current = true; }} onLayout={event => setHeight(event.nativeEvent.layout.height)}
+    scrollEventThrottle={16} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} onContentSizeChange={keepFirstDay}
     onStartReached={() => void extend('past')} onStartReachedThreshold={0.5}
     onEndReached={() => void extend('future')} onEndReachedThreshold={0.5}
     onViewableItemsChanged={onViewable} viewabilityConfig={{ itemVisiblePercentThreshold: 10 }}
-    renderSectionHeader={({ section }) => <DayHeader day={section.day} today={section.day === todayKey} />}
+    renderSectionHeader={({ section }) => <View ref={section.day === firstDay ? anchor : undefined} collapsable={false} style={{ backgroundColor: t.background }}>
+      {section.day === lineDay && <TodayLine />}
+      <DayHeader day={section.day} today={section.day === todayKey} />
+    </View>}
     renderItem={({ item }) => <ListRow row={item} open={open} />}
     ListHeaderComponent={<View style={{ height: 28, justifyContent: 'center' }}>{loading === 'past' ? <ActivityIndicator color={t.accent} size="small" />
       : ends.past && sections.length ? <Txt muted size={12}>{query ? 'Nada mais encontrado antes.' : 'Nenhum compromisso antes.'}</Txt> : null}</View>}
-    ListFooterComponent={<>
+    // A search may find little ahead: room below lets today's line still reach the top of the screen.
+    ListFooterComponent={<View ref={firstDay ? undefined : anchor} collapsable={false} style={{ minHeight: query ? height : 0 }}>
+      {!lineDay && ends.future && sections.length > 0 && <TodayLine />}
       {error && <View style={s.row}><ErrorLabel message={error} /><Chip text="Tentar novamente" onPress={() => void extend(loading ?? 'future')} /></View>}
       {loading === 'future' && <ActivityIndicator color={t.accent} style={{ marginTop: 8 }} />}
-    </>}
+    </View>}
     ListEmptyComponent={empty || (ends.future && !loading && !sections.length) ? <Card>
       <Txt bold>{query ? 'Nada encontrado' : 'Nenhum compromisso por perto'}</Txt>
       <Txt muted>{ends.past ? query ? 'Confira o texto da busca ou os filtros.' : 'Você pode criar um evento ou mudar os filtros.'
         : 'Role para cima para ver os dias anteriores.'}</Txt>
-    </Card> : undefined} />;
+    </Card> : undefined} /></View>;
+}
+
+/** The line of today, in the app's color, as calendar apps mark the present moment. */
+function TodayLine() {
+  const t = useTheme();
+  return <View accessible accessibilityLabel="Hoje" style={[s.row, { gap: 0, paddingTop: 12 }]}>
+    <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.accent }} />
+    <View style={{ flex: 1, height: 2, backgroundColor: t.accent }} />
+  </View>;
 }
 
 function DayHeader({ day, today: isToday }: { day: string; today: boolean }) {

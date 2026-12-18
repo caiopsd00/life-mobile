@@ -87,6 +87,20 @@ export function timelineBoundaries(first: DateTime, scale: TimelineScale): DateT
   return [start, ...Array.from({ length: columnCounts[scale] }, (_, i) => aligned.plus({ [scale]: i + 1 }))];
 }
 
+/** The narrowest bar: a quick commitment keeps its place by the clock and still shows, at about a quarter of a day's column. */
+export const timelineMinBar = 16;
+
+/** Where a commitment's bar starts and how wide it is, in proportion to its times, never narrower than `timelineMinBar`. */
+export function timelineBar(start: DateTime, end: DateTime, boundaries: DateTime[], column: number) {
+  const width = column * (boundaries.length - 1);
+  const left = Math.min(width - timelineMinBar, timelineOffset(start, boundaries) * column);
+  return { left, width: Math.min(width - left - 2, Math.max(timelineMinBar, timelineOffset(end, boundaries) * column - left)) };
+}
+
+/** The line of the present moment, by the clock, while it falls inside the period shown. */
+export const timelineNow = (now: DateTime, boundaries: DateTime[], column: number) =>
+  +now >= +boundaries[0] && +now < +boundaries[boundaries.length - 1] ? timelineOffset(now, boundaries) * column : undefined;
+
 export function timelineOffset(instant: DateTime, boundaries: DateTime[]): number {
   const value = +instant;
   const index = boundaries.findIndex(boundary => +boundary > value) - 1;

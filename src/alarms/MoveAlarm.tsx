@@ -40,7 +40,7 @@ function MoveDialog({ title, text, from, movesTo, several, apply, undo, close }:
     </View>
     {past && <Txt muted size={12}>Escolha um horário que ainda não passou.</Txt>}
     <Button title={`Deslocar ${several ? 'todos ' : ''}para ${ringLabel(+when, now)}`} icon="time-outline" busy={busy} disabled={past || !moves.length}
-      onPress={() => void run(() => apply(moves), `Não foi possível deslocar. ${several ? 'Os despertadores podem já ter tocado' : 'O despertador pode já ter tocado'}, ou o novo horário cai em uma pausa.`)} />
+      onPress={() => void run(() => apply(moves), `Não foi possível deslocar. ${several ? 'Os despertadores podem já ter tocado' : 'O despertador pode já ter tocado'}, o novo horário cai em uma pausa, ou o toque está a mais de um mês.`)} />
     {undo && undo.at > +now && <Button title={`Voltar para ${ringLabel(undo.at, now)}`} variant="secondary" icon="arrow-undo-outline" disabled={busy}
       onPress={() => void run(undo.run, 'Não foi possível voltar ao horário normal.')} />}
     <ErrorLabel message={error} />

@@ -67,13 +67,15 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
   useEffect(() => setOptimistic({}), [entries]);
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60_000));
-  const readSnoozes = useCallback(() => {
-    try { return snoozesBySource(alarms?.snoozes() ?? []); } catch { return new Map<string, Snooze>(); }
+  const readSnoozes = useCallback((): Snooze[] => {
+    try { return alarms?.snoozes() ?? []; } catch { return []; }
   }, []);
-  const [snoozes, setSnoozesState] = useState(readSnoozes);
-  // Keeps the same map while nothing changed, so the cards are not rebuilt on every tick.
-  const setSnoozes = useCallback((next: Map<string, Snooze>) => setSnoozesState(current =>
-    current.size === next.size && [...next].every(([source, snooze]) => current.get(source)?.at === snooze.at) ? current : next), []);
+  // Every waiting ring, several of one alarm included: "Só próximos" shows each; the cards, the next one of each alarm.
+  const [waits, setWaits] = useState(readSnoozes);
+  const snoozes = useMemo(() => snoozesBySource(waits), [waits]);
+  // Keeps the same list while nothing changed, so the cards are not rebuilt on every tick.
+  const setSnoozes = useCallback((next: Snooze[]) => setWaits(current =>
+    current.length === next.length && next.every((snooze, index) => current[index].source === snooze.source && current[index].at === snooze.at) ? current : next), []);
   const readDispensed = useCallback(() => {
     try { return new Set((alarms?.dispensed() ?? []).map(({ source, at }) => alarmDispatchKey(source, at))); } catch { return new Set<string>(); }
   }, []);
@@ -109,7 +111,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const toggleAlarm = (card: AlarmCardState, active: boolean) => {
     if (operation.current) return;
     setOptimistic(current => ({ ...current, [card.source]: active }));
-    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm || card.snoozedUntil !== undefined ? 'undo' : 'none').catch(error => {
+    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm || snoozes.has(card.source) ? 'undo' : 'none', waits).catch(error => {
       setOptimistic(current => { const { [card.source]: _, ...rest } = current; return rest; });
       throw error;
     }), 'Não foi possível alterar o despertador.');
@@ -143,13 +145,13 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const sections = useMemo(() => {
     if (!cards.length) return [];
     if (tab === 'all') {
-      const data = nextOnly ? upcomingRingCards(cards, ringCount, now, card => optimistic[card.source] ?? card.active, dispensed) : listed;
+      const data = nextOnly ? upcomingRingCards(cards, ringCount, now, card => optimistic[card.source] ?? card.active, dispensed, waits) : listed;
       return [{ key: 'all', title: '', count: data.length, data }];
     }
     return groupAlarmCards(listed).map(group => ({
       ...group, count: group.data.length, data: openGroup === group.key ? group.data : [],
     }));
-  }, [cards, listed, tab, openGroup, nextOnly, optimistic, ringCount, now, dispensed]);
+  }, [cards, listed, tab, openGroup, nextOnly, optimistic, ringCount, now, dispensed, waits]);
   // Holding a card selects it; then a tap adds or removes others, as in the clock app.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulk, setBulk] = useState<'delete' | 'move' | 'again' | 'edit'>();
@@ -183,7 +185,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     try { await job(); clearSelection(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); tick(); }
   };
   const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.length - soon.length), 'Não foi possível dispensar os despertadores.');
-  const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn, anyOn && (everyAlarm || chosenAlarms.some(card => card.snoozedUntil !== undefined)) ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
+  const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn, anyOn && (everyAlarm || chosenAlarms.some(card => snoozes.has(card.source))) ? 'undo' : 'text', waits), 'Não foi possível alterar os despertadores.');
   // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
   const current = useRef<AlarmCardActions>(undefined);
   current.current = {
@@ -319,6 +321,6 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       }, 'Não foi possível alterar os despertadores.')} />}
     {toMove && <MoveAlarmDialog title={toMove.title} source={toMove.source} at={(toMove.snoozedUntil ?? toMove.nextAt)!}
       waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} apply={actions.move}
-      undo={() => actions.undoMove(toMove.source).finally(tick)} close={() => setToMove(undefined)} />}
+      undo={() => actions.undoMove(toMove.source, toMove.snoozedUntil!, toMove.postponedFrom!).finally(tick)} close={() => setToMove(undefined)} />}
   </>;
 }

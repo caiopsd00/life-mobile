@@ -311,3 +311,24 @@ it('em Só próximos lista os toques de uma série do Google sem fim, sem travar
   const rings = upcomingRingCards(alarmCards([google], now), 3, now);
   expect(rings.map(card => [card.dayLabel, card.time])).toEqual([['Segunda-feira', '18:30'], ['Quarta-feira', '18:30'], ['seg., 18/01', '18:30']]);
 });
+
+it('em Só próximos o toque deslocado ou a soneca é um card próprio, na hora em que vai tocar, sem grudar nos outros toques', () => {
+  const ring = (text: string) => +DateTime.fromISO(text, { zone });
+  const acordar = alarm('acordar', { startTime: '07:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const show = (waits: { at: string; from: string }[]) => {
+    const snoozes = waits.map(wait => ({ source: 'acordar', at: ring(wait.at), original: ring(wait.from), postponedFrom: ring(wait.from) }));
+    const dispensed = new Set(waits.map(wait => alarmDispatchKey('acordar', ring(wait.from))));
+    const cards = alarmCards([acordar], now, snoozesBySource(snoozes), dispensed);
+    return upcomingRingCards(cards, 4, now, undefined, dispensed, snoozes)
+      .map(card => [card.dayLabel, card.time, card.snoozedUntil === undefined ? '' : DateTime.fromMillis(card.snoozedUntil).toFormat('ccc HH:mm', { locale: 'pt-BR' })]);
+  };
+  // Friday's ring goes past Saturday's: it waits on Saturday at 08:00, after Saturday's own ring at 07:00.
+  expect(show([{ at: '2027-01-09T08:00', from: '2027-01-08T07:00' }])).toEqual([
+    ['Sábado', '07:00', ''], ['Sábado', '07:00', 'sáb. 08:00'], ['Domingo', '07:00', ''], ['Segunda-feira', '07:00', '']]);
+  // Saturday's ring moved to 09:00: Friday's stays clean, and the moved one shows at its new time.
+  expect(show([{ at: '2027-01-09T09:00', from: '2027-01-09T07:00' }])).toEqual([
+    ['Amanhã', '07:00', ''], ['Sábado', '07:00', 'sáb. 09:00'], ['Domingo', '07:00', ''], ['Segunda-feira', '07:00', '']]);
+  // Two rings of the same alarm moved: both show.
+  expect(show([{ at: '2027-01-08T07:30', from: '2027-01-08T07:00' }, { at: '2027-01-09T09:00', from: '2027-01-09T07:00' }])).toEqual([
+    ['Amanhã', '07:00', 'sex. 07:30'], ['Sábado', '07:00', 'sáb. 09:00'], ['Domingo', '07:00', ''], ['Segunda-feira', '07:00', '']]);
+});
