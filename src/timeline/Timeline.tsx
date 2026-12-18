@@ -9,12 +9,15 @@ import { loadTimelineCandidates } from '../storage';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import type { AgendaSelection } from '../agenda/agendaSelection';
 import { agendaEntryFilter } from '../agenda/agendaView';
+import { draggable } from '../agenda/AgendaDay';
+import { DraggableCard, type DragControl } from '../agenda/DraggableCard';
+import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
 import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from '../model';
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import {
   barScrollTarget, offscreenRanges, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow,
-  timelinePinchZoom, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
+  timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
 } from './timelineView';
 
 const empty: Awaited<ReturnType<typeof projectTimeline>> = [];
@@ -30,11 +33,13 @@ function PeriodTitle({ initial, follow }: { initial: string; follow: (show: (lab
 
 export type TimelineZoomChoice = { zoom: number; scale: TimelineScale; rowHeight: number };
 
-export function Timeline({ revision, calendars, selection, filters, position, changePosition, changeZoom, open }: {
+export function Timeline({ revision, calendars, selection, filters, position, changePosition, changeZoom, open, move }: {
   revision: number; calendars: Calendar[]; selection: AgendaSelection; filters: TimelineFilters;
   position?: number; changePosition: (next?: number) => void; open: (entry: Entry, occurrence: string, statusKey?: string) => void;
   /** Saves the scale and the row height chosen by pinching. */
   changeZoom: (next: TimelineZoomChoice) => void;
+  /** Moves a bar held and dragged sideways; without it bars do not drag. */
+  move?: MoveEvent;
 }) {
   const t = useTheme();
   // Pinching sideways changes the scale and the column width; up and down, the row height.
@@ -46,6 +51,9 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [scrollVersion, resetScroll] = useState(0);
+  // While a bar is held and dragged, nothing scrolls.
+  const [dragging, setDragging] = useState(false);
+  const moving = useMoveFlow(move ?? (async () => undefined));
   // The sideways scroll drives the arrows on the screen's thread, so they follow the finger without re-rendering rows.
   const scrollX = useRef(new Animated.Value(0)).current;
   // The same offset on the JavaScript side, to tell whether a tap fell on a visible arrow.
@@ -75,6 +83,9 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const end = boundaries[boundaries.length - 1];
   const columns = boundaries.slice(0, -1);
   const width = col * columns.length;
+  const snap = timelineDragSnap(scale, col);
+  const drag = useMemo<DragControl | undefined>(() => snap && move && ({ columnWidth: col, hourHeight: 0, ...snap,
+    start: () => setDragging(true), end: () => setDragging(false), drop: moving.request }), [scale, col, move, moving.request]);
   const marker = +today >= +start && +today < +end ? timelineOffset(today, boundaries) * col : undefined;
   // Column labels go through Intl; they only change with the period and scale.
   const headers = useMemo(() => columns.map(date => {
@@ -203,12 +214,13 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
         changePosition(undefined);
       }} />}
     </View>
+    {moving.banner}
     <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y) => { frameAt.current = { x, y }; })}
       onStartShouldSetResponderCapture={twoFingers} onMoveShouldSetResponderCapture={twoFingers}
       onResponderGrant={startPinch} onResponderMove={movePinch} onResponderRelease={endPinch} onResponderTerminate={endPinch}
       onResponderTerminationRequest={() => false}>
     <Animated.ScrollView ref={scroller} key={scrollKey} horizontal nestedScrollEnabled style={s.screen} keyboardShouldPersistTaps="handled"
-      contentOffset={{ x: pendingScroll.current, y: 0 }} onContentSizeChange={placeScroll} scrollEnabled={!pinching}
+      contentOffset={{ x: pendingScroll.current, y: 0 }} onContentSizeChange={placeScroll} scrollEnabled={!pinching && !dragging}
       onMomentumScrollEnd={event => goOn(event.nativeEvent.contentOffset.x)}
       onScrollEndDrag={event => { if (!event.nativeEvent.velocity?.x) goOn(event.nativeEvent.contentOffset.x); }}
       onLayout={event => setViewport(event.nativeEvent.layout.width)} onScroll={onScroll} scrollEventThrottle={16}>
@@ -224,7 +236,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
               backgroundColor: weekend ? t.surface : t.background }} />)}
           </View>
           <FlatList ref={rows} nestedScrollEnabled data={items} extraData={[viewport, rowHeight]} style={s.screen} keyExtractor={item => item.key}
-            keyboardShouldPersistTaps="handled" scrollEnabled={!pinching} onScroll={event => { scrollTop.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={32}
+            keyboardShouldPersistTaps="handled" scrollEnabled={!pinching && !dragging} onScroll={event => { scrollTop.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={32}
             getItemLayout={(_, index) => ({ length: rowHeight, offset: rowHeight * index, index })}
             initialNumToRender={12} windowSize={7} contentContainerStyle={{ paddingBottom: 70 }}
             ListEmptyComponent={<Animated.View style={{ padding: 16, width: viewport || undefined, transform: [{ translateX: scrollX }] }}>
@@ -240,18 +252,21 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
               const externalLabel = barWidth < 108 && left + barWidth + 75 < width;
               const { leftFrom, rightUntil } = offscreenRanges(left + 1, barWidth, viewport);
               const openItem = () => open(item.entry, item.day, key);
+              const barStyle = { marginLeft: left + 1, width: barWidth, minHeight: Math.max(26, rowHeight - 26), justifyContent: 'center' as const, paddingHorizontal: 5,
+                backgroundColor: `${item.color}45`, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 };
+              const barText = (moved?: string) => !externalLabel || moved ? <>
+                <Txt size={12} bold lines={1}>{title}</Txt>
+                {(moved || barWidth >= 108) && <Txt size={10} muted lines={1}>{moved ?? status}</Txt>}
+              </> : null;
+              const canDrag = drag && draggable(item, scale === 'days');
               return <Pressable onPress={event => tapRow(event, left + 1, barWidth, openItem)} accessibilityRole="button" accessibilityLabel={`${title}, ${status}`}
                 accessibilityActions={[{ name: 'activate' }, { name: 'show', label: 'Rolar até o início' }]}
                 onAccessibilityAction={event => event.nativeEvent.actionName === 'show'
                   ? scroller.current?.scrollTo({ x: barScrollTarget(left + 1, width, viewport), animated: true }) : openItem()}
                 style={{ height: rowHeight, justifyContent: 'center', borderBottomWidth: 1, borderColor: t.border }}>
-                <View style={{ marginLeft: left + 1, width: barWidth, minHeight: Math.max(26, rowHeight - 26), justifyContent: 'center', paddingHorizontal: 5,
-                  backgroundColor: `${item.color}45`, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 }}>
-                  {!externalLabel && <>
-                    <Txt size={12} bold lines={1}>{title}</Txt>
-                    {barWidth >= 108 && <Txt size={10} muted lines={1}>{status}</Txt>}
-                  </>}
-                </View>
+                {canDrag ? <DraggableCard item={item} label={`${title}, ${status}`} open={openItem} drag={drag} stamp={+item.start} style={barStyle}>
+                  {barText}
+                </DraggableCard> : <View style={barStyle}>{barText()}</View>}
                 {externalLabel && <View pointerEvents="none" style={{ position: 'absolute', left: left + barWidth + 8, right: 4 }}>
                   <Txt bold size={12} lines={1}>{title}</Txt><Txt muted size={10}>{status}</Txt>
                 </View>}
@@ -264,5 +279,6 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
       </View>
     </Animated.ScrollView>
     </View>
+    {moving.dialogs}
   </View>;
 }

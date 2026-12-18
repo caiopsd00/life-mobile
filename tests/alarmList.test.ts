@@ -1,7 +1,9 @@
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { activationNotice } from '../src/alarms/alarmLabels';
-import { alarmCards, alarmDispatchKey, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, waitingRing } from '../src/alarms/alarmList';
+import {
+  alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, upcomingRingCards, waitingRing,
+} from '../src/alarms/alarmList';
 import { againToday, moveTarget, ringLabel, ringMoves } from '../src/alarms/move';
 import { changedAlarmEntries, dismissNextRing, editAlarmInBulk, onlyGroupChanged, saveEventAlarm, setAlarmActive } from '../src/alarms/alarmEdits';
 import { dismissedCards } from '../src/alarms/dismissals';
@@ -274,4 +276,31 @@ it('oferece reativar hoje só o que já passou hoje, mesmo desligado ou dispensa
   // Never past midnight: it is only for today.
   expect(againToday(now).toFormat('dd HH:mm')).toBe('07 23:35');
   expect(againToday(now.plus({ minutes: 30 })).toFormat('dd HH:mm')).toBe('07 23:59');
+});
+
+it('em Todos mostra um card por despertador de uma série, mesmo com ocorrências guardadas à parte', () => {
+  const series = { ...freshEntry('foco', 'agenda', '2027-01-08'), zone, title: 'Foco', startTime: '12:00', endTime: '13:00', mode: 'alarm' as const,
+    frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5] };
+  const [first, second] = [30, 60].map(alarmOffset => ({ ...eventAlarms(series)[0], id: `a${alarmOffset}`, alarmOffset }));
+  const withAlarms = { ...series, alarms: [first, second] };
+  // The occurrence of Monday, kept apart with its own alarms of the same leads.
+  const monday = { ...freshEntry('foco-seg', 'agenda', '2027-01-11'), zone, title: 'Foco', startTime: '12:00', endTime: '13:00', mode: 'alarm' as const,
+    icalParentId: 'foco', alarms: [{ ...first, id: 'b30' }, { ...second, id: 'b60' }] };
+  const cards = distinctAlarmCards(alarmCards([withAlarms, monday, alarm('avulso', { startTime: '07:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] })], now));
+  expect(cards.map(card => [card.entry.id, card.alarm.id])).toEqual([['avulso', 'primary'], ['foco', 'a60'], ['foco', 'a30']]);
+});
+
+it('em Só próximos mostra cada toque de um despertador repetido, em ordem, só até onde a lista chegou', () => {
+  const daily = { frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  const cards = alarmCards([alarm('manha', { startTime: '07:00', ...daily }), alarm('noite', { startTime: '23:00', ...daily }),
+    alarm('unico', { startDay: '2027-01-08', endDay: '2027-01-08', startTime: '08:00' })], now);
+  // Saturday night's ring was dismissed in Android: it leaves the list, and the next ones stay.
+  const skipped = new Set([alarmDispatchKey('noite', +DateTime.fromISO('2027-01-09T23:00', { zone }))]);
+  const rings = upcomingRingCards(cards, 6, now, undefined, skipped);
+  expect(rings.map(card => [card.title, card.dayLabel, card.time])).toEqual([
+    ['manha', 'Amanhã', '07:00'], ['unico', 'Amanhã', '08:00'], ['noite', 'Amanhã', '23:00'], ['manha', 'Sábado', '07:00'],
+    ['manha', 'Domingo', '07:00'], ['noite', 'Domingo', '23:00'],
+  ]);
+  expect(new Set(rings.map(card => card.key)).size).toBe(6);
+  expect(upcomingRingCards(cards, 2, now).map(card => card.title)).toEqual(['manha', 'unico']);
 });

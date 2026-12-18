@@ -354,14 +354,26 @@ fun main() {
     // Event notification buttons: create, show as existing, ring natively, and hand over to the app's plan.
     val day = 10 * hour
     val agenda = AlarmTurns()
-    agenda.replace(listOf(alarm("meeting", day - 2 * hour).put("mode", "notification")), JSONObject().put("meeting", "v1"), JSONObject(), 0L, 0L)
-    check(agenda.quickChoices(day, 0L).map { it.minutes to it.exists } == listOf(60 to false, 30 to false))
-    check(agenda.quickChoices(day, day - 40 * minute).map { it.minutes } == listOf(30))
+    val notice = alarm("meeting:2026-01-01:notification:120", day - 2 * hour).put("source", "meeting").put("mode", "notification")
+    agenda.replace(listOf(notice), JSONObject().put("meeting", "v1"), JSONObject(), 0L, 0L)
+    check(agenda.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(60 to false, 30 to false))
+    check(agenda.quickChoices(notice, day, day - 40 * minute).map { it.minutes } == listOf(30))
+    // The event's own alarms show, the two closest to its start; with one, the free lead is offered beside it.
+    val own = { lead: Int -> alarm("meeting:2026-01-01:alarm:a$lead:$lead", day - lead * minute).put("source", "meeting:a$lead") }
+    val withOwn = AlarmTurns()
+    withOwn.replace(listOf(notice, own(30), alarm("other:2026-01-01:60", day - hour)), JSONObject(), JSONObject(), 0L, 0L)
+    check(withOwn.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(60 to true, 30 to true))
+    withOwn.replace(listOf(notice, own(30)), JSONObject(), JSONObject(), 0L, 0L)
+    check(withOwn.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(60 to false, 30 to true))
+    withOwn.replace(listOf(notice, alarm("quick-meeting:$day:60:5:2026-01-01:0", day - hour)), JSONObject(), JSONObject(), 0L, 0L)
+    check(withOwn.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(60 to true, 30 to false))
+    withOwn.replace(listOf(notice, own(90), own(45), own(20)), JSONObject(), JSONObject(), 0L, 0L)
+    check(withOwn.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(45 to true, 20 to true))
     val template = JSONObject().put("snooze", 10).put("sound", "default").put("toneUri", "content://x").put("title", "x")
-    val created = checkNotNull(agenda.addQuick("meeting", day, 60, template, 0L))
+    val created = checkNotNull(agenda.addQuick(notice, day, 60, template, 0L))
     check(created.getLong("at") == day - hour && !created.has("toneUri") && !created.has("title"))
-    check(agenda.addQuick("meeting", day, 60, template, 0L) == null)
-    check(agenda.quickChoices(day, 0L).first().exists)
+    check(agenda.addQuick(notice, day, 60, template, 0L) == null)
+    check(agenda.quickChoices(notice, day, 0L).map { it.minutes to it.exists } == listOf(60 to true, 30 to false))
     // A new plan keeps it while the app has not saved it.
     agenda.replace(emptyList(), JSONObject(), JSONObject(), 0L, 0L)
     val quick = AlarmTurns(JSONObject(agenda.encode().toString()))

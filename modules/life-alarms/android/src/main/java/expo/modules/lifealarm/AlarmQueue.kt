@@ -317,13 +317,13 @@ internal object AlarmQueue {
         AlarmNotices.show(c, titled(c, shown))
     }
 
-    @Synchronized fun quickChoices(c: Context, start: Long) = state(c).quickChoices(start, System.currentTimeMillis())
+    @Synchronized fun quickChoices(c: Context, event: JSONObject, start: Long) = state(c).quickChoices(event, start, System.currentTimeMillis())
 
     /** Creates the alarm asked for by an event notification's button; it rings even if the app is never opened. */
     @Synchronized fun addQuickAlarm(c: Context, event: JSONObject, start: Long, minutes: Int) {
         val template = event.optJSONObject("quickAlarm") ?: return
         val state = state(c)
-        val job = state.addQuick(event.getString("source"), start, minutes, template, System.currentTimeMillis()) ?: return
+        val job = state.addQuick(event, start, minutes, template, System.currentTimeMillis()) ?: return
         if (AlarmSystem.unlocked(c)) AlarmPresentation.add(c, job, event.optString("title"), template.optString("toneUri"))
         persist(c, state)
         arm(c, state)

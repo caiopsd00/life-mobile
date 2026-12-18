@@ -6,7 +6,11 @@ import type { ShownOccurrence } from './agendaView';
 const holdToDrag = 450;
 const dragSnapMinutes = 15;
 export type Drop = { item: ShownOccurrence; days: number; minutes: number };
-export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void };
+export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void;
+  /** Another way to turn the finger's travel into days and minutes, and back into where the card goes: the Cronograma moves sideways. */
+  snap?: (dx: number, dy: number) => { days: number; minutes: number };
+  offset?: (moved: { days: number; minutes: number }) => { x: number; y: number };
+};
 
 /**
  * A card that opens on a tap and, held for a moment, can be dragged to another time or day, as in calendar apps.
@@ -63,8 +67,8 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
           if (Math.abs(dx) > 8 || Math.abs(dy) > 8) { current.travelled = true; clearTimeout(current.timer); setPressed(false); }
           return;
         }
-        const days = Math.round(dx / drag.columnWidth);
-        const minutes = Math.round(dy / drag.hourHeight * 60 / dragSnapMinutes) * dragSnapMinutes;
+        const { days, minutes } = drag.snap?.(dx, dy) ?? {
+          days: Math.round(dx / drag.columnWidth), minutes: Math.round(dy / drag.hourHeight * 60 / dragSnapMinutes) * dragSnapMinutes };
         if (days === current.days && minutes === current.minutes) return;
         Object.assign(current, { days, minutes });
         setMoved({ days, minutes });
@@ -79,10 +83,11 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
     return `${moved.days ? `${start.setLocale('pt-BR').toFormat('ccc dd/MM')} · ` : ''}${start.toFormat('HH:mm')} – ${end.toFormat('HH:mm')}`;
   })();
   return <View {...responder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={label}
-    accessibilityHint={drag ? 'Toque para abrir. Segure e arraste para mudar o horário ou o dia.' : undefined}
+    accessibilityHint={drag ? `Toque para abrir. Segure e arraste para mudar ${drag.snap ? 'de lugar' : 'o horário ou o dia'}.` : undefined}
     accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => open(item)}
     style={[style, { opacity: (Number(style.opacity ?? 1)) * (pressed && !moved ? 0.75 : 1) }, moved && {
-      transform: [{ translateX: moved.days * (drag?.columnWidth ?? 0) }, { translateY: moved.minutes / 60 * (drag?.hourHeight ?? 0) }],
+      transform: (({ x, y }) => [{ translateX: x }, { translateY: y }])(drag?.offset?.(moved)
+        ?? { x: moved.days * (drag?.columnWidth ?? 0), y: moved.minutes / 60 * (drag?.hourHeight ?? 0) }),
       zIndex: 20, elevation: 8, opacity: 0.92, borderWidth: 2, borderColor: t.accent,
     }]}>
     {children(target)}

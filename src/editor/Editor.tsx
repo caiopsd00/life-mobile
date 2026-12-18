@@ -24,7 +24,7 @@ import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } fro
 import { editImportedTiming } from '../model/icalSchedule';
 import {
   alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
-  type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, frequencies, type GoogleResponse,
+  type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
   type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, scheduleStandaloneAlarm, standaloneWeekdays,
   timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
@@ -41,6 +41,7 @@ import { AdvanceList } from './AdvanceList';
 import { AlarmRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
+import { repeatSummary, scheduleRepeat } from './repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
 
@@ -60,12 +61,14 @@ type EntryEditorActions = {
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, defaults = builtInDefaults, rings, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, defaults = builtInDefaults, rings, duplicate, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
   original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
   /** The general defaults: an agenda's own go over them. */
   defaults?: CreationDefaults;
   /** Moves the next ring of the saved alarm or rings it once more today; without them the buttons do not show. */
   rings?: Pick<AlarmActions, 'move' | 'ringAgain'>;
+  /** Opens a new, unsaved copy of what the editor shows; without it the button does not show. */
+  duplicate?: (draft: Entry) => void;
   close: () => void;
   /** One step of a review: only the chosen fields show; `alarmId` narrows it to one alarm of the commitment. */
   review?: { fields: ReadonlySet<ReviewField>; alarmId?: string; skip: () => void };
@@ -73,6 +76,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const t = useTheme();
   const managed = !!(original.googleSource || original.googlePending);
   const series = proposal?.series ?? parent ?? original;
+  // A series read from Google keeps its rule in the RRULE; the Life says it in words when it can.
+  const seriesRule = scheduleRepeat(series.icalSchedule);
+  const seriesRepeatText = seriesRule ? repeatSummary(seriesRule, series.startDay) : series.icalSeries ? 'Série recorrente da agenda' : repeatSummary(series, series.startDay);
   // A commitment kept only in the Life inside a Google agenda (saved before sending was possible) goes to Google whole.
   const strandedInGoogle = !proposal && !!existing && !(original.googleSource || original.googlePending) && original.kind !== 'alarm'
     && !!calendars.find(c => c.id === original.calendarId)?.googleSource;
@@ -480,9 +486,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <Txt muted size={13}>{repeatLabel(draft)}</Txt>
       </View>}
     </> : !proposal?.occurrenceOnly && <Section title="Repetição">
-      {fieldsLocked || draft.icalParentId ? <Txt muted>{draft.icalParentId ? 'Ocorrência de uma série do Google Agenda'
-        : draft.icalSeries ? 'Série do Google Agenda' : frequencies[draft.frequency]}</Txt> :
-        <RepeatField entry={draft} imported={series.icalSeries ? (keepImportedRepeat ? 'selected' : 'available') : false} change={values => {
+      {fieldsLocked || draft.icalParentId ? <View style={[s.row, { minHeight: 44 }]}>
+        <Icon name="repeat-outline" size={18} color={t.muted} />
+        <View style={s.screen}><Txt muted>{draft.icalParentId ? `Ocorrência de uma série · ${seriesRepeatText}` : draft.icalSeries ? seriesRepeatText
+          : repeatSummary(draft, draft.startDay)}</Txt></View>
+      </View> :
+        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText } : false} change={values => {
           setKeepImportedRepeat(values === 'imported');
           set(d => ({ ...d, ...(values === 'imported' ? { frequency: series.frequency, interval: series.interval, weekdays: series.weekdays, until: series.until,
             count: series.count, monthlyWeek: series.monthlyWeek } : values) }));
@@ -616,6 +625,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     </View> : <>
       <View style={s.wrap}>
         {secondaryAction}
+        {existing && duplicate && !draft.googlePending && <Button title="Duplicar" icon="copy-outline" variant="secondary" disabled={busy} onPress={() => duplicate(draft)} />}
         <Button title={fieldsLocked ? 'Salvar preferências' : 'Salvar'} icon={canPublish ? 'cloud-upload-outline' : 'checkmark'} busy={busy}
           style={{ flexGrow: 1 }} onPress={() => void submit(draft, canPublish)} />
       </View>

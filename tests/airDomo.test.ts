@@ -49,7 +49,7 @@ it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da e
   expect(domoCalendar([personal, domo], 'pessoal')?.id).toBe('pessoal');
 });
 
-it('ajusta a alterada, marca a cancelada com o valor que ficou e acha o bloqueio pelos dias, mesmo com o título antigo', () => {
+it('ajusta a alterada, marca a cancelada com o valor que ficou e a tira do Cronograma, e acha o bloqueio pelos dias, mesmo com o título antigo', () => {
   const guest = { name: 'Ana Lima', phone: '+55 11 97777-5678', paidCents: 0, payoutCents: 0 };
   const changes: PanelChange[] = [
     { action: 'changed', kind: 'reservation', key: 'HMANA', checkIn: '2027-03-22', checkOut: '2027-03-24', title: 'Ana Lima (Airbnb)', before: { checkIn: '2027-03-21', checkOut: '2027-03-22', title: 'Ana Lima (Airbnb)' }, guest },
@@ -61,13 +61,13 @@ it('ajusta a alterada, marca a cancelada com o valor que ficou e acha o bloqueio
     existing({ id: 'ana', startDay: '2027-03-21', endDay: '2027-03-22', title: 'Ana Lima (Airbnb)', description: 'Código Airbnb: HMANA' }),
     existing({ id: 'maria', startDay: '2026-12-18', endDay: '2026-12-20', title: 'Maria (Airbnb)', description: 'Telefone: x\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMMARIA\nChega tarde' }),
     existing({ id: 'beltrana', startDay: '2026-12-24', endDay: '2026-12-26', title: 'Beltrana Fictícia (Airbnb)' }),
-  ];
+  ].map(entry => ({ ...entry, includeInTimeline: true }));
   const plan = planChanges(changes, domo, builtInDefaults, agenda, () => 'novo');
   expect(plan.create).toEqual([]);
-  expect(plan.update.map(({ original, entry }) => [original.id, entry.title, entry.startDay, entry.startTime, entry.endDay, entry.endTime])).toEqual([
-    ['ana', 'Ana Lima (Airbnb)', '2027-03-22', '14:00', '2027-03-24', '11:00'],
-    ['maria', 'Maria (Airbnb) (Cancelada) (Reembolsada)', '2026-12-18', '14:00', '2026-12-20', '11:00'],
-    ['beltrana', 'Beltrana Fictícia (Bloqueio)', '2026-12-24', '14:00', '2026-12-26', '11:00'],
+  expect(plan.update.map(({ original, entry }) => [original.id, entry.title, entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.includeInTimeline])).toEqual([
+    ['ana', 'Ana Lima (Airbnb)', '2027-03-22', '14:00', '2027-03-24', '11:00', true],
+    ['maria', 'Maria (Airbnb) (Cancelada) (Reembolsada)', '2026-12-18', '14:00', '2026-12-20', '11:00', false],
+    ['beltrana', 'Beltrana Fictícia (Bloqueio)', '2026-12-24', '14:00', '2026-12-26', '11:00', true],
   ]);
   expect(plan.update[1]!.entry.description).toBe('Telefone: x\nO hóspede pagou: R$ 0,00\nVocê recebe: R$ 0,00\nCódigo Airbnb: HMMARIA\nChega tarde');
   expect(plan.update[0]!.label).toBe('Ana Lima (Airbnb) · 22/03 a 24/03 (antes 21/03 a 22/03)');

@@ -5,7 +5,8 @@ import type { AgendaStep, AgendaViewSettings } from '../settings/displaySettings
 import { today, type Calendar, type Entry } from '../model';
 import { Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import type { AgendaSelection } from './agendaSelection';
-import { AgendaGrid, type MoveEvent } from './AgendaGrid';
+import { AgendaGrid } from './AgendaGrid';
+import type { MoveEvent } from './useMoveFlow';
 import { AgendaDatePicker } from './AgendaDatePicker';
 import { AgendaList } from './AgendaList';
 import type { AgendaDayCache } from './agendaView';

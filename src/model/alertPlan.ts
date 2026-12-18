@@ -86,6 +86,11 @@ export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms
   return next && { at: next.at, day: next.item.day };
 }
 
+/** The rings of one alarm after `after`, one by one, with the occurrence day each belongs to; a series goes on as asked. */
+export function* alarmRingsAfter(entry: Entry, alarm: EventAlarm, after: DateTime) {
+  for (const firing of alarmFirings(entry, alarm, after, alarm.alarmOffset ?? 0, Infinity)) yield { at: firing.at, day: firing.item.day };
+}
+
 /** The ring of one alarm, with the settings Android needs to play it without the app. */
 function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; key: string }): AlertJob {
   const offset = alarm.alarmOffset ?? 0;

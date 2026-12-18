@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { defaultScreenFilter, screenCalendars, screenSelection } from '../src/settings/displaySettings';
+import { defaultScreenFilter, filterGroups, screenCalendars, screenSelection } from '../src/settings/displaySettings';
 import { type Calendar, calendarGroup, calendarNotifies } from '../src/model';
 
 const agenda = (id: string, data: Partial<Calendar> = {}): Calendar => ({ id, name: id, color: '#cae211', mode: 'silent', visible: true, ...data });
@@ -42,4 +42,12 @@ it('não esconde em Despertadores o que toca nas agendas sem opção, enquanto a
   const rest = ['colega', 'feriados', 'assinada', 'sala'];
   expect(shown('alarms', calendars, { ...defaultScreenFilter, hiddenCalendars: [...mine.slice(1), 'colega'] })).toEqual(['local', ...rest]);
   expect(shown('alarms', calendars, { ...defaultScreenFilter, hiddenCalendars: mine })).toEqual([]);
+});
+
+it('põe a agenda do Airbnb num grupo próprio, separado das minhas, em toda tela', () => {
+  const groups = (screen: Parameters<typeof filterGroups>[0], airbnb?: string) =>
+    Object.fromEntries(filterGroups(screen, calendars, airbnb).map(({ id, calendars: members }) => [id, members.map(item => item.id)]));
+  expect(groups('agenda', 'familia')).toEqual({ mine: ['local', 'arquivo', 'principal', 'trabalho'], airbnb: ['familia'], contacts: ['colega'], others: ['feriados', 'assinada', 'sala'] });
+  expect(groups('timeline', 'familia')).toEqual({ mine: ['local', 'arquivo', 'principal', 'trabalho'], airbnb: ['familia'], contacts: [], others: [] });
+  expect(groups('alarms').airbnb).toEqual([]);
 });

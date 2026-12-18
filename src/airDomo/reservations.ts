@@ -54,7 +54,7 @@ export type AgendaPlan = { create: Booking[]; update: Adjustment[]; present: { k
  * is already there when a commitment has its code or takes the same days; a new block, when one takes the same days.
  * A changed or cancelled item is found by its code or by how the agenda has it, and takes the new days and title; one
  * that was never there is created, unless it was cancelled. New ones go to the Cronograma, in person, with the agenda's
- * own notifications.
+ * own notifications; a cancelled one leaves the Cronograma and stays in the agenda.
  */
 export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
   const mine = agenda.filter(entry => entry.calendarId === calendar.id && entry.kind === 'event' && entry.frequency === 'none');
@@ -73,9 +73,11 @@ export function planChanges(changes: PanelChange[], calendar: Calendar, defaults
     const description = change.guest ? reservationDescription(change.key, change.guest) : 'Bloqueio do Airbnb';
     if (found && change.action === 'new') { plan.present.push({ key: change.key, label }); continue; }
     if (found) {
+      const cancelled = change.action === 'cancelled';
+      // A cancelled one stays in the agenda, as a record, but no longer shows in the Cronograma.
       const entry = { ...found, title: change.title, startDay: change.checkIn, startTime: checkInTime, endDay: change.checkOut, endTime: checkOutTime,
-        description: change.guest && change.action === 'cancelled' ? withMoney(found.description, change.guest) : found.description };
-      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'description'] as const).every(field => entry[field] === found[field]);
+        description: change.guest && cancelled ? withMoney(found.description, change.guest) : found.description, ...(cancelled ? { includeInTimeline: false } : {}) };
+      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'description', 'includeInTimeline'] as const).every(field => entry[field] === found[field]);
       if (same) plan.present.push({ key: change.key, label }); else plan.update.push({ key: change.key, label, entry, original: found });
       continue;
     }

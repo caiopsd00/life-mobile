@@ -1,0 +1,36 @@
+import { Settings } from 'luxon';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { repeatSummary, scheduleRepeat, type RepeatValues } from '../src/editor/repeatSummary';
+
+let previousZone: typeof Settings.defaultZone;
+beforeAll(() => { previousZone = Settings.defaultZone; Settings.defaultZone = 'America/Sao_Paulo'; });
+afterAll(() => { Settings.defaultZone = previousZone; });
+
+const rule = (change: Partial<RepeatValues>): RepeatValues => ({ frequency: 'weekly', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, ...change });
+// 18/12/2026 é uma sexta-feira, a 3ª do mês.
+const start = '2026-12-18';
+
+it('diz a repetição inteira em palavras, com o fim quando há', () => {
+  expect([
+    rule({ frequency: 'none' }), rule({ frequency: 'daily' }), rule({ frequency: 'daily', interval: 3 }),
+    rule({}), rule({ weekdays: [1, 2, 3, 4, 5] }), rule({ interval: 2, weekdays: [3, 1] }), rule({ weekdays: [6, 7], count: 4 }),
+    rule({ frequency: 'monthly' }), rule({ frequency: 'monthly', monthlyWeek: 3, interval: 2 }), rule({ frequency: 'monthly', monthlyWeek: -1 }),
+    rule({ frequency: 'yearly', until: '2030-12-18' }),
+  ].map(values => repeatSummary(values, start))).toEqual([
+    'Não se repete', 'Todos os dias', 'A cada 3 dias',
+    'Toda semana: sexta', 'Todo dia útil (segunda a sexta)', 'A cada 2 semanas: segunda e quarta', 'Toda semana: sábado e domingo, 4 vezes',
+    'Todo mês no dia 18', 'A cada 2 meses na 3ª sexta', 'Todo mês na última sexta',
+    'Todo ano em 18 de dezembro, até 18/12/2030',
+  ]);
+  expect(repeatSummary(rule({ frequency: 'monthly', monthlyWeek: 2 }), '2026-12-12')).toBe('Todo mês no 2º sábado');
+});
+
+it('lê a regra de uma série do Google, e não inventa quando ela foge do que o Life sabe dizer', () => {
+  const schedule = (line: string) => `BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261218T120000\n${line}\nEND:VEVENT\nEND:VCALENDAR`;
+  expect(repeatSummary(scheduleRepeat(schedule('RRULE:FREQ=WEEKLY;WKST=SU;BYDAY=MO,TU,WE,TH,FR'))!, start)).toBe('Todo dia útil (segunda a sexta)');
+  expect(repeatSummary(scheduleRepeat(schedule('RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=WE,FR;UNTIL=20280531'))!, start)).toBe('A cada 2 semanas: quarta e sexta, até 31/05/2028');
+  expect(repeatSummary(scheduleRepeat(schedule('RRULE:FREQ=MONTHLY;BYDAY=3FR;COUNT=6'))!, start)).toBe('Todo mês na 3ª sexta, 6 vezes');
+  expect(scheduleRepeat(schedule('RRULE:FREQ=DAILY;UNTIL=20270105T025959Z'))?.until).toBe('2027-01-04');
+  expect(scheduleRepeat(schedule('RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1'))).toBeUndefined();
+  expect(scheduleRepeat(schedule('RDATE:20261220T120000'))).toBeUndefined();
+});

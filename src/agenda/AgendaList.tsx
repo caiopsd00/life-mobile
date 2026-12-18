@@ -1,8 +1,10 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, SectionList, View } from 'react-native';
+import { ActivityIndicator, Pressable, SectionList, Text, View } from 'react-native';
 import { occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
+import { responseLabels } from './AgendaDay';
+import { inviteResponse } from './cardColors';
 import type { AgendaSelection } from './agendaSelection';
 import { agendaListEmptyReach, agendaListPage, agendaListSections, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
 import { agendaRange } from './agendaQueries';
@@ -150,7 +152,8 @@ function ListRow({ row, open }: { row: AgendaListRow; open: Props['open'] }) {
   // A commitment that started on an earlier day shows from midnight, and one that ends on a later day until midnight.
   const time = item.entry.allDay ? ['Dia', 'inteiro'] : [start.toFormat('yyyy-MM-dd') === row.day ? start.toFormat('HH:mm') : '00:00',
     end.toFormat('yyyy-MM-dd') === row.day ? end.toFormat('HH:mm') : '24:00'];
-  const details = [item.calendar?.name ?? 'Sem agenda', item.entry.location, item.entry.googlePending && 'Envio pendente'].filter(Boolean).join(' · ');
+  const response = inviteResponse(item.entry.googleDetails);
+  const details = [response && response !== 'accepted' ? responseLabels[response].replace(/^./, c => c.toUpperCase()) : '', item.calendar?.name ?? 'Sem agenda', item.entry.location, item.entry.googlePending && 'Envio pendente'].filter(Boolean).join(' · ');
   return <Pressable accessibilityRole="button" accessibilityLabel={`${item.entry.title}, ${time.join(' ')}`}
     onPress={() => open(item.entry, item.day, occurrenceStatusKey(item))}>
     <Card style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 10 }}>
@@ -158,9 +161,10 @@ function ListRow({ row, open }: { row: AgendaListRow; open: Props['open'] }) {
         <Txt size={13} bold>{time[0]}</Txt>
         <Txt size={12} muted>{time[1]}</Txt>
       </View>
-      <View style={{ width: 4, alignSelf: 'stretch', backgroundColor: item.color, borderRadius: 8 }} />
+      <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 8, overflow: 'hidden', borderWidth: response === 'needsAction' || response === 'declined' ? 1.5 : 0,
+        borderColor: item.color, backgroundColor: response === 'needsAction' || response === 'declined' ? 'transparent' : response === 'tentative' ? `${item.color}66` : item.color }} />
       <View style={{ flex: 1 }}>
-        <Txt bold lines={2}>{item.entry.title}{item.entry.completed.includes(item.day) ? ' ✓' : ''}</Txt>
+        <Txt bold lines={2}><Text style={{ textDecorationLine: response === 'declined' ? 'line-through' : 'none' }}>{item.entry.title}</Text>{item.entry.completed.includes(item.day) ? ' ✓' : ''}</Txt>
         <Txt muted size={12} lines={1}>{details}</Txt>
       </View>
       <Icon name="chevron-forward" color={t.muted} size={16} />

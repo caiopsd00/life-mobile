@@ -8,7 +8,7 @@ import {
 } from '../src/model';
 import {
   barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
-  timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
+  timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
 } from '../src/timeline/timelineView';
 
 const zone = 'America/Sao_Paulo';
@@ -128,4 +128,15 @@ it('aponta para o lado em que a barra inteira ficou fora da tela', () => {
   expect(barScrollTarget(500, 2_000, 360)).toBe(484);
   expect(barScrollTarget(10, 2_000, 360)).toBe(0);
   expect(barScrollTarget(1_900, 2_000, 360)).toBe(1_640);
+});
+
+it('com o mesmo início, mostra primeiro o que termina antes, e arrasta por dia na escala de dias e de 15 em 15 min na de horas', async () => {
+  const range = timelineBoundaries(date('2028-04-20T00:00'), 'days');
+  const long = entry('longo', '2028-04-21', { endTime: '12:00' });
+  const short = entry('curto', '2028-04-21', { endTime: '09:30' });
+  const sameEnd = entry('a mesmo fim', '2028-04-21', { endTime: '12:00' });
+  expect((await projectTimeline(wrap(long, short, sameEnd), range, active, '#fff')).map(item => item.entry.id)).toEqual(['curto', 'a mesmo fim', 'longo']);
+  expect(timelineDragSnap('days', 44)!.snap(100)).toEqual({ days: 2, minutes: 0 });
+  expect(timelineDragSnap('hours', 48)!.snap(-40)).toEqual({ days: 0, minutes: -45 });
+  expect(timelineDragSnap('months', 72)).toBeUndefined();
 });

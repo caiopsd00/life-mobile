@@ -115,7 +115,21 @@ export async function projectTimeline(items: AgendaEntry[], boundaries: DateTime
     for (const item of project(candidate)) visible.push(item);
     if (slice.due()) await slice.pause();
   }
-  return visible.sort((a, b) => +a.start - +b.start);
+  return visible.sort(timelineOrder);
+}
+
+/** Earliest start first; with the same start, the one that ends first, then by title, so the order never changes by chance. */
+export function timelineOrder(a: ShownOccurrence, b: ShownOccurrence) {
+  return +a.start - +b.start || +a.end - +b.end || a.entry.title.localeCompare(b.entry.title, 'pt-BR') || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+/**
+ * How a bar dragged sideways moves: in days, whole days at the same times; in hours, every 15 minutes. Months is
+ * too wide to place a commitment well, so it does not drag.
+ */
+export function timelineDragSnap(scale: TimelineScale, column: number) {
+  if (scale === 'days') return { snap: (dx: number) => ({ days: Math.round(dx / column), minutes: 0 }), offset: ({ days }: { days: number }) => ({ x: days * column, y: 0 }) };
+  if (scale === 'hours') return { snap: (dx: number) => ({ days: 0, minutes: Math.round(dx / column * 4) * 15 }), offset: ({ minutes }: { minutes: number }) => ({ x: minutes / 60 * column, y: 0 }) };
 }
 
 /** Sideways zoom levels, from the widest view to the closest: each scale in three column widths. */

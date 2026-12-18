@@ -6,7 +6,7 @@ import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../u
 import { plural, type AlarmActions } from './alarmActions';
 import { alarms } from './alarms';
 import {
-  alarmCards, alarmDispatchKey, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, waitingRing, type AlarmCardState, type Snooze,
+  alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, snoozesBySource, upcomingRingCards, waitingRing, type AlarmCardState, type Snooze,
 } from './alarmList';
 import { dismissedCards, type Dismissal } from './dismissals';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
@@ -27,6 +27,8 @@ const cardWindow = 9;
  * between two rows, the list finds no row there and draws all of them at once.
  */
 const rowSpace = 10;
+/** "Só próximos" has no end: it builds this many rings more each time the end of the list comes near. */
+const ringPage = 40;
 
 export type AlarmTab = 'all' | 'groups' | 'dismissed';
 
@@ -127,6 +129,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     const shown = new Set(entries.map(entry => entry.id));
     return allCards.filter(card => shown.has(card.entry.id));
   }, [everyAlarm, allCards, entries]);
+  // One card per alarm: a repeated event's occurrences kept apart join their series.
+  const listed = useMemo(() => distinctAlarmCards(cards), [cards]);
+  const [ringCount, setRingCount] = useState(ringPage);
+  useEffect(() => setRingCount(ringPage), [tab, nextOnly]);
   const dismissed = useMemo(() => dismissedCards(allEntries, dismissals, now), [allEntries, dismissals, now]);
   // The next alarm of every one, also those the screen filters hide, such as the agenda's.
   const upcoming = allCards.reduce<number | undefined>((first, card) => {
@@ -137,13 +143,13 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const sections = useMemo(() => {
     if (!cards.length) return [];
     if (tab === 'all') {
-      const data = nextOnly ? nextRingCards(cards, card => optimistic[card.source] ?? card.active) : cards;
+      const data = nextOnly ? upcomingRingCards(cards, ringCount, now, card => optimistic[card.source] ?? card.active, dispensed) : listed;
       return [{ key: 'all', title: '', count: data.length, data }];
     }
-    return groupAlarmCards(cards).map(group => ({
+    return groupAlarmCards(listed).map(group => ({
       ...group, count: group.data.length, data: openGroup === group.key ? group.data : [],
     }));
-  }, [cards, tab, openGroup, nextOnly, optimistic]);
+  }, [cards, listed, tab, openGroup, nextOnly, optimistic, ringCount, now, dispensed]);
   // Holding a card selects it; then a tap adds or removes others, as in the clock app.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulk, setBulk] = useState<'delete' | 'move' | 'again' | 'edit'>();
@@ -155,19 +161,21 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   useEffect(() => () => reportSelection.current(undefined), []);
   useEffect(() => clearSelection(), [tab, nextOnly, clearSelection]);
   const shownCards = useMemo(() => sections.flatMap(section => section.data), [sections]);
-  // Cards that left the list, after a change or a filter, leave the selection.
-  const chosen = useMemo(() => cards.filter(card => selected.has(card.source)), [cards, selected]);
-  useEffect(() => { if (selecting && chosen.length !== selected.size) setSelected(new Set(chosen.map(card => card.source))); }, [chosen, selected, selecting]);
-  const toggleSelected = (source: string) => setSelected(current => {
+  // Cards that left the list, after a change or a filter, leave the selection. A closed group keeps its selected cards.
+  const chosen = useMemo(() => (everyAlarm ? shownCards : listed).filter(card => selected.has(card.key)), [everyAlarm, shownCards, listed, selected]);
+  useEffect(() => { if (selecting && chosen.length !== selected.size) setSelected(new Set(chosen.map(card => card.key))); }, [chosen, selected, selecting]);
+  const toggleSelected = (key: string) => setSelected(current => {
     const next = new Set(current);
-    if (!next.delete(source)) next.add(source);
+    if (!next.delete(key)) next.add(key);
     return next;
   });
+  // In "Só próximos" one alarm can be picked on several rings: what changes the alarm itself runs once for it.
+  const chosenAlarms = useMemo(() => [...new Map(chosen.map(card => [card.source, card])).values()], [chosen]);
   const isOn = (card: AlarmCardState) => optimistic[card.source] ?? card.active;
   const anyOn = chosen.some(isOn);
   const soon = chosen.filter(card => isOn(card) && waitingRing(card) !== undefined);
   // Those whose time already passed today can ring once more; one that already waits has "Deslocar".
-  const passed = useMemo(() => alarms ? chosen.filter(card => card.snoozedUntil === undefined && passedAlarmJob(card.entry, card.alarm, now)) : [], [chosen, now]);
+  const passed = useMemo(() => alarms ? chosenAlarms.filter(card => card.snoozedUntil === undefined && passedAlarmJob(card.entry, card.alarm, now)) : [], [chosenAlarms, now]);
   const runBulk = async (job: () => Promise<void>, failure: string) => {
     if (operation.current) return;
     operation.current = true;
@@ -175,11 +183,11 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     try { await job(); clearSelection(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); tick(); }
   };
   const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.length - soon.length), 'Não foi possível dispensar os despertadores.');
-  const switchChosen = () => void runBulk(() => actions.setActive(chosen, !anyOn, anyOn && (everyAlarm || chosen.some(card => card.snoozedUntil !== undefined)) ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
+  const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn, anyOn && (everyAlarm || chosenAlarms.some(card => card.snoozedUntil !== undefined)) ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
   // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
   const current = useRef<AlarmCardActions>(undefined);
   current.current = {
-    open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.source), move: setToMove,
+    open: card => open(card.entry, card.alarm.id), select: card => toggleSelected(card.key), move: setToMove,
     dismiss: card => void dismiss(card), stopSnooze: card => void stopSnooze(card), toggle: toggleAlarm,
     remove: card => run(card.source, () => actions.remove([card]), 'Não foi possível excluir o despertador.'),
   };
@@ -207,7 +215,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       </Pressable>
       <View style={s.screen}><Txt bold size={17}>{plural(selected.size, 'selecionado', 'selecionados')}</Txt></View>
       <Pressable accessibilityRole="button" accessibilityLabel={selected.size === shownCards.length ? 'Desmarcar todos' : 'Selecionar todos'}
-        onPress={() => setSelected(selected.size === shownCards.length ? new Set() : new Set(shownCards.map(card => card.source)))}
+        onPress={() => setSelected(selected.size === shownCards.length ? new Set() : new Set(shownCards.map(card => card.key)))}
         style={[s.row, { gap: 6, padding: 10 }]}>
         <Icon name={selected.size === shownCards.length ? 'checkbox' : 'square-outline'} size={20} color={t.accent} />
         <Txt bold size={13}>Todos</Txt>
@@ -250,7 +258,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         list.current?.getScrollResponder()?.scrollTo({ y: averageItemLength * index, animated: false });
         retry.current = setTimeout(() => showAtTop(index - 1), 60);
       }}
-       keyExtractor={card => card.source} extraData={[optimistic, sending, selected]}
+       keyExtractor={card => card.key} extraData={[optimistic, sending, selected]}
+      onEndReachedThreshold={1.5} onEndReached={() => { if (everyAlarm && shownCards.length >= ringCount) setRingCount(count => count + ringPage); }}
       stickySectionHeadersEnabled={false} renderSectionHeader={({ section }) => section.title ? (
         <Pressable accessibilityRole="button" accessibilityLabel={`${section.title}, ${section.count} ${section.count === 1 ? 'despertador' : 'despertadores'}`}
           accessibilityState={{ expanded: section.key === openGroup }}
@@ -284,7 +293,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
     renderItem={({ item: card }) => <View style={{ paddingBottom: rowSpace }}>
       <AlarmCard card={card} calendar={card.entry.calendarId === null ? undefined : byId.get(card.entry.calendarId)} on={isOn(card)}
-        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.source)} now={now} act={act} />
+        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.key)} now={now} act={act} />
     </View>} />}
     {selecting && tab !== 'dismissed' && <View style={{ flexDirection: 'row', paddingHorizontal: 6, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       {!!alarms && <BulkAction icon="time-outline" label="Deslocar" disabled={!soon.length || !!sending} onPress={() => setBulk('move')} />}
@@ -294,19 +303,19 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       <BulkAction icon="create-outline" label="Editar" disabled={!!sending} onPress={() => setBulk('edit')} />
       <BulkAction icon="trash-outline" label="Excluir" danger disabled={!!sending} onPress={() => setBulk('delete')} />
     </View>}
-    {bulk === 'delete' && <ConfirmDialog title={`Excluir ${plural(chosen.length, 'despertador', 'despertadores')}?`}
-      description={chosen.length === 1 ? `${chosen[0].title} sai da lista. Você pode desfazer logo em seguida.`
-        : `${chosen.slice(0, 3).map(card => card.title).join(', ')}${chosen.length > 3 ? ` e mais ${chosen.length - 3}` : ''} saem da lista. Você pode desfazer logo em seguida.`}
+    {bulk === 'delete' && <ConfirmDialog title={`Excluir ${plural(chosenAlarms.length, 'despertador', 'despertadores')}?`}
+      description={chosenAlarms.length === 1 ? `${chosenAlarms[0].title} sai da lista. Você pode desfazer logo em seguida.`
+        : `${chosenAlarms.slice(0, 3).map(card => card.title).join(', ')}${chosenAlarms.length > 3 ? ` e mais ${chosenAlarms.length - 3}` : ''} saem da lista. Você pode desfazer logo em seguida.`}
       confirmLabel="Excluir" danger icon="trash-outline" close={() => setBulk(undefined)}
-      confirm={() => void runBulk(() => actions.remove(chosen), 'Não foi possível excluir todos os despertadores. Os que saíram podem ser desfeitos.')} />}
+      confirm={() => void runBulk(() => actions.remove(chosenAlarms), 'Não foi possível excluir todos os despertadores. Os que saíram podem ser desfeitos.')} />}
     {bulk === 'move' && soon.length > 0 && <BulkMoveDialog cards={soon} total={chosen.length} close={() => setBulk(undefined)}
       apply={async moves => { await actions.move(moves); clearSelection(); }} />}
-    {bulk === 'again' && passed.length > 0 && <RingAgainDialog passed={passed} total={chosen.length} close={() => setBulk(undefined)}
+    {bulk === 'again' && passed.length > 0 && <RingAgainDialog passed={passed} total={chosenAlarms.length} close={() => setBulk(undefined)}
       apply={async (cards, at) => { await actions.ringAgain(cards, at); clearSelection(); }} />}
-    {bulk === 'edit' && <BulkAlarmEdit cards={chosen} close={() => setBulk(undefined)}
+    {bulk === 'edit' && <BulkAlarmEdit cards={chosenAlarms} close={() => setBulk(undefined)}
       save={change => runBulk(async () => {
-        await actions.edit(chosen, change);
-        notify(plural(chosen.length, 'despertador alterado', 'despertadores alterados'));
+        await actions.edit(chosenAlarms, change);
+        notify(plural(chosenAlarms.length, 'despertador alterado', 'despertadores alterados'));
       }, 'Não foi possível alterar os despertadores.')} />}
     {toMove && <MoveAlarmDialog title={toMove.title} source={toMove.source} at={(toMove.snoozedUntil ?? toMove.nextAt)!}
       waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} apply={actions.move}

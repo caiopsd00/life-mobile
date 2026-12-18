@@ -13,6 +13,8 @@ import { matchesAlarmSelection } from './agenda/agendaSelection';
 import { CalendarEditor } from './calendars/CalendarEditor';
 import { EntryEditor } from './editor/Editor';
 import { EventAlarmEditor } from './alarms/EventAlarmEditor';
+import { duplicateEntry } from './editor/duplicateEntry';
+import type { MoveEvent } from './agenda/useMoveFlow';
 import { editorBack } from './editor/editorBack';
 import { Avatar, ProfilePhotoButton } from './account/ProfileAvatar';
 import { DrawerItem, WorkspaceDrawer } from './workspace/WorkspaceDrawer';
@@ -278,6 +280,11 @@ function Workspace({ account, accountChanged, leave }: {
   };
   const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued });
+  /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
+  const moveWithUndo: MoveEvent = async (item, shift, scope, notify) => {
+    await records.moveTime(item, shift, scope, notify);
+    notifyAlarm({ text: 'Compromisso movido', undo: scope ? undefined : () => records.moveTime(item, -shift, undefined, notify) });
+  };
   const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged: () => setAlarmQueueRevision(value => value + 1),
     rearm: () => void readLocal().then(plan.send).catch(refresh) });
 
@@ -369,6 +376,7 @@ function Workspace({ account, accountChanged, leave }: {
     const parent = context.value?.parent;
     return <EntryEditor key={editor.value.id} defaults={defaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
+      duplicate={draft => setEditor({ type: 'entry', value: duplicateEntry(draft, randomUUID()) })}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
       rings={alarmListActions}
       changeRecurring={async action => {
@@ -376,11 +384,17 @@ function Workspace({ account, accountChanged, leave }: {
         leftTimeline(editor.value, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
+        const before = context.value?.entry;
         await write(async () => {
           await records.save(e, editor.value);
           if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
         });
         leftTimeline(editor.value, e, editor.occurrenceStatus);
+        // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
+        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: () => write(async () => {
+          await records.save(before, e);
+          if (before.kind === 'alarm') await restoreSavedAlarm(before.id);
+        }) });
       }}
       remove={(_id, notify) => records.remove(editor.value, notify)}
       publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
@@ -430,9 +444,9 @@ function Workspace({ account, accountChanged, leave }: {
         <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
             day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
-            add={(d, time) => create(d, time)} move={records.moveTime} covered={covered} />}
+            add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
-            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
+            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
             open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError} notify={text => notifyAlarm({ text })}
@@ -475,8 +489,9 @@ function Workspace({ account, accountChanged, leave }: {
           defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
       </View>}
     </View>
-    {(page === 'alarms' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130} close={() => notifyAlarm(undefined)}
-      undoFailed={() => plan.setError('Não foi possível desfazer. Confira o despertador na lista.')} />}
+    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130}
+      close={() => notifyAlarm(undefined)}
+      undoFailed={() => plan.setError(page === 'alarms' ? 'Não foi possível desfazer. Confira o despertador na lista.' : 'Não foi possível desfazer. Confira o compromisso na agenda.')} />}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}

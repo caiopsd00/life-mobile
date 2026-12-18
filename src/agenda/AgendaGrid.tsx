@@ -2,17 +2,13 @@ import { DateTime } from 'luxon';
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, type GestureResponderEvent, type NativeScrollEvent, Pressable, ScrollView, View } from 'react-native';
 import { agendaMaxDays, type AgendaStep } from '../settings/displaySettings';
-import { googleGuestEmails } from '../googleCalendar/update';
-import { guestEmails } from '../model/guests';
-import { dayKey, type Entry, occurrenceStatusKey, repeats } from '../model';
+import { dayKey, type Entry, occurrenceStatusKey } from '../model';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
-import { type RecurringScope, recurringScopes } from '../model/recurringEvents';
-import { NotifyGuestsDialog } from '../editor/EditorDialogs';
-import { errorMessage } from '../shared/text';
-import { Button, Chip, ErrorLabel, ModalCard, RadioRow, s, Txt, useTheme } from '../ui';
+import { Chip, ErrorLabel, ModalCard, s, Txt, useTheme } from '../ui';
 import { clockFormat, DayHours, localTime } from './AgendaDay';
 import { AllDayBar } from './AllDayBar';
-import type { DragControl, Drop } from './DraggableCard';
+import type { DragControl } from './DraggableCard';
+import { type MoveEvent, useMoveFlow } from './useMoveFlow';
 import {
   agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
@@ -26,12 +22,6 @@ const dayHeaderHeight = 58;
 const allDayRowHeight = 24;
 const maxAllDayRows = 2;
 
-/** Moves a commitment dragged in the grid by `shift` milliseconds; a series says which occurrences move. */
-export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) => Promise<void>;
-
-/** The guests Google would e-mail about moving a Google event: everyone but the account that sends. */
-const moveAudience = (item: ShownOccurrence) => !item.entry.googleSource ? [] : guestEmails(googleGuestEmails(item.entry.googleDetails?.attendees).join(','))
-  .filter(email => email.toLowerCase() !== item.calendar?.googleWriteAccount?.toLowerCase());
 const noOccurrences: ShownOccurrence[] = [];
 // Weekday names go through Intl; keep the few the grid shows.
 const weekdayNames = new Map<number, string>();
@@ -111,9 +101,6 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const [openedPile, setOpenedPile] = useState<ShownOccurrence[]>();
   // While a card is held and dragged, the grid stops scrolling and its day sits above the others.
   const [draggedDay, setDraggedDay] = useState<number>();
-  const [scopeFor, setScopeFor] = useState<{ drop: Drop; scope: RecurringScope }>();
-  const [notifyFor, setNotifyFor] = useState<{ drop: Drop; scope?: RecurringScope }>();
-  const [moveError, setMoveError] = useState<string>();
   const [, updateCache] = useState(0);
   const bottomPadding = Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
   const ticks = useMemo(() => Array.from({ length: 1440 / shown.step }, (_, index) => index * shown.step), [shown.step]);
@@ -184,23 +171,11 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
     horizontal.current?.scrollTo({ x, animated: false });
     scrollX.setValue(x);
   }, [origin, scrollX]);
-  const actions = useRef({ open, add, move });
-  actions.current = { open, add, move };
-  const applyMove = useCallback((drop: Drop, scope?: RecurringScope, notify?: boolean) => {
-    const { item, days, minutes } = drop;
-    setMoveError(undefined);
-    // As Google Agenda does, moving an event with guests asks whether to e-mail them.
-    if (notify === undefined && moveAudience(item).length) { setNotifyFor({ drop, scope }); return; }
-    const shift = +item.start.toLocal().plus({ days, minutes }) - +item.start;
-    void actions.current.move({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, shift, scope, notify)
-      .catch((error: unknown) => setMoveError(errorMessage(error, 'Não foi possível mover o compromisso.')));
-  }, []);
+  const actions = useRef({ open, add });
+  actions.current = { open, add };
+  const moving = useMoveFlow(move);
   const drag = useMemo<DragControl>(() => ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
-    drop: next => {
-      // A series asks, as calendar apps do, which occurrences move.
-      if (repeats(next.item.entry) || next.item.entry.icalParentId) setScopeFor({ drop: next, scope: 'this' });
-      else applyMove(next);
-    } }), [columnWidth, hourHeight, applyMove]);
+    drop: moving.request }), [columnWidth, hourHeight, moving.request]);
   const openEvent = useCallback((item: ShownOccurrence) => actions.current.open(item.entry, item.day, occurrenceStatusKey(item)), []);
   const addEvent = useCallback((day: string, time: string) => actions.current.add(day, time), []);
   const updateVisible = useCallback((x: number) => {
@@ -321,8 +296,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const light = t.light;
 
   return <>
-    {moveError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message={moveError} />
-      <Chip text="Fechar" onPress={() => setMoveError(undefined)} /></View>}
+    {moving.banner}
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
       <Chip text="Tentar novamente" onPress={() => retryLoad(v => v + 1)} /></View>}
     <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y) => { frameAt.current = { x, y }; })}
@@ -393,18 +367,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
       </View>
     </Animated.ScrollView>
     </View>
-    {scopeFor && <ModalCard title="Mover evento recorrente" icon="repeat-outline" close={() => setScopeFor(undefined)}>
-      <View accessibilityRole="radiogroup">
-        {recurringScopes.map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}
-          choose={() => setScopeFor({ ...scopeFor, scope: option.id })} />)}
-      </View>
-      <View style={s.wrap}>
-        <Button title="Cancelar" variant="secondary" style={{ flex: 1 }} onPress={() => setScopeFor(undefined)} />
-        <Button title="Mover" style={{ flex: 1 }} onPress={() => { setScopeFor(undefined); applyMove(scopeFor.drop, scopeFor.scope); }} />
-      </View>
-    </ModalCard>}
-    {notifyFor && <NotifyGuestsDialog about="O Google Agenda pode avisar os participantes sobre o novo horário." emails={moveAudience(notifyFor.drop.item)}
-      close={() => setNotifyFor(undefined)} choose={notify => { setNotifyFor(undefined); applyMove(notifyFor.drop, notifyFor.scope, notify); }} />}
+    {moving.dialogs}
     {openedPile && <ModalCard title={spansDays(openedPile[0]) ? 'Dia inteiro e vários dias' : 'Compromissos próximos'}
       icon="calendar-outline" close={() => setOpenedPile(undefined)}>
       <ScrollView style={{ maxHeight: 340 }}>
