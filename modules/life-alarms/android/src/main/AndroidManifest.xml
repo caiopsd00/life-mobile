@@ -23,6 +23,7 @@
             </intent-filter>
         </receiver>
         <service android:name=".AlarmRenewalService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".AirDomoWatchService" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".RingService" android:exported="false" android:directBootAware="true"
             android:stopWithTask="false" android:foregroundServiceType="mediaPlayback|systemExempted" />
         <activity android:name=".RingActivity" android:exported="false" android:directBootAware="true" android:excludeFromRecents="true"
