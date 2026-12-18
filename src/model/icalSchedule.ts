@@ -121,7 +121,12 @@ function prepareSchedule(source: string, zone: string) {
 
 type RuleCursor = { iterator: ICAL.RecurExpansion; from: number; recent: { key: number; time: ICAL.Time }[]; steps: number; done: boolean };
 type ParsedSchedule = ReturnType<typeof prepareSchedule> & { cursor?: RuleCursor; searchCursor?: RuleCursor };
-const parsedSchedules = new WeakMap<Entry, ParsedSchedule>();
+/**
+ * Parsed series, by their text and zone rather than by the entry object: every reload of the agenda makes new objects, and
+ * reading an old series again from its first date took seconds on the phone. The oldest leave past a few hundred.
+ */
+const parsedSchedules = new Map<string, ParsedSchedule>();
+const keptSchedules = 400;
 
 const civilKey = (date: { year: number; month: number; day: number }) => date.year * 10_000 + date.month * 100 + date.day;
 
@@ -168,10 +173,12 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
   const found = new Map<number, Occurrence>();
   const dateZone = from.zoneName ?? entry.zone;
   try {
-    let schedule = parsedSchedules.get(entry);
+    const scheduleKey = `${entry.zone}|${entry.icalSchedule}`;
+    let schedule = parsedSchedules.get(scheduleKey);
     if (!schedule) {
       schedule = prepareSchedule(entry.icalSchedule, entry.zone);
-      parsedSchedules.set(entry, schedule);
+      parsedSchedules.set(scheduleKey, schedule);
+      if (parsedSchedules.size > keptSchedules) parsedSchedules.delete(parsedSchedules.keys().next().value!);
     }
     const { event, explicit, start, end, exclusions, excludedDays, last } = schedule;
     const originalStart = icalDate(start, dateZone);

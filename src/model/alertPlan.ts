@@ -86,9 +86,23 @@ export function nextAlarmFiring(entry: Entry, now: DateTime, alarm = eventAlarms
   return next && { at: next.at, day: next.item.day };
 }
 
+/** How many rings of a series are looked up at a time: asking for all of them would compute an endless series up front. */
+const ringBatch = 8;
+
 /** The rings of one alarm after `after`, one by one, with the occurrence day each belongs to; a series goes on as asked. */
 export function* alarmRingsAfter(entry: Entry, alarm: EventAlarm, after: DateTime) {
-  for (const firing of alarmFirings(entry, alarm, after, alarm.alarmOffset ?? 0, Infinity)) yield { at: firing.at, day: firing.item.day };
+  let from = after;
+  for (;;) {
+    let found = 0;
+    let last = +from;
+    for (const firing of alarmFirings(entry, alarm, from, alarm.alarmOffset ?? 0, ringBatch)) {
+      found++;
+      last = firing.at;
+      yield { at: firing.at, day: firing.item.day };
+    }
+    if (found < ringBatch) return;
+    from = DateTime.fromMillis(last, { zone: from.zone });
+  }
 }
 
 /** The ring of one alarm, with the settings Android needs to play it without the app. */

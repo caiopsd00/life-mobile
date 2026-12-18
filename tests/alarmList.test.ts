@@ -304,3 +304,10 @@ it('em Só próximos mostra cada toque de um despertador repetido, em ordem, só
   expect(new Set(rings.map(card => card.key)).size).toBe(6);
   expect(upcomingRingCards(cards, 2, now).map(card => card.title)).toEqual(['manha', 'unico']);
 });
+
+it('em Só próximos lista os toques de uma série do Google sem fim, sem travar', () => {
+  const google = { ...freshEntry('aula', 'agenda', '2027-01-04'), zone, title: 'Aula', startTime: '19:00', endTime: '20:00', mode: 'alarm' as const,
+    alarmOffset: 30, icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=America/Sao_Paulo:20270104T190000\nDTEND;TZID=America/Sao_Paulo:20270104T200000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\nEND:VEVENT\nEND:VCALENDAR' };
+  const rings = upcomingRingCards(alarmCards([google], now), 3, now);
+  expect(rings.map(card => [card.dayLabel, card.time])).toEqual([['Segunda-feira', '18:30'], ['Quarta-feira', '18:30'], ['seg., 18/01', '18:30']]);
+});
