@@ -6,7 +6,8 @@ import { dayKey } from '../model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
 import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';
-import { blendColor, readableText } from './cardColors';
+import { cardLook, inviteResponse } from './cardColors';
+import { Stripes } from './Stripes';
 import type { ShownOccurrence } from './agendaView';
 
 const horizontalCardGap = 2;
@@ -14,8 +15,11 @@ const verticalCardGap = 2;
 const cardTitleLine = 15;
 const cardTitlePadding = 3;
 
-/** Only timed commitments the Life can change move by dragging; a Google guest without permission to modify cannot. */
-const draggable = (item: ShownOccurrence) => !item.entry.allDay && item.entry.kind !== 'birthday' && item.entry.kind !== 'alarm'
+/**
+ * Only commitments the Life can change move by dragging; a Google guest without permission to modify cannot. In the
+ * Agenda's hours only timed ones do; the Cronograma's days also move all-day ones.
+ */
+export const draggable = (item: ShownOccurrence, allDay = false) => (allDay || !item.entry.allDay) && item.entry.kind !== 'birthday' && item.entry.kind !== 'alarm'
   && (!item.entry.googleSource || !!item.calendar?.googleWritable && !entryEditBlock(item.entry, item.calendar));
 
 /** Out of office, focus time and working location sit behind the day, as calendar apps show them. */
@@ -25,11 +29,7 @@ export function ambientIcon(item: ShownOccurrence): IconName | undefined {
   if (item.entry.googleDetails?.eventType === 'workingLocation') return 'location-outline';
 }
 
-/** The card color: the event color softened into the background, with text that stays readable. */
-export function cardColors(color: string, background: string, light: boolean) {
-  const fill = blendColor(color, background, light ? 0.92 : 0.78);
-  return { fill, text: readableText(fill) };
-}
+export const responseLabels = { accepted: 'você vai', declined: 'você recusou', tentative: 'talvez', needsAction: 'sem resposta' } as const;
 export const clockFormat = (i: number) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`;
 export const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
 
@@ -72,27 +72,31 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       const cardHeight = end - start - verticalCardGap;
       const ambient = ambientIcon(item);
       const done = item.entry.completed.includes(item.day);
-      const colors = cardColors(item.color, t.background, light);
+      const response = inviteResponse(item.entry.googleDetails);
+      const colors = cardLook(item.color, t.background, light, response);
+      const struck = done || colors.struck;
       const time = `${localTime(item.start)} – ${localTime(item.end)}`;
       // Narrow cards show only the start, as calendar apps do, instead of a cut-off range.
       const shownTime = cardWidth >= 118 ? time : localTime(item.start);
       const rows = Math.max(1, Math.floor((cardHeight - 2 * cardTitlePadding) / lineHeight));
       const showTime = rows >= 2 && cardWidth >= 54;
       const titleRows = Math.max(1, showTime ? rows - 1 : rows);
-      return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', concluído' : ''}`} open={openEvent}
+      return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', concluído' : ''}${response ? `, ${responseLabels[response]}` : ''}`} open={openEvent}
         drag={draggable(item) ? drag : undefined} stamp={stamp} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
           width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
           paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: done ? 0.5 : 1,
           justifyContent: rows === 1 ? 'center' : 'flex-start',
           ...(ambient ? { backgroundColor: `${item.color}2e`, borderLeftWidth: 3, borderColor: item.color }
-            : { backgroundColor: colors.fill, borderWidth: 1, borderColor: t.background }) }}>
+            : { backgroundColor: colors.fill, borderWidth: colors.border ? 1.5 : 1, borderColor: colors.border ?? t.background }) }}>
         {moved => <>
+          {!ambient && colors.stripes && <Stripes color={colors.stripes} width={cardWidth - horizontalCardGap} height={cardHeight} />}
           <Text numberOfLines={moved ? 1 : titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
-            includeFontPadding: false, textDecorationLine: done ? 'line-through' : 'none' }}>
+            includeFontPadding: false, textDecorationLine: struck ? 'line-through' : 'none' }}>
             {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{title}
           </Text>
           {(showTime || moved) && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
-            lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal' }}>{moved ?? shownTime}</Text>}
+            lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal',
+            textDecorationLine: colors.struck && !moved ? 'line-through' : 'none' }}>{moved ?? shownTime}</Text>}
         </>}
       </DraggableCard>;
     })}

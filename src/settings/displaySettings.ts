@@ -32,6 +32,19 @@ export const screenGroups: Record<FilteredScreen, readonly CalendarGroup[]> = {
   agenda: ['mine', 'contacts', 'others'], timeline: ['mine'], alarms: ['mine'],
 };
 
+/** A group of a screen's filter. The agenda that receives the Airbnb reservations has its own, apart from the user's. */
+export type FilterGroup = CalendarGroup | 'airbnb';
+
+/**
+ * The agendas of each group a screen's filter offers, in the order they show. Marking one group never touches another:
+ * each agenda is hidden or shown on its own.
+ */
+export function filterGroups(screen: FilteredScreen, calendars: Calendar[], airbnb?: string): { id: FilterGroup; calendars: Calendar[] }[] {
+  const offered = calendars.filter(calendar => screenGroups[screen].includes(calendarGroup(calendar)));
+  const groupOf = (calendar: Calendar): FilterGroup => calendar.id === airbnb ? 'airbnb' : calendarGroup(calendar);
+  return (['mine', 'airbnb', 'contacts', 'others'] as const).map(id => ({ id, calendars: offered.filter(calendar => groupOf(calendar) === id) }));
+}
+
 /** The agendas as one screen shows them: `visible` says whether that screen shows the agenda. */
 export function screenCalendars(screen: FilteredScreen, calendars: Calendar[], filter: ScreenFilter): Calendar[] {
   const hidden = new Set(filter.hiddenCalendars);

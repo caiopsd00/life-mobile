@@ -11,7 +11,10 @@ import java.util.Date
 
 internal const val QUICK_ALARM = "life.alarm.QUICK_ALARM"
 
-/** Agenda notifications, with one-tap buttons that create an alarm 1 hour and 30 minutes before the event. */
+/**
+ * Agenda notifications. The buttons show the event's two alarms closest to its start and, while it has fewer, offer one
+ * tap to create an alarm 1 hour or 30 minutes before.
+ */
 internal object EventReminders {
     private const val ID = 1
 
@@ -37,7 +40,7 @@ internal object EventReminders {
         val when_ = reminder?.let { agendaReminderText(it, Date(), timeFormat, dateFormat) } ?: "Compromisso da agenda"
         val start = reminder?.optLong("start", 0L) ?: 0L
         val offered = job.optJSONObject("quickAlarm") != null && start > 0L && reminder?.has("allDay") != true
-        val choices = if (offered) AlarmQueue.quickChoices(context, start) else emptyList()
+        val choices = if (offered) AlarmQueue.quickChoices(context, job, start) else emptyList()
         builder.setStyle(Notification.BigTextStyle().bigText(when_))
         for (choice in choices) {
             val label = if (choice.exists) "✓ ${timeFormat.format(Date(choice.at))}"

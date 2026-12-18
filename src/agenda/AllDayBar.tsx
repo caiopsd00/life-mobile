@@ -1,6 +1,8 @@
 import { Animated, Pressable, Text } from 'react-native';
 import { Icon, useTheme } from '../ui';
-import { ambientIcon, cardColors, localTime } from './AgendaDay';
+import { ambientIcon, localTime, responseLabels } from './AgendaDay';
+import { cardLook, inviteResponse } from './cardColors';
+import { Stripes } from './Stripes';
 import type { DayBar } from './agendaLayout';
 import type { ShownOccurrence } from './agendaView';
 
@@ -12,7 +14,8 @@ export function AllDayBar({ bar: { item, first, last }, columnWidth, gutter, top
   visible: { first: number; end: number }; scrollX: Animated.Value; light: boolean; open: (item: ShownOccurrence) => void;
 }) {
   const t = useTheme();
-  const colors = cardColors(item.color, t.background, light);
+  const response = inviteResponse(item.entry.googleDetails);
+  const colors = cardLook(item.color, t.background, light, response);
   const icon = ambientIcon(item);
   const title = item.entry.title || '(Sem título)';
   const start = localTime(item.start);
@@ -23,11 +26,15 @@ export function AllDayBar({ bar: { item, first, last }, columnWidth, gutter, top
   const daysOnScreen = Math.max(1, Math.min(last + 1, visible.end) - Math.max(first, visible.first));
   const when = item.entry.allDay ? `dia inteiro${extraDays ? ', vários dias' : ''}`
     : `de ${item.start.toLocal().toFormat("dd/MM 'às' HH:mm")} até ${item.end.toLocal().toFormat("dd/MM 'às' HH:mm")}`;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${when}`} onPress={() => open(item)}
-    style={{ position: 'absolute', top, left: gutter + first * columnWidth + 2, width: (extraDays + 1) * columnWidth - 4, height,
-      justifyContent: 'center', borderRadius: 5, overflow: 'hidden', backgroundColor: colors.fill }}>
+  const width = (extraDays + 1) * columnWidth - 4;
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${when}${response ? `, ${responseLabels[response]}` : ''}`} onPress={() => open(item)}
+    style={{ position: 'absolute', top, left: gutter + first * columnWidth + 2, width, height,
+      justifyContent: 'center', borderRadius: 5, overflow: 'hidden', backgroundColor: colors.fill,
+      ...(colors.border ? { borderWidth: 1.5, borderColor: colors.border } : {}) }}>
+    {colors.stripes && <Stripes color={colors.stripes} width={width} height={height} />}
     <Animated.View style={{ width: daysOnScreen * columnWidth - 4, paddingHorizontal: padding, transform: [{ translateX: follow }] }}>
-      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 11, fontWeight: '700', includeFontPadding: false }}>
+      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 11, fontWeight: '700', includeFontPadding: false,
+        textDecorationLine: colors.struck ? 'line-through' : 'none' }}>
         {icon && <Icon name={icon} size={11} color={colors.text} />}{icon ? ' ' : ''}{title}{item.entry.allDay || start === '00:00' ? '' : ` · ${start}`}
       </Text>
     </Animated.View>

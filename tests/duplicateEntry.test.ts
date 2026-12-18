@@ -1,0 +1,21 @@
+import { expect, it } from 'vitest';
+import { duplicateEntry } from '../src/editor/duplicateEntry';
+import { freshEntry, type Entry } from '../src/model';
+
+const event = (data: Partial<Entry>): Entry => ({ ...freshEntry('original', 'agenda', '2027-01-08'), title: 'Reunião', startTime: '10:00', endTime: '11:00', ...data });
+
+it('duplica um evento do Google como um novo, com a mesma repetição e os convidados, sem o vínculo com o original', () => {
+  const copy = duplicateEntry(event({
+    googleSource: 'google:abc', googleEventId: 'abc', icalSeries: true, completed: ['2027-01-08'],
+    icalSchedule: 'BEGIN:VEVENT\nDTSTART:20270108T100000\nRRULE:FREQ=WEEKLY;BYDAY=FR\nEND:VEVENT',
+    googleDetails: { attendees: [{ email: 'eu@exemplo.com', self: true }, { email: 'ana@exemplo.com' }], reminders: [], usesDefaultReminders: true, color: '#7986cb' },
+  }), 'copia');
+  expect(copy).toMatchObject({ id: 'copia', title: 'Reunião', calendarId: 'agenda', startDay: '2027-01-08', frequency: 'weekly', weekdays: [5],
+    guests: 'ana@exemplo.com', color: '#7986cb', completed: [] });
+  expect([copy.googleSource, copy.googleEventId, copy.googleDetails, copy.icalSchedule, copy.icalSeries]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+});
+
+it('duplica uma ocorrência separada da série como um compromisso único na data dela', () => {
+  const copy = duplicateEntry(event({ icalParentId: 'serie', startDay: '2027-01-15', endDay: '2027-01-15', frequency: 'weekly', weekdays: [5] }), 'copia');
+  expect(copy).toMatchObject({ startDay: '2027-01-15', frequency: 'none', weekdays: [], icalParentId: undefined });
+});

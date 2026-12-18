@@ -1,15 +1,17 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
-import { calendarGroup, type CalendarGroup, eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
+import { readDomoCalendar } from '../airDomo/addressStore';
+import { domoCalendar } from '../airDomo/reservations';
+import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
 import { Button, ErrorLabel, Fold, Icon, ModalCard, type IconName, Toggle, Txt, s, useTheme } from '../ui';
 import {
-  screenGroups, type AgendaView, type DisplaySettings, type FilteredScreen, type ScreenFilter,
+  filterGroups, type AgendaView, type DisplaySettings, type FilteredScreen, type FilterGroup as FilterGroupId, type ScreenFilter,
 } from './displaySettings';
 import { creationDefaults } from './creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';
 
 export type SettingsView = FilteredScreen;
-const groupNames: Record<CalendarGroup, string> = { mine: 'Minhas agendas', contacts: 'Contatos', others: 'Outros' };
+const groupNames: Record<FilterGroupId, string> = { mine: 'Minhas agendas', airbnb: 'Agendas Airbnb', contacts: 'Contatos', others: 'Outros' };
 const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconName }[] = [
   { view: 'grid', label: 'Grade', hint: 'Junte ou afaste dois dedos: na vertical muda as horas, na lateral muda os dias.', icon: 'calendar-outline' },
   { view: 'list', label: 'Lista', hint: 'Compromissos em ordem, por dia. Role para cima para ver o passado.', icon: 'list-outline' },
@@ -38,8 +40,12 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
     if (!openParts.delete(key)) openParts.add(key);
     setOpened(new Set(openParts));
   } });
-  const groups = screenGroups[page].flatMap(id => {
-    const options: FilterOption[] = calendars.filter(calendar => calendarGroup(calendar) === id).map(({ id, name, color }) => ({
+  // The agenda of the Airbnb reservations, as the Air Domo chose it on this phone; until it is read, no agenda shows.
+  const [airbnbChoice, setAirbnbChoice] = useState<string>();
+  useEffect(() => { void readDomoCalendar().then(setAirbnbChoice); }, []);
+  const airbnb = airbnbChoice === undefined ? undefined : domoCalendar(calendars, airbnbChoice)?.id;
+  const groups = airbnbChoice === undefined ? [] : filterGroups(page, calendars, airbnb).flatMap(({ id, calendars: members }) => {
+    const options: FilterOption[] = members.map(({ id, name, color }) => ({
       id, label: name, color, checked: !filter.hiddenCalendars.includes(id),
       apply: (current, show) => ({ ...current, hiddenCalendars: [...current.hiddenCalendars.filter(item => item !== id), ...(show ? [] : [id])] }),
     }));
@@ -49,7 +55,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   });
   const shown = groups.flatMap(group => group.options);
   const shownLabel = `${shown.filter(option => option.checked).length} de ${shown.length} ${shown.length === 1 ? 'agenda' : 'agendas'}`;
-  const groupList = (ids: CalendarGroup[]) => groups.filter(({ id }) => ids.includes(id))
+  const groupList = (ids: FilterGroupId[]) => groups.filter(({ id }) => ids.includes(id))
     .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} change={setFilter} {...part(id)} />);
   const defaults = creationDefaults(draft.defaults);
   const changeDefaults = (change: SavedDefaults) => setDraft(current => {
@@ -94,9 +100,9 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
       {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', shown.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
         <AgendaOption label="Despertadores avulsos" checked={filter.standalone}
           toggle={() => setFilter(current => ({ ...current, standalone: !current.standalone }))} />
-        {groupList(['mine'])}
+        {groupList(['mine', 'airbnb'])}
       </Fold> : <Fold title="Agendas" {...part('calendars')} summary={shownLabel}>
-        {groupList(['mine', 'contacts'])}
+        {groupList(['mine', 'airbnb', 'contacts'])}
         {page === 'agenda' && <FilterGroup title="Ferramentas internas" change={setFilter} {...part('tools')} options={[{
           id: 'alarm', label: 'Despertadores avulsos', checked: filter.selection.alarm,
           apply: (current, show) => ({ ...current, selection: { ...current.selection, alarm: show } }),

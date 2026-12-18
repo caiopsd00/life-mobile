@@ -79,6 +79,9 @@ internal const val QUICK = "quick"
 internal val quickLeads = listOf(60, 30)
 internal data class QuickChoice(val minutes: Int, val at: Long, val exists: Boolean)
 
+/** The occurrence an event notification speaks of: its id without the notification's ending, as the app plans both. */
+internal fun occurrenceOf(notice: JSONObject) = notice.optString("id").replace(Regex("(:notification)?:-?\\d+$"), "")
+
 /** An alarm waiting for its time: not ringing nor in the queue. A snooze or a postponed ring waits too. */
 private fun idleAlarm(job: JSONObject) = job.optString("mode") == ALARM && !job.optBoolean(AWAITING) && !job.has(RING_UNTIL)
 
@@ -202,20 +205,37 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return listOfNotNull(finish(current, now, snooze = true, chosen)) + others.mapNotNull { finish(it, now, snooze = true, chosen) }
     }
 
-    /** The event notification's buttons: an alarm 1 hour and 30 minutes before, if it exists or can still ring. */
-    fun quickChoices(start: Long, now: Long): List<QuickChoice> = quickLeads.mapNotNull { minutes ->
-        val at = start - minutes * 60_000L
-        val exists = jobs.any { it.optString("mode") == ALARM && !it.optBoolean("snoozed") && it.getLong("at") == at }
-        if (exists || at > now + 60_000L) QuickChoice(minutes, at, exists) else null
+    /**
+     * The event notification's buttons, in the order they ring: the event's own two alarms closest to its start, only
+     * shown, and, while it has fewer than two, the usual leads (1 hour, then 30 minutes) still free and ahead, to create.
+     * [event] is the notification's job: its occurrence names the event's alarms, its source the ones its buttons made.
+     */
+    fun quickChoices(event: JSONObject, start: Long, now: Long): List<QuickChoice> {
+        val occurrence = occurrenceOf(event)
+        val made = "${event.optString("source")}:$start:"
+        val own = jobs.filter {
+            it.optString("mode") == ALARM && !it.optBoolean("snoozed") && originalTime(it) <= start &&
+                ((occurrence.isNotEmpty() && it.optString("id").startsWith("$occurrence:")) || it.optString(QUICK).startsWith(made) ||
+                    // Once the app saves a button's alarm, it rings as a standalone alarm whose id still names the event.
+                    it.optString("id").startsWith("quick-$made"))
+        }.map(::originalTime).distinct().sortedDescending().take(2)
+        val offered = quickLeads.mapNotNull { minutes ->
+            val at = start - minutes * 60_000L
+            // Another alarm at that very time already wakes for it: shown as existing, never doubled.
+            val other = jobs.any { it.optString("mode") == ALARM && !it.optBoolean("snoozed") && it.getLong("at") == at }
+            if (at in own || at <= now + 60_000L) null else QuickChoice(minutes, at, other)
+        }.take(2 - own.size)
+        return (own.map { QuickChoice(((start - it) / 60_000L).toInt(), it, true) } + offered).sortedBy { it.at }
     }
 
     /**
      * Creates the alarm an event notification's button asked for. It rings natively until the app saves it in the
      * agenda and acknowledges it; [template] carries the user's default alarm settings.
      */
-    fun addQuick(event: String, start: Long, minutes: Int, template: JSONObject, now: Long): JSONObject? {
-        val choice = quickChoices(start, now).firstOrNull { it.minutes == minutes } ?: return null
+    fun addQuick(notice: JSONObject, start: Long, minutes: Int, template: JSONObject, now: Long): JSONObject? {
+        val choice = quickChoices(notice, start, now).firstOrNull { it.minutes == minutes } ?: return null
         if (choice.exists) return null
+        val event = notice.getString("source")
         // The time of the tap sets this request apart from an earlier one whose alarm was turned off or edited in the app.
         val key = "$event:$start:$minutes:$now"
         val source = "$QUICK:$key"
