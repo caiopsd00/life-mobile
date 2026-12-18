@@ -1,7 +1,12 @@
-import type { PanelBookings } from './reservations';
-
-type Run = { status: 'running' | 'done' | 'failed'; message: string | null; data: unknown; log: string[] };
+type Run = { stage: string; status: 'running' | 'done' | 'failed'; data: unknown };
 const unreachable = 'Não consegui falar com o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
+
+/**
+ * The panel's result whose button opened the agenda screen: "Reservas para a agenda", "Registrar não mapeadas", or the
+ * test stages of one reservation and of a cancellation.
+ */
+export const agendaStages = ['sync', 'register', 'reservation', 'cancellation'] as const;
+export type AgendaSource = { stage: typeof agendaStages[number]; run: number };
 
 async function ask<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init).catch(() => { throw new Error(unreachable); });
@@ -10,20 +15,16 @@ async function ask<T>(url: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-/**
- * Starts the panel's "Reservas para a agenda" and follows it to the end: reading the reservations in Airbnb takes some
- * seconds for each new one. `progress` gets the panel's last line while it runs.
- */
-export async function fetchBookings(address: string, progress: (line: string) => void) {
-  const { id } = await ask<{ id: number }>(new URL('api/stages/sync/run', address).href, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-painel': '1' }, body: JSON.stringify({ action: 'run', input: {} }),
+/** What that run found, read again from the panel: the page only says which run it was. */
+export async function readRun<T>(address: string, { stage, run }: AgendaSource) {
+  const found = await ask<Run>(new URL(`api/runs/${run}`, address).href);
+  if (found.stage !== stage || found.status !== 'done' || !found.data) throw new Error('Esse resultado não está mais no painel. Rode a etapa de novo.');
+  return found.data as T;
+}
+
+/** Tells the panel which items of the last registration are now in the agenda, so they stop showing as pending. */
+export async function markMapped(address: string, keys: string[]) {
+  await ask<{ marked: number }>(new URL('api/mapped', address).href, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-painel': '1' }, body: JSON.stringify({ keys }),
   });
-  for (let round = 0; round < 600; round++) {
-    await new Promise(done => setTimeout(done, 2_000));
-    const run = await ask<Run>(new URL(`api/runs/${id}`, address).href);
-    if (run.log.length) progress(run.log.at(-1)!);
-    if (run.status === 'failed') throw new Error(run.message ?? 'O painel não conseguiu buscar as reservas.');
-    if (run.status === 'done') return run.data as PanelBookings;
-  }
-  throw new Error('O painel demorou demais. Veja a etapa "Reservas para a agenda" no painel.');
 }

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { panelAddress, samePanel } from '../src/airDomo/address';
-import { brl, ownerCalendar, type PanelBookings, planBookings } from '../src/airDomo/reservations';
+import { bookingsAsChanges, brl, domoCalendar, type PanelBookings, type PanelChange, planChanges } from '../src/airDomo/reservations';
 import type { Calendar, Entry } from '../src/model';
 import { freshEntry } from '../src/model/entries';
 import { builtInDefaults } from '../src/settings/creationDefaults';
@@ -18,8 +18,10 @@ it('só as páginas do próprio painel abrem dentro do app', () => {
   expect(samePanel(address, 'https://macbook-domo.exemplo.ts.net.outro.com/')).toBe(false);
 });
 
-it('planeja as reservas e bloqueios que faltam na agenda do dono, das 14:00 da entrada às 11:00 da saída, no Cronograma', () => {
-  const dono: Calendar = { id: 'dono', name: 'Dono', color: '#000', mode: 'notification', visible: true, googleSource: 'g', googleWritable: true };
+const domo: Calendar = { id: 'domo', name: 'Domo Recanto X', color: '#000', mode: 'notification', visible: true, googleSource: 'g', googleWritable: true };
+const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026-12-21'), ...change });
+
+it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da entrada às 11:00 da saída, no Cronograma', () => {
   const bookings: PanelBookings = {
     reservations: [
       { code: 'HMTESTE003', checkIn: '2027-01-12', checkOut: '2027-01-13', name: 'Hóspede Exemplo', phone: '+55 16 99999-1234', paidCents: 42300, payoutCents: 34596 },
@@ -29,18 +31,45 @@ it('planeja as reservas e bloqueios que faltam na agenda do dono, das 14:00 da e
     blocks: [{ uid: 'b1', checkIn: '2026-12-18', checkOut: '2026-12-19', note: 'Erika Pereira' }, { uid: 'b2', checkIn: '2027-01-13', checkOut: '2027-01-14', note: '' }],
     problems: [],
   };
-  const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'dono', '2026-12-21'), ...change });
   const agenda = [existing({ startDay: '2026-12-21', endDay: '2026-12-26', title: 'Juliana' }), existing({ startDay: '2027-02-01', endDay: '2027-02-02', description: 'Código Airbnb: HMBR' }),
     existing({ calendarId: 'outra', startDay: '2026-12-18', endDay: '2026-12-19' })];
   let id = 0;
-  const plan = planBookings(bookings, dono, builtInDefaults, agenda, () => `n${++id}`);
-  expect(plan.present).toEqual(['Juliana De Lima (Airbnb) · 21/12 a 26/12', 'Bruno (Airbnb) · 24/01 a 25/01']);
+  const plan = planChanges(bookingsAsChanges(bookings), domo, builtInDefaults, agenda, () => `n${++id}`);
+  expect(plan.present.map(item => item.label)).toEqual(['Juliana De Lima (Airbnb) · 21/12 a 26/12', 'Bruno (Airbnb) · 24/01 a 25/01']);
   expect(plan.create.map(({ entry }) => [entry.title, entry.calendarId, entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.includeInTimeline, entry.attendance])).toEqual([
-    ['Erika Pereira (Airbnb)', 'dono', '2026-12-18', '14:00', '2026-12-19', '11:00', true, 'inPerson'],
-    ['Hóspede Exemplo (Airbnb)', 'dono', '2027-01-12', '14:00', '2027-01-13', '11:00', true, 'inPerson'],
-    ['Bloqueio (Airbnb)', 'dono', '2027-01-13', '14:00', '2027-01-14', '11:00', true, 'inPerson'],
+    ['Erika Pereira (Bloqueio)', 'domo', '2026-12-18', '14:00', '2026-12-19', '11:00', true, 'inPerson'],
+    ['Hóspede Exemplo (Airbnb)', 'domo', '2027-01-12', '14:00', '2027-01-13', '11:00', true, 'inPerson'],
+    ['Bloqueio', 'domo', '2027-01-13', '14:00', '2027-01-14', '11:00', true, 'inPerson'],
   ]);
   expect(plan.create[1]!.entry.description).toBe('Telefone: +55 16 99999-1234\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMTESTE003');
   expect(brl(123456)).toBe('R$ 1.234,56');
-  expect(ownerCalendar([{ ...dono, id: 'outra', name: 'Pessoal' }, dono], '')?.id).toBe('dono');
+  const personal = { ...domo, id: 'pessoal', name: 'Pessoal' };
+  expect(domoCalendar([personal, domo], '')?.id).toBe('domo');
+  expect(domoCalendar([personal, domo, { ...domo, id: 'outro', name: 'Domo antigo' }], '')).toBeUndefined();
+  expect(domoCalendar([personal, domo], 'pessoal')?.id).toBe('pessoal');
+});
+
+it('ajusta a alterada, marca a cancelada com o valor que ficou e acha o bloqueio pelos dias, mesmo com o título antigo', () => {
+  const guest = { name: 'Ana Lima', phone: '+55 11 97777-5678', paidCents: 0, payoutCents: 0 };
+  const changes: PanelChange[] = [
+    { action: 'changed', kind: 'reservation', key: 'HMANA', checkIn: '2027-03-22', checkOut: '2027-03-24', title: 'Ana Lima (Airbnb)', before: { checkIn: '2027-03-21', checkOut: '2027-03-22', title: 'Ana Lima (Airbnb)' }, guest },
+    { action: 'cancelled', kind: 'reservation', key: 'HMMARIA', checkIn: '2026-12-18', checkOut: '2026-12-20', title: 'Maria (Airbnb) (Cancelada) (Reembolsada)', before: { checkIn: '2026-12-18', checkOut: '2026-12-20', title: 'Maria (Airbnb)' }, guest },
+    { action: 'changed', kind: 'block', key: 'b1', checkIn: '2026-12-24', checkOut: '2026-12-26', title: 'Erika Pereira (Bloqueio)', before: { checkIn: '2026-12-24', checkOut: '2026-12-26', title: 'Bloqueio' } },
+    { action: 'cancelled', kind: 'reservation', key: 'HMSUMIU', checkIn: '2027-01-02', checkOut: '2027-01-03', title: 'Sumiu (Airbnb) (Cancelada)', before: { checkIn: '2027-01-02', checkOut: '2027-01-03', title: 'Sumiu (Airbnb)' } },
+  ];
+  const agenda = [
+    existing({ id: 'ana', startDay: '2027-03-21', endDay: '2027-03-22', title: 'Ana Lima (Airbnb)', description: 'Código Airbnb: HMANA' }),
+    existing({ id: 'maria', startDay: '2026-12-18', endDay: '2026-12-20', title: 'Maria (Airbnb)', description: 'Telefone: x\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMMARIA\nChega tarde' }),
+    existing({ id: 'erika', startDay: '2026-12-24', endDay: '2026-12-26', title: 'Erika Pereira (Airbnb)' }),
+  ];
+  const plan = planChanges(changes, domo, builtInDefaults, agenda, () => 'novo');
+  expect(plan.create).toEqual([]);
+  expect(plan.update.map(({ original, entry }) => [original.id, entry.title, entry.startDay, entry.startTime, entry.endDay, entry.endTime])).toEqual([
+    ['ana', 'Ana Lima (Airbnb)', '2027-03-22', '14:00', '2027-03-24', '11:00'],
+    ['maria', 'Maria (Airbnb) (Cancelada) (Reembolsada)', '2026-12-18', '14:00', '2026-12-20', '11:00'],
+    ['erika', 'Erika Pereira (Bloqueio)', '2026-12-24', '14:00', '2026-12-26', '11:00'],
+  ]);
+  expect(plan.update[1]!.entry.description).toBe('Telefone: x\nO hóspede pagou: R$ 0,00\nVocê recebe: R$ 0,00\nCódigo Airbnb: HMMARIA\nChega tarde');
+  expect(plan.update[0]!.label).toBe('Ana Lima (Airbnb) · 22/03 a 24/03 (antes 21/03 a 22/03)');
+  expect(plan.present).toEqual([{ key: 'HMSUMIU', label: 'Sumiu (Airbnb) (Cancelada) · 02/01 a 03/01 (não estava na agenda)' }]);
 });

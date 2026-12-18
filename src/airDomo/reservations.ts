@@ -1,5 +1,6 @@
 import type { Calendar, CreationDefaults, Entry } from '../model';
 import { newCommitment } from '../settings/creationDefaults';
+import { searchKey } from '../shared/text';
 
 /** What the panel's "Reservas para a agenda" gives: the reservations read in full, the blocks and what it could not read. */
 export type PanelReservation = { code: string; checkIn: string; checkOut: string; name: string; phone: string; paidCents: number; payoutCents: number };
@@ -17,39 +18,81 @@ export function brl(cents: number) {
   return `${cents < 0 ? '-' : ''}R$ ${whole!.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${part}`;
 }
 
-const codeLine = (code: string) => `Código Airbnb: ${code}`;
-const reservationDescription = (item: PanelReservation) =>
-  [`Telefone: ${item.phone}`, `O hóspede pagou: ${brl(item.paidCents)}`, `Você recebe: ${brl(item.payoutCents)}`, codeLine(item.code)].join('\n');
+/**
+ * One item for the agenda, as the panel's "Registrar não mapeadas" gives it. `before` is how the agenda has it now, so
+ * the commitment is found even after Airbnb changed it. Only reservations have a guest.
+ */
+export type PanelChange = {
+  action: 'new' | 'changed' | 'cancelled'; kind: 'reservation' | 'block'; key: string; checkIn: string; checkOut: string; title: string;
+  before?: { checkIn: string; checkOut: string; title: string };
+  guest?: { name: string; phone: string; paidCents: number; payoutCents: number };
+};
+export type PanelRegistration = { agenda: PanelChange[]; problems: string[] };
 
-export type Booking = { label: string; entry: Entry };
-export type BookingPlan = { create: Booking[]; present: string[] };
+/** "Reservas para a agenda" brings everything, as if each item were new: what the agenda already has stays as it is. */
+export const bookingsAsChanges = ({ reservations, blocks }: PanelBookings): PanelChange[] => [
+  ...reservations.map(({ code, checkIn, checkOut, ...guest }) => ({ action: 'new' as const, kind: 'reservation' as const, key: code, checkIn, checkOut, title: `${guest.name} (Airbnb)`, guest })),
+  ...blocks.map(({ uid, checkIn, checkOut, note }) => ({ action: 'new' as const, kind: 'block' as const, key: uid, checkIn, checkOut, title: note ? `${note} (Bloqueio)` : 'Bloqueio' })),
+];
+
+const codeLine = (code: string) => `Código Airbnb: ${code}`;
+const reservationDescription = (code: string, guest: NonNullable<PanelChange['guest']>) =>
+  [`Telefone: ${guest.phone}`, `O hóspede pagou: ${brl(guest.paidCents)}`, `Você recebe: ${brl(guest.payoutCents)}`, codeLine(code)].join('\n');
+/** After a cancellation the money may change; whatever else the description has stays. */
+const withMoney = (description: string, guest: NonNullable<PanelChange['guest']>) => description
+  .replace(/^O hóspede pagou: .*$/m, `O hóspede pagou: ${brl(guest.paidCents)}`).replace(/^Você recebe: .*$/m, `Você recebe: ${brl(guest.payoutCents)}`);
+
+const shortDay = (day: string) => day.split('-').reverse().slice(0, 2).join('/');
+const stay = ({ checkIn, checkOut }: { checkIn: string; checkOut: string }) => `${shortDay(checkIn)} a ${shortDay(checkOut)}`;
+
+export type Booking = { key: string; label: string; entry: Entry };
+export type Adjustment = Booking & { original: Entry };
+export type AgendaPlan = { create: Booking[]; update: Adjustment[]; present: { key: string; label: string }[] };
 
 /**
- * The commitments the owner's agenda still lacks. A reservation is already there when one of the agenda's commitments has
- * its code or takes the same days; a block, when one takes the same days. "(Airbnb)" sets them apart from the reservations
- * made elsewhere. They go to the Cronograma, in person, with the agenda's own notifications.
+ * What the domo's agenda needs for these items, from 14:00 of the check-in to 11:00 of the check-out. A new reservation
+ * is already there when a commitment has its code or takes the same days; a new block, when one takes the same days.
+ * A changed or cancelled item is found by its code or by how the agenda has it, and takes the new days and title; one
+ * that was never there is created, unless it was cancelled. New ones go to the Cronograma, in person, with the agenda's
+ * own notifications.
  */
-export function planBookings(bookings: PanelBookings, calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): BookingPlan {
+export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
   const mine = agenda.filter(entry => entry.calendarId === calendar.id && entry.kind === 'event' && entry.frequency === 'none');
-  const sameDays = (checkIn: string, checkOut: string) => mine.some(entry => entry.startDay === checkIn && entry.endDay === checkOut);
-  const plan: BookingPlan = { create: [], present: [] };
-  const add = (title: string, checkIn: string, checkOut: string, description: string, present: boolean) => {
-    const label = `${title} · ${checkIn.split('-').reverse().slice(0, 2).join('/')} a ${checkOut.split('-').reverse().slice(0, 2).join('/')}`;
-    if (present) { plan.present.push(label); return; }
-    const entry = newCommitment(newId(), calendar, checkIn, defaults, { time: checkInTime, inTimeline: true });
-    plan.create.push({ label, entry: { ...entry, title, description, endDay: checkOut, endTime: checkOutTime } });
+  const onDays = ({ checkIn, checkOut }: { checkIn: string; checkOut: string }) => mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut);
+  const find = (change: PanelChange) => {
+    if (change.kind === 'reservation') return mine.find(entry => entry.description.includes(codeLine(change.key))) ?? (change.action === 'new' ? onDays(change)[0] : undefined);
+    const where = change.before ?? change;
+    const blocks = change.action === 'new' ? onDays(where) : onDays(where).filter(entry => !entry.description.includes('Código Airbnb:'));
+    return blocks.find(entry => entry.title === where.title) ?? blocks[0];
   };
-  for (const item of bookings.reservations) {
-    add(`${item.name} (Airbnb)`, item.checkIn, item.checkOut, reservationDescription(item),
-      mine.some(entry => entry.description.includes(codeLine(item.code))) || sameDays(item.checkIn, item.checkOut));
+  const plan: AgendaPlan = { create: [], update: [], present: [] };
+  for (const change of changes) {
+    const { before } = change;
+    const label = `${change.title} · ${stay(change)}${before && change.action === 'changed' && stay(before) !== stay(change) ? ` (antes ${stay(before)})` : ''}`;
+    const found = find(change);
+    const description = change.guest ? reservationDescription(change.key, change.guest) : 'Bloqueio do Airbnb';
+    if (found && change.action === 'new') { plan.present.push({ key: change.key, label }); continue; }
+    if (found) {
+      const entry = { ...found, title: change.title, startDay: change.checkIn, startTime: checkInTime, endDay: change.checkOut, endTime: checkOutTime,
+        description: change.guest && change.action === 'cancelled' ? withMoney(found.description, change.guest) : found.description };
+      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'description'] as const).every(field => entry[field] === found[field]);
+      if (same) plan.present.push({ key: change.key, label }); else plan.update.push({ key: change.key, label, entry, original: found });
+      continue;
+    }
+    if (change.action === 'cancelled') { plan.present.push({ key: change.key, label: `${label} (não estava na agenda)` }); continue; }
+    const entry = newCommitment(newId(), calendar, change.checkIn, defaults, { time: checkInTime, inTimeline: true });
+    plan.create.push({ key: change.key, label, entry: { ...entry, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime } });
   }
-  for (const item of bookings.blocks) add(`${item.note || 'Bloqueio'} (Airbnb)`, item.checkIn, item.checkOut, 'Bloqueio do Airbnb', sameDays(item.checkIn, item.checkOut));
   plan.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
   return plan;
 }
 
-/** The owner's agenda: the one chosen before, or else the one called Dono. Only Google agendas the Life may write to. */
-export function ownerCalendar(calendars: Calendar[], saved: string) {
-  const writable = calendars.filter(calendar => calendar.googleSource && calendar.googleWritable);
-  return writable.find(calendar => calendar.id === saved) ?? writable.find(calendar => calendar.name.trim().toLowerCase() === 'dono');
+/** The Google agendas the Life may create events in. */
+export const writableCalendars = (calendars: Calendar[]) => calendars.filter(calendar => calendar.googleSource && calendar.googleWritable);
+
+/** The domo's agenda: the one chosen before or, until then, the only one with "domo" in the name. Never a guess among several. */
+export function domoCalendar(calendars: Calendar[], saved: string) {
+  const writable = writableCalendars(calendars);
+  const named = writable.filter(calendar => searchKey(calendar.name).includes('domo'));
+  return writable.find(calendar => calendar.id === saved) ?? (named.length === 1 ? named[0] : undefined);
 }

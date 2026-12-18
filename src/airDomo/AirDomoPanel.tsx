@@ -5,16 +5,18 @@ import type { Calendar, CreationDefaults, Entry } from '../model';
 import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel } from './address';
 import { readPanelAddress, savePanelAddress } from './addressStore';
+import { type AgendaSource, agendaStages } from './panelApi';
 import { ReservationSync } from './ReservationSync';
 
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
 
 /** The Air Domo panel, running on the Mac and reached through the private network. */
-export function AirDomoPanel({ reload, editing, edit, syncing, sync, calendars, general, revision, publish }: {
+export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calendars, general, revision, publish, update }: {
   reload: number; editing: boolean; edit: (editing: boolean) => void;
-  /** "Sincronizar reservas" in place of the panel. */
-  syncing: boolean; sync: (syncing: boolean) => void;
-  calendars: Calendar[]; general: CreationDefaults; revision: number; publish: (entry: Entry) => Promise<void>;
+  /** A panel result being taken to the agenda, in place of the panel. Its button in the page opens it. */
+  agenda: AgendaSource | null; openAgenda: (source: AgendaSource | null) => void;
+  calendars: Calendar[]; general: CreationDefaults; revision: number;
+  publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>;
 }) {
   const t = useTheme();
   const [address, setAddress] = useState<string>();
@@ -27,7 +29,7 @@ export function AirDomoPanel({ reload, editing, edit, syncing, sync, calendars, 
   if (address === undefined) return <ActivityIndicator style={s.screen} color={t.accent} />;
   if (!address || editing) return <AddressForm current={address} cancel={address ? () => edit(false) : undefined}
     save={async next => { await savePanelAddress(next); setAddress(next); setFailed(false); edit(false); }} />;
-  if (syncing) return <ReservationSync address={address} calendars={calendars} general={general} revision={revision} publish={publish} close={() => sync(false)} />;
+  if (agenda) return <ReservationSync address={address} source={agenda} calendars={calendars} general={general} revision={revision} publish={publish} update={update} close={() => openAgenda(null)} />;
   if (failed) return <View style={s.body}>
     <ErrorLabel message={unreachable} />
     <Button title="Tentar de novo" icon="refresh" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} />
@@ -40,6 +42,12 @@ export function AirDomoPanel({ reload, editing, edit, syncing, sync, calendars, 
       if (samePanel(address, request.url)) return true;
       void Linking.openURL(request.url).catch(() => undefined);
       return false;
+    }}
+    onMessage={event => {
+      // Only the panel's own page opens the agenda, and only says which of its runs to read.
+      if (!samePanel(address, event.nativeEvent.url)) return;
+      const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string }; } catch { return null; } })();
+      if (message?.type === 'agenda' && agendaStages.includes(message.stage!) && Number.isInteger(message.run)) openAgenda({ stage: message.stage!, run: message.run! });
     }}
     onError={() => setFailed(true)} onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }} />;
 }
