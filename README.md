@@ -94,6 +94,8 @@ No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correç�
 
 No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda no Mac (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do Mac, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, o Mac pode estar desligado, fora do carregador ou com o painel fechado.
 
+**Sincronizar reservas**, no topo da tela, pede ao painel as reservas e os bloqueios de hoje em diante e mostra o que falta na agenda do dono: a agenda chamada Dono ou a escolhida ali, entre as agendas do Google que recebem eventos do Life. Só depois de "Criar na agenda" os compromissos são criados, das 14:00 da entrada às 11:00 da saída, no Cronograma e com as notificações da agenda. Reservas viram `Nome (Airbnb)`, com telefone, valor pago pelo hóspede, valor recebido e código na descrição; bloqueios viram `Observação (Airbnb)`, ou `Bloqueio (Airbnb)` sem observação. Uma reserva já está na agenda quando um compromisso dela tem o código ou ocupa os mesmos dias; um bloqueio, quando ocupa os mesmos dias.
+
 ## Organização do código
 
 `src/` é dividido por assunto, e cada pasta guarda as telas e as regras dela:
@@ -102,7 +104,7 @@ No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda n
 - `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
 - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
 - `assistant/`: conversa, propostas e custos do Assistente.
-- `airDomo/`: a tela que abre o painel do Air Domo.
+- `airDomo/`: a tela que abre o painel do Air Domo e a sincronização das reservas com a agenda do dono.
 - `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
 - `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
 

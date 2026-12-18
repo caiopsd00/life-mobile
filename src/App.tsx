@@ -119,6 +119,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [drawer, setDrawer] = useState(false);
   const [airDomoReload, setAirDomoReload] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
+  const [airDomoSyncing, setAirDomoSyncing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
   const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
@@ -242,11 +243,12 @@ function Workspace({ account, accountChanged, leave }: {
       if (covered) { leaveTop(); return true; }
       if (page === 'alarms' && alarmSelection.current) { alarmSelection.current(); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
+      if (page === 'airDomo' && airDomoSyncing) { setAirDomoSyncing(false); return true; }
       if (page !== initialPage) { setPage(initialPage); return true; }
       return false;
     });
     return () => back.remove();
-  }, [calendarTab, drawer, covered, leaveTop, page]);
+  }, [calendarTab, drawer, covered, leaveTop, page, airDomoSyncing]);
 
   const unassigned = useLocalQuery(settingsOpen ? `unassigned:${page}` : undefined, revision, () => db.hasUnassignedEntries(page === 'alarms'));
   const count = useLocalQuery(editor?.type === 'calendar' ? editor.value.id : undefined, revision,
@@ -296,7 +298,7 @@ function Workspace({ account, accountChanged, leave }: {
     if (p === 'agenda') setAgendaVisited(true);
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
     if (p === 'calendars' && page !== 'calendars') setCalendarTab('list');
-    if (p === 'airDomo') setAirDomoEditing(false);
+    if (p === 'airDomo') { setAirDomoEditing(false); setAirDomoSyncing(false); }
     setPage(p); setDrawer(false); setEditor(undefined);
   };
   const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
@@ -407,7 +409,8 @@ function Workspace({ account, accountChanged, leave }: {
       <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
         onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
-      {!covered && page === 'airDomo' && !airDomoEditing && <>
+      {!covered && page === 'airDomo' && !airDomoEditing && !airDomoSyncing && <>
+        <IconButton icon="sync-outline" label="Sincronizar reservas" onPress={() => setAirDomoSyncing(true)} />
         <IconButton icon="refresh" label="Recarregar painel" onPress={() => setAirDomoReload(value => value + 1)} />
         <IconButton icon="link-outline" label="Endereço do painel" onPress={() => setAirDomoEditing(true)} />
       </>}
@@ -443,7 +446,9 @@ function Workspace({ account, accountChanged, leave }: {
               google.sendOutbox();
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing} />}
+          {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
+            syncing={airDomoSyncing} sync={setAirDomoSyncing} calendars={data.calendars} general={defaults} revision={revision}
+            publish={entry => records.publish(entry, false)} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}

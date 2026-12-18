@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import type { Calendar, CreationDefaults, Entry } from '../model';
 import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel } from './address';
 import { readPanelAddress, savePanelAddress } from './addressStore';
+import { ReservationSync } from './ReservationSync';
 
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
 
 /** The Air Domo panel, running on the Mac and reached through the private network. */
-export function AirDomoPanel({ reload, editing, edit }: { reload: number; editing: boolean; edit: (editing: boolean) => void }) {
+export function AirDomoPanel({ reload, editing, edit, syncing, sync, calendars, general, revision, publish }: {
+  reload: number; editing: boolean; edit: (editing: boolean) => void;
+  /** "Sincronizar reservas" in place of the panel. */
+  syncing: boolean; sync: (syncing: boolean) => void;
+  calendars: Calendar[]; general: CreationDefaults; revision: number; publish: (entry: Entry) => Promise<void>;
+}) {
   const t = useTheme();
   const [address, setAddress] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -20,6 +27,7 @@ export function AirDomoPanel({ reload, editing, edit }: { reload: number; editin
   if (address === undefined) return <ActivityIndicator style={s.screen} color={t.accent} />;
   if (!address || editing) return <AddressForm current={address} cancel={address ? () => edit(false) : undefined}
     save={async next => { await savePanelAddress(next); setAddress(next); setFailed(false); edit(false); }} />;
+  if (syncing) return <ReservationSync address={address} calendars={calendars} general={general} revision={revision} publish={publish} close={() => sync(false)} />;
   if (failed) return <View style={s.body}>
     <ErrorLabel message={unreachable} />
     <Button title="Tentar de novo" icon="refresh" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} />
