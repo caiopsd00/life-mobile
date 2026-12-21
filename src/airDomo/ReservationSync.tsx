@@ -7,7 +7,7 @@ import * as db from '../storage';
 import { Button, ChoiceField, ErrorLabel, s, Section, Txt } from '../ui';
 import { readDomoCalendar, saveDomoCalendar } from './addressStore';
 import { type AgendaSource, markMapped, readRun } from './panelApi';
-import { type AgendaPlan, bookingsAsChanges, domoCalendar, type PanelBookings, type PanelRegistration, planChanges, writableCalendars } from './reservations';
+import { type AgendaPlan, bookingsAsChanges, domoCalendar, type PanelBookings, type PanelRegistration, planChanges, planDecorations, writableCalendars } from './reservations';
 
 type Step = { at: 'start' } | { at: 'comparing' } | { at: 'review'; plan: AgendaPlan; problems: string[] }
   | { at: 'applying'; plan: AgendaPlan; done: number } | { at: 'finished'; created: number; adjusted: number };
@@ -36,12 +36,14 @@ export function ReservationSync({ address, source, calendars, general, revision,
     setError(undefined);
     setStep({ at: 'comparing' });
     try {
-      const { changes, problems } = everything
-        ? await readRun<PanelBookings>(address, source).then(data => ({ changes: bookingsAsChanges(data), problems: data.problems }))
-        : await readRun<PanelRegistration>(address, source).then(data => ({ changes: data.agenda, problems: data.problems }));
-      const days = changes.flatMap(change => [change, ...change.before ? [change.before] : []]);
+      const { changes, decorations, problems } = everything
+        ? await readRun<PanelBookings>(address, source).then(data => ({ changes: bookingsAsChanges(data), decorations: [], problems: data.problems }))
+        : await readRun<PanelRegistration>(address, source).then(data => ({ changes: data.agenda, decorations: data.decorations ?? [], problems: data.problems }));
+      const days = [...changes.flatMap(change => [change, ...change.before ? [change.before] : []]), ...decorations.map(item => ({ checkIn: item.day, checkOut: item.day }))];
       const agenda = days.length ? await db.loadEntriesBetween(days.map(item => item.checkIn).sort()[0]!, days.map(item => item.checkOut).sort().at(-1)!, revision) : [];
-      setStep({ at: 'review', plan: planChanges(changes, calendar, calendarDefaults(general, calendar), agenda, randomUUID), problems });
+      const defaults = calendarDefaults(general, calendar);
+      const plan = planDecorations(planChanges(changes, calendar, defaults, agenda, randomUUID), decorations, calendar, defaults, agenda, randomUUID);
+      setStep({ at: 'review', plan, problems });
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
       setStep({ at: 'start' });

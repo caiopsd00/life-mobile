@@ -1,4 +1,4 @@
-import type { Calendar, CreationDefaults, Entry } from '../model';
+import { type Calendar, changeEntryAlert, type CreationDefaults, type Entry, newEventAlarm } from '../model';
 import { newCommitment } from '../settings/creationDefaults';
 import { searchKey } from '../shared/text';
 
@@ -27,7 +27,9 @@ export type PanelChange = {
   before?: { checkIn: string; checkOut: string; title: string };
   guest?: { name: string; phone: string; paidCents: number; payoutCents: number };
 };
-export type PanelRegistration = { agenda: PanelChange[]; problems: string[] };
+/** A decoration the guest paid for, as "Registrar não mapeadas" gives it: it goes on the day of the check-in. */
+export type PanelDecoration = { key: string; code: string; title: string; day: string; price: number };
+export type PanelRegistration = { agenda: PanelChange[]; decorations?: PanelDecoration[]; problems: string[] };
 
 /** "Reservas para a agenda" brings everything, as if each item were new: what the agenda already has stays as it is. */
 export const bookingsAsChanges = ({ reservations, blocks }: PanelBookings): PanelChange[] => [
@@ -87,6 +89,34 @@ export function planChanges(changes: PanelChange[], calendar: Calendar, defaults
   }
   plan.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
   return plan;
+}
+
+const DAY = 24 * 60;
+/** When the decoration's alarms ring, before 14:00 of the day: two days, one day and on the day; the natural petals, a week before too. */
+export const decorationOffsets = (price: number) => [...price >= 250 ? [7 * DAY] : [], 2 * DAY, DAY, 0];
+const decorationLine = (code: string) => `Decoração do Código Airbnb: ${code}`;
+
+/**
+ * Adds to the plan the paid decorations: from 14:00 to 14:30 of the check-in in the domo's agenda, with their alarms. One
+ * already there by its code stays; with another price it takes the new title and alarms.
+ */
+export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
+  const next: AgendaPlan = { create: [...plan.create], update: [...plan.update], present: [...plan.present] };
+  for (const item of decorations) {
+    const label = `${item.title} · ${shortDay(item.day)}, 14:00`;
+    const description = [`Decoração de R$${item.price}`, decorationLine(item.code)].join('\n');
+    const alarms = decorationOffsets(item.price).map(alarmOffset => newEventAlarm(newId(), { ...defaults.alarm, alarmTime: '14:00', alarmOffset }));
+    const found = agenda.find(entry => entry.calendarId === calendar.id && entry.description.includes(decorationLine(item.code)));
+    if (found?.title === item.title) { next.present.push({ key: item.key, label }); continue; }
+    if (found) {
+      next.update.push({ key: item.key, label, original: found, entry: { ...changeEntryAlert(found, calendar, 'alarm', true), title: item.title, description, alarms, alarmOffset: alarms[0]!.alarmOffset } });
+      continue;
+    }
+    const entry = newCommitment(newId(), calendar, item.day, defaults, { time: '14:00', inTimeline: true });
+    next.create.push({ key: item.key, label, entry: { ...changeEntryAlert(entry, calendar, 'alarm', true), title: item.title, description, endDay: item.day, endTime: '14:30', alarms, alarmOffset: alarms[0]!.alarmOffset } });
+  }
+  next.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
+  return next;
 }
 
 /** The Google agendas the Life may create events in. */

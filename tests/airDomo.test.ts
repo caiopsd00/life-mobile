@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { panelAddress, samePanel } from '../src/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
-import { bookingsAsChanges, brl, domoCalendar, type PanelBookings, type PanelChange, planChanges } from '../src/airDomo/reservations';
+import { bookingsAsChanges, brl, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations } from '../src/airDomo/reservations';
 import type { Calendar, Entry } from '../src/model';
-import { freshEntry } from '../src/model/entries';
+import { entryAlerts, freshEntry } from '../src/model/entries';
 import { builtInDefaults } from '../src/settings/creationDefaults';
 
 it('aceita o endereço do painel só em https, com ou sem o https digitado', () => {
@@ -81,4 +81,24 @@ it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', (
   expect(panelFileRequest({ id: 3, type: 'saveFile', name: '../../etc/x.sh', text: '{}' })).toMatchObject({ name: 'air-domo.json' });
   expect([{ type: 'openFile' }, { id: 4, type: 'saveFile', text: 'x'.repeat(1_000_001) }, { id: 5, type: 'apagar' }, null, 'texto'].map(panelFileRequest))
     .toEqual([undefined, undefined, undefined, undefined, undefined]);
+});
+
+it('põe a decoração paga das 14:00 às 14:30 da entrada, com despertadores a 2 dias, 1 dia e no dia, e a de R$250 também uma semana antes', () => {
+  const decorations = [
+    { key: 'decoracao:HMUM', code: 'HMUM', title: 'Decoração R$100 (Hóspede Exemplo)', day: '2027-01-12', price: 100 },
+    { key: 'decoracao:HMDOIS', code: 'HMDOIS', title: 'Decoração R$250 (Ana Exemplo)', day: '2027-01-20', price: 250 },
+    { key: 'decoracao:HMJA', code: 'HMJA', title: 'Decoração R$100 (Bruno Exemplo)', day: '2027-01-25', price: 100 },
+  ];
+  const agenda = [existing({ id: 'ja', startDay: '2027-01-25', title: 'Decoração R$100 (Bruno Exemplo)', description: 'Decoração de R$100\nDecoração do Código Airbnb: HMJA' })];
+  let id = 0;
+  const plan = planDecorations({ create: [], update: [], present: [] }, decorations, domo, builtInDefaults, agenda, () => `n${++id}`);
+  expect(plan.present.map(item => item.key)).toEqual(['decoracao:HMJA']);
+  expect(plan.create.map(({ entry }) => [entry.title, entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.alarms?.map(alarm => [alarm.alarmOffset, alarm.alarmTime])])).toEqual([
+    ['Decoração R$100 (Hóspede Exemplo)', '2027-01-12', '14:00', '2027-01-12', '14:30', [[2880, '14:00'], [1440, '14:00'], [0, '14:00']]],
+    ['Decoração R$250 (Ana Exemplo)', '2027-01-20', '14:00', '2027-01-20', '14:30', [[10080, '14:00'], [2880, '14:00'], [1440, '14:00'], [0, '14:00']]],
+  ]);
+  expect(entryAlerts(plan.create[0]!.entry).alarm).toBe(true);
+  // A new price takes the place of the old one in the same commitment.
+  const changed = planDecorations({ create: [], update: [], present: [] }, [{ ...decorations[2]!, title: 'Decoração R$250 (Bruno Exemplo)', price: 250 }], domo, builtInDefaults, agenda, () => 'x');
+  expect(changed.update.map(({ original, entry }) => [original.id, entry.title, entry.alarms?.length])).toEqual([['ja', 'Decoração R$250 (Bruno Exemplo)', 4]]);
 });
