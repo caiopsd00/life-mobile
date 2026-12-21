@@ -5,7 +5,7 @@ const unreachable = 'Não consegui falar com o painel. Confira se o Tailscale es
  * The panel's result whose button opened the agenda screen: "Reservas para a agenda", "Registrar não mapeadas", or the
  * test stages of one reservation and of a cancellation.
  */
-export const agendaStages = ['sync', 'register', 'reservation', 'cancellation'] as const;
+export const agendaStages = ['sync', 'register', 'reservation', 'cancellation', 'decorationTest'] as const;
 export type AgendaSource = { stage: typeof agendaStages[number]; run: number };
 
 async function ask<T>(url: string, init?: RequestInit): Promise<T> {
