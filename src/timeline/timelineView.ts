@@ -200,14 +200,14 @@ export function timelineZoomAnchor(instant: DateTime, focus: number, zoom: numbe
   return { position: +unitStart.minus({ [scale]: pad }), scroll: Math.max(0, (pad + fraction) * column - focus) };
 }
 
-/**
- * The columns to move the Timeline by when a scroll stops near one of its ends, so it goes on without buttons: half of
- * them forward near the end, back near the start, and none in between.
- */
 /** Beyond this many columns the Timeline moves instead of growing, so it never gets too heavy to draw. */
 const grownLimit = 4;
 export const canGrow = (scale: TimelineScale, grown: number) => grown < columnCounts[scale] * grownLimit;
 
+/**
+ * The columns to move the Timeline by when a scroll stops near one of its ends, so it goes on without buttons: half of
+ * them forward near the end, back near the start, and none in between.
+ */
 export function timelineShift(x: number, contentWidth: number, viewport: number, column: number, scale: TimelineScale) {
   const half = Math.floor(columnCounts[scale] / 2);
   if (x + viewport >= contentWidth - column) return half;
