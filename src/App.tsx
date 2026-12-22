@@ -44,6 +44,7 @@ import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from './airDomo/panelApi';
+import { type PanelArea, panelAreas } from './airDomo/areas';
 import { airDomoSource, resumeAirDomoWatch } from './airDomo/addressStore';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
@@ -121,6 +122,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
   const [drawer, setDrawer] = useState(false);
+  const [airDomoArea, setAirDomoArea] = useState<PanelArea>('flow');
   const [airDomoReload, setAirDomoReload] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
   const [airDomoAgenda, setAirDomoAgenda] = useState<AgendaSource | null>(null);
@@ -213,7 +215,7 @@ function Workspace({ account, accountChanged, leave }: {
     if (source === airDomoSource) {
       const show = () => {
         setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview(); setEditor(undefined);
-        setAirDomoEditing(false); setAirDomoAgenda(null); setPage('airDomo');
+        setAirDomoEditing(false); setAirDomoAgenda(null); setAirDomoArea('flow'); setPage('airDomo');
         // The panel opens on what waits for the host, also when it was already open on something else.
         setAirDomoReload(value => value + 1);
       };
@@ -323,6 +325,8 @@ function Workspace({ account, accountChanged, leave }: {
     if (p === 'airDomo') { setAirDomoEditing(false); setAirDomoAgenda(null); }
     setPage(p); setDrawer(false); setEditor(undefined);
   };
+  /** Each part of the panel opens at its start, also when the panel was already open. */
+  const openPanel = (area: PanelArea) => { setAirDomoArea(area); setAirDomoReload(value => value + 1); navigate('airDomo'); };
   const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
     if (!calendars) return;
     if (page === 'calendars') {
@@ -359,7 +363,7 @@ function Workspace({ account, accountChanged, leave }: {
   const assistantVisible = page === 'assistant' && !covered;
   const assistantKeyboard = useKeyboardVisible(assistantVisible);
   const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
-  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
+  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? page === 'airDomo' ? panelAreas[airDomoArea].name : nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
     : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso';
   const ready = data && displayLoaded;
   const loading = <>
@@ -420,7 +424,7 @@ function Workspace({ account, accountChanged, leave }: {
         <ErrorLabel message={lockError} />
         <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
-        <DrawerItem icon={nav.airDomo.icon} label={nav.airDomo.name} onPress={() => navigate('airDomo')} />
+        {(Object.keys(panelAreas) as PanelArea[]).map(area => <DrawerItem key={area} icon={panelAreas[area].icon} label={panelAreas[area].name} onPress={() => openPanel(area)} />)}
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -474,7 +478,7 @@ function Workspace({ account, accountChanged, leave }: {
               google.sendOutbox();
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
+          {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults} revision={revision}
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}

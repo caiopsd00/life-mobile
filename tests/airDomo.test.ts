@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { isPanelArea, panelPage } from '../src/airDomo/areas';
 import { panelAddress, samePanel } from '../src/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
 import { bookingsAsChanges, brl, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations } from '../src/airDomo/reservations';
@@ -21,6 +22,12 @@ it('só as páginas do próprio painel abrem dentro do app', () => {
 
 const domo: Calendar = { id: 'domo', name: 'Domo Recanto X', color: '#000', mode: 'notification', visible: true, googleSource: 'g', googleWritable: true };
 const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026-12-21'), ...change });
+
+it('cada item do menu abre a sua parte do painel, e só partes conhecidas trocam o título', () => {
+  expect(panelPage('https://servidor.exemplo.ts.net/', 'finance')).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
+  expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', 'linkedin'))).toBe(true);
+  expect(['flow', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false]);
+});
 
 it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da entrada às 11:00 da saída, no Cronograma', () => {
   const bookings: PanelBookings = {
