@@ -305,6 +305,19 @@ internal object AlarmQueue {
         return true
     }
 
+    /** The panel has something of this [kind] waiting: rings now, with what it is in [title]. */
+    @Synchronized fun ringDomo(c: Context, kind: String, title: String) {
+        val state = state(c)
+        val job = state.ringDomo(kind, System.currentTimeMillis())
+        if (AlarmSystem.unlocked(c)) AlarmPresentation.add(c, job, title, "")
+        settle(c, state)
+    }
+
+    @Synchronized fun endDomo(c: Context, kind: String) {
+        val state = state(c)
+        if (state.endDomo(kind)) settle(c, state)
+    }
+
     @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()
 
     /** After a change in the queue: an alarm that entered a group, as when it snoozed, shows that whole group. */

@@ -113,8 +113,8 @@ class RingService : Service() {
         // Foreground promotion already happened before opening the queue. A
         // presentation or persistence error must not kill a ringing turn.
         val id = notificationId++
-        // An alarm with its own tone always rings with it, even after an action on another alarm.
-        val quiet = quietQueue && !customTone(alarm.job)
+        // An alarm with its own tone, or one of the panel, always rings with it, even after an action on another alarm.
+        val quiet = quietQueue && !needsAction(alarm.job)
         if (quiet) AlarmDiagnostics.note(this, "Fila em silêncio após uma ação: só vibração")
         sound.start(alarm, quiet)
         runCatching {
@@ -154,6 +154,8 @@ class RingService : Service() {
     }
 
     private fun record(alarm: RingingAlarm, snoozed: Boolean = true) {
+        // What the panel asked for is seen in the panel, not in the list of the alarms.
+        if (domoAlarm(alarm.job)) return
         RingScreen.outcomes += TurnOutcome(alarm.job.getString("source"), alarm.title, snoozed, System.currentTimeMillis())
     }
 
@@ -162,7 +164,7 @@ class RingService : Service() {
      * and the notification ([everyTone]) snooze it too. [chosen]: a longer snooze for all of them.
      */
     private fun snoozeQueue(alarm: RingingAlarm, everyTone: Boolean, chosen: Int? = null) {
-        if (!everyTone && customTone(alarm.job)) return
+        if (!everyTone && needsAction(alarm.job)) return
         stopSignals()
         // Without the alarm screen, the notification stays with longer snoozes for the whole queue.
         val fromNotification = !RingScreen.visible
@@ -198,6 +200,8 @@ class RingService : Service() {
         current = null
         if (finished != null) record(alarm, snoozed)
         if (byUser) quietQueue = true
+        // Two or more alarms handled one after the other end in the same list, to confirm what happened to each.
+        if (byUser && RingScreen.visible && RingScreen.outcomes.distinctBy { it.source }.size > 1) RingScreen.mustConfirm = true
         startNext(if (byUser) closing(alarm, snoozed, finished) else null)
     }
 

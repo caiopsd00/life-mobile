@@ -57,6 +57,19 @@ internal data class AlarmFinish(val snoozed: JSONObject?, val job: JSONObject? =
 // The tone's address stays in the presentation storage; the sound choice alone marks it.
 internal fun customTone(job: JSONObject) = job.optString("sound") == "custom"
 
+/** Marks the alarm the Air Domo panel asked for, with the kind of its sound: something to approve or a payment. */
+internal const val DOMO = "domo"
+internal const val DOMO_APPROVE = "aprovar"
+internal const val DOMO_PAYMENT = "pagamento"
+/** The Air Domo alarm rings for this long, returns by itself after this snooze, and takes no other length. */
+private const val DOMO_RING = 2
+private const val DOMO_SNOOZE = 5
+internal fun domoAlarm(job: JSONObject) = job.has(DOMO)
+internal fun domoSource(kind: String) = "$DOMO:$kind"
+
+/** An alarm the volume keys neither snooze nor silence, and that never rings only by vibration: it needs an action on the screen. */
+internal fun needsAction(job: JSONObject) = customTone(job) || domoAlarm(job)
+
 internal fun eventStart(job: JSONObject) = job.optJSONObject("reminder")?.optLong("start", 0L) ?: 0L
 
 /** One notification for each occurrence of an event: its later reminder takes the place of the earlier one. */
@@ -128,6 +141,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             val at = job.getLong("at")
             job.has(RING_UNTIL) || compatible && !inPause(at, newPauses.optJSONObject(source)) &&
                 (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || at in (generatedAt - MAX_DELAY)..generatedAt) ||
+                // The app does not know the panel's alarms: only the panel, or the user, ends them.
+                domoAlarm(job) ||
                 // An alarm from a notification button stays until the app saves it, and while it rings or snoozes.
                 job.has(QUICK) && (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optString(QUICK) in pendingQuick)
         }
@@ -140,6 +155,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             .distinctBy { it.getString("id") to it.getLong("at") }
         signatures = newSignatures
         for (job in jobs) if (job.has(QUICK)) signatures.put(job.getString("source"), QUICK)
+        for (job in jobs) if (domoAlarm(job)) signatures.put(job.getString("source"), DOMO)
         pauses = newPauses
         replenishAt = renewAt
     }
@@ -159,8 +175,9 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             true
         }
         // An alarm that rings brings the snoozes due within the app's default snooze, so near snoozes never drift apart.
-        // A longer snooze or a postponed ring keeps its own time. Agenda notifications neither bring nor are brought.
-        if (rang.isNotEmpty() && mode == ALARM) for (job in nearSnoozes(now, rang.maxOf { snoozeMinutes(it, GROUP_SNOOZE) })) {
+        // A longer snooze or a postponed ring keeps its own time. Agenda notifications and the panel's alarms neither bring nor are brought.
+        val bringing = rang.filterNot(::domoAlarm)
+        if (bringing.isNotEmpty() && mode == ALARM) for (job in nearSnoozes(now, bringing.maxOf { snoozeMinutes(it, GROUP_SNOOZE) }).filterNot(::domoAlarm)) {
             job.put(AWAITING, true).put("signature", job.optString("signature", signatures.optString(job.getString("source"))))
         }
         return changed
@@ -199,7 +216,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * screen is deliberate, so it snoozes them too.
      */
     fun snoozeAll(current: JSONObject, now: Long, everyTone: Boolean = false, chosen: Int? = null): List<AlarmFinish> {
-        fun included(job: JSONObject) = everyTone || !customTone(job)
+        fun included(job: JSONObject) = everyTone || !needsAction(job)
         if (!included(current)) return emptyList()
         val others = waiting(ALARM).filter { !sameOccurrence(it, current) && included(it) }
         return listOfNotNull(finish(current, now, snooze = true, chosen)) + others.mapNotNull { finish(it, now, snooze = true, chosen) }
@@ -248,6 +265,28 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         quickRequests = quickRequests + JSONObject().put("key", key).put("event", event).put("start", start)
             .put("minutes", minutes).put("at", choice.at)
         return job
+    }
+
+    /**
+     * The panel has something of this [kind] waiting for the host. One alarm speaks for all of the same kind: while it rings
+     * or waits in the queue nothing changes, and one in snooze rings now, as what arrived is new. Gives the alarm to title.
+     */
+    fun ringDomo(kind: String, now: Long): JSONObject {
+        val source = domoSource(kind)
+        jobs.firstOrNull { it.getString("source") == source && !idleAlarm(it) }?.let { return it }
+        jobs = jobs.filterNot { it.getString("source") == source }
+        signatures.put(source, DOMO)
+        val job = JSONObject().put("id", "$source:$now").put("source", source).put("at", now).put("mode", ALARM).put(DOMO, kind)
+            .put("ringMinutes", DOMO_RING).put("snooze", DOMO_SNOOZE).put("vibrate", true)
+        jobs = jobs + job
+        return job
+    }
+
+    /** Nothing of this [kind] waits anymore, as when it was solved on another screen: a snooze of it does not return. */
+    fun endDomo(kind: String): Boolean {
+        val before = jobs.size
+        jobs = jobs.filterNot { it.getString("source") == domoSource(kind) && idleAlarm(it) }
+        return jobs.size != before
     }
 
     fun quickRequests() = quickRequests.toList()
@@ -324,7 +363,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * One that lands in its alarm's pause ends. A ring of theirs that was postponed is not in that list and stays.
      */
     fun resnooze(sources: Set<String>, minutes: Int?, now: Long): Boolean {
-        val moved = snoozes(now).filter { !it.has(POSTPONED) && it.getString("source") in sources }
+        val moved = snoozes(now).filter { !it.has(POSTPONED) && !domoAlarm(it) && it.getString("source") in sources }
         if (moved.isEmpty()) return false
         val length = minutes ?: moved.map { snoozeMinutes(it) }.toSet().singleOrNull() ?: snoozeMinutes(moved.first(), GROUP_SNOOZE)
         for (job in moved) job.put("at", laterReturn(job.getLong("at"), length, now))
@@ -486,6 +525,8 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * keeps the ring itself.
      */
     private fun recordDismissal(job: JSONObject, how: String, now: Long, undoable: Boolean = false) {
+        // The panel's own list keeps what happened to these.
+        if (domoAlarm(job)) return
         // A snooze pulled forward by another alarm rang before its own time: record when it really rang.
         val rang = if (how == "ring" && job.has(RING_UNTIL)) job.getLong(RING_UNTIL) - RingingAlarm(job).ringMillis else job.getLong("at")
         val entry = JSONObject().put("source", job.getString("source")).put("at", minOf(rang, job.getLong("at")))
@@ -523,9 +564,11 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             if (!valid) return AlarmFinish(null, job = current)
             // The near snoozes return together, the snooze counted from this latest snooze; a longer one keeps its time.
             // One shared snooze length keeps it; mixed lengths use the app's default. A chosen length is only for this alarm.
-            val group = if (chosen == null) nearSnoozes(now, snoozeMinutes(current, GROUP_SNOOZE)) else emptyList()
+            // The panel's alarm neither takes a longer snooze nor drags the others into its short one.
+            val alone = chosen != null || domoAlarm(current)
+            val group = if (alone) emptyList() else nearSnoozes(now, snoozeMinutes(current, GROUP_SNOOZE)).filterNot(::domoAlarm)
             val lengths = (group + current).map { snoozeMinutes(it) }.toSet()
-            val minutes = chosen ?: lengths.singleOrNull() ?: snoozeMinutes(current, GROUP_SNOOZE)
+            val minutes = chosen.takeUnless { domoAlarm(current) } ?: lengths.singleOrNull() ?: snoozeMinutes(current, GROUP_SNOOZE)
             val at = now + minutes * 60_000L
             for (other in group) other.put("at", at)
             jobs = jobs.filterNot { other -> group.any { it === other } && inPause(at, pauses.optJSONObject(other.getString("source"))) }

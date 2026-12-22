@@ -6,11 +6,14 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import org.json.JSONObject
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 class AlarmReceiver : BroadcastReceiver() {
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
+        /** The panel may take seconds to answer: apart, so it never holds the alarms. */
+        private val panel = Executors.newSingleThreadExecutor()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -52,9 +55,15 @@ class AlarmReceiver : BroadcastReceiver() {
                 inBackground { AlarmQueue.move(context, source, at, at + minutes * 60_000L) }
             }
             FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
+            AirDomoWatch.CHECK -> {
+                // Armed first, so a check that fails or is cut short never ends the watch.
+                AirDomoWatch.arm(context)
+                onPanel { AirDomoWatch.check(context) }
+            }
             NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }
             else -> inBackground {
                 AlarmQueue.rearm(context)
+                AirDomoWatch.arm(context, 30_000L)
                 if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
                     intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AlarmQueue.restoreNoticesOnce(context)
                 if (AlarmSystem.unlocked(context)) AlarmQueue.scheduleRenewal(context, urgent = true)
@@ -62,9 +71,12 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun inBackground(block: () -> Unit) {
+    private fun inBackground(block: () -> Unit) = apart(worker, block)
+    private fun onPanel(block: () -> Unit) = apart(panel, block)
+
+    private fun apart(thread: Executor, block: () -> Unit) {
         val result = goAsync()
-        worker.execute {
+        thread.execute {
             try { block() }
             catch (error: RuntimeException) { Log.e(LOG_TAG, "Falha ao processar alertas.", error) }
             finally { result.finish() }

@@ -3,12 +3,8 @@ import { useState } from 'react';
 import { Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { colorNames, colors, countedUntil, maxRepeatCount, monthlyWeekOptions, type Entry, type Frequency } from '../model';
 import { Button, ChoiceField, DateField, ErrorLabel, Icon, ModalCard, RadioRow, Txt, s, useTheme } from '../ui';
-import { monthlyWeekWords, repeatRuleText, repeatSummary, type RepeatValues } from './repeatSummary';
+import { customStart, monthlyWeekWords, repeatRuleText, repeatSummary, simpleRepeat, type Custom, type RepeatValues } from './repeatSummary';
 
-type RepeatEnd = 'never' | 'date' | 'count';
-type Custom = RepeatValues & { ends: RepeatEnd };
-const simpleRepeat = (frequency: Frequency, change: Partial<RepeatValues> = {}): RepeatValues =>
-  ({ frequency, interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, ...change });
 const sorted = (days: number[]) => [...new Set(days)].sort((a, b) => a - b).join();
 const sameRepeat = (a: RepeatValues, b: RepeatValues) => a.frequency === b.frequency && (a.frequency === 'none' || (a.interval || 1) === (b.interval || 1)
   && sorted(a.weekdays) === sorted(b.weekdays) && (a.monthlyWeek ?? 0) === (b.monthlyWeek ?? 0) && (a.until || '') === (b.until || '') && (a.count ?? 0) === (b.count ?? 0));
@@ -25,8 +21,8 @@ const units: { id: Exclude<Frequency, 'none'>; one: string; many: string }[] = [
  */
 export function RepeatField({ entry, imported, change }: {
   entry: Entry;
-  /** The rule read from an imported series, kept while chosen, with its words when the Life can say them. */
-  imported: { selected: boolean; text: string } | false;
+  /** The rule read from an imported series, kept while chosen, with its words and its values when the Life can say them. */
+  imported: { selected: boolean; text: string; rule?: RepeatValues } | false;
   change: (values: RepeatValues | 'imported') => void;
 }) {
   const t = useTheme();
@@ -49,8 +45,7 @@ export function RepeatField({ entry, imported, change }: {
   const choose = (values: RepeatValues | 'imported') => { setOpen(false); change(values); };
   const personalize = () => {
     setOpen(false);
-    setCustom(entry.frequency === 'none' || (imported && imported.selected) ? { ...simpleRepeat('weekly', { weekdays: [weekday] }), ends: 'never' }
-      : { ...current, weekdays: entry.frequency === 'weekly' && !entry.weekdays.length ? [weekday] : entry.weekdays, ends: entry.count ? 'count' : entry.until ? 'date' : 'never' });
+    setCustom(customStart(imported && imported.selected ? imported.rule : current, weekday));
   };
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={`Repetição. ${summary}`} accessibilityState={{ expanded: open }}

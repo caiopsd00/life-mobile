@@ -44,7 +44,7 @@ import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from './airDomo/panelApi';
-import { resumeAirDomoWatch } from './airDomo/addressStore';
+import { airDomoSource, resumeAirDomoWatch } from './airDomo/addressStore';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
@@ -209,6 +209,16 @@ function Workspace({ account, accountChanged, leave }: {
   const openTappedAlarm = useCallback(async () => {
     const source = alarms?.takeOpenedAlarm();
     if (!source) return;
+    if (source === airDomoSource) {
+      const show = () => {
+        setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview(); setEditor(undefined);
+        setAirDomoEditing(false); setAirDomoAgenda(null); setPage('airDomo');
+        // The panel opens on what waits for the host, also when it was already open on something else.
+        setAirDomoReload(value => value + 1);
+      };
+      if (!editorBack.current?.(show)) show();
+      return;
+    }
     const target = await loadAlarm(source).catch(() => undefined);
     const show = () => {
       setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview();

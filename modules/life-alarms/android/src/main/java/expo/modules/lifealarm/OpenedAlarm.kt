@@ -10,6 +10,8 @@ import android.os.Bundle
 /** The alarm whose notification was tapped, kept until the app asks for it, even if the app was closed or locked. */
 internal object OpenedAlarm {
     const val SOURCE = "source"
+    /** In place of an alarm: the app opens on the Air Domo panel. The app knows it by this same name. */
+    const val AIR_DOMO = "air-domo"
     private fun store(context: Context) = context.getSharedPreferences("life_opened_alarm", Context.MODE_PRIVATE)
 
     /** Opens the app on one alarm. `notice` tells apart the notifications that can be on screen together. */

@@ -1,6 +1,7 @@
 package expo.modules.lifealarm
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -30,6 +31,9 @@ class RingActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var queueBadge: TextView
     private lateinit var slider: AlarmSlider
+    private lateinit var upDown: UpDownSlider
+    /** The user turned a panel's alarm off to see it: the app opens on it once the queue is empty. */
+    private var openPanel = false
     private lateinit var content: View
     private lateinit var lengths: LongSnoozePanel
     private lateinit var closingPanel: ClosingPanel
@@ -47,6 +51,7 @@ class RingActivity : Activity() {
                 closingShown -> Unit
                 // Waits for the OK even if the screen was opened again meanwhile.
                 RingScreen.summary -> showSummary()
+                openPanel -> showPanel()
                 message != null && wasShowing -> showClosing(message)
                 else -> finish()
             }
@@ -59,6 +64,16 @@ class RingActivity : Activity() {
             queueBadge.text = "+$waiting na fila"
             queueBadge.contentDescription = if (waiting == 1) "Mais 1 despertador na fila" else "Mais $waiting despertadores na fila"
             queueBadge.visibility = if (waiting > 0) View.VISIBLE else View.GONE
+            val domo = domoAlarm(alarm.job)
+            upDown.visibility = if (domo) View.VISIBLE else View.GONE
+            slider.visibility = if (domo) View.GONE else View.VISIBLE
+            upDown.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
+            upDown.onOpen = {
+                openPanel = true
+                // Kept even if the phone stays locked: the next opening of the app goes there.
+                OpenedAlarm.tapped(this, OpenedAlarm.AIR_DOMO)
+                startService(ringAction(this, DISMISS, alarm))
+            }
             val snooze = snoozeMinutes(alarm.job)
             // Only for screen readers: on the screen, the labels of the slider are enough.
             slider.contentDescription = "Deslize para a esquerda para soneca de ${snoozeLength(snooze)} ou para a direita para desativar." +
@@ -76,6 +91,7 @@ class RingActivity : Activity() {
             slider.onDismiss = { startService(ringAction(this, DISMISS, alarm)) }
             if (changed) {
                 slider.reset()
+                upDown.reset()
                 lengths.hide()
             }
         }
@@ -153,6 +169,7 @@ class RingActivity : Activity() {
             visibility = View.GONE
         }
         slider = AlarmSlider(this)
+        upDown = UpDownSlider(this).apply { visibility = View.GONE }
 
         // Time and name sit a little higher and the slider a little lower, so the screen breathes.
         val main = LinearLayout(this).apply {
@@ -172,13 +189,14 @@ class RingActivity : Activity() {
             addView(main, LinearLayout.LayoutParams(-1, -2))
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.6f).apply { topMargin = dp(48) })
             addView(slider, LinearLayout.LayoutParams(-1, -2))
+            addView(upDown, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.25f).apply { topMargin = dp(AlarmSlider.WAY.roundToInt()) })
         }
         content = root
         lengths = LongSnoozePanel(this)
         closingPanel = ClosingPanel(this, lengths) {
             RingScreen.confirmed()
-            finish()
+            if (openPanel) showPanel() else finish()
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -210,7 +228,7 @@ class RingActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
         // An alarm with its own tone ignores the volume keys: only an action on the screen handles it.
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !customTone(alarm.job)) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !needsAction(alarm.job)) {
             startService(ringAction(this, SNOOZE_ALL, alarm))
         }
         // Consume the release and repeats so holding a key cannot snooze the next turn or lower the alarm.
@@ -283,6 +301,22 @@ class RingActivity : Activity() {
     override fun onBackPressed() {
         if (lengths.isOpen) lengths.hide()
         else if (!closingPanel.waitsForOk) super.onBackPressed()
+    }
+
+    /** Opens the app on what waits for the host, asking for the phone's own lock first. */
+    private fun showPanel() {
+        openPanel = false
+        fun open() {
+            packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
+            finish()
+        }
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT < 26 || !keyguard.isKeyguardLocked) return open()
+        keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = open()
+            override fun onDismissCancelled() = finish()
+            override fun onDismissError() = finish()
+        })
     }
 
     /** A soft 2-second confirmation of what the user did to the last alarm, then the screen closes. */

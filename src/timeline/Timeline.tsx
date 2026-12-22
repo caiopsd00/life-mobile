@@ -16,7 +16,7 @@ import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle,
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import {
-  barScrollTarget, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
+  barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
   timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
 } from './timelineView';
 
@@ -72,13 +72,22 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   };
   const viewKey = JSON.stringify([today.zoneName, selection, filters.statuses, search, calendars]);
   const automatic = useLocalQuery(position === undefined ? JSON.stringify([+today, viewKey]) : undefined, revision,
-    async () => timelineStart(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today));
+    async () => await timelineStart(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today)
+      // Nothing open until tomorrow: the first one is further ahead.
+      ?? await timelineStart(filter(await loadTimelineCandidates('9999-12-31')), filters.statuses, today) ?? today);
   const first = position === undefined ? automatic.value ?? today : DateTime.fromMillis(position, { zone: now.zone });
-  const boundaries = useMemo(() => timelineBoundaries(first, scale), [+first, first.zoneName, scale]);
-  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, viewKey, t.accent]) : undefined,
+  // Going ahead adds columns, so the commitments already seen stay in the list, from the first open one to the last.
+  const [growth, setGrowth] = useState({ scale, columns: 0 });
+  const grown = growth.scale === scale ? growth.columns : 0;
+  const boundaries = useMemo(() => timelineBoundaries(first, scale, grown), [+first, first.zoneName, scale, grown]);
+  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, grown, viewKey, t.accent]) : undefined,
     revision, async () => projectTimeline(filter(await entriesForRange(boundaries[0], boundaries[boundaries.length - 1], revision, true)),
       boundaries, filters.statuses, t.accent));
-  const items = range.value ?? empty;
+  // While the added columns are read, the rows already on screen stay.
+  const shown = useRef<{ from: string; items: typeof empty }>({ from: '', items: empty });
+  const from = `${+first}:${scale}:${viewKey}`;
+  if (range.value) shown.current = { from, items: range.value };
+  const items = range.value ?? (grown && shown.current.from === from ? shown.current.items : empty);
   const start = boundaries[0];
   const columns = boundaries.slice(0, -1);
   const width = col * columns.length;
@@ -121,7 +130,10 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const goOn = (x: number) => {
     const shift = timelineShift(x, width, viewport, col, scale);
     if (!shift || !viewport) return;
+    if (shift > 0 && canGrow(scale, grown)) { setGrowth({ scale, columns: grown + shift }); return; }
     const anchor = scale === 'months' ? start.startOf('month') : start;
+    // Going back keeps the end where it was, up to the same limit.
+    if (shift < 0 && canGrow(scale, grown)) setGrowth({ scale, columns: grown - shift });
     pendingScroll.current = Math.max(0, x - shift * col);
     changePosition(+anchor.plus({ [scale]: shift }));
   };
@@ -212,7 +224,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
           setSearchOpen(!searchOpen);
           if (searchOpen) setQuery('');
         }} />
-        <Chip text="Hoje" onPress={() => { pendingScroll.current = 0; changePosition(+today); resetScroll(version => version + 1); }} />
+        <Chip text="Hoje" onPress={() => { pendingScroll.current = 0; setGrowth({ scale, columns: 0 }); changePosition(+today); resetScroll(version => version + 1); }} />
       </View>
       {searchOpen && <Field label="Buscar compromissos" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={text => {
         setQuery(text);

@@ -3,6 +3,16 @@ import type { Entry, Frequency } from '../model';
 
 /** What a repetition says: as the Life keeps it in a commitment, also the one read from a Google series. */
 export type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until' | 'count' | 'monthlyWeek'>;
+export type RepeatEnd = 'never' | 'date' | 'count';
+export type Custom = RepeatValues & { ends: RepeatEnd };
+export const simpleRepeat = (frequency: Frequency, change: Partial<RepeatValues> = {}): RepeatValues =>
+  ({ frequency, interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, ...change });
+
+/** Where "Personalizar…" starts: the rule in use, with every weekday it has, also when it came from Google. */
+export function customStart(rule: RepeatValues | undefined, weekday: number): Custom {
+  if (!rule || rule.frequency === 'none') return { ...simpleRepeat('weekly', { weekdays: [weekday] }), ends: 'never' };
+  return { ...rule, weekdays: rule.frequency === 'weekly' && !rule.weekdays.length ? [weekday] : rule.weekdays, ends: rule.count ? 'count' : rule.until ? 'date' : 'never' };
+}
 
 const dayNames = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
 const list = (items: string[]) => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} e ${items.at(-1)}`;

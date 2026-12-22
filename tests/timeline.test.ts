@@ -7,7 +7,7 @@ import {
   eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus,
 } from '../src/model';
 import {
-  barScrollTarget, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
+  barScrollTarget, canGrow, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
   timelineBar, timelineDragSnap, timelineNow, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,
 } from '../src/timeline/timelineView';
 
@@ -23,15 +23,16 @@ const entry = (id: string, day: string, fields: Partial<Entry> = {}): Entry => (
 const wrap = (...entries: Entry[]): AgendaEntry[] => entries.map(item => ({ entry: item, calendar }));
 const now = date('2028-04-20T13:00');
 
-it('starts at the oldest open event, moves after completion, and stops at today', async () => {
+it('starts at the first open event, behind or ahead, and has no start of its own without one', async () => {
   const past = entry('past', '2028-04-09');
   const doing = entry('doing', '2028-04-14', { status: 'inProgress' });
   const future = entry('future', '2028-04-24');
   const finish = (item: Entry): Entry => ({ ...item, status: 'done' });
   expect(eventStatus(past)).toBe('pending');
-  expect((await timelineStart(wrap(future, doing, past), active, now)).toISO()).toBe(date('2028-04-09T09:00').toISO());
-  expect((await timelineStart(wrap(future, finish(past), doing), active, now)).toISODate()).toBe('2028-04-14');
-  expect((await timelineStart(wrap(future, finish(past), finish(doing)), active, now)).toISO()).toBe(now.startOf('day').toISO());
+  expect((await timelineStart(wrap(future, doing, past), active, now))?.toISO()).toBe(date('2028-04-09T09:00').toISO());
+  expect((await timelineStart(wrap(future, finish(past), doing), active, now))?.toISODate()).toBe('2028-04-14');
+  expect((await timelineStart(wrap(future, finish(past), finish(doing)), active, now))?.toISODate()).toBe('2028-04-24');
+  expect(await timelineStart(wrap(finish(past)), active, now))?.toBeUndefined();
   const range = timelineBoundaries(date('2028-04-09'), 'days');
   expect((await projectTimeline(wrap(future, finish(past), doing), range, active, '#fff')).map(item => item.entry.id)).toEqual(['doing', 'future']);
   expect((await projectTimeline(wrap(future, finish(past), doing), range, ['done'], '#fff')).map(item => item.entry.id)).toEqual(['past']);
@@ -48,7 +49,7 @@ it('only counts the in-person timeline events in the selected agendas', async ()
   const include = agendaEntryFilter(items, [calendar, { ...calendar, id: 'hidden', visible: false }], selection, 'pending', true);
   const eligible = items.flatMap(item => include(item) ?? []);
   expect(eligible.map(item => item.entry.id)).toEqual(['pending visit']);
-  expect((await timelineStart(eligible, active, now)).toISODate()).toBe('2028-04-13');
+  expect((await timelineStart(eligible, active, now))?.toISODate()).toBe('2028-04-13');
 });
 
 it('preserves status on Google sync and completes a single imported recurring occurrence', async () => {
@@ -63,9 +64,9 @@ it('preserves status on Google sync and completes a single imported recurring oc
   const statusKey = occurrenceStatusKey(first)!;
   const edited: Entry = { ...loaded, occurrenceStatuses: { [statusKey]: 'done' } };
   expect(localGoogleEventSettings(edited).occurrenceStatuses).toEqual(edited.occurrenceStatuses);
-  expect((await timelineStart(wrap(edited), active, now)).toISODate()).toBe('2028-04-10');
+  expect((await timelineStart(wrap(edited), active, now))?.toISODate()).toBe('2028-04-10');
   expect((await projectTimeline(wrap(edited), range, ['done'], '#fff')).map(item => item.day)).toEqual(['2028-04-08']);
-  expect((await timelineStart(wrap({ ...edited, status: 'done', occurrenceStatuses: { [statusKey]: 'inProgress' } }), active, now)).toISODate()).toBe('2028-04-08');
+  expect((await timelineStart(wrap({ ...edited, status: 'done', occurrenceStatuses: { [statusKey]: 'inProgress' } }), active, now))?.toISODate()).toBe('2028-04-08');
 });
 
 it('places today at the left edge at every scale and aligns monthly boundaries', () => {
@@ -105,6 +106,10 @@ it('mantém sob os dedos o momento pinçado e segue rolando além das pontas', (
   expect(timelineShift(1700, 2108, 400, 68, 'days')).toBe(15);
   expect(timelineShift(30, 2108, 400, 68, 'days')).toBe(-15);
   expect(timelineShift(800, 2108, 400, 68, 'days')).toBe(0);
+  // Going ahead adds columns after the ones already there, up to a limit.
+  expect(timelineBoundaries(date('2028-04-01'), 'days', 15).slice(0, days.length)).toEqual(days);
+  expect(timelineBoundaries(date('2028-04-01'), 'days', 15).at(-1)!.toISODate()).toBe('2028-05-17');
+  expect([canGrow('days', 0), canGrow('days', 31 * 4)]).toEqual([true, false]);
 });
 
 it('mostra no cronograma o título do evento ou o do despertador escolhido', () => {

@@ -47,10 +47,11 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
     val standard = snoozeMinutes(alarm.job)
     // With a single alarm, "all" would repeat "Soneca": the middle button is a longer snooze instead.
     val waiting = queued - 1
-    val actions = listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
+    // The panel's alarm has no buttons here: it is only handled on its screen, where the gesture cannot be a stray tap.
+    val actions = if (domoAlarm(alarm.job)) emptyList() else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
         "Desativar" to service(DISMISS))
     // Three buttons leave no room for the length, so the text carries it.
-    val text = "Soneca de ${snoozeLength(standard)}"
+    val text = if (domoAlarm(alarm.job)) "Toque para ver e aprovar" else "Soneca de ${snoozeLength(standard)}"
     @Suppress("DEPRECATION")
     fun base(): Notification.Builder {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM))

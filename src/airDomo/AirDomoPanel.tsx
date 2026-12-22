@@ -10,9 +10,9 @@ import { panelFileRequest } from './panelFileRequest';
 import { handlePanelFile, panelFileReply } from './panelFiles';
 import { ReservationSync } from './ReservationSync';
 
-const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
+const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
-/** The Air Domo panel, running on the Mac and reached through the private network. */
+/** The Air Domo panel, running on the server and reached through the private network. */
 export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calendars, general, revision, publish, update }: {
   reload: number; editing: boolean; edit: (editing: boolean) => void;
   /** A panel result being taken to the agenda, in place of the panel. Its button in the page opens it. */
@@ -67,8 +67,8 @@ function AddressForm({ current, save, cancel }: { current: string; save: (addres
     void save(address).catch(() => setError('Não consegui salvar o endereço neste aparelho.'));
   };
   return <View style={s.body}>
-    <Txt muted>O painel roda no Mac. Para abrir daqui, ligue o Tailscale neste celular com a mesma conta do Mac.</Txt>
-    <Field label="Endereço do painel" value={text} onChangeText={value => { setText(value); setError(undefined); }} placeholder="https://macbook-domo.exemplo.ts.net"
+    <Txt muted>O painel roda no servidor. Para abrir daqui, ligue o Tailscale neste celular com a mesma conta.</Txt>
+    <Field label="Endereço do painel" value={text} onChangeText={value => { setText(value); setError(undefined); }} placeholder="https://servidor.exemplo.ts.net"
       autoCapitalize="none" autoCorrect={false} keyboardType="url" returnKeyType="go" onSubmitEditing={submit} />
     <ErrorLabel message={error} />
     <Button title="Abrir painel" onPress={submit} />

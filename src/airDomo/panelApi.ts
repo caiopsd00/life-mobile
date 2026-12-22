@@ -1,5 +1,5 @@
 type Run = { stage: string; status: 'running' | 'done' | 'failed'; data: unknown };
-const unreachable = 'Não consegui falar com o painel. Confira se o Tailscale está ligado neste celular e se o Mac está ligado, no carregador, com o painel aberto.';
+const unreachable = 'Não consegui falar com o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
 /**
  * The panel's result whose button opened the agenda screen: "Reservas para a agenda", "Registrar não mapeadas", or the

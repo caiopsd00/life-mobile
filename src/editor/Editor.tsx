@@ -491,7 +491,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <View style={s.screen}><Txt muted>{draft.icalParentId ? `Ocorrência de uma série · ${seriesRepeatText}` : draft.icalSeries ? seriesRepeatText
           : repeatSummary(draft, draft.startDay)}</Txt></View>
       </View> :
-        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText } : false} change={values => {
+        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, rule: seriesRule } : false} change={values => {
           setKeepImportedRepeat(values === 'imported');
           set(d => ({ ...d, ...(values === 'imported' ? { frequency: series.frequency, interval: series.interval, weekdays: series.weekdays, until: series.until,
             count: series.count, monthlyWeek: series.monthlyWeek } : values) }));

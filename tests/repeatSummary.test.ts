@@ -1,6 +1,6 @@
 import { Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { repeatSummary, scheduleRepeat, type RepeatValues } from '../src/editor/repeatSummary';
+import { customStart, repeatSummary, scheduleRepeat, type RepeatValues } from '../src/editor/repeatSummary';
 
 let previousZone: typeof Settings.defaultZone;
 beforeAll(() => { previousZone = Settings.defaultZone; Settings.defaultZone = 'America/Sao_Paulo'; });
@@ -33,4 +33,13 @@ it('lê a regra de uma série do Google, e não inventa quando ela foge do que o
   expect(scheduleRepeat(schedule('RRULE:FREQ=DAILY;UNTIL=20270105T025959Z'))?.until).toBe('2027-01-04');
   expect(scheduleRepeat(schedule('RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1'))).toBeUndefined();
   expect(scheduleRepeat(schedule('RDATE:20261220T120000'))).toBeUndefined();
+});
+
+it('personalizar uma série do Google começa com todos os dias dela, não só com o da data', () => {
+  // Fio dental às quartas e domingos, aberto num domingo.
+  const flossing = scheduleRepeat('BEGIN:VCALENDAR\nBEGIN:VEVENT\nRRULE:FREQ=WEEKLY;BYDAY=WE,SU\nEND:VEVENT\nEND:VCALENDAR');
+  expect(customStart(flossing, 7)).toMatchObject({ frequency: 'weekly', ends: 'never' });
+  expect([...customStart(flossing, 7).weekdays].sort()).toEqual([3, 7]);
+  expect(customStart(rule({ until: '2027-01-31' }), 5)).toMatchObject({ weekdays: [5], ends: 'date' });
+  expect(customStart(undefined, 7)).toMatchObject({ weekdays: [7], ends: 'never' });
 });
