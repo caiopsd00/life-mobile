@@ -1,0 +1,18 @@
+/** What a safety copy of the Life carries, agreed between the phone and the server. */
+export type CopyFile = { name: string; bytes: number; sha256: string };
+export type CopyManifest = {
+  files: CopyFile[];
+  /** How many rows each table had on the phone. */
+  counts: Record<string, number>;
+  /** The choices kept outside the database. Never a key, a password or an authorization. */
+  preferences: Record<string, string>;
+};
+
+export const copyDatabase = 'life.db';
+export const countedTables = [
+  'calendars', 'entries', 'google_accounts', 'google_sources', 'google_events', 'google_creations', 'google_outbox',
+  'display_settings', 'assistant_messages', 'assistant_memory', 'assistant_costs',
+] as const;
+/** The database, the assistant's attachments and the profile photo. */
+export const validCopyFile = (name: unknown): name is string =>
+  typeof name === 'string' && (name === copyDatabase || /^(anexos|foto)\/[A-Za-z0-9][A-Za-z0-9-]*\.[A-Za-z0-9]+$/.test(name));

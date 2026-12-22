@@ -1,0 +1,132 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import { type CopyManifest, copyDatabase, countedTables, validCopyFile } from '../src/lifeServer/copyFormat.ts';
+
+/**
+ * The safety copies of the Life, as the phone sends them. A copy arrives in a folder of its own and only takes its place
+ * after every file matches what left the phone and the database opens whole. A copy that is in place is never changed or deleted here.
+ */
+export class CopyError extends Error {}
+
+export type SavedCopy = { name: string; at: number; bytes: number; counts: Record<string, number>; version: number; mac: { at: number } | { error: string } | null };
+/** Takes the packed copy to the Mac and checks it there. */
+export type SendToMac = (file: string, name: string, sha256: string) => Promise<void>;
+
+const MAX_BYTES = 1_000_000_000;
+const ARRIVING = 'chegando-';
+const hash = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const run = promisify(execFile);
+
+export function readManifest(value: unknown): CopyManifest {
+  const given = value as Partial<CopyManifest> | null;
+  const files = given?.files;
+  if (!Array.isArray(files) || !files.length || files.length > 5000 || !given?.counts || typeof given.counts !== 'object' || !given.preferences || typeof given.preferences !== 'object') throw new CopyError('A cópia chegou sem a lista do que ela traz.');
+  for (const file of files) {
+    if (!validCopyFile(file?.name) || !Number.isInteger(file.bytes) || file.bytes < 0 || !/^[0-9a-f]{64}$/.test(file.sha256)) throw new CopyError('A cópia traz um arquivo que não reconheço.');
+  }
+  if (new Set(files.map(file => file.name)).size !== files.length || !files.some(file => file.name === copyDatabase)) throw new CopyError('A cópia chegou sem o banco do Life.');
+  if (files.reduce((sum, file) => sum + file.bytes, 0) > MAX_BYTES) throw new CopyError('A cópia passou do tamanho que eu aceito.');
+  return { files, counts: given.counts, preferences: given.preferences };
+}
+
+/** Opens the database that arrived, without changing it, and compares it with what the phone counted. */
+export function checkDatabase(path: string, counts: Record<string, number>) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const integrity = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    if (integrity.integrity_check !== 'ok') throw new CopyError('O banco da cópia não abre inteiro.');
+    if (db.prepare('PRAGMA foreign_key_check').get()) throw new CopyError('O banco da cópia tem vínculos quebrados.');
+    for (const table of countedTables) {
+      const { total } = db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number };
+      if (total !== counts[table]) throw new CopyError(`A cópia tem ${total} itens em ${table}, e o celular contou ${counts[table] ?? 'nenhum'}.`);
+    }
+    return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  } finally { db.close(); }
+}
+
+export function copiesStore(folder: string, sendToMac: SendToMac, now: () => number = Date.now) {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const arriving = new Map<string, { path: string; manifest: CopyManifest; received: number[] }>();
+  // What stopped halfway before a restart cannot go on; the phone starts another.
+  for (const name of readdirSync(folder)) if (name.startsWith(ARRIVING)) rmSync(join(folder, name), { recursive: true });
+  const summary = (name: string) => join(folder, name, 'copia.json');
+  const read = (name: string) => JSON.parse(readFileSync(summary(name), 'utf8')) as SavedCopy;
+  const save = (copy: SavedCopy) => {
+    writeFileSync(`${summary(copy.name)}.novo`, JSON.stringify(copy, null, 1), { mode: 0o600 });
+    renameSync(`${summary(copy.name)}.novo`, summary(copy.name));
+  };
+  const list = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().map(read);
+
+  let sending: Promise<void> | undefined;
+  async function deliver(name: string) {
+    const work = mkdtempSync(join(tmpdir(), 'life-copia-'));
+    try {
+      const file = join(work, 'copia.tar.gz');
+      await run('tar', ['-czf', file, '-C', folder, name]);
+      await sendToMac(file, name, hash(file));
+      save({ ...read(name), mac: { at: now() } });
+    } catch (error) {
+      const detail = String((error as { stderr?: string }).stderr || (error as Error).message).trim().split('\n').at(-1)!.slice(0, 200);
+      save({ ...read(name), mac: { error: detail } });
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  }
+
+  return {
+    list,
+    path: (name: string) => join(folder, name),
+    start(value: unknown) {
+      const manifest = readManifest(value);
+      const id = randomUUID();
+      const path = join(folder, `${ARRIVING}${id}`);
+      mkdirSync(path, { mode: 0o700 });
+      for (const file of manifest.files) {
+        mkdirSync(join(path, file.name, '..'), { recursive: true, mode: 0o700 });
+        writeFileSync(join(path, file.name), '', { mode: 0o600 });
+      }
+      arriving.set(id, { path, manifest, received: manifest.files.map(() => 0) });
+      return id;
+    },
+    /** One piece of a file. Pieces come in order; one sent again, after a lost answer, is written over itself. */
+    receive(id: string, index: number, offset: number, piece: Uint8Array) {
+      const copy = arriving.get(id);
+      const file = copy?.manifest.files[index];
+      if (!copy || !file) throw new CopyError('Essa cópia não está mais sendo recebida. Comece de novo.');
+      if (!Number.isInteger(offset) || offset < 0 || offset > copy.received[index]! || offset + piece.length > file.bytes) throw new CopyError('Uma parte da cópia chegou fora de ordem. Comece de novo.');
+      const target = openSync(join(copy.path, file.name), 'r+');
+      try { writeSync(target, piece, 0, piece.length, offset); } finally { closeSync(target); }
+      copy.received[index] = Math.max(copy.received[index]!, offset + piece.length);
+    },
+    finish(id: string): SavedCopy {
+      const copy = arriving.get(id);
+      if (!copy) throw new CopyError('Essa cópia não está mais sendo recebida. Comece de novo.');
+      arriving.delete(id);
+      try {
+        for (const file of copy.manifest.files) {
+          const path = join(copy.path, file.name);
+          if (statSync(path).size !== file.bytes || hash(path) !== file.sha256) throw new CopyError('Um arquivo chegou diferente do que saiu do celular. Comece de novo.');
+        }
+        const version = checkDatabase(join(copy.path, copyDatabase), copy.manifest.counts);
+        const at = now();
+        const name = `life-${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z').replaceAll(':', '')}-${id.slice(0, 4)}`;
+        writeFileSync(join(copy.path, 'conteudo.json'), JSON.stringify(copy.manifest, null, 1), { mode: 0o600 });
+        const saved: SavedCopy = { name, at, bytes: copy.manifest.files.reduce((sum, file) => sum + file.bytes, 0), counts: copy.manifest.counts, version, mac: null };
+        writeFileSync(join(copy.path, 'copia.json'), JSON.stringify(saved, null, 1), { mode: 0o600 });
+        renameSync(copy.path, join(folder, name));
+        return saved;
+      } catch (error) {
+        rmSync(copy.path, { recursive: true, force: true });
+        throw error;
+      }
+    },
+    /** Takes to the Mac what is not there yet, one at a time; with the Mac asleep, the next try does it. */
+    deliverPending() {
+      return sending ??= (async () => { for (const copy of list()) if (!copy.mac || 'error' in copy.mac) await deliver(copy.name); })().finally(() => { sending = undefined; });
+    },
+  };
+}
+export type Copies = ReturnType<typeof copiesStore>;

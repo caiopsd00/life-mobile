@@ -5,16 +5,17 @@ import { migrate } from './migrations';
 const databaseName = 'life.db';
 const legacyDatabaseName = 'vida.db';
 
+/** Android SQLite provides an absolute path; Expo FileSystem opens file URIs. */
+export function databaseFolder(): string {
+  const directory: string = SQLite.defaultDatabaseDirectory;
+  return directory.startsWith('/') ? `file://${directory.split('/').map(encodeURIComponent).join('/')}` : directory;
+}
+
 async function restoreLegacyDatabase(db: SQLite.SQLiteDatabase) {
   const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   if (version?.user_version) return;
 
-  // Android SQLite provides an absolute path; Expo FileSystem opens file URIs.
-  const directory = SQLite.defaultDatabaseDirectory;
-  const directoryUri = directory.startsWith('/')
-    ? `file://${directory.split('/').map(encodeURIComponent).join('/')}`
-    : directory;
-  if (!new File(directoryUri, legacyDatabaseName).exists) return;
+  if (!new File(databaseFolder(), legacyDatabaseName).exists) return;
 
   const legacy = await SQLite.openDatabaseAsync(legacyDatabaseName, { useNewConnection: true });
   try {

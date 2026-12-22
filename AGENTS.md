@@ -21,3 +21,12 @@ Para iniciar um build local em segundo plano, use `~/.config/life-mobile/start-a
 5. Depois do merge, recrie a `dev` a partir da `main`. Nos outros aparelhos, confira se não há trabalho sem enviar antes de alinhar a cópia local.
 
 Não contorne nem altere a proteção da `main`. O repositório é público: antes de cada push, confira se as mudanças não trazem chaves nem dados reais de pessoas. Nos testes, use somente dados fictícios.
+
+## Life no servidor
+
+`server/` é o servidor do Life: roda em Node, só no próprio computador, publicado pela rede privada (serviço `life-servidor`, log em `journalctl --user -u life-servidor`). Endereços e aparelhos liberados ficam em `~/.config/life-servidor/config.json`; as cópias de segurança, em `~/.local/share/life-servidor/copias`. Nada disso vai para o Git.
+
+- A ida para o servidor tem quatro fases, e quem descreve cada uma é o servidor (`server/phases.ts`); a tela do celular só mostra e obedece. A próxima fase só libera com `node server/liberar.ts <fase>`, depois de conferir os dados da anterior.
+- Só um lado escreve no Google Agenda. Até a fase 4, é o celular: antes disso, o servidor não envia nada às agendas do usuário.
+- Uma cópia de segurança guardada nunca é alterada nem apagada; o servidor trabalha sobre outra cópia do banco.
+- `server/loader.ts` deixa o servidor usar o próprio código do Life, com substitutos do celular em `server/phone/`. Por isso, em `src/`, não use sintaxe do TypeScript que gera código (`enum`, `readonly` no construtor).

@@ -17,6 +17,7 @@ vi.mock('expo-file-system', () => ({
       this.path = join(fileURLToPath(directory), name);
     }
     get exists() { return existsSync(this.path); }
+    delete() { rmSync(this.path); }
   },
 }));
 
@@ -926,4 +927,21 @@ it('lists saved group names from standalone and linked alarms without applying v
   ] });
   const names = await storage.loadAlarmGroupNames();
   expect(names.map(name => name.toLocaleLowerCase('pt-BR'))).toEqual(['rotina da manhã', 'trabalho']);
+});
+
+it('gives a whole picture of the database and leaves nothing behind', async () => {
+  const storage = await setup();
+  await storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+  let path = '';
+  await storage.withDatabaseSnapshot(async (file, counts) => {
+    path = (file as unknown as { path: string }).path;
+    expect(counts).toMatchObject({ calendars: 1, entries: 0 });
+    const copy = new DatabaseSync(path, { readOnly: true });
+    expect(copy.prepare('SELECT id FROM calendars').all()).toEqual([{ id: 'casa' }]);
+    copy.close();
+  });
+  expect(existsSync(path)).toBe(false);
+  await expect(storage.withDatabaseSnapshot(async () => { throw new Error('sem rede'); })).rejects.toThrow('sem rede');
+  expect(existsSync(path)).toBe(false);
+  expect((await storage.loadOverview()).calendars).toHaveLength(1);
 });

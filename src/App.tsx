@@ -51,8 +51,9 @@ const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: m
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
 const Assistant = lazy(() => import('./assistant/Assistant').then(module => ({ default: module.Assistant })));
 const AirDomoPanel = lazy(() => import('./airDomo/AirDomoPanel').then(module => ({ default: module.AirDomoPanel })));
+const ServerPhases = lazy(() => import('./lifeServer/ServerPhases').then(module => ({ default: module.ServerPhases })));
 
-type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'airDomo' | 'profile';
+type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'airDomo' | 'server' | 'profile';
 const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   agenda: { name: 'Agenda', short: 'Agenda', icon: 'calendar-outline' },
   timeline: { name: 'Cronograma', short: 'Cronograma', icon: 'git-commit-outline' },
@@ -60,6 +61,7 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   calendars: { name: 'Agendas', short: 'Agendas', icon: 'calendar-number-outline' },
   assistant: { name: 'Assistente', short: 'Assistente', icon: 'sparkles-outline' },
   airDomo: { name: 'Air Domo', short: 'Air Domo', icon: 'home-outline' },
+  server: { name: 'Life no servidor', short: 'Servidor', icon: 'cloud-outline' },
   profile: { name: 'Meu perfil', short: 'Perfil', icon: 'person-circle-outline' },
 };
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
@@ -425,6 +427,7 @@ function Workspace({ account, accountChanged, leave }: {
         <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
         {(Object.keys(panelAreas) as PanelArea[]).map(area => <DrawerItem key={area} icon={panelAreas[area].icon} label={panelAreas[area].name} onPress={() => openPanel(area)} />)}
+        <DrawerItem icon={nav.server.icon} label={nav.server.name} onPress={() => navigate('server')} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -481,6 +484,7 @@ function Workspace({ account, accountChanged, leave }: {
           {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults} revision={revision}
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} />}
+          {page === 'server' && <ServerPhases />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}

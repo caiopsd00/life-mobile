@@ -104,9 +104,13 @@ export type Approval = { calendarId?: string; targetId?: string; targetRevision?
   scope?: RecurringScope; occurrenceDay?: string; occurrenceKey?: string; editSnapshot?: string; edited?: ProposalEdit };
 
 export class ActionValidation extends Error {
-  constructor(message: string, readonly missing: string[] = [],
-    readonly code: 'MISSING_FIELDS' | 'INVALID_INPUT' | 'INVALID_ACTION' = missing.length ? 'MISSING_FIELDS' : 'INVALID_ACTION') {
+  readonly missing: string[];
+  readonly code: 'MISSING_FIELDS' | 'INVALID_INPUT' | 'INVALID_ACTION';
+  constructor(message: string, missing: string[] = [],
+    code: ActionValidation['code'] = missing.length ? 'MISSING_FIELDS' : 'INVALID_ACTION') {
     super(message);
+    this.missing = missing;
+    this.code = code;
   }
 }
 

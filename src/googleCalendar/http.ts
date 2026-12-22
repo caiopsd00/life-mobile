@@ -5,13 +5,15 @@ const limitReasons = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quo
 export class GoogleCalendarHttpError extends Error {
   /** The Google answers some usage limits with 403; those are a pause, not a missing permission. */
   readonly limited: boolean;
-  constructor(readonly status: number, reason?: string) {
+  readonly status: number;
+  constructor(status: number, reason?: string) {
     const limited = status === 429 || status === 403 && !!reason && limitReasons.has(reason);
     super(status === 401 ? 'Autorize novamente esta conta do Google no Life.' :
       limited ? 'O Google limitou as consultas temporariamente. Tente mais tarde.' :
         status === 403 ? 'O Google recusou a leitura da agenda. Confira as permissões e a configuração da API.' :
           'O Google Agenda não respondeu à atualização. Tente novamente.');
     this.limited = limited;
+    this.status = status;
   }
 }
 
