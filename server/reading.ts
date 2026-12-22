@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
-import { compareDatabases, type Comparison } from './compare.ts';
+import { compareDatabases, type Comparison, sameDays } from './compare.ts';
 import type { Copies } from './copies.ts';
 import { type GoogleAccess, readOnlyFetch } from './google.ts';
 import { useAccounts } from './phone/expo.ts';
@@ -47,11 +47,12 @@ export function googleReading(folder: string, copies: Copies, google: GoogleAcce
     useDatabaseFolder(folder);
     useAccounts(email => google.credential(email));
     globalThis.fetch = guarded;
-    const [{ syncGoogleCalendars }, { listGoogleAccounts }] = await Promise.all([import('../src/googleCalendar/sync.ts'), import('../src/storage/index.ts')]);
+    const [{ syncGoogleCalendars }, { listGoogleAccounts }, { occurrences }] = await Promise.all([
+      import('../src/googleCalendar/sync.ts'), import('../src/storage/index.ts'), import('../src/model/recurrence.ts')]);
     await syncGoogleCalendars();
     const failed = (await listGoogleAccounts()).filter(account => account.problem);
     if (failed.length) throw new Error(failed[0]!.problem!);
-    const last: Comparison = { copy: copy.name, at: now(), ...compareDatabases(copied, join(folder, copyDatabase)) };
+    const last: Comparison = { copy: copy.name, at: now(), ...compareDatabases(copied, join(folder, copyDatabase), sameDays(occurrences, now())) };
     writeFileSync(`${statePath}.novo`, JSON.stringify(last, null, 1), { mode: 0o600 });
     renameSync(`${statePath}.novo`, statePath);
   }

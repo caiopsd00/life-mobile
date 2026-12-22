@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
+import { compareDatabases, sameDays } from '../server/compare';
 import { copiesStore, type SendToMac } from '../server/copies';
 import { googleAccess, readScope } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
@@ -214,3 +215,26 @@ it('reads Google with the authorization given on the page, never writes, and say
   await expect(globalThis.fetch('https://www.googleapis.com/calendar/v3/x', { method: 'POST' })).rejects.toThrow('só lê');
   await expect(globalThis.fetch('https://exemplo.com')).rejects.toThrow('só lê');
 });
+
+it('ignores a forgotten cancellation only when the series shows the same days', async () => {
+  const { DateTime } = await import('luxon');
+  const { occurrences } = await import('../src/model');
+  const now = DateTime.fromISO('2030-01-10').toMillis();
+  const cancelled = (day: string) => ({ ...event(`serie_${day.replaceAll('-', '')}`, 'Treino'), status: 'cancelled', recurringEventId: 'serie', iCalUID: 'serie@google.com',
+    originalStartTime: { dateTime: `${day}T10:00:00-03:00`, timeZone: 'America/Sao_Paulo' } });
+  const series = { ...event('serie', 'Treino'), recurrence: ['RRULE:FREQ=DAILY;COUNT=5'],
+    start: { dateTime: '2030-01-10T10:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2030-01-10T11:00:00-03:00', timeZone: 'America/Sao_Paulo' } };
+  const compare = (forgotten: string) => {
+    const [mine, theirs] = [[series, cancelled(forgotten)], [series]].map(events => {
+      rmSync(join(folder, 'celular'), { recursive: true, force: true });
+      const path = join(folder, `${events.length}.db`);
+      rmSync(path, { force: true });
+      renameSync(phoneDatabase(events), path);
+      return path;
+    });
+    return compareDatabases(mine, theirs, sameDays(occurrences, now));
+  };
+  // Before the series starts, nothing shows; in the middle of it, the cancelled day would come back.
+  expect(compare('2030-01-02')).toMatchObject({ events: { forgotten: 1 }, entries: { same: 1, unexplained: 0 } });
+  expect(compare('2030-01-12')).toMatchObject({ events: { forgotten: 1 }, entries: { same: 0, unexplained: 1 } });
+}, 20_000);
