@@ -124,6 +124,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [airDomoReload, setAirDomoReload] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
   const [airDomoAgenda, setAirDomoAgenda] = useState<AgendaSource | null>(null);
+  const airDomoBack = useRef<(() => void) | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
   const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
@@ -259,6 +260,7 @@ function Workspace({ account, accountChanged, leave }: {
       if (page === 'alarms' && alarmSelection.current) { alarmSelection.current(); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
       if (page === 'airDomo' && airDomoAgenda) { setAirDomoAgenda(null); return true; }
+      if (page === 'airDomo' && airDomoBack.current) { airDomoBack.current(); return true; }
       if (page !== initialPage) { setPage(initialPage); return true; }
       return false;
     });
@@ -473,7 +475,7 @@ function Workspace({ account, accountChanged, leave }: {
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
           {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
-            agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} calendars={data.calendars} general={defaults} revision={revision}
+            agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults} revision={revision}
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>

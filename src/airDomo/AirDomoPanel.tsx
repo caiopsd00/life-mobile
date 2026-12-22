@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { Calendar, CreationDefaults, Entry } from '../model';
@@ -13,10 +13,12 @@ import { ReservationSync } from './ReservationSync';
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
 /** The Air Domo panel, running on the server and reached through the private network. */
-export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calendars, general, revision, publish, update }: {
+export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, back, calendars, general, revision, publish, update }: {
   reload: number; editing: boolean; edit: (editing: boolean) => void;
   /** A panel result being taken to the agenda, in place of the panel. Its button in the page opens it. */
   agenda: AgendaSource | null; openAgenda: (source: AgendaSource | null) => void;
+  /** The phone's back button inside the page, while it has a window to close or a screen to go back to. */
+  back: RefObject<(() => void) | null>;
   calendars: Calendar[]; general: CreationDefaults; revision: number;
   publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>;
 }) {
@@ -28,6 +30,8 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calend
   useEffect(() => { void readPanelAddress().then(setAddress); }, []);
   // A reload from the header is also a new try after a failure.
   useEffect(() => { setFailed(false); }, [reload]);
+  // A page that left the screen has nothing to go back to.
+  useEffect(() => () => { back.current = null; }, [back, reload, attempt, editing, agenda, failed]);
 
   if (address === undefined) return <ActivityIndicator style={s.screen} color={t.accent} />;
   if (!address || editing) return <AddressForm current={address} cancel={address ? () => edit(false) : undefined}
@@ -49,12 +53,15 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, calend
     onMessage={event => {
       // Only the panel's own page opens the agenda, and only says which of its runs to read.
       if (!samePanel(address, event.nativeEvent.url)) return;
-      const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string }; } catch { return null; } })();
+      const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string; inside?: boolean }; } catch { return null; } })();
+      if (message?.type === 'back') { back.current = message.inside ? () => page.current?.injectJavaScript('window.airDomoBack?.();true;') : null; return; }
       // Exporting and importing the agent's file: the page asks, Android's own pickers choose where, no permission needed.
       const file = panelFileRequest(message);
       if (file) { void handlePanelFile(file).then(result => page.current?.injectJavaScript(panelFileReply(file.id, result))); return; }
       if (message?.type === 'agenda' && agendaStages.includes(message.stage!) && Number.isInteger(message.run)) openAgenda({ stage: message.stage!, run: message.run! });
     }}
+    // Android may close the page to free memory while the app is behind: it opens again instead of staying blank.
+    onRenderProcessGone={() => setAttempt(value => value + 1)}
     onError={() => setFailed(true)} onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }} />;
 }
 
