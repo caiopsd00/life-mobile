@@ -414,7 +414,10 @@ function Workspace({ account, accountChanged, leave }: {
           if (before.kind === 'alarm') await restoreSavedAlarm(before.id);
         }) });
       }}
-      remove={(_id, notify, decoration) => records.remove(editor.value, notify, decoration)}
+      remove={async (_id, notify, decoration) => {
+        await records.remove(editor.value, notify, decoration);
+        if (decoration) notifyAlarm({ text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
+      }}
       publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
   };
 
