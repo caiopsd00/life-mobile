@@ -414,7 +414,7 @@ function Workspace({ account, accountChanged, leave }: {
           if (before.kind === 'alarm') await restoreSavedAlarm(before.id);
         }) });
       }}
-      remove={(_id, notify) => records.remove(editor.value, notify)}
+      remove={(_id, notify, decoration) => records.remove(editor.value, notify, decoration)}
       publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
   };
 
@@ -483,7 +483,7 @@ function Workspace({ account, accountChanged, leave }: {
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
           {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults} revision={revision}
-            publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} />}
+            publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} remove={entry => records.remove(entry)} />}
           {page === 'server' && <ServerPhases />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense>

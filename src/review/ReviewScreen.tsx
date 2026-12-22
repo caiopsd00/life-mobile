@@ -56,7 +56,7 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
         review={{ fields: session.fields, alarmId: item.alarmId, skip: review.next }}
         changeRecurring={action => records.changeSeries(action, () => revive(action.edited))}
         close={review.next} save={edited => write(async () => { await records.save(edited, entry); await revive(edited); })}
-        remove={(_id, notify) => records.remove(entry, notify)}
+        remove={(_id, notify, decoration) => records.remove(entry, notify, decoration)}
         publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} /> : <>
       <View style={[s.screen, s.body]}><Card><Txt bold>Este item não existe mais</Txt></Card></View>
       <FormActions><Button title="Pular" onPress={review.next} /></FormActions>

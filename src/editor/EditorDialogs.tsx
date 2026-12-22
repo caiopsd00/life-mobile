@@ -40,6 +40,16 @@ export function NotifyGuestsDialog({ deleting, about, emails, occurrences, choos
   </ModalCard>;
 }
 
+/** Deleting a decoration the guest paid for: its money is another matter, and may stay in the domo's revenue. */
+export function DecorationRemovalDialog({ choose, close }: { choose: (counted: boolean) => void; close: () => void }) {
+  return <ModalCard title="Excluir a decoração?" icon="trash-outline" close={close}>
+    <Txt muted>Ela sai da agenda, com os despertadores. A reserva do hóspede não muda. Se você devolveu o dinheiro da decoração, tire também do faturamento.</Txt>
+    <Button title="Excluir e tirar do faturamento" variant="danger" onPress={() => choose(false)} />
+    <Button title="Excluir e manter no faturamento" variant="danger" onPress={() => choose(true)} />
+    <Button title="Cancelar" variant="secondary" onPress={close} />
+  </ModalCard>;
+}
+
 /** Deleting a repeating alarm along a review: for good, or only until a date, as a pause. */
 export function AlarmRemovalDialog({ zone, remove, pause, close }: {
   zone: string; remove: () => void; pause: (pause: AlarmPause, invalid?: string) => void; close: () => void;

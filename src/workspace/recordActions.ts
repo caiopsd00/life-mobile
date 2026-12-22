@@ -1,4 +1,6 @@
 import { randomUUID } from 'expo-crypto';
+import { readPanelAddress } from '../airDomo/addressStore';
+import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';
 import { entryEditBlock } from '../googleCalendar/rights';
 import { stopGoogleCreation } from '../googleCalendar/sync';
@@ -33,7 +35,19 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     save,
     changeSeries,
     /** A Google event is deleted in Google first; any other record only in the Life. */
-    remove: (entry: Entry, notify?: boolean) => write(() => entry.googleSource ? removeGoogleEvent(entry.id, undefined, notify) : db.deleteEntry(entry.id)),
+    remove: (entry: Entry, notify?: boolean, decoration?: RemovedDecoration) => write(async () => {
+      if (entry.googlePending) throw new Error('Este compromisso ainda está indo para o Google. Espere o envio e tente de novo.');
+      // The revenue goes first: without the panel nothing is deleted, and he can try again from the commitment.
+      const leaves = decoration && !decoration.counted;
+      if (leaves) await cancelDecoration(await readPanelAddress(), decoration);
+      try { await (entry.googleSource ? removeGoogleEvent(entry.id, undefined, notify) : db.deleteEntry(entry.id)); }
+      catch (error) {
+        if (!leaves) throw error;
+        throw new Error(`O valor já saiu do faturamento, mas a decoração continua na agenda. Exclua de novo. ${error instanceof Error ? error.message : ''}`.trim());
+      }
+      // One that stays in the revenue does not depend on the panel, which only learns that it is off.
+      if (decoration?.counted) void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
+    }),
     /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it. */
     async moveCalendar(id: string, calendarId: string, notify?: boolean) {
       await write(() => moveGoogleEventToAgenda(id, calendarId, notify));

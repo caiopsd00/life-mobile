@@ -2,6 +2,8 @@ import { randomUUID } from 'expo-crypto';
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, ScrollView, TextInput, View } from 'react-native';
+import type { RemovedDecoration } from '../airDomo/panelApi';
+import { decorationCode } from '../airDomo/reservations';
 import { AlarmControls } from '../alarms/AlarmSettings';
 import { WeekdayCircles } from '../alarms/AlarmFields';
 import { CalendarPicker } from '../calendars/CalendarFields';
@@ -38,7 +40,7 @@ import {
 } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
-import { AlarmRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
+import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
 import { repeatSummary, scheduleRepeat } from './repeatSummary';
@@ -55,7 +57,7 @@ const statusOptions = (Object.keys(eventStatuses) as EventStatus[]).map(id => ({
 type EntryEditorActions = {
   changeRecurring: (action: RecurringAction) => Promise<void>;
   save: (entry: Entry) => Promise<void>; publish: (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean) => Promise<void>; createMeet: (id: string) => Promise<void>;
-  cancelPublish: (id: string) => Promise<void>; remove: (id: string, notify?: boolean) => Promise<void>;
+  cancelPublish: (id: string) => Promise<void>; remove: (id: string, notify?: boolean, decoration?: RemovedDecoration) => Promise<void>;
   /** Moves a Google event, or a whole series, to another agenda of the same account. */
   moveCalendar: (id: string, calendarId: string, notify?: boolean) => Promise<void>;
 };
@@ -110,7 +112,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const [expandedAlarm, setExpandedAlarm] = useState<string | null>(() => initialAlarmId ?? eventAlarms(original)[0].id);
   const [addMeet, setAddMeet] = useState(false);
   const [guestQuery, setGuestQuery] = useState('');
-  const [prompt, setPrompt] = useState<'interrupt' | 'delete' | 'undo'>();
+  const [prompt, setPrompt] = useState<'interrupt' | 'delete' | 'decoration' | 'undo'>();
   const [removingAlarm, setRemovingAlarm] = useState(false);
   // Google Agenda's question before a change reaches the guests: send them an e-mail or not.
   const [notifyPrompt, setNotifyPrompt] = useState<{ action: 'save' | 'delete'; run: (notify: boolean) => void; occurrences?: number }>();
@@ -396,6 +398,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const entry = managed ? baseline : initial;
     return { ...entry, ...withoutEventAlarm(entry, review!.alarmId!, calendar) };
   };
+  /** The reservation of the decoration this commitment is, when the whole of it is what would be deleted. */
+  const decoration = oneAlarm ? undefined : decorationCode(original);
   const deleteRecord = () => {
     setError(undefined);
     if (scoped) {
@@ -404,12 +408,14 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       return;
     }
     if (review && isAlarm && repeats(original)) { setRemovingAlarm(true); return; }
+    if (decoration) setPrompt('decoration');
     // As in Google Agenda, deleting an event with guests asks only whether to e-mail them.
-    if (!review && notifyAudience(draft).length) {
-      setNotifyPrompt({ action: 'delete', run: notify => finish(remove?.(draft.id, notify)) });
-      return;
-    }
-    setPrompt('delete');
+    else if (!review && notifyAudience(draft).length) removeRecord();
+    else setPrompt('delete');
+  };
+  const removeRecord = (removed?: RemovedDecoration) => {
+    if (!review && notifyAudience(draft).length) setNotifyPrompt({ action: 'delete', run: notify => finish(remove?.(draft.id, notify, removed)) });
+    else finish(remove?.(draft.id, undefined, removed));
   };
   /** Runs a change that closes the editor, or shows why it did not go through. */
   const finish = (job?: Promise<void>) => {
@@ -639,7 +645,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     ? 'O compromisso continua na agenda, sem este despertador.' : managed
     ? `O evento também será excluído do Google Agenda${review && notifyAudience(draft).length ? ', sem e-mail aos participantes' : ''}. É preciso estar com internet.`
     : 'A exclusão cancela os alertas futuros desse registro.'}
-    confirmLabel="Excluir" danger icon="trash-outline" close={() => setPrompt(undefined)} confirm={() => finish(oneAlarm ? save?.(alarmRemoved()) : remove?.(draft.id))} />}
+    confirmLabel="Excluir" danger icon="trash-outline" close={() => setPrompt(undefined)} confirm={() => oneAlarm ? finish(save?.(alarmRemoved())) : removeRecord()} />}
+  {prompt === 'decoration' && decoration && <DecorationRemovalDialog close={() => setPrompt(undefined)}
+    choose={counted => { setPrompt(undefined); removeRecord({ code: decoration, counted }); }} />}
   {prompt === 'undo' && <ConfirmDialog title="Desfazer a mudança pendente?" confirmLabel="Desfazer" cancelLabel="Voltar" icon="arrow-undo-outline"
     description="O evento volta a mostrar as notificações e a cor que estão no Google Agenda." close={() => setPrompt(undefined)} confirm={() => finish(cancelPublish?.(draft.id))} />}
   {inviteConfirmation && <InviteDialog {...inviteConfirmation} close={() => setInviteConfirmation(undefined)} send={quiet => {

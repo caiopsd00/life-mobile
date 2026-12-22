@@ -10,7 +10,7 @@ import { type AgendaSource, markMapped, readRun } from './panelApi';
 import { type AgendaPlan, bookingsAsChanges, domoCalendar, type PanelBookings, type PanelRegistration, planChanges, planDecorations, writableCalendars } from './reservations';
 
 type Step = { at: 'start' } | { at: 'comparing' } | { at: 'review'; plan: AgendaPlan; problems: string[] }
-  | { at: 'applying'; plan: AgendaPlan; done: number } | { at: 'finished'; created: number; adjusted: number };
+  | { at: 'applying'; plan: AgendaPlan; done: number } | { at: 'finished'; created: number; adjusted: number; removed: number };
 
 const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -18,9 +18,9 @@ const counted = (count: number, one: string, many: string) => `${count} ${count 
  * Takes a panel result to the domo's agenda: what "Reservas para a agenda" found, or the changes "Registrar não
  * mapeadas" left ready. Nothing changes before the user confirms the list; the registration learns what went in.
  */
-export function ReservationSync({ address, source, calendars, general, revision, publish, update, close }: {
+export function ReservationSync({ address, source, calendars, general, revision, publish, update, remove, close }: {
   address: string; source: AgendaSource; calendars: Calendar[]; general: CreationDefaults; revision: number;
-  publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>; close: () => void;
+  publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>; remove: (entry: Entry) => Promise<void>; close: () => void;
 }) {
   const [saved, setSaved] = useState<string>();
   const [step, setStep] = useState<Step>({ at: 'start' });
@@ -52,7 +52,8 @@ export function ReservationSync({ address, source, calendars, general, revision,
   const apply = async (plan: AgendaPlan) => {
     setError(undefined);
     const keys = plan.present.map(item => item.key);
-    const work = [...plan.create.map(item => ({ key: item.key, run: () => publish(item.entry) })), ...plan.update.map(item => ({ key: item.key, run: () => update(item.entry, item.original) }))];
+    const work = [...plan.create.map(item => ({ key: item.key, run: () => publish(item.entry) })), ...plan.update.map(item => ({ key: item.key, run: () => update(item.entry, item.original) })),
+      ...plan.remove.map(item => ({ key: item.key, run: () => remove(item.entry) }))];
     let done = 0;
     try {
       for (const item of work) {
@@ -62,18 +63,18 @@ export function ReservationSync({ address, source, calendars, general, revision,
         done++;
       }
       if (registration) await markMapped(address, keys);
-      setStep({ at: 'finished', created: plan.create.length, adjusted: plan.update.length });
+      setStep({ at: 'finished', created: plan.create.length, adjusted: plan.update.length, removed: plan.remove.length });
     } catch (problem) {
       // What already went in is registered, so it does not come again.
       if (registration && keys.length) await markMapped(address, keys).catch(() => undefined);
       setError(`${done === work.length ? 'A agenda está certa, mas não consegui avisar o painel. Toque em aplicar de novo.' : `Apliquei ${done} de ${work.length}.`} ${problem instanceof Error ? problem.message : String(problem)}`);
       const left = new Set(work.slice(done).map(item => item.key));
-      setStep({ at: 'review', plan: { create: plan.create.filter(item => left.has(item.key)), update: plan.update.filter(item => left.has(item.key)), present: plan.present }, problems: [] });
+      setStep({ at: 'review', plan: { create: plan.create.filter(item => left.has(item.key)), update: plan.update.filter(item => left.has(item.key)), remove: plan.remove.filter(item => left.has(item.key)), present: plan.present }, problems: [] });
     }
   };
 
   if (saved === undefined) return null;
-  const count = step.at === 'review' || step.at === 'applying' ? step.plan.create.length + step.plan.update.length : 0;
+  const count = step.at === 'review' || step.at === 'applying' ? step.plan.create.length + step.plan.update.length + step.plan.remove.length : 0;
   return <ScrollView contentContainerStyle={s.body}>
     {!writable.length ? <Txt muted>Autorize o envio de eventos para uma agenda do Google em Agendas → Google Agenda.</Txt> :
       <ChoiceField row icon="calendar-outline" label="Agenda do domo" hint="Onde as reservas são criadas" value={domo?.id ?? ''}
@@ -82,7 +83,7 @@ export function ReservationSync({ address, source, calendars, general, revision,
     <ErrorLabel message={error} />
     {(step.at === 'start' || step.at === 'comparing') && <>
       <Txt muted>{!everything
-        ? 'Compara o resultado do painel com esta agenda: cria as novas, ajusta as alteradas e marca as canceladas, das 14:00 da entrada às 11:00 da saída.'
+        ? 'Compara o resultado do painel com esta agenda: cria as novas, ajusta as alteradas, marca as canceladas e exclui as reembolsadas por inteiro. Você vê a lista antes.'
         : 'Compara as reservas e os bloqueios buscados no painel com esta agenda e mostra o que falta, das 14:00 da entrada às 11:00 da saída.'}</Txt>
       <Button title={step.at === 'comparing' ? 'Comparando' : 'Comparar com a agenda'} icon="calendar-outline" busy={step.at === 'comparing'}
         disabled={!domo} onPress={() => step.at === 'start' && domo && void compare(domo)} />
@@ -93,6 +94,10 @@ export function ReservationSync({ address, source, calendars, general, revision,
       </Section>}
       {!!step.plan.update.length && <Section title={`Vou ajustar ${step.plan.update.length}`}>
         {step.plan.update.map(item => <Txt key={item.key}>{item.label}</Txt>)}
+      </Section>}
+      {!!step.plan.remove.length && <Section title={`Vou excluir ${step.plan.remove.length} de ${domo?.name}`}>
+        {step.plan.remove.map(item => <Txt key={item.key}>{item.label}</Txt>)}
+        <Txt muted size={13}>O Airbnb devolveu todo o valor ao hóspede. Elas também saem do Google Agenda.</Txt>
       </Section>}
       {!count && <Txt>A agenda já está certa.</Txt>}
       {!!step.plan.present.length && <Section title="Já estavam na agenda">
@@ -105,8 +110,8 @@ export function ReservationSync({ address, source, calendars, general, revision,
         title={step.at === 'applying' ? `Aplicando ${step.done + 1} de ${count}` : count ? `Aplicar ${count} na agenda` : 'Confirmar no painel'}
         busy={step.at === 'applying'} onPress={() => step.at === 'review' && void apply(step.plan)} />}
     </>}
-    {step.at === 'finished' && <Txt>{step.created || step.adjusted
-      ? `${[step.created && `Criei ${counted(step.created, 'compromisso', 'compromissos')}`, step.adjusted && `ajustei ${step.adjusted}`].filter(Boolean).join(' e ')} em ${domo?.name}.`
+    {step.at === 'finished' && <Txt>{step.created || step.adjusted || step.removed
+      ? `Em ${domo?.name}: ${[step.created && counted(step.created, 'criado', 'criados'), step.adjusted && counted(step.adjusted, 'ajustado', 'ajustados'), step.removed && counted(step.removed, 'excluído', 'excluídos')].filter(Boolean).join(', ')}.`
       : 'A agenda já estava certa.'}{registration ? ' O painel já sabe o que foi registrado.' : ''}</Txt>}
     <View style={{ gap: 8 }}>
       {step.at !== 'applying' && <Button title="Voltar" variant="secondary" onPress={close} />}
