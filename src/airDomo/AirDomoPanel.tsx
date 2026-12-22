@@ -27,6 +27,7 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, back, 
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const page = useRef<WebView<object>>(null);
+  const goneAt = useRef(0);
   useEffect(() => { void readPanelAddress().then(setAddress); }, []);
   // A reload from the header is also a new try after a failure.
   useEffect(() => { setFailed(false); }, [reload]);
@@ -61,7 +62,12 @@ export function AirDomoPanel({ reload, editing, edit, agenda, openAgenda, back, 
       if (message?.type === 'agenda' && agendaStages.includes(message.stage!) && Number.isInteger(message.run)) openAgenda({ stage: message.stage!, run: message.run! });
     }}
     // Android may close the page to free memory while the app is behind: it opens again instead of staying blank.
-    onRenderProcessGone={() => setAttempt(value => value + 1)}
+    // Closing again right after, it stops and leaves the try to him.
+    onRenderProcessGone={() => {
+      const again = Date.now() - goneAt.current < 30_000;
+      goneAt.current = Date.now();
+      if (again) setFailed(true); else setAttempt(value => value + 1);
+    }}
     onError={() => setFailed(true)} onHttpError={event => { if (event.nativeEvent.statusCode >= 500) setFailed(true); }} />;
 }
 
