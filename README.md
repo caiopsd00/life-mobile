@@ -110,7 +110,7 @@ Com o endereço salvo, o celular pergunta ao painel a cada 15 minutos se alguma 
 - `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
 - `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
 
-O código Android próprio fica em `modules/`: `life-alarms` (despertadores e notificações), `life-dictation` (ditado do Assistente) e `life-google-calendar` (contas e autorizações do Google).
+O código Android próprio fica em `modules/`: `life-alarms` (despertadores e notificações), `life-dictation` (ditado do Assistente), `life-google-calendar` (contas e autorizações do Google) e `life-network` (tenta IPv4 e IPv6 em turnos, para uma rede com o IPv6 quebrado não travar os pedidos ao Google).
 
 ## Rodar e gerar o APK
 
