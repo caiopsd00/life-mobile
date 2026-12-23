@@ -1,3 +1,19 @@
+/** Whether someone may be looking at the app. Android stops its timers while it is behind or the screen is off. */
+let watched = true;
+const leaving = new Set<() => void>();
+/** The app came to the front or left it: what waited for the interface to rest goes on at once, as no timer would call it. */
+export function screenWatched(value: boolean) {
+  watched = value;
+  if (!value) for (const go of [...leaving]) go();
+}
+/** Calls `job` once the app leaves the front, or right away if it already did. Gives how to give up on it. */
+export function onceUnwatched(job: () => void) {
+  if (!watched) { job(); return () => undefined; }
+  const go = () => { leaving.delete(go); job(); };
+  leaving.add(go);
+  return () => { leaving.delete(go); };
+}
+
 /**
  * Long loops on the JS thread hand it back to the interface about every 8 ms (half a frame), so scrolling
  * and taps stay smooth while thousands of records are read. Check `due()` on every item, which costs no
@@ -8,7 +24,10 @@ export function uiSlice(budgetMs = 8) {
   return {
     due: () => performance.now() - start >= budgetMs,
     async pause() {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (watched) await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { forget(); resolve(); }, 0);
+        const forget = onceUnwatched(() => { clearTimeout(timer); resolve(); });
+      });
       start = performance.now();
     },
   };
