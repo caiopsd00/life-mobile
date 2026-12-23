@@ -1,12 +1,15 @@
 import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
-import { isLifeCreation } from '../googleCalendar/create';
+import { creationEdits, type GoogleCreateBody, isLifeCreation } from '../googleCalendar/create';
 import type { PeopleSource } from '../googleCalendar/people';
-import type { Calendar, Entry, SavedDefaults } from '../model';
+import type { Calendar, Entry, RecurrencePoint, SavedDefaults } from '../model';
 import { calendarDefaults, creationDefaults } from '../settings/creationDefaults';
 import { uiSlice } from '../shared/uiSlice';
 import { database, runWrite, writeTransaction } from './connection';
+import { deleteEntryRow } from './entryRows';
 import { adoptGoogleEntry, confirmCreation } from './googleCreations';
 import { deleteGoogleEvent } from './googleEventRows';
+import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
+import { pointMs } from './seriesPoints';
 
 export type GoogleConnection = { email: string; syncedAt: number | null; problem: string | null; canCreate: number; contactsEnabled: number; directoryEnabled: number };
 export type GoogleSource = { id: string; email: string; rank: number; token: string | null; writeEmail?: string | null; primaryEmail?: string | null; defaults?: GoogleReminder[] };
@@ -114,10 +117,29 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
     const projected = new Set(snapshot.entries.map(entry => entry.id));
     const existing = snapshot.removedEntryIds ?? (await transaction.getAllAsync<{ id: string }>(
       "SELECT id FROM entries WHERE json_extract(body, '$.googleSource') = ?", source.id)).map(row => row.id);
-    for (const id of existing) {
-      if (!projected.has(id)) await transaction.runAsync(
-        "DELETE FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') = ?", id, source.id);
+    const removed = new Set(existing.filter(id => !projected.has(id)));
+    // An occurrence changed in the Life that Google does not keep apart yet stays while its series does, unless Google deleted it meanwhile.
+    const cancelled = snapshot.events.filter(event => event.status === 'cancelled');
+    const deleted = new Set(cancelled.map(event => event.id));
+    const apart = new Map<string, RecurrencePoint[]>();
+    for (const { id, seriesId, eventId, point } of await waitingOccurrences(transaction, source.id)) {
+      if (projected.has(id)) continue;
+      if (removed.has(seriesId) || deleted.has(eventId)) { removed.add(id); continue; }
+      removed.delete(id);
+      apart.set(seriesId, [...(apart.get(seriesId) ?? []), point]);
     }
+    for (const id of removed) {
+      await transaction.runAsync("DELETE FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') = ?", id, source.id);
+    }
+    // A creation whose answer got lost: what changed in it since still has to go.
+    const requests = new Map((await transaction.getAllAsync<{ id: string; body: string }>(`SELECT o.entry_id AS id, o.body FROM google_outbox o
+      JOIN google_creations c ON c.entry_id = o.entry_id WHERE c.source_id = ?`, source.id)).map(row => [row.id, JSON.parse(row.body) as GoogleCreateBody]));
+    /** The occurrences Google keeps apart or deleted, for a series that shows its own dates while they wait to reach Google. */
+    const keptApart = (series: Entry) => [
+      ...snapshot.entries.flatMap(entry => entry.icalParentId === series.id && entry.recurrenceId !== undefined ? [entry.recurrenceId] : []),
+      ...cancelled.flatMap(({ recurringEventId, originalStartTime: at }) => recurringEventId === series.googleEventId && (at?.date || at?.dateTime)
+        ? [at.date ?? Date.parse(at.dateTime!)] : []),
+    ];
     const write = await transaction.prepareAsync(`INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body
       WHERE entries.body <> excluded.body OR entries.calendar_id <> excluded.calendar_id`);
@@ -128,13 +150,23 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
         const existingEntries = await transaction.getAllAsync<{ id: string; body: string }>(
           `SELECT id, body FROM entries WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids,
         );
-        const existingById = new Map(existingEntries.map(row => [row.id, row.body]));
+        const existingById = new Map(existingEntries.map(row => [row.id, { body: row.body, entry: JSON.parse(row.body) as Entry }]));
         for (const entry of chunk) {
-          const prior = existingById.get(entry.id);
-          const series = !prior && entry.icalParentId ? existingById.get(entry.icalParentId) : undefined;
-          const next = adoptGoogleEntry(entry, prior ? JSON.parse(prior) as Entry : undefined, series ? JSON.parse(series) as Entry : undefined, defaults);
+          const saved = existingById.get(entry.id);
+          const series = entry.icalParentId ? existingById.get(entry.icalParentId)?.entry : undefined;
+          // Its series already ends before it in the Life, and in Google as soon as that change arrives.
+          const end = series?.googlePush?.fields?.recurrence && series.recurrenceRange?.before;
+          if (end !== undefined && entry.recurrenceId !== undefined && pointMs(entry.recurrenceId) >= pointMs(end)) {
+            if (saved) await deleteEntryRow(transaction, entry.id);
+            continue;
+          }
+          const request = entry.googleCreated ? requests.get(entry.id) : undefined;
+          const prior = saved && (request ? { ...saved.entry, googlePush: creationEdits(request) } : saved.entry);
+          const { start, recurrence } = prior?.googlePush?.fields ?? {};
+          const next = withoutOccurrences(adoptGoogleEntry(entry, prior, prior ? undefined : series, defaults),
+            [...(apart.get(entry.id) ?? []), ...(start || recurrence ? keptApart(entry) : [])]);
           const body = JSON.stringify(next);
-          if (body !== prior) await write.executeAsync(next.id, next.calendarId, body);
+          if (body !== saved?.body) await write.executeAsync(next.id, next.calendarId, body);
         }
       }
     } finally { await write.finalizeAsync(); }

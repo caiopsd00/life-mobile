@@ -18,7 +18,7 @@ export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,
   type GoogleDeletion,
 } from './googleDeletion';
-export { planGoogleMove, finishGoogleMove, type GoogleMove } from './googleMove';
+export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
 export { changeRecurringEvent } from './recurringWrites';
 export {
@@ -28,8 +28,9 @@ export {
 } from './googleSources';
 export {
   queueGoogleCreation, saveGoogleConference, listGoogleCreationLinks, listGoogleCreateJobs, startGoogleCreation, noteGoogleCreationProblem,
-  completeGoogleCreation, cancelGoogleCreation,
+  completeGoogleCreation,
 } from './googleCreations';
+export { cancelGoogleCreation } from './googleUndo';
 export {
   readChatPage, startChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, attachmentsInUse, clearAssistantChat,
 } from './assistantChat';

@@ -1,8 +1,8 @@
 import type { RecurringAction } from '../model/recurringEvents';
 import * as db from '../storage';
 import { queue, writeCredential } from './access';
-import { addGoogleMeetConference, deleteGoogleEvent, moveGoogleEvent, patchGoogleEvent } from './api';
-import { googleRefused } from './http';
+import { addGoogleMeetConference, deleteGoogleEvent, googleAgendaHas, moveGoogleEvent, patchGoogleEvent } from './api';
+import { GoogleCalendarHttpError, googleRefused } from './http';
 import type { GoogleEvent } from './types';
 
 /** What the user does to one Google event that cannot wait for the next sync: it happens in Google first, and then in the Life. */
@@ -61,13 +61,20 @@ export const removeGoogleEvent = (entryId: string, action?: RecurringAction, not
 export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, notify = false) => queue(async () => {
   const plan = await db.planGoogleMove(entryId, calendarId);
   const { accessToken } = await writeCredential(plan.email);
+  // Noted first: if there is no answer, or the app stops halfway, the next sync finds out where the event is.
+  await db.noteGoogleMove(plan);
   try {
     await moveGoogleEvent(accessToken, plan.sourceId, plan.eventId, plan.destination, notify);
   } catch (error) {
-    if (googleRefused(error, 400, 403)) {
-      throw new Error('O Google recusou a mudança de agenda. Só o organizador muda a agenda, e só de eventos comuns.');
+    const refused = googleRefused(error, 400, 403);
+    // It can be in the new agenda already: from a try whose answer got lost, or moved there in Google Agenda.
+    const arrived = !refused && await googleAgendaHas(accessToken, plan.destination, plan.eventId).catch(() => false);
+    if (!arrived) {
+      const answered = error instanceof GoogleCalendarHttpError && error.status < 500;
+      if (answered) await db.forgetGoogleMove(entryId);
+      throw refused ? new Error('O Google recusou a mudança de agenda. Só o organizador muda a agenda, e só de eventos comuns.')
+        : answered ? error : new Error('O Google não confirmou a mudança de agenda. O Life confere na próxima sincronização.');
     }
-    throw error;
   }
   await db.finishGoogleMove(plan);
 });

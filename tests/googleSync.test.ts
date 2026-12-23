@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   setGoogleWriteDestination: vi.fn(), listGoogleCreateJobs: vi.fn(),
   authorizeCreate: vi.fn(), createGoogleEvent: vi.fn(), startGoogleCreation: vi.fn(), completeGoogleCreation: vi.fn(), noteGoogleCreationProblem: vi.fn(),
   listGooglePushJobs: vi.fn(), patchGoogleEvent: vi.fn(), completeGooglePush: vi.fn(), noteGooglePushProblem: vi.fn(), refusedByGoogle: vi.fn(),
+  listGoogleMoves: vi.fn(),
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
@@ -23,7 +24,7 @@ vi.mock('../src/storage', () => ({
   listGoogleCreateJobs: mocks.listGoogleCreateJobs,
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
   listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
-  refusedByGoogle: mocks.refusedByGoogle,
+  refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
 }));
 vi.mock('../src/googleCalendar/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
@@ -45,6 +46,7 @@ beforeEach(() => {
   mocks.listGoogleCreationLinks.mockResolvedValue([]);
   mocks.listGoogleCreateJobs.mockResolvedValue([]);
   mocks.listGooglePushJobs.mockResolvedValue([]);
+  mocks.listGoogleMoves.mockResolvedValue([]);
   mocks.listGoogleChanges.mockResolvedValue({ items: [], full: true, nextSyncToken: 'second-cursor' });
 });
 
@@ -99,14 +101,14 @@ it('identifica a agenda principal mesmo sem eventos novos e grava usando a conta
   mocks.listGoogleChanges.mockResolvedValue({ items: [], full: false, nextSyncToken: 'next' });
   mocks.listGoogleCreateJobs.mockResolvedValue([job]);
   mocks.authorizeCreate.mockResolvedValue({ email: workAccount, accessToken: 'workAccount-token' });
-  mocks.startGoogleCreation.mockResolvedValue(true);
-  mocks.createGoogleEvent.mockResolvedValue(away);
+  mocks.startGoogleCreation.mockResolvedValue(away);
+  mocks.createGoogleEvent.mockResolvedValue({ event: away, earlier: false });
 
   await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 2, changed: true, problems: 0 });
   expect(mocks.advanceGoogleSource).toHaveBeenCalledWith({ id: workAccount, email: first, rank: 4, token: 'next', primaryEmail: workAccount, defaults: [] });
   expect(mocks.setGoogleWriteDestination).toHaveBeenCalledWith(workAccount, workAccount, false);
   expect(mocks.createGoogleEvent).toHaveBeenCalledWith('workAccount-token', workAccount, away);
-  expect(mocks.completeGoogleCreation).toHaveBeenCalledWith(job, away, expect.objectContaining({ kind: 'away' }));
+  expect(mocks.completeGoogleCreation).toHaveBeenCalledWith(job, away, expect.objectContaining({ kind: 'away' }), false);
 });
 
 it('mantém o bloqueio pendente se a única credencial for de alguém com acesso delegado', async () => {

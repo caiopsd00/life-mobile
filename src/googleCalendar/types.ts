@@ -46,15 +46,30 @@ export type GoogleReminders = { useDefault: boolean; overrides?: GoogleReminder[
 /** Google's own fields of an event; `null` clears one, as Google's PATCH expects. */
 export type GoogleWhen = { date?: string | null; dateTime?: string | null; timeZone?: string | null };
 export type GoogleEventFields = { summary?: string; description?: string; location?: string; start?: GoogleWhen; end?: GoogleWhen; recurrence?: string[];
-  attendees?: GoogleAttendee[];
-  /** With only the user's own attendee entry: Google then changes just the user's answer. */
-  attendeesOmitted?: boolean;
   transparency?: 'opaque' | 'transparent'; visibility?: 'default' | 'private' | 'public';
   /** null removes the video call. */
   conferenceData?: null;
   guestsCanModify?: boolean; guestsCanInviteOthers?: boolean; guestsCanSeeOtherGuests?: boolean };
+/**
+ * What the user changed in an event's guests: who came in, who went out, who became optional or not, and the user's own
+ * answer. The list goes to Google over the one it has by then, so an answer or a guest that arrived meanwhile stays.
+ */
+export type GoogleGuestChange = { add?: string[]; remove?: string[]; optional?: Record<string, boolean>;
+  answer?: Pick<GoogleAttendee, 'email' | 'responseStatus' | 'comment'> };
 /** A change waiting to reach Google, kept on the entry until Google confirms it. */
-export type GooglePush = { fields?: GoogleEventFields; reminders?: GoogleReminders; colorId?: string | null; problem?: string; blocked?: boolean;
+export type GooglePush = { fields?: GoogleEventFields; reminders?: GoogleReminders; colorId?: string | null; guests?: GoogleGuestChange;
+  problem?: string; blocked?: boolean;
   /** Google e-mails the guests about this change, as when "Send" is chosen in Google Agenda. */
-  notify?: boolean };
-export type GooglePushJob = { entryId: string; eventId: string; body: GoogleEventFields & Pick<GooglePush, 'reminders' | 'colorId'>; notify?: boolean };
+  notify?: boolean;
+  /** The new parts of a series split in the Life: its end only goes to Google after they are there. */
+  after?: string[];
+  /** The agenda it was moving to when Google's answer got lost: the next sync looks for it there. */
+  moving?: string };
+export type GooglePushJob = { entryId: string; eventId: string;
+  body: GoogleEventFields & Pick<GooglePush, 'reminders' | 'colorId'> & {
+    attendees?: GoogleAttendee[];
+    /** With only the user's own attendee entry: Google then changes just the user's answer. */
+    attendeesOmitted?: boolean;
+  };
+  /** The change this request was made from, to tell whether the user changed the event again before Google answered. */
+  change: string; notify?: boolean };

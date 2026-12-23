@@ -104,7 +104,8 @@ export type Entry = AlarmSettings & GoogleEditChoices & {
   /** Guests marked optional, and what guests may do, as in Google Agenda. Kept for a new event; read when saving a synced one. */
   optionalGuests?: string[]; guestPermissions?: GuestPermissions;
   googleEventId?: string; googleMeetStatus?: 'pending' | 'failure';
-  googlePending?: { attempted: boolean; problem: string | null }; googleCreated?: boolean;
+  /** A new event on its way to Google; `continues` when it is the new part of a split series, which only ends in Google once this one is there. */
+  googlePending?: { attempted: boolean; problem: string | null; continues?: boolean }; googleCreated?: boolean;
   googleLocalDetails?: { guests: string; meeting: string; attachment: string };
 };
 export type Occurrence = { entry: Entry; day: string; start: DateTime; end: DateTime; key: string; recurrencePoint?: RecurrencePoint };

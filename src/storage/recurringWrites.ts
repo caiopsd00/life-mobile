@@ -3,11 +3,18 @@ import { planRecurringChange, type RecurringAction } from '../model/recurringEve
 import { writeTransaction } from './connection';
 import { deleteEntryRow, readSeries, sameRecord } from './entryRows';
 import { writeEntry } from './entryWrites';
+import { writeGoogleEntry } from './googleEntries';
 import { changeGoogleSeries } from './googleSeries';
 
 /** Applies a change to a series or to some of its occurrences; returns whether something waits to be sent to Google. */
 export async function changeRecurringEvent(action: RecurringAction) {
-  if (action.series.googleSource) return writeTransaction(transaction => changeGoogleSeries(transaction, action));
+  const { series, scope, edited } = action;
+  if (series.googleSource) return writeTransaction(transaction => changeGoogleSeries(transaction, action));
+  if (series.googlePending) {
+    // Google does not know its occurrences yet: only the whole series can change, along with its creation.
+    if (scope !== 'all' || !edited) throw new Error('Espere este evento chegar ao Google para mudar só uma parte da série.');
+    return writeTransaction(transaction => writeGoogleEntry(transaction, planRecurringChange(action, []).updates[0] ?? series));
+  }
   await writeTransaction(transaction => applyRecurringMutation(transaction, action));
   return false;
 }

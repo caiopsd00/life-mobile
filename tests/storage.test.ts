@@ -273,7 +273,7 @@ it('acha no banco a família de um evento e o que espera envio sem ler a agenda 
   const steps = queries.flatMap(sql => opened.connections[0].prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail)));
   // A search with only the agenda in the key goes through all of its events.
   expect(steps.filter(step => /SCAN (e|peer|child|old|entries|google_events)\b|google_events_1 \(source_id=\?\)/.test(step))).toEqual([]);
-  expect(steps.filter(step => step.includes('entries_google_push'))).toHaveLength(2);
+  expect(steps.filter(step => step.includes('entries_google_push'))).toHaveLength(3);
 });
 
 it('executa CRUD de compromisso e despertador só após confirmar, com a consulta restrita ao histórico local', async () => {
@@ -403,7 +403,7 @@ it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudanç
   await expect(storage.saveEntry({ ...synced, offsets: [5, 10] })).resolves.toBe(true);
   const reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: 5 }, { method: 'popup', minutes: 10 }, { method: 'email', minutes: 60 }] };
   const [job] = await storage.listGooglePushJobs(google.id);
-  expect(job).toEqual({ entryId: synced.id, eventId: 'meeting', body: { reminders } });
+  expect(job).toEqual({ entryId: synced.id, eventId: 'meeting', body: { reminders }, change: expect.any(String) });
   // A sync that still brings the old event does not undo the change before Google confirms it.
   expect(await pull(original)).toMatchObject({ offsets: [5, 10], googlePush: { reminders } });
   await storage.completeGooglePush(google.id, job, { ...original, reminders });
@@ -498,7 +498,7 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   await expect(storage.changeRecurringEvent({ series, original: series, occurrence: third, scope: 'this',
     edited: { ...occurrenceDraft(series, third), title: 'Só hoje', googleGuests: 'guest@example.com, new@example.com', googleNotify: true } })).resolves.toBe(true);
   const [single] = await storage.listGooglePushJobs(google.id);
-  expect(single).toEqual({ entryId: expect.any(String), eventId: 'daily_20350303T130000Z', notify: true,
+  expect(single).toEqual({ entryId: expect.any(String), eventId: 'daily_20350303T130000Z', notify: true, change: expect.any(String),
     body: { summary: 'Só hoje', attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }, { email: 'new@example.com' }] } });
   const afterThis = (await storage.loadEntryContext(series.id)).entry!;
   expect(recurringOccurrence(afterThis, '2035-03-03')).toBeUndefined();
@@ -527,14 +527,19 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   const fifth = recurringOccurrence(current, '2035-03-05')!;
   await expect(storage.changeRecurringEvent({ series: current, original: current, occurrence: fifth, scope: 'following', newId: 'rest',
     edited: { ...occurrenceDraft(current, fifth), title: 'Novo horário', startTime: '15:00', endTime: '16:00' } })).resolves.toBe(true);
-  expect(await storage.listGooglePushJobs(google.id)).toEqual([{ entryId: series.id, eventId: 'daily',
-    body: { recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] } }]);
   // The new part keeps the series' Google color, guests (not invited again) and video call.
-  expect((await storage.listGoogleCreateJobs(google.id))[0].body).toMatchObject({ summary: 'Novo horário', colorId: '10',
+  const [rest] = await storage.listGoogleCreateJobs(google.id);
+  expect(rest.body).toMatchObject({ summary: 'Novo horário', colorId: '10',
     attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }], quietGuests: true,
     conferenceData: { entryPoints: [{ uri: 'https://meet.google.com/abc' }] },
     start: at('2035-03-05', '15:00'), end: at('2035-03-05', '16:00'), recurrence: ['RRULE:FREQ=DAILY;COUNT=6'] });
-  // Once Google ends the series, the occurrence changed on its own after the cut must go too, or it stays as a copy.
+  // The series only ends in Google once its new part is there.
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+  const { quietGuests: _quiet, ...created } = rest.body;
+  await storage.completeGoogleCreation(rest, created, projectGoogleCalendar(google, [created], [{ remoteId: created.id, entryId: 'rest', confirmed: 0 }]).entries[0], false);
+  expect(await storage.listGooglePushJobs(google.id)).toEqual([{ entryId: series.id, eventId: 'daily', change: expect.any(String),
+    body: { recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T025959Z'] } }]);
+  // Then the occurrence changed on its own after the cut must go too, or it stays as a copy.
   const [ending] = await storage.listGooglePushJobs(google.id);
   const endedSeries = { ...weekly, recurrence: ending.body.recurrence };
   await storage.completeGooglePush(google.id, ending, endedSeries);
@@ -550,7 +555,7 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   await expect(storage.changeRecurringEvent({ series: ended, original: ended, occurrence: opening, scope: 'following', newId: 'unused',
     edited: { ...occurrenceDraft(ended, opening), title: 'Rotina nova' } })).resolves.toBe(true);
   expect((await storage.listGooglePushJobs(google.id))[0]).toMatchObject({ eventId: 'daily', body: { summary: 'Rotina nova' } });
-  expect(await storage.listGoogleCreateJobs(google.id)).toHaveLength(1);
+  expect(await storage.listGoogleCreateJobs(google.id)).toEqual([]);
   expect(ended.title).toBe('Rotina');
 });
 
@@ -817,7 +822,7 @@ it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a s�
   // This and following: the series ends before the occurrence.
   const before = await series();
   const following = await storage.planGoogleDeletion(before.id, { series: before, original: before, occurrence: recurringOccurrence(before, '2035-03-05'), scope: 'following' });
-  expect(following).toMatchObject({ scope: 'following', eventId: 'daily', recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] });
+  expect(following).toMatchObject({ scope: 'following', eventId: 'daily', recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T025959Z'] });
   await storage.finishGoogleDeletion(following, { ...daily, recurrence: following.recurrence });
   expect(recurringOccurrence(await series(), '2035-03-04')).toBeDefined();
   expect(recurringOccurrence(await series(), '2035-03-06')).toBeUndefined();

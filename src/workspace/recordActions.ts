@@ -48,10 +48,10 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
     }),
-    /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it. */
+    /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where it is if Google did not answer. */
     async moveCalendar(id: string, calendarId: string, notify?: boolean) {
-      await write(() => moveGoogleEventToAgenda(id, calendarId, notify));
-      syncNow();
+      try { await write(() => moveGoogleEventToAgenda(id, calendarId, notify)); }
+      finally { syncNow(); }
     },
     /** Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. */
     async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) {

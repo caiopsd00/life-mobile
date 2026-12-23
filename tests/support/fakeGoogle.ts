@@ -43,6 +43,7 @@ export class FakeGoogle {
   expireCursors() { this.oldest = ++this.seq; }
   writes() { return this.requests.filter(item => item.method !== 'GET'); }
   calendar(id: string) { return this.calendars.get(id)!.info; }
+  event(calendarId: string, id: string) { return this.calendars.get(calendarId)!.events.get(id)?.event; }
 
   private occurrences(series: GoogleEvent, from: DateTime, to: DateTime) {
     const start = instant(series.start!).setZone(series.start!.timeZone ?? zone);
@@ -63,7 +64,7 @@ export class FakeGoogle {
       }
     }
     return [...starts.values()].filter(value => +value <= last && +value < +to && +value + length > +from
-      && !excluded.has(value.toFormat("yyyyMMdd'T'HHmmss")) && !excluded.has(stamp(value, false))).map(value => ({ start: value, end: value.plus(length) }));
+      && ![value.toFormat("yyyyMMdd'T'HHmmss"), stamp(value, false), ...(series.start!.date ? [stamp(value, true)] : [])].some(name => excluded.has(name))).map(value => ({ start: value, end: value.plus(length) }));
   }
   /** What Google Agenda draws between two days: "day time title". */
   shows(calendarId: string, from: string, to: string) {

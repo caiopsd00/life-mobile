@@ -7,7 +7,7 @@ import { uiSlice } from '../shared/uiSlice';
 import { isLifeCreation, type GoogleCreationLink } from './create';
 import { googleMeetStatus, googleVideoLink } from './meet';
 import type { GoogleCalendar, GoogleDate, GoogleEvent, GoogleEventDetails } from './types';
-import { editableGoogleFields, localGoogleEventSettings } from './update';
+import { definedOnly, localGoogleEventSettings, waitingGoogleFields, withGuestChange } from './update';
 
 export function mergeGoogleEvents(previous: GoogleEvent[], changes: GoogleEvent[]) {
   const events = new Map(previous.map(event => [event.id, event]));
@@ -204,6 +204,14 @@ export function projectGoogleCalendar(source: GoogleCalendar, events: GoogleEven
   return { calendar: { ...imported.calendar, googleSource: source.id }, entries, ignored: imported.ignored + ignored };
 }
 
+/** The dates and the repetition of an event as the Life draws them once Google has it. */
+export function googleTiming(event: Pick<GoogleEvent, 'start' | 'end' | 'recurrence'>, timeZone: string) {
+  const [entry] = projectGoogleCalendar({ id: '', timeZone }, [{ id: 'timing', ...event }]).entries;
+  if (!entry) throw new Error('O Life não consegue mostrar esta repetição. Mude a série pelo Google Agenda.');
+  const { startDay, endDay, startTime, endTime, allDay, zone, icalSchedule, icalSeries, frequency, interval, weekdays, until, count, monthlyWeek } = entry;
+  return { startDay, endDay, startTime, endTime, allDay, zone, icalSchedule, icalSeries, frequency, interval, weekdays, until, count, monthlyWeek };
+}
+
 export async function projectGoogleCalendarInBatches(source: GoogleCalendar, events: GoogleEvent[], links: GoogleCreationLink[],
   colors?: Record<string, { background?: string }>, byId = new Map(events.map(event => [event.id, event]))) {
   const groups = new Map<string, GoogleEvent[]>();
@@ -242,16 +250,18 @@ export function keepLocalGooglePreferences(entry: Entry, prior: Entry): Entry {
   const savedDetails = prior.googleDetails;
   const googleDetails = details?.colorId && !details.color && savedDetails?.colorId === details.colorId
     ? { ...details, color: savedDetails.color } : details;
-  // A change still on its way to Google keeps what the user chose until Google confirms it.
+  // A change still on its way to Google keeps what the user chose until Google confirms it; the rest follows Google.
   const pending = prior.googlePush;
-  const shown = pending && googleDetails && savedDetails ? { ...googleDetails,
-    ...(pending.reminders ? { reminders: savedDetails.reminders, usesDefaultReminders: savedDetails.usesDefaultReminders } : {}),
-    ...(pending.colorId !== undefined ? { colorId: savedDetails.colorId, color: savedDetails.color } : {}),
-    ...(pending.fields?.attendees ? { attendees: savedDetails.attendees } : {}),
+  const { guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests } = pending?.fields ?? {};
+  const shown = pending && googleDetails ? { ...googleDetails,
+    ...(pending.reminders && savedDetails ? { reminders: savedDetails.reminders, usesDefaultReminders: savedDetails.usesDefaultReminders } : {}),
+    ...(pending.colorId !== undefined && savedDetails ? { colorId: savedDetails.colorId, color: savedDetails.color } : {}),
+    ...(pending.guests ? { attendees: withGuestChange(googleDetails.attendees, pending.guests) } : {}),
+    ...definedOnly({ guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests }),
   } : googleDetails;
   // A color picked from Google's palette is Google's color; once Google has it, the event follows Google again.
   const color = preferences.color && preferences.color.toLowerCase() === shown?.color?.toLowerCase() && !pending ? '' : preferences.color;
-  const merged = { ...entry, ...preferences, ...(pending?.fields ? editableGoogleFields(prior) : {}), color, googleDetails: shown,
+  const merged = { ...entry, ...preferences, ...waitingGoogleFields(prior, pending?.fields), color, googleDetails: shown,
     googleAlertOverride: override, ...(pending ? { googlePush: pending } : {}) };
   return !override && !pending?.reminders && shown ? applyGoogleReminders(merged, shown) : merged;
 }

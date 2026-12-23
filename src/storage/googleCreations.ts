@@ -3,17 +3,17 @@ import { calendarEventId } from '../model/calendarImport';
 import { googleMeetStatus, googleVideoLink } from '../googleCalendar/meet';
 import type { GoogleEvent } from '../googleCalendar/types';
 import {
-  confirmedOutOfOffice, type GoogleCreateBody, googleCreateBody, type GoogleCreateJob, type GoogleCreationLink, isWorkspaceAccount,
+  changedCreation, confirmedOutOfOffice, creationEdits, creationFields, type GoogleCreateBody, googleCreateBody, type GoogleCreateJob, type GoogleCreationLink,
+  isWorkspaceAccount,
 } from '../googleCalendar/create';
 import { keepLocalGooglePreferences } from '../googleCalendar/projection';
-import { creationDifference, withSeriesNotifications, withSeriesPreferences } from '../googleCalendar/update';
+import { withSeriesNotifications, withSeriesPreferences } from '../googleCalendar/update';
 import { withArrivalDefaults } from '../settings/creationDefaults';
 import type { CreationDefaults, Entry } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
 import { writableGoogleCalendar } from './googleAccess';
-import { discardGooglePush } from './googleEntries';
-import { changedInSync, parseReminders, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
+import { changedInSync, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
 
 /** `quiet` adds the guests to the Google event without e-mailing them, as "Don't send" in Google Agenda. */
 export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string, quiet = false) {
@@ -44,10 +44,12 @@ export async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: E
   const local = { ...entry, googleAlertOverride: entry.kind === 'away', ...(body.conferenceData ? { googleMeetStatus: 'pending' as const } : {}) };
   // A commitment kept only in the Life inside a Google agenda becomes this creation; a Google event never does.
   if (!await saveLocalEntry(transaction, local)) throw changedInSync();
+  // Stopped before after a try with no answer: Google may have it as it was then.
+  const tried = await transaction.getFirstAsync('SELECT 1 FROM google_creations WHERE entry_id = ? AND confirmed = 0', entry.id);
   await transaction.runAsync(`INSERT INTO google_creations (source_id, remote_id, entry_id) VALUES (?, ?, ?)
     ON CONFLICT(entry_id) DO UPDATE SET source_id = excluded.source_id, remote_id = excluded.remote_id WHERE google_creations.confirmed = 0`, source.id, body.id, entry.id);
   await transaction.runAsync('INSERT INTO google_outbox (entry_id, body, invite_email) VALUES (?, ?, ?)',
-    entry.id, JSON.stringify(body), body.attendees?.length ? source.writeEmail : null);
+    entry.id, JSON.stringify(tried ? { ...body, edited: [...creationFields] } : body), body.attendees?.length ? source.writeEmail : null);
 }
 
 export async function saveGoogleConference(entryId: string, sourceId: string, event: GoogleEvent) {
@@ -74,10 +76,12 @@ export async function listGoogleCreateJobs(sourceId: string): Promise<GoogleCrea
   return rows.map(row => ({ ...row, body: JSON.parse(row.body) as GoogleCreateBody }));
 }
 
-export async function startGoogleCreation(entryId: string) {
-  const result = await runWrite('UPDATE google_outbox SET attempted = 1 WHERE entry_id = ?', entryId);
-  return !!result.changes;
-}
+/** Notes that a creation goes to Google now and gives the request as it is at this moment; nothing if the user has stopped it. */
+export const startGoogleCreation = (entryId: string) => writeTransaction(async transaction => {
+  await transaction.runAsync('UPDATE google_outbox SET attempted = 1 WHERE entry_id = ?', entryId);
+  const row = await transaction.getFirstAsync<{ body: string }>('SELECT body FROM google_outbox WHERE entry_id = ?', entryId);
+  return row ? JSON.parse(row.body) as GoogleCreateBody : undefined;
+});
 
 export async function noteGoogleCreationProblem(entryId: string, problem: string, blocked: boolean) {
   await runWrite('UPDATE google_outbox SET problem = ?, blocked = ? WHERE entry_id = ?', problem, blocked ? 1 : 0, entryId);
@@ -120,32 +124,20 @@ export async function confirmCreation(transaction: SQLite.SQLiteDatabase, source
   }
 }
 
-export async function completeGoogleCreation(job: GoogleCreateJob, event: GoogleEvent, projected: Entry) {
+/** Links a new event to the one Google returned for the request in `job`, or had from an `earlier` one. */
+export async function completeGoogleCreation(job: GoogleCreateJob, event: GoogleEvent, projected: Entry, earlier: boolean) {
   if (!projected.calendarId) throw new Error('O evento sincronizado precisa de uma agenda Google.');
   const calendarId = projected.calendarId;
   await writeTransaction(async transaction => {
-    const row = await transaction.getFirstAsync<{ body: string; request: string; defaults: string | null }>(`SELECT e.body, o.body AS request,
-      g.reminder_defaults AS defaults FROM entries e JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN google_sources g ON g.id = ? WHERE e.id = ?`,
-      job.sourceId, job.entryId);
+    const row = await transaction.getFirstAsync<{ body: string; request: string }>(
+      'SELECT e.body, o.body AS request FROM entries e JOIN google_outbox o ON o.entry_id = e.id WHERE e.id = ?', job.entryId);
     if (!row) return;
-    // Notifications or a color changed while the creation was on its way still have to reach Google.
-    const difference = creationDifference(event, JSON.parse(row.request) as GoogleCreateBody, parseReminders(row.defaults));
+    // What the user changed since what Google has was sent still has to go.
+    const request = JSON.parse(row.request) as GoogleCreateBody;
+    const googlePush = creationEdits(earlier ? request : changedCreation({ ...job.body, edited: undefined }, request, true));
     const local = JSON.parse(row.body) as Entry;
-    const next = adoptGoogleEntry(projected, difference ? { ...local, googlePush: difference } : local);
-    await updateEntryBody(transaction, next);
+    await updateEntryBody(transaction, adoptGoogleEntry(projected, googlePush ? { ...local, googlePush } : local));
     await saveGoogleEvent(transaction, job.sourceId, event);
     await confirmCreation(transaction, job.sourceId, calendarId, event);
-  });
-}
-
-export async function cancelGoogleCreation(entryId: string) {
-  await writeTransaction(async transaction => {
-    const row = await transaction.getFirstAsync<{ attempted: number }>('SELECT attempted FROM google_outbox WHERE entry_id = ?', entryId);
-    if (!row && await discardGooglePush(transaction, entryId)) return;
-    if (!row) throw new Error('O envio já terminou. Abra o evento novamente.');
-    await transaction.runAsync('DELETE FROM google_outbox WHERE entry_id = ?', entryId);
-    await transaction.runAsync("UPDATE entries SET body = json_remove(body, '$.googleMeetStatus') WHERE id = ? AND json_extract(body, '$.googleSource') IS NULL", entryId);
-    // Keep the identity after an uncertain request so any copy that reached Google is reconciled later.
-    if (!row.attempted) await transaction.runAsync('DELETE FROM google_creations WHERE entry_id = ? AND confirmed = 0', entryId);
   });
 }

@@ -431,7 +431,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       : 'Evento de uma agenda Google que não recebe alterações do Life. O que você muda aqui fica só no Life.')}</Txt>}
     {draft.googlePush && !review && <Card>
       <Txt size={13} muted>{draft.googlePush.problem || 'Alterações aguardando envio ao Google Agenda.'}</Txt>
-      <Button title="Desfazer mudança pendente" icon="arrow-undo-outline" variant="secondary" disabled={busy} onPress={() => setPrompt('undo')} />
+      {!draft.googlePush.moving && <Button title="Desfazer mudança pendente" icon="arrow-undo-outline" variant="secondary" disabled={busy} onPress={() => setPrompt('undo')} />}
     </Card>}
     {!isAlarm && !managed && !proposal && !review && <View style={s.wrap}>{kinds.map(kind => <Chip key={kind} text={labels[kind]} selected={kind === draft.kind}
       onPress={() => changeKind(kind)} />)}</View>}
@@ -636,7 +636,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   </FormActions>
   {discardDialog}
   {prompt === 'interrupt' && <ConfirmDialog title="Interromper envio?" confirmLabel="Interromper" cancelLabel="Voltar" icon="cloud-offline-outline"
-    description={draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.'}
+    description={draft.googlePending?.continues ? 'A divisão da série é desfeita: ela volta a ficar como está no Google Agenda, sem o que você mudou nesta parte.'
+      : draft.googlePending?.attempted ? 'O compromisso fica no Life. Se uma tentativa anterior já chegou ao Google, o evento também fica lá.' : 'O compromisso fica apenas no Life.'}
     close={() => setPrompt(undefined)} confirm={() => finish(cancelPublish?.(draft.id))} />}
   {prompt === 'delete' && <ConfirmDialog title={oneAlarm ? 'Excluir este despertador?' : 'Excluir este registro?'} description={oneAlarm
     ? 'O compromisso continua na agenda, sem este despertador.' : managed
@@ -646,7 +647,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   {prompt === 'decoration' && decoration && <DecorationRemovalDialog close={() => setPrompt(undefined)}
     choose={counted => { setPrompt(undefined); removeRecord({ code: decoration, counted }); }} />}
   {prompt === 'undo' && <ConfirmDialog title="Desfazer a mudança pendente?" confirmLabel="Desfazer" cancelLabel="Voltar" icon="arrow-undo-outline"
-    description="O evento volta a mostrar as notificações e a cor que estão no Google Agenda." close={() => setPrompt(undefined)} confirm={() => finish(cancelPublish?.(draft.id))} />}
+    description={draft.googlePush?.after?.length ? 'A divisão da série é desfeita: ela volta a ficar como está no Google Agenda, sem a parte nova.' : 'O evento volta a ficar como está no Google Agenda.'}
+    close={() => setPrompt(undefined)} confirm={() => finish(cancelPublish?.(draft.id))} />}
   {inviteConfirmation && <InviteDialog {...inviteConfirmation} close={() => setInviteConfirmation(undefined)} send={quiet => {
     setInviteConfirmation(undefined);
     void submit(inviteConfirmation.entry, true, quiet ? { quiet } : { sender: inviteConfirmation.sender });

@@ -3,7 +3,7 @@ import { errorMessage } from '../shared/text';
 import { authorize, type Credential, googleCalendarAvailable, queue, readCredential, writeCredential } from './access';
 import { allowsGoogleMeet } from './meet';
 import { calendarAccessRank, calendarCanEdit } from './rights';
-import { createGoogleEvent, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, patchGoogleEvent } from './api';
+import { createGoogleEvent, googleAgendaHas, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, patchGoogleEvent } from './api';
 import { confirmedOutOfOffice, isLifeCreation, isWorkspaceAccount } from './create';
 import { dropStrandedOccurrences } from './eventActions';
 import { GoogleCalendarHttpError, googleRefused, googleUnavailable } from './http';
@@ -105,7 +105,8 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
       run.problems.set(account.email, errorText(error));
     }
   }
-  for (const access of run.readers.values()) await readAgenda(run, access);
+  const unsettled = await settleMoves(run);
+  for (const access of run.readers.values()) if (!unsettled.has(access.calendar.id)) await readAgenda(run, access);
 
   const writeCredentials = new Map(granted.write ? [[granted.write.email, granted.write]] : []);
   const everyAccount = run.checked.size === accounts.length;
@@ -158,6 +159,25 @@ function sendsBetter(access: Access, current: Access | undefined, inUse: string 
   if (!current) return true;
   if (workspacePrimary(access) !== workspacePrimary(current)) return workspacePrimary(access);
   return access.rank > current.rank || (access.rank === current.rank && access.credential.email === inUse);
+}
+
+/**
+ * Finds out where the events are whose move to another agenda had no answer. Reading their agendas before that would replace
+ * them with new ones, without the user's settings; the ones still not known are returned.
+ */
+async function settleMoves(run: SyncRun) {
+  const unsettled = new Set<string>();
+  for (const move of await db.listGoogleMoves()) {
+    const access = run.readers.get(move.destination);
+    try {
+      // An agenda that no account has any more cannot have it either.
+      if (!access && run.checked.size < run.accounts.length) throw new Error();
+      if (access && await googleAgendaHas(access.credential.accessToken, move.destination, move.eventId)) await db.finishGoogleMove(move);
+      else await db.forgetGoogleMove(move.entryId);
+      run.changed = true;
+    } catch { unsettled.add(move.sourceId).add(move.destination); }
+  }
+  return unsettled;
 }
 
 /** Brings the changes of one agenda from Google. */
@@ -219,13 +239,13 @@ async function saveChanges(run: SyncRun, { calendar, credential }: Access, sourc
 async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Access, credentials: Map<string, Credential>) {
   const { email } = writer.credential;
   const creations = await db.listGoogleCreateJobs(calendar.id);
-  const changes = await db.listGooglePushJobs(calendar.id);
-  if (creations.length || changes.length) {
+  if (creations.length || (await db.listGooglePushJobs(calendar.id)).length) {
     try {
       const credential = credentials.get(email) ?? await writeCredential(email);
       credentials.set(email, credential);
-      await sendEach([...creations.map(job => () => sendCreation(run, calendar, writer, credential.accessToken, job)),
-        ...changes.map(job => () => sendChange(run, calendar.id, credential, job))]);
+      const reachable = await sendEach(creations.map(job => () => sendCreation(run, calendar, writer, credential.accessToken, job)));
+      // Only now: a new event can have been changed on its way, and a split series ends once its new part is there.
+      if (reachable) await sendEach((await db.listGooglePushJobs(calendar.id)).map(job => () => sendChange(run, calendar.id, credential, job)));
     } catch (error) {
       run.unsent.set(email, creationError(error));
     }
@@ -239,16 +259,18 @@ const refusedText = { creation: 'Há um evento do Life que não pôde ser enviad
 
 /**
  * Sends what waits, one at a time. What Google refuses waits on its own; the others stop only at what would fail them
- * too: no internet, no authorization, a usage limit or Google out of order twice in a row. Each job gives its failure.
+ * too: no internet, no authorization, a usage limit or Google out of order twice in a row. Each job gives its failure;
+ * returns whether it went through all of them.
  */
 async function sendEach(jobs: (() => Promise<unknown>)[]) {
   let failing = false;
   for (const send of jobs) {
     const failure = await send();
     const down = failure instanceof GoogleCalendarHttpError && failure.status >= 500;
-    if (failure && googleUnavailable(failure) || down && failing) return;
+    if (failure && googleUnavailable(failure) || down && failing) return false;
     failing = down;
   }
+  return true;
 }
 
 type CreateJob = Awaited<ReturnType<typeof db.listGoogleCreateJobs>>[number];
@@ -274,11 +296,12 @@ async function sendCreation(run: SyncRun, calendar: GoogleCalendar, writer: Acce
   };
   const wait = creationWait(job, writer);
   if (wait) return note(wait.problem, false, wait.notify ? wait.problem : undefined);
-  if (!await db.startGoogleCreation(job.entryId)) return;
+  const body = await db.startGoogleCreation(job.entryId);
+  if (!body) return;
   try {
-    const event = await createGoogleEvent(accessToken, calendar.id, job.body);
+    const { event, earlier } = await createGoogleEvent(accessToken, calendar.id, body);
     const sameEvent = isLifeCreation(event, job.remoteId);
-    if (!sameEvent || !confirmedOutOfOffice(event, job.body)) {
+    if (!sameEvent || !confirmedOutOfOffice(event, body)) {
       return note(sameEvent ? 'O Google retornou um bloqueio com uma regra de recusa diferente. Confira o compromisso no Google Agenda.'
         : 'O Google retornou outro evento para este identificador. Interrompa o envio e revise o compromisso.', true, refusedText.creation);
     }
@@ -286,7 +309,7 @@ async function sendCreation(run: SyncRun, calendar: GoogleCalendar, writer: Acce
       event.colorId ? await run.colors(writer.credential) : undefined);
     const entry = projection.entries.find(entry => entry.id === job.entryId);
     if (!entry) throw new Error('O evento chegou ao Google, mas ainda precisa ser confirmado no Life.');
-    await db.completeGoogleCreation(job, event, entry);
+    await db.completeGoogleCreation({ ...job, body }, event, entry, earlier);
     run.changed = true;
   } catch (error) {
     const problem = creationError(error);

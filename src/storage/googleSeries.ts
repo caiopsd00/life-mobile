@@ -1,23 +1,24 @@
 import type * as SQLite from 'expo-sqlite';
-import { DateTime } from 'luxon';
-import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
+import type { GoogleDate, GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import type { GoogleCreateBody } from '../googleCalendar/create';
 import { guestEmails } from '../model/guests';
+import { googleTiming } from '../googleCalendar/projection';
 import { googleEditBlock } from '../googleCalendar/rights';
-import { continuedFrom, endedBefore, googleInstanceId, googleOccurrenceEntryId, movedRule } from '../googleCalendar/recurring';
+import { continuedFrom, endedBefore, excludedLines, googleInstanceId, googleOccurrenceEntryId, movedRule, startAt } from '../googleCalendar/recurring';
 import { googleSchedule } from '../googleCalendar/schedule';
 import {
-  editableGoogleFields, editReachesGoogle, effectiveReminders, googleFieldChanges, googleGuestEmails, googleGuestList, googleGuestPermissions,
-  permissionFields, stageGoogleEdit, withSeriesPreferences,
+  editableGoogleFields, editReachesGoogle, effectiveReminders, googleColor, googleFieldChanges, googleGuestEmails, googleGuestPermissions, guestChange,
+  optionalGuestEmails, permissionFields, stageGoogleEdit, withGuestChange, withSeriesPreferences,
 } from '../googleCalendar/update';
-import { type Entry, eventStatus, type Occurrence, occurrences, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
+import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
 import { maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
 import { deleteEntryRow, readSeries, sameRecord, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { queueCreation } from './googleCreations';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync, storedGoogleEvent } from './googleEventRows';
-import { pointMs, seriesStart } from './seriesPoints';
+import { withoutOccurrences } from './googleWaiting';
+import { drawnPoint, googleStartMs, pointMs, rulesAhead, seriesStart } from './seriesPoints';
 
 /** A Google series open for a change, checked against what the screen showed. */
 type OpenSeries = {
@@ -127,11 +128,10 @@ async function addException({ db, series, remote, blocked, defaults }: OpenSerie
 
 /** The series stops showing those occurrences; the next sync brings Google's version of all of them. */
 async function excludeOccurrences({ db, series }: OpenSeries, points: RecurrencePoint[]) {
-  await updateEntryBody(db, { ...series, recurrenceRange: { ...series.recurrenceRange,
-    excluded: [...new Set([...(series.recurrenceRange?.excluded ?? []), ...points])] } });
+  await updateEntryBody(db, withoutOccurrences(series, points));
 }
 
-/** The series ends before the occurrence, in the Life now and in Google next, and a new one with the changes goes on from it. */
+/** The series ends before the occurrence, in the Life now and in Google once the new one with the changes, which goes on from it, is there. */
 async function splitSeries(open: OpenSeries, cut: RecurrencePoint) {
   const { db, action, series, edited, children, remote } = open;
   if (!action.newId) throw new Error('Não foi possível criar o trecho seguinte da série.');
@@ -139,63 +139,70 @@ async function splitSeries(open: OpenSeries, cut: RecurrencePoint) {
   const ended = updates.find(entry => entry.id === series.id);
   const next = updates.find(entry => entry.id === action.newId);
   if (!ended || !next) return false;
-  const { problem: _problem, blocked: _blocked, ...pending } = series.googlePush ?? {};
-  const recurrence = endedBefore(remote.recurrence ?? [], cut);
-  await updateEntryBody(db, { ...ended,
-    googlePush: { ...pending, fields: { ...pending.fields, recurrence }, ...(edited.googleNotify ? { notify: true } : {}) } });
+  const { problem: _problem, blocked: _blocked, notify, ...pending } = series.googlePush ?? {};
+  const { recurrence, start } = rulesAhead(series, remote);
+  await updateEntryBody(db, { ...ended, googlePush: { ...pending, ...(edited.googleNotify ?? notify ? { notify: true } : {}),
+    fields: { ...pending.fields, recurrence: endedBefore(recurrence, drawnPoint(series, cut), start) }, after: [...(pending.after ?? []), action.newId] } });
   // Its exceptions after the cut end with it.
-  const cutAt = pointMs(cut);
-  const exceptions = children.flatMap(({ id, recurrenceId }) => recurrenceId === undefined ? [] : [{ id, after: pointMs(recurrenceId) >= cutAt }]);
-  for (const { id, after } of exceptions) if (after) await deleteEntryRow(db, id);
-  await queueContinuation(open, next, cut, exceptions.filter(item => !item.after).length);
+  for (const { id, recurrenceId } of children) if (recurrenceId !== undefined && pointMs(recurrenceId) >= pointMs(cut)) await deleteEntryRow(db, id);
+  await queueContinuation(open, next, cut);
   return true;
 }
 
 /** The part of a split series from the occurrence on: a new Google series, created by the Life. */
-async function queueContinuation({ db, action, series, edited, remote, defaults, sender }: OpenSeries, next: Entry, cut: RecurrencePoint, exceptionsBefore: number) {
+async function queueContinuation(open: OpenSeries, next: Entry, cut: RecurrencePoint) {
+  const { db, series, edited, remote, defaults, sender } = open;
   const { googleSource: _source, googleEventId: _event, googleDetails: _details, googlePush: _push, googleCreated: _created,
     googleMeetStatus: _meet, icalParentId: _parent, recurrenceId: _point, ...creation } = next;
-  const schedule = googleSchedule({ ...next, ...occurrenceDates(edited) });
-  const newRule = !!series.icalSeries && action.keepImportedRepeat === false;
+  const { start, end, recurrence: ownRule = [] } = googleSchedule({ ...next, ...occurrenceDates(edited) });
+  // A repetition chosen now starts over; otherwise the plan keeps the reach of the old one, which goes on from the cut.
+  const recurrence = next.recurrenceRange ? await continuedRule(open, cut, start) : ownRule;
+  // The series as the Life shows it, with what it still has to send.
+  const shown = series.googleDetails ?? { ...remote, reminders: effectiveReminders(remote.reminders, defaults) };
   // The new part keeps the series' Google color, unless another one was chosen now.
-  const colorId = edited.googleColorChoice !== undefined ? edited.googleColorChoice ?? undefined : remote.colorId;
-  // A series that ends after a number of occurrences keeps only the ones left after the cut. Occurrences Google keeps
-  // apart as exceptions still count, as they do in Google's rule.
-  const cutStart = typeof cut === 'number' ? DateTime.fromMillis(cut) : DateTime.fromISO(cut, { zone: series.zone });
-  const before = occurrences({ ...series, recurrenceRange: undefined },
-    DateTime.fromISO(series.startDay, { zone: series.zone }).minus({ days: 1 }), cutStart).length + exceptionsBefore;
+  const colorId = edited.googleColorChoice !== undefined ? edited.googleColorChoice ?? undefined : shown.colorId;
   // Google's e-mail reminders go on too, unless the edit chose others.
-  const emailReminders = creation.emailReminders ?? effectiveReminders(remote.reminders, defaults)
-    .flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
-  await queueCreation(db, { ...creation, googleAlertOverride: false, emailReminders }, { inviteEmail: sender, schedule: {
-    start: schedule.start, end: schedule.end, recurrence: newRule ? schedule.recurrence ?? []
-      : movedRule(continuedFrom(remote.recurrence ?? [], before), cutStart.setZone(series.zone).toISODate()!, edited.startDay),
-    ...(colorId ? { colorId } : {}), ...carriedOver(remote, edited),
-  } });
+  const emailReminders = creation.emailReminders ?? shown.reminders.flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
+  await queueCreation(db, { ...creation, ...(next.recurrenceRange ? googleTiming({ start, end, recurrence }, series.zone) : {}),
+    recurrenceRange: undefined, recurrenceShift: undefined, color: googleColor(colorId) ?? creation.color, googleAlertOverride: false, emailReminders },
+  { inviteEmail: sender, schedule: { start, end, recurrence, ...(colorId ? { colorId } : {}), ...carriedOver(remote, shown, edited) } });
+}
+
+/** The rules of a series for its new part, which now starts at `start`. The days deleted from it after the cut stay out. */
+async function continuedRule({ db, series, remote }: OpenSeries, cut: RecurrencePoint, start: GoogleDate) {
+  const { start: from, recurrence } = rulesAhead(series, remote);
+  const deleted = (await db.getAllAsync<{ at: string }>(`SELECT json_extract(body, '$.originalStartTime') AS at FROM google_events WHERE source_id = ?
+    AND json_extract(body, '$.recurringEventId') = ? AND json_extract(body, '$.status') = 'cancelled'`, series.googleSource!, remote.id)).flatMap(row => {
+    const at = JSON.parse(row.at ?? 'null') as GoogleDate | null;
+    const point = at?.date ?? googleStartMs(at ?? undefined);
+    return point !== undefined && pointMs(point) >= pointMs(cut) ? [drawnPoint(series, point)] : [];
+  });
+  const first = drawnPoint(series, cut);
+  return movedRule([...continuedFrom(recurrence, first, from), ...excludedLines(deleted, from)], startAt(first, from), start);
 }
 
 /**
  * What the new part of a split series keeps from Google, as Google Agenda does: guests (not invited again), the video
  * call, attachments, visibility and availability. A partial guest list is not copied, so nobody is dropped by mistake.
  */
-function carriedOver(event: GoogleEvent, edited: Entry): Partial<GoogleCreateBody> {
+function carriedOver(event: GoogleEvent, shown: Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'guestsCanModify' | 'guestsCanInviteOthers' | 'guestsCanSeeOtherGuests'>,
+  edited: Entry): Partial<GoogleCreateBody> {
   // Guests changed in this edit go to the new part; they are e-mailed only if the user chose to.
-  const chosen = edited.googleGuests !== undefined || edited.optionalGuests !== undefined
-    ? googleGuestList(event.attendees, guestEmails(edited.googleGuests ?? googleGuestEmails(event.attendees).join(',')), edited.optionalGuests) ?? event.attendees
-    : event.attendees;
-  const attendees = !event.attendeesOmitted ? chosen?.flatMap(({ email, displayName, optional, resource, responseStatus, comment }) =>
-    email ? [{ email, displayName, optional, resource, responseStatus, comment }] : []) : undefined;
+  const chosen = withGuestChange(shown.attendees, guestChange(shown.attendees, guestEmails(edited.googleGuests ?? googleGuestEmails(shown.attendees).join(',')),
+    edited.optionalGuests ?? optionalGuestEmails(shown.attendees)));
+  const attendees = shown.attendeesOmitted ? [] : chosen.flatMap(({ email, displayName, optional, resource, responseStatus, comment }) =>
+    email ? [{ email, displayName, optional, resource, responseStatus, comment }] : []);
   const { conferenceSolution, entryPoints } = event.conferenceData ?? {};
   const attachments = event.attachments?.filter(item => item.fileUrl);
   return {
-    ...(attendees?.length ? { attendees, ...(edited.googleNotify ? {} : { quietGuests: true as const }) } : {}),
+    ...(attendees.length ? { attendees, ...(edited.googleNotify ? {} : { quietGuests: true as const }) } : {}),
     // A call removed in this edit stays out.
     ...(edited.meeting && conferenceSolution?.key?.type && entryPoints?.length ? { conferenceData: { conferenceSolution, entryPoints } } : {}),
     ...(attachments?.length ? { attachments } : {}),
     // Availability and visibility as the edit leaves them; Google's "confidential" has no other form in the Life.
     visibility: event.visibility === 'confidential' && edited.visibility === 'private' ? 'confidential' : edited.visibility,
     transparency: edited.busy ? 'opaque' : 'transparent',
-    ...permissionFields({ modify: false, invite: true, seeList: true }, edited.guestPermissions ?? googleGuestPermissions(event)),
+    ...permissionFields({ modify: false, invite: true, seeList: true }, edited.guestPermissions ?? googleGuestPermissions(shown)),
   };
 }
 
