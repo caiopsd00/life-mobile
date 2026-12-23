@@ -61,9 +61,9 @@ internal fun customTone(job: JSONObject) = job.optString("sound") == "custom"
 internal const val DOMO = "domo"
 internal const val DOMO_APPROVE = "aprovar"
 internal const val DOMO_PAYMENT = "pagamento"
-/** The Air Domo alarm rings for this long, returns by itself after this snooze, and takes no other length. */
+/** The Air Domo alarm rings for this long, returns by itself after this snooze, and takes no other length: only the panel ends it. */
 private const val DOMO_RING = 2
-private const val DOMO_SNOOZE = 5
+internal const val DOMO_SNOOZE = 5
 internal fun domoAlarm(job: JSONObject) = job.has(DOMO)
 internal fun domoSource(kind: String) = "$DOMO:$kind"
 
@@ -282,10 +282,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return job
     }
 
-    /** Nothing of this [kind] waits anymore, as when it was solved on another screen: a snooze of it does not return. */
+    /** The alarm that speaks for this [kind]: waiting, ringing or in snooze. */
+    fun domo(kind: String) = jobs.firstOrNull { it.getString("source") == domoSource(kind) }
+
+    /** Nothing of this [kind] waits on the panel anymore, solved or archived there: its alarm ends, also while it rings. */
     fun endDomo(kind: String): Boolean {
         val before = jobs.size
-        jobs = jobs.filterNot { it.getString("source") == domoSource(kind) && idleAlarm(it) }
+        jobs = jobs.filterNot { it.getString("source") == domoSource(kind) }
         return jobs.size != before
     }
 
@@ -303,7 +306,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /** The snoozes of [sources] that return at [at]: the ones the notice of the queue speaks of. */
     fun queueSnoozes(sources: Set<String>, at: Long, now: Long) =
-        pendingSnoozes().filter { at > now && it.getLong("at") == at && it.getString("source") in sources }
+        pendingSnoozes().filter { at > now && it.getLong("at") == at && it.getString("source") in sources && !domoAlarm(it) }
 
     /**
      * "+30 min" on the notice of the whole queue in snooze: the alarms it names return later, still together, and no other
@@ -555,8 +558,9 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         val current = jobs.firstOrNull { it.optBoolean(AWAITING) && sameOccurrence(it, job) } ?: return null
         jobs = jobs.filterNot { it === current }
         handled = handled + handledEntry(current, now)
-        if (!snooze) recordDismissal(current, "ring", now)
-        if (snooze) {
+        val returns = snooze || domoAlarm(current)
+        if (!returns) recordDismissal(current, "ring", now)
+        if (returns) {
             val alarm = RingingAlarm(current)
             val source = current.getString("source")
             val signature = current.optString("signature")

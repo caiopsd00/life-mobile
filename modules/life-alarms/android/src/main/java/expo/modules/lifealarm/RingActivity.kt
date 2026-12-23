@@ -31,8 +31,8 @@ class RingActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var queueBadge: TextView
     private lateinit var slider: AlarmSlider
-    private lateinit var upDown: UpDownSlider
-    /** The user turned a panel's alarm off to see it: the app opens on it once the queue is empty. */
+    private lateinit var pull: PullSlider
+    /** The user snoozed a panel's alarm, which opens its case: the app goes there once the queue is empty. */
     private var openPanel = false
     private lateinit var content: View
     private lateinit var lengths: LongSnoozePanel
@@ -65,14 +65,13 @@ class RingActivity : Activity() {
             queueBadge.contentDescription = if (waiting == 1) "Mais 1 despertador na fila" else "Mais $waiting despertadores na fila"
             queueBadge.visibility = if (waiting > 0) View.VISIBLE else View.GONE
             val domo = domoAlarm(alarm.job)
-            upDown.visibility = if (domo) View.VISIBLE else View.GONE
+            pull.visibility = if (domo) View.VISIBLE else View.GONE
             slider.visibility = if (domo) View.GONE else View.VISIBLE
-            upDown.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
-            upDown.onOpen = {
+            pull.onPull = {
                 openPanel = true
                 // Kept even if the phone stays locked: the next opening of the app goes there.
                 OpenedAlarm.tapped(this, OpenedAlarm.AIR_DOMO)
-                startService(ringAction(this, DISMISS, alarm))
+                startService(ringAction(this, SNOOZE, alarm))
             }
             val snooze = snoozeMinutes(alarm.job)
             // Only for screen readers: on the screen, the labels of the slider are enough.
@@ -91,7 +90,7 @@ class RingActivity : Activity() {
             slider.onDismiss = { startService(ringAction(this, DISMISS, alarm)) }
             if (changed) {
                 slider.reset()
-                upDown.reset()
+                pull.reset()
                 lengths.hide()
             }
         }
@@ -169,7 +168,7 @@ class RingActivity : Activity() {
             visibility = View.GONE
         }
         slider = AlarmSlider(this)
-        upDown = UpDownSlider(this).apply { visibility = View.GONE }
+        pull = PullSlider(this).apply { visibility = View.GONE }
 
         // Time and name sit a little higher and the slider a little lower, so the screen breathes.
         val main = LinearLayout(this).apply {
@@ -189,7 +188,7 @@ class RingActivity : Activity() {
             addView(main, LinearLayout.LayoutParams(-1, -2))
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.6f).apply { topMargin = dp(48) })
             addView(slider, LinearLayout.LayoutParams(-1, -2))
-            addView(upDown, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            addView(pull, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.25f).apply { topMargin = dp(AlarmSlider.WAY.roundToInt()) })
         }
         content = root

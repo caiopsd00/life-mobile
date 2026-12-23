@@ -305,17 +305,29 @@ internal object AlarmQueue {
         return true
     }
 
-    /** The panel has something of this [kind] waiting: rings now, with what it is in [title]. */
-    @Synchronized fun ringDomo(c: Context, kind: String, title: String) {
+    /**
+     * The panel has something of this [kind] waiting, and [title] says what. Its alarm rings [now], as when something new
+     * arrived, or if it was lost, as only the panel ends it; otherwise it goes on as it is, with the title of now.
+     */
+    @Synchronized fun callDomo(c: Context, kind: String, title: String, now: Boolean) {
         val state = state(c)
+        val kept = state.domo(kind)
+        if (!now && kept != null) {
+            if (!AlarmSystem.unlocked(c) || titled(c, listOf(kept)).single().optString("title") == title) return
+            AlarmPresentation.add(c, kept, title, "")
+            AlarmNotices.show(c, titled(c, listOf(kept)))
+            return
+        }
         val job = state.ringDomo(kind, System.currentTimeMillis())
         if (AlarmSystem.unlocked(c)) AlarmPresentation.add(c, job, title, "")
         settle(c, state)
     }
 
-    @Synchronized fun endDomo(c: Context, kind: String) {
+    @Synchronized fun endDomo(c: Context, kind: String): Boolean {
         val state = state(c)
-        if (state.endDomo(kind)) settle(c, state)
+        if (!state.endDomo(kind)) return false
+        settle(c, state)
+        return true
     }
 
     @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()

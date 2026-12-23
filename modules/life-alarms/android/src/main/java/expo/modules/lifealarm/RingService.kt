@@ -82,7 +82,9 @@ class RingService : Service() {
 
     private fun startNext(closing: Pair<String, String>? = null) {
         var next = AlarmQueue.next(this)
-        while (next != null && next.job.getLong(RING_UNTIL) <= System.currentTimeMillis()) {
+        // Without the panel there is nowhere to solve its case: it waits another turn in silence.
+        fun passes(alarm: RingingAlarm) = alarm.job.getLong(RING_UNTIL) <= System.currentTimeMillis() || domoAlarm(alarm.job) && AirDomoWatch.unreachable(this)
+        while (next != null && passes(next)) {
             AlarmQueue.finish(this, next.job, snooze = true)?.let { record(next) }
             next = AlarmQueue.next(this)
         }
@@ -103,6 +105,8 @@ class RingService : Service() {
         RingScreen.outcomes.removeAll { it.at < System.currentTimeMillis() - DISMISSAL_KEEP }
         if (RingScreen.outcomes.isEmpty()) RingScreen.mustConfirm = false
         RingScreen.alarm = alarm
+        // Solved a moment ago on another screen, it stops at once.
+        if (domoAlarm(alarm.job)) AirDomoWatch.checkNow(this)
         val remaining = (alarm.job.getLong(RING_UNTIL) - System.currentTimeMillis()).coerceAtLeast(1)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Life:RingTimeout")
@@ -177,13 +181,15 @@ class RingService : Service() {
         current = null
         quietQueue = true
         for (turn in finished) turn.job?.let { record(RingingAlarm(it)) }
+        AirDomoWatch.askBeforeReturn(this, finished)
         // Snoozed from the notification there is no alarm screen to confirm on: the notice of each snooze shows its time.
         if (finished.size > 1 && RingScreen.visible) RingScreen.mustConfirm = true
         startNext(closing(alarm, snoozed = true, finished.firstOrNull()))
-        val back = finished.mapNotNull { it.snoozed }
-        val at = back.minOfOrNull { it.getLong("at") }
+        // The panel's alarm takes no longer snooze: its own notice speaks for it.
+        val back = finished.filter { turn -> turn.snoozed?.let { !domoAlarm(it) } == true }
+        val at = back.minOfOrNull { it.snoozed!!.getLong("at") }
         if (fromNotification && current == null && at != null) {
-            AlarmNotices.showQueueNotice(this, at, finished.filter { it.snoozed?.getLong("at") == at }.mapNotNull { it.job })
+            AlarmNotices.showQueueNotice(this, at, back.filter { it.snoozed?.getLong("at") == at }.mapNotNull { it.job })
         }
     }
 
@@ -198,7 +204,10 @@ class RingService : Service() {
             return leave()
         }
         current = null
-        if (finished != null) record(alarm, snoozed)
+        if (finished != null) {
+            record(alarm, snoozed)
+            AirDomoWatch.askBeforeReturn(this, listOf(finished))
+        }
         if (byUser) quietQueue = true
         // Two or more alarms handled one after the other end in the same list, to confirm what happened to each.
         if (byUser && RingScreen.visible && RingScreen.outcomes.distinctBy { it.source }.size > 1) RingScreen.mustConfirm = true
@@ -248,6 +257,15 @@ class RingService : Service() {
                         else finishTurn(alarm, snoozed = intent.action == SNOOZE, byUser = true,
                             chosen = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it in 1..MAX_LONG_SNOOZE })
                     } else if (current == null) startNext()
+                }
+                SOLVED -> {
+                    val alarm = current
+                    if (alarm == null) startNext()
+                    else if (alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
+                        stopSignals()
+                        current = null
+                        startNext("Resolvido" to alarm.title)
+                    }
                 }
                 else -> if (current == null) startNext()
                     else if (intent?.action == RESUME_RINGING) {

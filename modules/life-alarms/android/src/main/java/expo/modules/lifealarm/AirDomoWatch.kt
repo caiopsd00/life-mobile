@@ -13,6 +13,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -32,19 +34,25 @@ internal fun domoTitle(items: List<AttentionItem>): String = items.singleOrNull(
 
 /**
  * Asks the Air Domo panel, through the private network, what waits for the host, and calls him once for each thing: an alarm
- * for what he has to approve, another for a payment, and a notification for what he only has to know. It asks every
- * [PERIOD] with an exact alarm, which wakes the phone; asleep, Android may hold it for some more minutes. The periodic job
- * is the net below: it brings the exact alarm back if Android dropped it.
+ * for what he has to approve, another for a payment, and a notification for what he only has to know. An alarm ends only
+ * when the panel says nothing of it waits anymore. It asks every [PERIOD] with an exact alarm, which wakes the phone; asleep,
+ * Android may hold it for some more minutes. The periodic job is the net below: it brings the exact alarm back if Android
+ * dropped it.
  */
 internal object AirDomoWatch {
     const val CHECK = "life.air-domo.CHECK"
     private const val JOB_ID = 843
     private const val REQUEST = 844
     private const val PERIOD = 5 * 60_000L
+    /** How long before a snooze returns the panel is asked if it still has to: more than the panel may take to answer. */
+    private const val AHEAD = 30_000L
     private const val PREFS = "life.air-domo"
     private const val CHANNEL = "air-domo"
     /** A broadcast has little time: a panel that does not answer is asked again on the next turn. */
     private const val TIMEOUT = 8_000
+    /** Without an answer for this long there is nowhere to solve the case: its alarm waits in silence for the panel to be back. */
+    private const val SILENCE = 15 * 60_000L
+    private const val ANSWERED = "answeredAt"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -54,7 +62,7 @@ internal object AirDomoWatch {
         if (address.isBlank()) {
             scheduler.cancel(JOB_ID)
             context.getSystemService(AlarmManager::class.java).cancel(turn(context))
-            for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) AlarmQueue.endDomo(context, kind)
+            for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) end(context, kind)
             return
         }
         // Soon after the app opens, what already waits shows without the wait of a whole turn.
@@ -78,6 +86,36 @@ internal object AirDomoWatch {
             if (AlarmSystem.exact(manager)) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, turn(context))
             else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, turn(context))
         } catch (error: SecurityException) { Log.w(LOG_TAG, "O Android não deixou agendar a consulta ao painel.", error) }
+    }
+
+    /** Whether the panel has not answered for too long, as with the private network off. */
+    fun unreachable(context: Context): Boolean {
+        if (!AlarmSystem.unlocked(context)) return false
+        val answered = prefs(context).getLong(ANSWERED, 0L)
+        return answered > 0L && System.currentTimeMillis() - answered > SILENCE
+    }
+
+    /** After a snooze of the panel's alarm: what was solved meanwhile, here or on another screen, does not ring again. */
+    fun askBeforeReturn(context: Context, finished: List<AlarmFinish>) {
+        val at = finished.mapNotNull { it.snoozed }.filter(::domoAlarm).minOfOrNull { it.getLong("at") } ?: return
+        arm(context, at - AHEAD - System.currentTimeMillis())
+    }
+
+    /** Asks right now, as when a case was just solved on the panel's own page. */
+    fun checkNow(context: Context) {
+        thread(name = "air-domo-check") {
+            runCatching { check(context) }.onFailure { Log.w(LOG_TAG, "Consulta ao painel falhou.", it) }
+        }
+    }
+
+    /** Nothing of this [kind] waits anymore: its alarm leaves the queue, and stops if it is the one that rings. */
+    private fun end(context: Context, kind: String) {
+        if (!AlarmQueue.endDomo(context, kind)) return
+        Handler(Looper.getMainLooper()).post {
+            val ringing = RingScreen.alarm?.takeIf { it.job.optString(DOMO) == kind } ?: return@post
+            runCatching { context.startService(ringAction(context, SOLVED, ringing)) }
+                .onFailure { Log.w(LOG_TAG, "Não foi possível parar o toque do caso resolvido.", it) }
+        }
     }
 
     /** The open items not told yet. */
@@ -105,13 +143,16 @@ internal object AirDomoWatch {
             try {
                 if (connection.responseCode != 200) null else parse(connection.inputStream.bufferedReader().use { it.readText() })
             } finally { connection.disconnect() }
-        }.getOrNull() ?: return
+        }.getOrNull()
+        val returned = unreachable(context)
+        // Never answered before, the wait counts from the first try.
+        if (items != null || !prefs.contains(ANSWERED)) prefs.edit().putLong(ANSWERED, System.currentTimeMillis()).apply()
+        if (items == null) return
         val seen = prefs.getStringSet("seen", emptySet()).orEmpty()
         val fresh = fresh(items, seen)
         for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) {
             val waiting = items.filter { it.sound == kind }
-            if (waiting.isEmpty()) AlarmQueue.endDomo(context, kind)
-            else if (fresh.any { it.sound == kind }) AlarmQueue.ringDomo(context, kind, domoTitle(waiting))
+            if (waiting.isEmpty()) end(context, kind) else AlarmQueue.callDomo(context, kind, domoTitle(waiting), returned || fresh.any { it.sound == kind })
         }
         fresh.filter { it.sound == AttentionItem.NOTICE }.forEach { notify(context, it) }
         // Only the open ones are kept: an item closed on the panel no longer counts.

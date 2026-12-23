@@ -428,10 +428,15 @@ fun main() {
     check(volta.getLong("at") == 3_000L + 5 * 60_000L && domo.snoozes(3_000L).first { !domoAlarm(it) }.getLong("at") == 3_000L + 10 * 60_000L)
     domo.collect(ALARM, volta.getLong("at"))
     check(domo.waiting(ALARM).single().let(::domoAlarm))
-    domo.finish(domo.waiting(ALARM).single(), volta.getLong("at"), snooze = true)
-    // Something else arrived during the snooze: it rings now. Solved on another screen, it does not return.
+    // Nothing on the phone ends it: turned off, it snoozes, and "+30 min" does not reach it.
+    val insiste = checkNotNull(domo.finish(domo.waiting(ALARM).single(), volta.getLong("at"), snooze = false)?.snoozed)
+    check(insiste.getLong("at") == volta.getLong("at") + 5 * 60_000L && domo.dismissals().isEmpty())
+    check(!domo.extendSnoozes(setOf(insiste.getString("source")), insiste.getLong("at"), 30, volta.getLong("at")))
+    // Something else arrived during the snooze: it rings now. Solved or archived on the panel, it ends, also while it rings.
     check(domo.ringDomo(DOMO_APPROVE, 400_000L).getLong("at") == 400_000L && domo.jobs.count(::domoAlarm) == 1)
-    check(domo.endDomo(DOMO_APPROVE) && domo.jobs.none(::domoAlarm) && domo.dismissals().isEmpty())
+    domo.collect(ALARM, 400_000L)
+    check(domoAlarm(checkNotNull(domo.selectAlarm(400_000L))) && domo.domo(DOMO_APPROVE) != null)
+    check(domo.endDomo(DOMO_APPROVE) && domo.jobs.none(::domoAlarm) && domo.selectAlarm(400_000L) == null && domo.dismissals().isEmpty())
     val waiting = AirDomoWatch.parse("""{"items":[{"id":"a","name":"Maria Air Domo 16-18/12","reason":"r","text":"t","title":"Resposta pronta","sound":"aprovar"},{"id":"b","name":"Bia","sound":"outro"},{"name":"sem id"}]}""")
     check(waiting.map { it.sound } == listOf(DOMO_APPROVE, AttentionItem.NOTICE))
     check(domoTitle(waiting.take(1)) == "Resposta pronta · Maria" && domoTitle(waiting) == "Air Domo · 2 esperam você")

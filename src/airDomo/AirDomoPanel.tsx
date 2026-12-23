@@ -4,8 +4,8 @@ import { WebView } from 'react-native-webview';
 import type { Calendar, CreationDefaults, Entry } from '../model';
 import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel } from './address';
-import { readPanelAddress, savePanelAddress } from './addressStore';
-import { isPanelArea, type PanelArea, panelPage } from './areas';
+import { checkAirDomo, readPanelAddress, savePanelAddress } from './addressStore';
+import { isPanelArea, type PanelArea, panelPage, showWaiting } from './areas';
 import { type AgendaSource, agendaStages } from './panelApi';
 import { panelFileRequest } from './panelFileRequest';
 import { handlePanelFile, panelFileReply } from './panelFiles';
@@ -14,10 +14,13 @@ import { ReservationSync } from './ReservationSync';
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
 /** The Air Domo panel, running on the server and reached through the private network. */
-export function AirDomoPanel({ area, showArea, reload, editing, edit, agenda, openAgenda, back, calendars, general, revision, publish, update, remove }: {
+export function AirDomoPanel({ area, showArea, reload, called, editing, edit, agenda, openAgenda, back, calendars, general, revision, publish, update, remove }: {
   /** The part of the panel the menu asked for. The panel tells when a button of its own goes to another part. */
   area: PanelArea; showArea: (area: PanelArea) => void;
-  reload: number; editing: boolean; edit: (editing: boolean) => void;
+  reload: number;
+  /** How many times an alarm or a notification of the panel opened it. */
+  called: number;
+  editing: boolean; edit: (editing: boolean) => void;
   /** A panel result being taken to the agenda, in place of the panel. Its button in the page opens it. */
   agenda: AgendaSource | null; openAgenda: (source: AgendaSource | null) => void;
   /** The phone's back button inside the page, while it has a window to close or a screen to go back to. */
@@ -33,7 +36,8 @@ export function AirDomoPanel({ area, showArea, reload, editing, edit, agenda, op
   const goneAt = useRef(0);
   useEffect(() => { void readPanelAddress().then(setAddress); }, []);
   // A reload from the header is also a new try after a failure.
-  useEffect(() => { setFailed(false); }, [reload]);
+  useEffect(() => { setFailed(false); }, [reload, called]);
+  useEffect(() => { page.current?.injectJavaScript(showWaiting); }, [called]);
   // Only opening asks for a page: a part shown by the panel itself does not load it again.
   const source = useMemo(() => ({ uri: address ? panelPage(address, area) : '' }), [address, reload, attempt, editing, agenda, failed]);
   // A page that left the screen has nothing to go back to.
@@ -60,6 +64,7 @@ export function AirDomoPanel({ area, showArea, reload, editing, edit, agenda, op
       // Only the panel's own page opens the agenda, and only says which of its runs to read.
       if (!samePanel(address, event.nativeEvent.url)) return;
       const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string; inside?: boolean; area?: unknown }; } catch { return null; } })();
+      if (message?.type === 'attention') { checkAirDomo(); return; }
       if (message?.type === 'area') { if (isPanelArea(message.area)) showArea(message.area); return; }
       if (message?.type === 'back') { back.current = message.inside ? () => page.current?.injectJavaScript('window.airDomoBack?.();true;') : null; return; }
       // Exporting and importing the agent's file: the page asks, Android's own pickers choose where, no permission needed.

@@ -9,3 +9,5 @@ export type PanelArea = keyof typeof panelAreas;
 
 export const isPanelArea = (value: unknown): value is PanelArea => typeof value === 'string' && Object.hasOwn(panelAreas, value);
 export const panelPage = (address: string, area: PanelArea) => `${address}?menu=app#${panelAreas[area].home}`;
+/** Takes a panel already open to what waits for the host, without loading it again: what he was writing there stays. */
+export const showWaiting = `location.hash = '#${panelAreas.flow.home}'; true;`;

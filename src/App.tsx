@@ -126,6 +126,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [drawer, setDrawer] = useState(false);
   const [airDomoArea, setAirDomoArea] = useState<PanelArea>('flow');
   const [airDomoReload, setAirDomoReload] = useState(0);
+  const [airDomoCalled, setAirDomoCalled] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
   const [airDomoAgenda, setAirDomoAgenda] = useState<AgendaSource | null>(null);
   const airDomoBack = useRef<(() => void) | null>(null);
@@ -218,8 +219,8 @@ function Workspace({ account, accountChanged, leave }: {
       const show = () => {
         setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview(); setEditor(undefined);
         setAirDomoEditing(false); setAirDomoAgenda(null); setAirDomoArea('flow'); setPage('airDomo');
-        // The panel opens on what waits for the host, also when it was already open on something else.
-        setAirDomoReload(value => value + 1);
+        // The panel goes to what waits for the host, also when it was already open on something else.
+        setAirDomoCalled(value => value + 1);
       };
       if (!editorBack.current?.(show)) show();
       return;
@@ -484,7 +485,7 @@ function Workspace({ account, accountChanged, leave }: {
               google.sendOutbox();
             }}
             viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
+          {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults} revision={revision}
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} remove={entry => records.remove(entry)} />}
           {page === 'server' && <ServerPhases />}

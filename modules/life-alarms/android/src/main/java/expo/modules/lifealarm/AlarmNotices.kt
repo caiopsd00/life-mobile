@@ -93,7 +93,11 @@ internal object AlarmNotices {
         val manager = AlarmSystem.notify(context)
         val snoozed = job.optBoolean("snoozed")
         val postponed = job.has(POSTPONED)
-        val text = alarmNoticeText(at, snoozed, postponed, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context))
+        // The panel's alarm has no longer snooze nor "Desativar": its notice opens the case and stays until it is solved there.
+        val case = if (domoAlarm(job)) OpenedAlarm.launch(context, OpenedAlarm.AIR_DOMO, tag) else null
+        val text = if (case != null && AirDomoWatch.unreachable(context)) "Sem resposta do painel. Toca de novo quando ele voltar"
+            else if (case != null) "Volta às ${DateFormat.getTimeFormat(context).format(Date(at))} até você resolver no painel"
+            else alarmNoticeText(at, snoozed, postponed, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context))
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, REMINDER)).setTimeoutAfter(remaining)
             else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
@@ -103,14 +107,17 @@ internal object AlarmNotices {
             .setContentTitle(title(job)).setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(if (snoozed) Notification.CATEGORY_ALARM else Notification.CATEGORY_REMINDER)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-            .setContentIntent(OpenedAlarm.launch(context, job.getString("source"), tag))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(case == null).setOngoing(case != null)
+            .setContentIntent(case ?: OpenedAlarm.launch(context, job.getString("source"), tag))
             .apply {
-                // The same order as the alarm's card in the app: first later, then off.
-                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
+                if (case != null) addAction(Notification.Action.Builder(null, "Abrir caso", case).build())
+                else {
+                    // The same order as the alarm's card in the app: first later, then off.
+                    for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
+                    addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
+                        dismissAction(context, id, at, snoozed)).build())
+                }
             }
-            .addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
-                dismissAction(context, id, at, snoozed)).build())
             .build()
         manager.notify(tag, ID, notification)
     }

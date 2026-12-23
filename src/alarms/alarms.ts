@@ -25,8 +25,10 @@ export const alarms = requireOptionalNativeModule<{
   diagnostics: () => AlarmDiagnostics;
   replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number) => Promise<AlarmStatus>;
   completeRenewal: (request: string, success: boolean) => void;
-  /** Asks the Air Domo panel every 15 minutes for the guest messages that need the host; an empty address stops it. */
+  /** Asks the Air Domo panel every 5 minutes for the guest messages that need the host; an empty address stops it. */
   watchAirDomo: (address: string) => Promise<void>;
+  /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
+  checkAirDomo: () => void;
   listAlarmSounds: () => Promise<AlarmTone[]>;
   /** Plays a sound once, for the user to choose; null plays the system's alarm sound. It replaces the one that plays. */
   playAlarmSound: (uri: string | null) => Promise<void>;

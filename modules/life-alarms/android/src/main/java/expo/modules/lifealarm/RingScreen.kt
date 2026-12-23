@@ -14,6 +14,8 @@ internal const val SNOOZE_ALL = "life.alarm.SNOOZE_ALL"
  * also those with their own tone. With [EXTRA_MINUTES] (left, down and right), all of them for that longer time.
  */
 internal const val SNOOZE_QUEUE = "life.alarm.SNOOZE_QUEUE"
+/** The panel no longer waits for the host: its alarm already left the queue and stops ringing. */
+internal const val SOLVED = "life.alarm.SOLVED"
 internal const val OPEN_FULL_SCREEN = "life.alarm.FULL_SCREEN"
 internal const val OPEN_FROM_NOTIFICATION = "life.alarm.OPEN"
 internal const val OPEN_DIRECTLY = "life.alarm.DIRECT"

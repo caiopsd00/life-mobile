@@ -60,6 +60,7 @@ class LifeAlarmsModule : Module() {
         Function("takeOpenedAlarm") { OpenedAlarm.take(context) }
         Function("status") { AlarmSystem.status(context) }
         AsyncFunction("watchAirDomo") { address: String -> AirDomoWatch.update(context, address) }
+        Function("checkAirDomo") { AirDomoWatch.checkNow(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
