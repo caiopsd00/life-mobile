@@ -4,7 +4,13 @@ import { skipsDay } from './alarmSettings';
 import type { Entry, Occurrence } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
-export const isIcalZone = (zone: string) => zone === 'UTC' || IANAZone.isValidZone(zone);
+// Checking a zone builds a date formatter each time, and drawing a series asks for the same few zones thousands of times.
+const knownZones = new Map([['UTC', true]]);
+export function isIcalZone(zone: string) {
+  let known = knownZones.get(zone);
+  if (known === undefined) knownZones.set(zone, known = IANAZone.isValidZone(zone));
+  return known;
+}
 
 // RFC 5545 files usually embed VTIMEZONE. For ICS files that only name an IANA
 // zone, provide offsets to ICAL.js without changing its global zone registry.

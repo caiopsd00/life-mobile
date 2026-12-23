@@ -66,10 +66,11 @@ export async function listGoogleCreationLinks(sourceId: string) {
   return (await database()).getAllAsync<GoogleCreationLink>('SELECT remote_id AS remoteId, entry_id AS entryId, confirmed FROM google_creations WHERE source_id = ?', sourceId);
 }
 
+/** New events waiting to be sent through the given agenda; what failed before goes last. */
 export async function listGoogleCreateJobs(sourceId: string): Promise<GoogleCreateJob[]> {
   const rows = await (await database()).getAllAsync<Omit<GoogleCreateJob, 'body'> & { body: string }>(`SELECT c.entry_id AS entryId, c.source_id AS sourceId,
     c.remote_id AS remoteId, o.attempted, o.body, o.invite_email AS inviteEmail FROM google_outbox o JOIN google_creations c ON c.entry_id = o.entry_id
-    WHERE c.source_id = ? AND o.blocked = 0 ORDER BY o.rowid`, sourceId);
+    WHERE c.source_id = ? AND o.blocked = 0 ORDER BY o.problem IS NOT NULL, o.rowid`, sourceId);
   return rows.map(row => ({ ...row, body: JSON.parse(row.body) as GoogleCreateBody }));
 }
 

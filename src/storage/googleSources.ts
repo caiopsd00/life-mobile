@@ -17,9 +17,10 @@ export async function listGoogleAccounts() {
 export async function connectGoogleAccount(email: string) {
   await runWrite('INSERT INTO google_accounts (email) VALUES (?) ON CONFLICT(email) DO UPDATE SET problem = NULL', email);
 }
-export async function noteGoogleSync(email: string, problem: string | null) {
-  if (problem) await runWrite('UPDATE google_accounts SET problem = ? WHERE email = ?', problem, email);
-  else await runWrite('UPDATE google_accounts SET synced_at = ?, problem = NULL WHERE email = ?', Date.now(), email);
+/** What a sync leaves to say about an account; `read` when its agendas arrived, even if something of the Life did not go out. */
+export async function noteGoogleSync(email: string, { read, problem }: { read: boolean; problem: string | null }) {
+  await runWrite('UPDATE google_accounts SET synced_at = CASE WHEN ? THEN ? ELSE synced_at END, problem = ? WHERE email = ?',
+    read ? 1 : 0, Date.now(), problem, email);
 }
 export async function disconnectGoogleAccount(email: string) {
   await writeTransaction(async transaction => {
@@ -45,6 +46,7 @@ export async function readGoogleEventFamilies(source: string, changes: GoogleEve
   const db = await database();
   // A cancellation can omit its UID/parent, and a moved exception can have
   // different old and new links. Traverse both sets before reading event bodies.
+  // CROSS JOIN keeps SQLite from starting at the agenda's thousands of events: each step goes from the few found so far.
   const delta = JSON.stringify(changes.map(({ id, iCalUID, recurringEventId }) => [id, iCalUID?.trim() ?? '', recurringEventId ?? null]));
   const rows = await db.getAllAsync<{ body: string }>(`
     WITH RECURSIVE requested(id, uid, parent) AS (
@@ -54,20 +56,20 @@ export async function readGoogleEventFamilies(source: string, changes: GoogleEve
       UNION
       SELECT parent FROM requested WHERE parent IS NOT NULL
       UNION
-      SELECT peer.event_id FROM requested d JOIN google_events peer
+      SELECT peer.event_id FROM requested d CROSS JOIN google_events peer
         ON peer.source_id = $source AND trim(json_extract(peer.body, '$.iCalUID')) = d.uid WHERE d.uid <> ''
       UNION
-      SELECT child.event_id FROM affected a JOIN google_events child
+      SELECT child.event_id FROM affected a CROSS JOIN google_events child
         ON child.source_id = $source AND json_extract(child.body, '$.recurringEventId') = a.id
       UNION
-      SELECT json_extract(old.body, '$.recurringEventId') FROM affected a JOIN google_events old
+      SELECT json_extract(old.body, '$.recurringEventId') FROM affected a CROSS JOIN google_events old
         ON old.source_id = $source AND old.event_id = a.id WHERE json_extract(old.body, '$.recurringEventId') IS NOT NULL
       UNION
-      SELECT peer.event_id FROM affected a JOIN google_events old ON old.source_id = $source AND old.event_id = a.id
-      JOIN google_events peer ON peer.source_id = $source AND trim(json_extract(peer.body, '$.iCalUID')) = trim(json_extract(old.body, '$.iCalUID'))
+      SELECT peer.event_id FROM affected a CROSS JOIN google_events old ON old.source_id = $source AND old.event_id = a.id
+      CROSS JOIN google_events peer ON peer.source_id = $source AND trim(json_extract(peer.body, '$.iCalUID')) = trim(json_extract(old.body, '$.iCalUID'))
         WHERE trim(json_extract(old.body, '$.iCalUID')) <> ''
     )
-    SELECT e.body FROM affected a JOIN google_events e ON e.source_id = $source AND e.event_id = a.id ORDER BY e.event_id
+    SELECT e.body FROM affected a CROSS JOIN google_events e ON e.source_id = $source AND e.event_id = a.id ORDER BY e.event_id
   `, { $source: source, $delta: delta });
   return parseGoogleRows(rows);
 }

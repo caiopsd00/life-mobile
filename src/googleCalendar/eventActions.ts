@@ -37,8 +37,9 @@ export const removeGoogleEvent = (entryId: string, action?: RecurringAction, not
     try {
       if (plan.recurrence) {
         const series = await patchGoogleEvent(accessToken, plan.sourceId, plan.eventId, { recurrence: plan.recurrence }, notify);
-        await db.finishGoogleDeletion(plan, series);
-        await dropStrandedOccurrences(accessToken, plan.sourceId, series);
+        // The series already ended in Google. If this cleaning stops halfway, the next sync finishes it.
+        const cleaned = await dropStrandedOccurrences(accessToken, plan.sourceId, series).then(() => true, () => false);
+        await db.finishGoogleDeletion(plan, series, cleaned);
       } else {
         await deleteGoogleEvent(accessToken, plan.sourceId, plan.eventId, notify);
         await db.finishGoogleDeletion(plan);
@@ -74,17 +75,20 @@ export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, not
 /**
  * After the Life shortens a series in Google, deletes the occurrences of it that had been changed on their own and
  * now fall after its end, as Google Agenda does with "this and following"; Google would keep them as stray copies.
+ * Fails when it could not go through all of them; calling it again goes on from there.
  */
 export async function dropStrandedOccurrences(token: string, sourceId: string, series: GoogleEvent) {
   const gone: string[] = [];
-  for (const eventId of await db.strandedGoogleExceptions(sourceId, series)) {
-    try {
-      await deleteGoogleEvent(token, sourceId, eventId);
+  try {
+    for (const eventId of await db.strandedGoogleExceptions(sourceId, series)) {
+      try {
+        await deleteGoogleEvent(token, sourceId, eventId);
+      } catch (error) {
+        // One that Google will not delete stays there: asking again would not change it.
+        if (googleRefused(error, 400, 403)) continue;
+        if (!googleRefused(error, 404)) throw error;
+      }
       gone.push(eventId);
-    } catch (error) {
-      if (googleRefused(error, 404)) gone.push(eventId);
-      else break;
     }
-  }
-  await db.cancelStoredGoogleOccurrences(sourceId, gone);
+  } finally { await db.cancelStoredGoogleOccurrences(sourceId, gone); }
 }

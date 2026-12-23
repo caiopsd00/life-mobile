@@ -17,8 +17,9 @@ async function projectStoredGoogleEntry(db: SQLite.SQLiteDatabase, entry: Entry,
   const { remote } = await storedGoogleEvent(db, sourceId, entry.googleEventId);
   if (!sourceId || !remote) return;
   const root = remote.recurringEventId ?? remote.id;
-  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
-    AND (event_id IN (?, ?) OR json_extract(body, '$.recurringEventId') = ?)`, sourceId, remote.id, root, root);
+  // Two searches, each by its own index: with OR, SQLite reads every event of the agenda.
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ? AND event_id IN (?, ?)
+    UNION SELECT body FROM google_events WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`, sourceId, remote.id, root, sourceId, root);
   const links = await db.getAllAsync<GoogleCreationLink>('SELECT remote_id AS remoteId, entry_id AS entryId, confirmed FROM google_creations WHERE source_id = ?', sourceId);
   const projection = projectGoogleCalendar({ id: sourceId, timeZone: entry.zone, defaultReminders: defaults },
     rows.map(row => JSON.parse(row.body) as GoogleEvent), links, googleColorPalette);
@@ -63,12 +64,14 @@ export async function writeGoogleEntry(db: SQLite.SQLiteDatabase, e: Entry) {
   return pushed;
 }
 
-/** Changes of Google events waiting to be sent through the given agenda. */
+/** Changes of Google events waiting to be sent through the given agenda, in the order to send them. */
 export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJob[]> {
   const rows = await (await database()).getAllAsync<{ id: string; eventId: string | null; push: string }>(`SELECT id,
     json_extract(body, '$.googleEventId') AS eventId, json_extract(body, '$.googlePush') AS push FROM entries
     WHERE json_extract(body, '$.googleSource') = ? AND json_type(body, '$.googlePush') = 'object'
-      AND coalesce(json_extract(body, '$.googlePush.blocked'), 0) = 0 ORDER BY rowid`, sourceId);
+      AND coalesce(json_extract(body, '$.googlePush.blocked'), 0) = 0
+    ORDER BY json_extract(body, '$.googlePush.problem') IS NOT NULL, json_extract(body, '$.icalParentId') IS NULL, rowid`, sourceId);
+  // What failed before goes last. An occurrence goes before its series, whose new time would change Google's name for it.
   return rows.flatMap(row => {
     const push = JSON.parse(row.push) as GooglePush;
     return row.eventId ? [{ entryId: row.id, eventId: row.eventId, body: pushBody(push), ...(push.notify ? { notify: true } : {}) }] : [];
@@ -98,9 +101,20 @@ async function sourceDefaults(db: SQLite.SQLiteDatabase, sourceId: string) {
   return parseReminders(row?.defaults);
 }
 
-export async function noteGooglePushProblem(entryId: string, problem: string, blocked: boolean) {
-  await runWrite(`UPDATE entries SET body = json_set(body, '$.googlePush.problem', ?, '$.googlePush.blocked', json(?))
-    WHERE id = ? AND json_type(body, '$.googlePush') = 'object'`, problem, blocked ? 'true' : 'false', entryId);
+/** Notes on a change why it still waits. `notified` when Google already e-mailed the guests about it. */
+export async function noteGooglePushProblem(entryId: string, problem: string, blocked: boolean, notified: boolean) {
+  await runWrite(`UPDATE entries SET body = json_set(CASE WHEN ? THEN json_remove(body, '$.googlePush.notify') ELSE body END,
+    '$.googlePush.problem', ?, '$.googlePush.blocked', json(?)) WHERE id = ? AND json_type(body, '$.googlePush') = 'object'`,
+    notified ? 1 : 0, problem, blocked ? 'true' : 'false', entryId);
+}
+
+/** Whether something of this agenda waits for the user because Google refused it: a new event, or a change of one. */
+export async function refusedByGoogle(sourceId: string) {
+  const row = await (await database()).getFirstAsync<{ kind: 'creation' | 'change' | null }>(`SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM google_outbox o JOIN google_creations c ON c.entry_id = o.entry_id WHERE c.source_id = $source AND o.blocked = 1) THEN 'creation'
+    WHEN EXISTS (SELECT 1 FROM entries WHERE json_extract(body, '$.googleSource') = $source AND json_type(body, '$.googlePush') = 'object'
+      AND json_extract(body, '$.googlePush.blocked') = 1) THEN 'change' END AS kind`, { $source: sourceId });
+  return row?.kind ?? undefined;
 }
 
 /** Drops a change that has not reached Google and shows the event as Google has it. */

@@ -13,7 +13,7 @@ export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
 export { loadDisplaySettings, saveDisplaySettings } from './displaySettings';
 export { saveEntry, deleteEntry } from './entryWrites';
 export { removeAlarmCard, restoreAlarmCard } from './alarmCards';
-export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem } from './googleEntries';
+export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,
   type GoogleDeletion,

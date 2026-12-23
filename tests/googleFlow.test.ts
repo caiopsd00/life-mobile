@@ -58,16 +58,18 @@ async function life(google: FakeGoogle, accounts = [me]) {
       const occurrence = recurring.recurringOccurrence(entry, day)!;
       await screen.moveTime({ entry, day, statusKey: model.occurrenceStatusKey(occurrence) }, days * 86_400_000, scope);
     },
-    /** Changes a series from the occurrence of a day, as its editor does. */
-    async change(entry: Entry, day: string, scope: RecurringScope, edit: Partial<Entry>) {
+    /** Changes a series from the occurrence of a day, as its editor does; without an edit, deletes that part of it. */
+    async change(entry: Entry, day: string, scope: RecurringScope, edit?: Partial<Entry>) {
       const occurrence = recurring.recurringOccurrence(entry, day);
-      await screen.changeSeries({ series: entry, original: entry, occurrence, scope, edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit } });
+      await screen.changeSeries({ series: entry, original: entry, occurrence, scope, ...(edit ? {
+        edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit }, ...(scope === 'following' ? { newId: 'parte-nova' } : {}) } : { notify: true }) });
     },
   };
 }
 
-const series = (day: string, rule: string, title = 'Treino') =>
-  ({ id: title.toLowerCase(), summary: title, start: at(day, '10:00'), end: at(day, '11:00'), recurrence: [`RRULE:${rule}`] });
+const single = (day: string, title: string) => ({ id: title.toLowerCase(), summary: title, start: at(day, '10:00'), end: at(day, '11:00') });
+const series = (day: string, rule: string, title = 'Treino') => ({ ...single(day, title), recurrence: [`RRULE:${rule}`] });
+const guests = [{ email: me, organizer: true, self: true, responseStatus: 'accepted' }, { email: 'colega@exemplo.com', responseStatus: 'accepted' }];
 
 it('muda o dia de uma série no Google junto com a repetição, na série inteira e dali em diante', async () => {
   // "Toda segunda e quarta" goes one day ahead, and so do its last date and the day or week of the month.
@@ -117,4 +119,67 @@ it('mostra e toca no horário novo da série antes de o Google responder, e uma 
   await app.sync.syncGoogleCalendars();
   expect(google.shows(me, '2035-03-01', '2035-03-14')).toEqual(expected[0]);
   expect(await seen()).toEqual(expected);
+});
+
+it('não deixa um evento recusado segurar os outros, e avisa na conta enquanto ele esperar por ele', async () => {
+  const google = new FakeGoogle({ id: me });
+  for (const title of ['Um', 'Dois', 'Três']) google.put(me, single('2035-03-05', title));
+  const app = await life(google);
+  const account = async () => (await app.storage.listGoogleAccounts())[0];
+  const online = google.fail('offline', item => item.method === 'PATCH');
+  for (const title of ['Um', 'Dois', 'Três']) { const entry = await app.find(title); await app.screen.save({ ...entry, title: `${title} novo` }, entry); }
+  await app.settled();
+  online();
+  const first = (item: { method: string; path: string }) => item.method === 'PATCH' && item.path.endsWith('/um');
+  const refused = google.fail({ status: 403, reason: 'forbidden' }, first);
+  await app.sync.syncGoogleCalendars();
+  expect(google.shows(me, '2035-03-01', '2035-03-31').map(line => line.slice(17)).sort()).toEqual(['Dois novo', 'Três novo', 'Um']);
+  expect((await account()).problem).toContain('Confira a permissão');
+  refused();
+
+  // Google does not take it as it is: only the user can solve it, and the agendas keep arriving meanwhile.
+  google.fail({ status: 400, reason: 'invalid' }, first);
+  await app.sync.syncGoogleCalendars();
+  const { syncedAt } = await account();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await app.sync.syncGoogleCalendars();
+  expect(google.writes().filter(first)).toHaveLength(3);
+  expect(await account()).toMatchObject({ problem: 'Há uma alteração do Life que o Google não aceitou.', syncedAt: expect.any(Number) });
+  expect((await account()).syncedAt).toBeGreaterThan(syncedAt!);
+  await app.screen.cancelPublish((await app.find('Um novo')).id);
+  await app.sync.syncGoogleCalendars();
+  expect((await account()).problem).toBeNull();
+});
+
+it('manda de uma vez o que é salvo em seguida', async () => {
+  const google = new FakeGoogle({ id: me });
+  const app = await life(google);
+  const before = google.requests.length;
+  for (let day = 1; day <= 8; day++) {
+    const entry = { ...app.model.freshEntry(`novo-${day}`, app.calendars[0].id, `2035-03-0${day}`), title: `Estadia ${day}` };
+    await app.screen.publish(entry, false);
+  }
+  await app.settled();
+  expect(google.shows(me, '2035-03-01', '2035-03-31')).toHaveLength(8);
+  expect(google.requests.slice(before).filter(item => item.path === '/users/me/calendarList').length).toBeLessThanOrEqual(2);
+});
+
+it('leva da série encurtada as ocorrências mudadas à parte, mesmo que a internet caia no meio, sem avisar duas vezes', async () => {
+  for (const edit of [undefined, { startTime: '18:00', endTime: '19:00', googleNotify: true }]) {
+    const google = new FakeGoogle({ id: me });
+    google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), attendees: guests });
+    for (const day of ['19', '26']) google.put(me, { ...single(`2035-03-${day}`, 'Treino mudado'), id: `treino_203503${day}T130000Z`, recurringEventId: 'treino',
+      originalStartTime: at(`2035-03-${day}`, '10:00'), start: at(`2035-03-${day}`, '15:00'), end: at(`2035-03-${day}`, '16:00'), attendees: guests });
+    const app = await life(google);
+    let deletions = 0;
+    google.fail('offline', item => item.method === 'DELETE' && ++deletions === 2);
+    await app.change(await app.find('Treino'), '2035-03-12', 'following', edit);
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    const left = ['2035-03-05 10:00 Treino', ...(edit ? ['2035-03-12 18:00 Treino', '2035-03-19 18:00 Treino', '2035-03-26 18:00 Treino'] : [])];
+    expect(google.shows(me, '2035-03-01', '2035-03-31')).toEqual(left);
+    expect(await app.shows('2035-03-01', '2035-03-31')).toEqual(left);
+    expect(google.emails.filter(line => line.startsWith('alteração'))).toEqual(['alteração colega@exemplo.com: Treino']);
+    expect((await app.storage.listGoogleAccounts())[0].problem).toBeNull();
+  }
 });

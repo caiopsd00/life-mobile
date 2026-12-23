@@ -148,6 +148,11 @@ const migrations: Migration[] = [
     INSERT OR IGNORE INTO assistant_costs SELECT profile, account, id, at, json_extract(body, '$.cost.model'), json_extract(body, '$.cost.total')
       FROM assistant_messages WHERE json_type(body, '$.cost') IS NOT NULL;`);
   },
+  // 18
+  async db => {
+    // Every sync asks each agenda for its changes that wait for Google: almost always none, among thousands of events.
+    await db.execAsync(`CREATE INDEX IF NOT EXISTS entries_google_push ON entries (json_extract(body, '$.googleSource')) WHERE json_type(body, '$.googlePush') = 'object';`);
+  },
 ];
 
 /** Brings the database to the current version, one transaction per step, so an interrupted update resumes where it stopped. */

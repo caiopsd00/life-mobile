@@ -6,7 +6,7 @@ import { calendarAccessRank, calendarCanEdit } from './rights';
 import { createGoogleEvent, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, patchGoogleEvent } from './api';
 import { confirmedOutOfOffice, isLifeCreation, isWorkspaceAccount } from './create';
 import { dropStrandedOccurrences } from './eventActions';
-import { googleRefused } from './http';
+import { GoogleCalendarHttpError, googleRefused, googleUnavailable } from './http';
 import { forgetPeople } from './peopleSearch';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
 import type { GoogleCalendar } from './types';
@@ -21,12 +21,16 @@ export function onGoogleSync(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
+let waiting: Promise<GoogleSyncResult> | undefined;
 let automatic: Promise<GoogleSyncResult> | undefined;
+
+/** Sends what the user has just saved. The calls made before it starts share one sync, which reads what waits only then. */
+export const sendQueuedGoogleCreation = () => waiting ??= queue(() => { waiting = undefined; return synchronize(); });
 
 /** Reads what changed in Google and sends what waits in the Life. Calls made during a sync share it. */
 export function syncGoogleCalendars() {
   if (!googleCalendarAvailable) return Promise.resolve(noResult);
-  automatic ??= queue(() => synchronize()).finally(() => { automatic = undefined; });
+  automatic ??= (waiting ?? queue(() => synchronize())).finally(() => { automatic = undefined; });
   return automatic;
 }
 
@@ -43,7 +47,6 @@ export const disconnectGoogle = (email: string) => queue(async () => {
   forgetPeople(email);
   await db.disconnectGoogleAccount(email);
 });
-export const sendQueuedGoogleCreation = () => queue(() => synchronize());
 export const stopGoogleCreation = (entryId: string) => queue(() => db.cancelGoogleCreation(entryId));
 
 export function setGoogleCreationPermission(email: string, enable: boolean) {
@@ -76,8 +79,9 @@ type SyncRun = {
   readers: Map<string, Access>;
   writers: Map<string, Access>;
   primaryAccounts: Map<string, string>;
-  /** By account, what the user needs to know. */
+  /** By account, what the user needs to know: why its agendas were not read, and what did not reach Google. */
   problems: Map<string, string>;
+  unsent: Map<string, string>;
   changed: boolean;
   /** Google's event colors, read once and only if an event uses them. */
   colors: (credential: Credential) => ReturnType<typeof listGoogleEventColors>;
@@ -91,7 +95,7 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
   const sources = await db.listGoogleSources();
   let colors: ReturnType<typeof listGoogleEventColors> | undefined;
   const run: SyncRun = { accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), readers: new Map(), writers: new Map(),
-    primaryAccounts: new Map(), problems: new Map(), changed: false,
+    primaryAccounts: new Map(), problems: new Map(), unsent: new Map(), changed: false,
     colors: credential => colors ??= listGoogleEventColors(credential.accessToken).catch(() => ({})) };
 
   for (const account of accounts) {
@@ -120,9 +124,11 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
       run.changed = true;
     }
   }
-  for (const { email } of accounts) await db.noteGoogleSync(email, run.problems.get(email) ?? null);
+  for (const { email } of accounts) {
+    await db.noteGoogleSync(email, { read: !run.problems.has(email), problem: run.problems.get(email) ?? run.unsent.get(email) ?? null });
+  }
   for (const listener of listeners) listener();
-  return { changed: run.changed, accounts: accounts.length, problems: run.problems.size };
+  return { changed: run.changed, accounts: accounts.length, problems: new Set([...run.problems.keys(), ...run.unsent.keys()]).size };
 }
 
 /** Lists an account's agendas and keeps, for each, the account with the most access to read it and the one that sends to it. */
@@ -214,19 +220,35 @@ async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Acce
   const { email } = writer.credential;
   const creations = await db.listGoogleCreateJobs(calendar.id);
   const changes = await db.listGooglePushJobs(calendar.id);
-  if (!creations.length && !changes.length) return;
-  let credential = credentials.get(email);
-  if (!credential) {
+  if (creations.length || changes.length) {
     try {
-      credential = await writeCredential(email);
+      const credential = credentials.get(email) ?? await writeCredential(email);
       credentials.set(email, credential);
+      await sendEach([...creations.map(job => () => sendCreation(run, calendar, writer, credential.accessToken, job)),
+        ...changes.map(job => () => sendChange(run, calendar.id, credential, job))]);
     } catch (error) {
-      run.problems.set(email, creationError(error));
-      return;
+      run.unsent.set(email, creationError(error));
     }
   }
-  for (const job of creations) if (!await sendCreation(run, calendar, writer, credential.accessToken, job)) break;
-  for (const job of changes) if (!await sendChange(run, calendar.id, credential, job)) break;
+  // What Google refused only goes out after the user looks at it, so it is said for as long as it is there.
+  const refused = await db.refusedByGoogle(calendar.id);
+  if (refused && !run.unsent.has(email)) run.unsent.set(email, refusedText[refused]);
+}
+
+const refusedText = { creation: 'Há um evento do Life que não pôde ser enviado.', change: 'Há uma alteração do Life que o Google não aceitou.' };
+
+/**
+ * Sends what waits, one at a time. What Google refuses waits on its own; the others stop only at what would fail them
+ * too: no internet, no authorization, a usage limit or Google out of order twice in a row. Each job gives its failure.
+ */
+async function sendEach(jobs: (() => Promise<unknown>)[]) {
+  let failing = false;
+  for (const send of jobs) {
+    const failure = await send();
+    const down = failure instanceof GoogleCalendarHttpError && failure.status >= 500;
+    if (failure && googleUnavailable(failure) || down && failing) return;
+    failing = down;
+  }
 }
 
 type CreateJob = Awaited<ReturnType<typeof db.listGoogleCreateJobs>>[number];
@@ -242,27 +264,23 @@ function creationWait({ body, inviteEmail }: CreateJob, writer: Access): { probl
   }
 }
 
-/** Creates one commitment in Google; false when the next ones would fail for the same reason. */
+/** Creates one commitment in Google, or notes on it why it still waits; the failure of the request is returned. */
 async function sendCreation(run: SyncRun, calendar: GoogleCalendar, writer: Access, accessToken: string, job: CreateJob) {
   const { email } = writer.credential;
   const note = async (problem: string, blocked: boolean, shown?: string) => {
     await db.noteGoogleCreationProblem(job.entryId, problem, blocked);
-    if (shown) run.problems.set(email, shown);
+    if (shown) run.unsent.set(email, shown);
     run.changed = true;
   };
   const wait = creationWait(job, writer);
-  if (wait) {
-    await note(wait.problem, false, wait.notify ? wait.problem : undefined);
-    return true;
-  }
-  if (!await db.startGoogleCreation(job.entryId)) return true;
+  if (wait) return note(wait.problem, false, wait.notify ? wait.problem : undefined);
+  if (!await db.startGoogleCreation(job.entryId)) return;
   try {
     const event = await createGoogleEvent(accessToken, calendar.id, job.body);
     const sameEvent = isLifeCreation(event, job.remoteId);
     if (!sameEvent || !confirmedOutOfOffice(event, job.body)) {
-      await note(sameEvent ? 'O Google retornou um bloqueio com uma regra de recusa diferente. Confira o compromisso no Google Agenda.'
-        : 'O Google retornou outro evento para este identificador. Interrompa o envio e revise o compromisso.', true, 'Há um evento do Life que não pôde ser enviado.');
-      return true;
+      return note(sameEvent ? 'O Google retornou um bloqueio com uma regra de recusa diferente. Confira o compromisso no Google Agenda.'
+        : 'O Google retornou outro evento para este identificador. Interrompa o envio e revise o compromisso.', true, refusedText.creation);
     }
     const projection = projectGoogleCalendar(calendar, [event], [{ remoteId: job.remoteId, entryId: job.entryId, confirmed: 1 }],
       event.colorId ? await run.colors(writer.credential) : undefined);
@@ -270,29 +288,30 @@ async function sendCreation(run: SyncRun, calendar: GoogleCalendar, writer: Acce
     if (!entry) throw new Error('O evento chegou ao Google, mas ainda precisa ser confirmado no Life.');
     await db.completeGoogleCreation(job, event, entry);
     run.changed = true;
-    return true;
   } catch (error) {
-    const blocked = googleRefused(error, 400);
     const problem = creationError(error);
-    await note(problem, blocked, problem);
-    return blocked;
+    await note(problem, googleRefused(error, 400), problem);
+    return error;
   }
 }
 
-/** Sends the fields changed in the Life for an event that already exists in Google; false when the next ones would fail for the same reason. */
+/** Sends the fields changed in the Life for an event that already exists in Google, or notes on it why they still wait; the failure is returned. */
 async function sendChange(run: SyncRun, calendarId: string, { email, accessToken }: Credential, job: Awaited<ReturnType<typeof db.listGooglePushJobs>>[number]) {
+  let arrived = false;
   try {
     const event = await patchGoogleEvent(accessToken, calendarId, job.eventId, job.body, job.notify);
+    arrived = true;
+    // The change only ends after this cleaning: if it stops halfway, the next sync sends the change again and finishes it.
+    if (job.body.recurrence) await dropStrandedOccurrences(accessToken, calendarId, event);
     await db.completeGooglePush(calendarId, job, event);
     run.changed = true;
-    if (job.body.recurrence) await dropStrandedOccurrences(accessToken, calendarId, event);
-    return true;
   } catch (error) {
     const { problem, blocked } = pushError(error);
-    await db.noteGooglePushProblem(job.entryId, problem, blocked);
-    run.problems.set(email, blocked ? 'Há uma alteração do Life que o Google não aceitou.' : problem);
+    // The guests were already told about a change that arrived.
+    await db.noteGooglePushProblem(job.entryId, problem, blocked, arrived);
+    run.unsent.set(email, blocked ? refusedText.change : problem);
     run.changed = true;
-    return blocked;
+    return error;
   }
 }
 

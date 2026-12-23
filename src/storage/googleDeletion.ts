@@ -85,8 +85,11 @@ export async function cancelStoredGoogleOccurrences(sourceId: string, eventIds: 
   });
 }
 
-/** Takes out of the Life what Google has just deleted, so it does not come back before the next sync. */
-export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent) {
+/**
+ * Takes out of the Life what Google has just deleted, so it does not come back before the next sync. A series that was not
+ * `cleaned` of its later exceptions keeps them stored, with its new end waiting to be sent again.
+ */
+export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent, cleaned = true) {
   await writeTransaction(async transaction => {
     const { sourceId, eventId, seriesId, seriesEventId, cut } = plan;
     if (plan.scope === 'event') {
@@ -117,12 +120,15 @@ export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleE
     }
     // This and following: the series ends before the occurrence, with the exceptions after it.
     const from = pointMs(cut!);
+    const { problem: _problem, blocked: _blocked, ...pending } = series.googlePush ?? {};
     await updateEntryBody(transaction, { ...series, recurrenceRange: {
-      ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => pointMs(point) < from) } });
+      ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => pointMs(point) < from) },
+    ...(cleaned ? {} : { googlePush: { ...pending, fields: { ...pending.fields, recurrence: plan.recurrence } } }) });
     const children = await transaction.getAllAsync<{ id: string; point: RecurrencePoint | null }>(`SELECT id,
       json_extract(body, '$.recurrenceId') AS point FROM entries WHERE json_extract(body, '$.icalParentId') = ?`, seriesId!);
     for (const item of children) if (item.point !== null && pointMs(item.point) >= from) await deleteEntryRow(transaction, item.id);
     if (event) await transaction.runAsync('UPDATE google_events SET body = ? WHERE source_id = ? AND event_id = ?', JSON.stringify(event), sourceId, eventId);
+    if (!cleaned) return;
     const exceptions = await transaction.getAllAsync<{ id: string; body: string }>(`SELECT event_id AS id, body FROM google_events
       WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`, sourceId, seriesEventId!);
     for (const item of exceptions) {

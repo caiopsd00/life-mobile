@@ -255,6 +255,27 @@ it('lê os corpos do Google só para famílias ligadas ao delta e preserva vínc
     .toEqual(['duplicate', 'master', 'moved', 'next', 'next-instance']);
 });
 
+it('acha no banco a família de um evento e o que espera envio sem ler a agenda inteira', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const storage = await setup();
+  const source = { id: 'remote', email: 'fixture@example.com', rank: 4, token: 'cursor' };
+  const series: GoogleEvent = { id: 'series', iCalUID: 'uid', summary: 'Aula', recurrence: ['RRULE:FREQ=DAILY'],
+    start: { date: '2035-03-01' }, end: { date: '2035-03-02' } };
+  const { calendar: agenda, entries } = projectGoogleCalendar({ id: source.id }, [series]);
+  await storage.saveGoogleSource(source, agenda, { events: [series], entries: [{ ...entries[0], googlePush: { fields: { summary: 'Aula nova' } } }] });
+  const asked = vi.spyOn(DatabaseSync.prototype, 'prepare');
+  await storage.readGoogleEventFamilies(source.id, [{ id: 'series' }]);
+  const [job] = await storage.listGooglePushJobs(source.id);
+  await storage.refusedByGoogle(source.id);
+  await storage.completeGooglePush(source.id, job, { ...series, summary: 'Aula nova' });
+  const queries = [...new Set(asked.mock.calls.map(([sql]) => sql))].filter(sql => /^\s*(SELECT|WITH)/.test(sql));
+  asked.mockRestore();
+  const steps = queries.flatMap(sql => opened.connections[0].prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail)));
+  // A search with only the agenda in the key goes through all of its events.
+  expect(steps.filter(step => /SCAN (e|peer|child|old|entries|google_events)\b|google_events_1 \(source_id=\?\)/.test(step))).toEqual([]);
+  expect(steps.filter(step => step.includes('entries_google_push'))).toHaveLength(2);
+});
+
 it('executa CRUD de compromisso e despertador só após confirmar, com a consulta restrita ao histórico local', async () => {
   const { DateTime } = await import('luxon');
   const { makeAction, previewEdit } = await import('../src/assistant/actions');

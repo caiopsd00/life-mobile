@@ -24,6 +24,9 @@ export class GoogleCalendarHttpError extends Error {
 export const googleRefused = (error: unknown, ...statuses: number[]) =>
   error instanceof GoogleCalendarHttpError && !error.limited && statuses.includes(error.status);
 
+/** Whether a failure is not about the request itself, so the next ones would fail too: no internet, no authorization or a usage limit. */
+export const googleUnavailable = (error: unknown) => !(error instanceof GoogleCalendarHttpError) || error.limited || error.status === 401;
+
 export type GoogleCall = { method?: string; headers?: Record<string, string>; body?: string; redirect?: RequestRedirect; timeout?: number; signal?: AbortSignal };
 
 /** Calls Google and reads the answer, both within the time limit; `signal` gives up earlier. */
