@@ -66,7 +66,7 @@ internal object AlarmNotices {
         val manager = AlarmSystem.notify(context)
         if (jobs.isEmpty() || !manager.areNotificationsEnabled()) return
         try {
-            val shown = manager.activeNotifications.associate {
+            val shown = NoticeGroups.posted(context).associate {
                 it.tag to (it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() to it.notification.group)
             }
             val now = System.currentTimeMillis()
@@ -162,26 +162,20 @@ internal object AlarmNotices {
 
     fun cancelQueueNotice(context: Context) = AlarmSystem.notify(context).cancel(QUEUE_TAG, ID)
 
-    fun cancel(context: Context, id: String, at: Long, snoozed: Boolean) {
-        AlarmSystem.notify(context).cancel(tag(id, at, snoozed), ID)
-        NoticeGroups.sync(context)
-    }
+    fun cancel(context: Context, id: String, at: Long, snoozed: Boolean) = NoticeGroups.cancel(context, listOf(tag(id, at, snoozed)), ID)
 
     fun removeOldChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= 26) AlarmSystem.notify(context).deleteNotificationChannel(OLD_SNOOZE_CHANNEL)
     }
 
     fun reconcile(context: Context, state: AlarmTurns) {
-        val manager = AlarmSystem.notify(context)
         val now = System.currentTimeMillis()
         // The queue's notice leaves once its snoozes ring, end or move.
         queueNotice(context)?.let { (at, sources) -> if (state.queueSnoozes(sources, at, now).isEmpty()) cancelQueueNotice(context) }
-        val posted = manager.activeNotifications.filter { it.tag?.startsWith(PREFIX) == true }
-        if (posted.isEmpty()) return NoticeGroups.sync(context)
+        val posted = NoticeGroups.posted(context).mapNotNull { it.tag }.filter { it.startsWith(PREFIX) }
         val valid = state.jobs.asSequence()
             .filter { it.optString("mode") == ALARM && !it.optBoolean(AWAITING) && it.getLong("at") > now }
             .map { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) }.toHashSet()
-        for (notice in posted) if (notice.tag !in valid) manager.cancel(notice.tag, notice.id)
-        NoticeGroups.sync(context)
+        NoticeGroups.cancel(context, posted.filter { it !in valid }, ID)
     }
 }

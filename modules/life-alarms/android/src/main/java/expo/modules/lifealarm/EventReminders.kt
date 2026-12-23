@@ -57,10 +57,7 @@ internal object EventReminders {
     /** The event notifications on screen, for the app to say which ones no longer match the agenda. */
     fun shown(context: Context): List<EventNotice> = AlarmSystem.notify(context).activeNotifications.mapNotNull { eventNotice(it.tag) }
 
-    fun remove(context: Context, tags: List<String>) {
-        for (tag in tags) if (eventNotice(tag) != null) AlarmSystem.notify(context).cancel(tag, ID)
-        NoticeGroups.sync(context)
-    }
+    fun remove(context: Context, tags: List<String>) = NoticeGroups.cancel(context, tags.filter { eventNotice(it) != null }, ID)
 
     /** A tap on a button. One that already exists only redraws the notification, without changing anything. */
     fun create(context: Context, intent: Intent) {

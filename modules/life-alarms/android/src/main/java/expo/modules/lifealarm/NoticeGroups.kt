@@ -17,6 +17,25 @@ internal const val NOTICE_CLEANUP = "life.notice.CLEANUP"
 internal object NoticeGroups {
     private const val SUMMARY_TAG = "life-group-summary:"
     private const val SUMMARY_ID = 2
+    /** Far more than Android takes to remove a notification from the screen. */
+    private const val LEAVING = 60_000L
+    /** When each notification was canceled: Android still lists it for a moment, and its group would look occupied. */
+    private val canceled = HashMap<String, Long>()
+
+    /** The app's notifications, without the ones canceled and not posted again since. */
+    @Synchronized fun posted(context: Context): List<StatusBarNotification> =
+        AlarmSystem.notify(context).activeNotifications.filter { it.postTime > (canceled[it.tag ?: ""] ?: 0L) }
+
+    /** Takes these notifications off the screen, and the summary of a group left empty. */
+    @Synchronized fun cancel(context: Context, tags: Collection<String>, id: Int) {
+        val now = System.currentTimeMillis()
+        canceled.values.removeAll { it !in now - LEAVING..now }
+        for (tag in tags) {
+            canceled[tag] = now
+            AlarmSystem.notify(context).cancel(tag, id)
+        }
+        sync(context)
+    }
 
     /**
      * Puts a notification in its group, ordered by its time [at] and, at the same time, by the [original] one; dismissing it lets the group drop its summary once empty.
@@ -27,7 +46,7 @@ internal object NoticeGroups {
         // The text already shows the time of the ring or the event; the notification time only orders the group (see sync).
         val key = listOf(at, original).joinToString(":") { it.toString().padStart(15, '0') }
         // Without the list of notifications this one still goes out; sync then puts the group in order.
-        val nearer = runCatching { AlarmSystem.notify(context).activeNotifications.map { it.notification } }.getOrDefault(emptyList())
+        val nearer = runCatching { posted(context).map { it.notification } }.getOrDefault(emptyList())
             .filter { it.group == group.key && (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 && (it.sortKey ?: "") < key }
         builder.setWhen(noticeTime(nearer.map { it.`when` }, System.currentTimeMillis())).setShowWhen(false)
         return builder.setGroup(group.key).setSortKey(key).setOnlyAlertOnce(quiet)
@@ -44,7 +63,7 @@ internal object NoticeGroups {
     @Synchronized fun sync(context: Context) {
         val manager = AlarmSystem.notify(context)
         try {
-            val posted = manager.activeNotifications
+            val posted = posted(context)
             for (group in NoticeGroup.entries) {
                 val children = posted.filter { it.notification.group == group.key && (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
                 val tag = SUMMARY_TAG + group.key
