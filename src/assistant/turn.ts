@@ -23,7 +23,8 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
   let frame: number | undefined;
   const clearFrame = () => { if (frame !== undefined) cancelAnimationFrame(frame); frame = undefined; };
   let silence: ReturnType<typeof setTimeout> | undefined;
-  const listen = (ms = silentLimit) => { clearTimeout(silence); silence = setTimeout(() => job.abort(), ms); };
+  let gaveUp = false;
+  const listen = (ms = silentLimit) => { clearTimeout(silence); silence = setTimeout(() => { gaveUp = !job.signal.aborted; job.abort(); }, ms); };
   /** Back to the last saved step: what had arrived after it will come again. */
   const drop = (stage: string) => { clearFrame(); text = ''; show.reply(reply); show.stage(stage); };
   const save = async (update: Partial<AssistantMessage>) => {
@@ -36,7 +37,6 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
     checkStopped();
     const result = await requestChat(scope, sent.id, job.signal, progress => {
       if (job.signal.aborted) return;
-      listen();
       if (progress.stage === 'retry') { reasoning = ''; drop('Tentando novamente…'); return; }
       if (progress.stage === 'step') { drop('Analisando os resultados…'); return; }
       show.stage(progress.stage === 'tool' ? progress.label ?? 'Preparando a proposta…' : progress.stage === 'reasoning' ? 'Pensando…' : 'Respondendo…');
@@ -52,13 +52,14 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
         frame = undefined;
         show.reply({ ...reply, text, reasoning: [reply.reasoning, reasoning].filter(Boolean).join('\n\n') });
       });
-    }, save);
+    }, save, () => listen());
     clearFrame();
     checkStopped();
     await save(result);
   } catch (error) {
     clearFrame();
-    await save({ status: 'error', error: job.signal.aborted ? 'Resposta interrompida. Você pode continuar a conversa.'
+    await save({ status: 'error', error: gaveUp ? 'O modelo ficou 3 minutos sem mandar nada e a resposta foi encerrada. Tente de novo.'
+      : job.signal.aborted ? 'Resposta interrompida. Você pode continuar a conversa.'
       : errorMessage(error, 'Não foi possível concluir esta ação.') });
   } finally {
     clearTimeout(silence);

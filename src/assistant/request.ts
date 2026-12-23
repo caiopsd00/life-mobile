@@ -14,12 +14,12 @@ import { encodeAttachment } from './attachments';
 import {
   answerChat, compactConversation, contextTokens, splitForCompaction, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
 } from './chat';
-import { compactionTriggerTokens, type AssistantMessage, type ChatScope } from './history';
+import { compactionTriggerTokens, type AssistantMessage, type ChatScope, type Usage } from './history';
 import { readApiKey } from './keys';
 import { shortModel } from './models';
 import { openRouterUrl } from './openrouter';
 import { readSettings, type ModelChoice } from './settings';
-import { readChatStream } from './stream';
+import { InterruptedAnswer, readChatStream } from './stream';
 
 class ResponseError extends Error {
   constructor(message: string, readonly status = 0) { super(message); }
@@ -52,7 +52,10 @@ function requestBody(choice: ModelChoice, zdr: boolean, request: Request) {
   };
 }
 
-function responder(choice: ModelChoice, key: string, zdr: boolean, signal: AbortSignal, onRetry: () => void): Respond {
+/** What happens to a request on the way: a second try, anything that arrives, and what an answer spent without finishing. */
+type Watch = { retry: () => void; data: () => void; wasted: (usage?: Usage) => void };
+
+function responder(choice: ModelChoice, key: string, zdr: boolean, signal: AbortSignal, watch: Watch): Respond {
   const send: Respond = async (request, onDelta) => {
     const response = await fetch(`${openRouterUrl}/chat/completions`, {
       method: 'POST', redirect: 'error', signal,
@@ -61,7 +64,12 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
     });
     if (!response.ok) throw await responseError(response, choice.id, zdr);
     if (!response.body) throw new Error('O OpenRouter não retornou o fluxo da resposta.');
-    return readChatStream(response.body, onDelta);
+    watch.data();
+    try { return await readChatStream(response.body, onDelta, watch.data); }
+    catch (error) {
+      watch.wasted(error instanceof InterruptedAnswer ? error.usage : undefined);
+      throw error;
+    }
   };
   return async (request, onDelta) => {
     if (signal.aborted) throw new Error('Envio interrompido.');
@@ -71,7 +79,9 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
       if (signal.aborted) throw error;
       // A refused key, no credit, a limit or an unsupported request fails the same way twice; a timeout may not.
       if (error instanceof ResponseError && error.status < 500 && error.status !== 408) throw error;
-      onRetry();
+      // Neither does an answer that reached the size limit or a content filter: asking again would only pay twice.
+      if (error instanceof InterruptedAnswer && !error.repeatable) throw error;
+      watch.retry();
       if (signal.aborted) throw error;
       return send(request, onDelta);
     }
@@ -120,14 +130,20 @@ const agendaTools: AgendaTools = {
   },
 };
 
+/** `onData` hears of everything that arrives, also while the older messages are being summed up. */
 export async function requestChat(scope: ChatScope, userMessageId: number, signal: AbortSignal,
-  onProgress: (event: ChatProgress) => void, saveTrace: (message: Partial<AssistantMessage>) => Promise<void>) {
+  onProgress: (event: ChatProgress) => void, saveTrace: (message: Partial<AssistantMessage>) => Promise<void>, onData: () => void = () => undefined) {
   const [key, settings] = await Promise.all([readApiKey(scope.profile), readSettings(scope.profile)]);
   if (!key) throw new Error('Cadastre a chave do OpenRouter nas configurações do Assistente.');
-  const onRetry = () => onProgress({ stage: 'retry' });
-  const respond = responder(settings.chat, key, settings.zdr, signal, onRetry);
-  const summarize = responder(settings.compaction, key, settings.zdr, signal, onRetry);
-  const meter: Meter = { model: settings.chat.id, effort: settings.chat.effort };
+  const watch = { retry: () => onProgress({ stage: 'retry' }), data: onData };
+  const meter: Meter = { model: settings.chat.id, effort: settings.chat.effort, wasted: [] };
+  const respond = responder(settings.chat, key, settings.zdr, signal, { ...watch, wasted: usage => meter.wasted!.push(usage) });
+  /** The summary's price adds up every try; one without a price leaves it unknown. */
+  const paySummary = (usage: Usage | undefined, failed: boolean) => {
+    const before = meter.compaction?.cost;
+    meter.compaction = { model: settings.compaction.id, cost: before === null || usage?.cost == null ? null : (before ?? 0) + usage.cost, ...(failed ? { failed } : {}) };
+  };
+  const summarize = responder(settings.compaction, key, settings.zdr, signal, { ...watch, wasted: usage => paySummary(usage, true) });
   const context = await chatContext(scope, userMessageId);
   if (!context.recent.length) throw new Error('Não consegui abrir o contexto desta conversa.');
   let summary = context.memory.summary;
@@ -138,7 +154,7 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
       try {
         const compacted = await compactConversation(summarize, summary, older, encodeForRequest(signal));
         summary = compacted.summary;
-        meter.compaction = { model: settings.compaction.id, cost: compacted.usage?.cost ?? null };
+        paySummary(compacted.usage, false);
         await saveChatMemory(scope, { summary, through: older[older.length - 1].id });
         recent = kept;
       } catch (error) {
@@ -150,5 +166,6 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
   }
   if (signal.aborted) throw new Error('Envio interrompido.');
   return answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress, meter,
+    saveCost: cost => saveTrace({ cost }),
     saveTrace: async update => { if (signal.aborted) throw new Error('Envio interrompido.'); await saveTrace(update); }, agenda: agendaTools });
 }

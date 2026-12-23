@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { freeTime, searchAgenda } from '../src/assistant/agendaRead';
-import { batchSummary, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
+import { batchSummary, batchToolOutput, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
 import { creationDefaults } from '../src/settings/creationDefaults';
 import { freshEntry, type Calendar, type Entry } from '../src/model';
 
@@ -230,8 +230,10 @@ describe('propostas em lote', () => {
     expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'X' }] }, context({ google: readOnly }))[0].problem).toMatch(/não recebe alterações/);
     // An invitation the organizer did not open to changes keeps its time, as in Google Agenda; notifications still change.
     const invited = { ...synced, googleDetails: { reminders: [], usesDefaultReminders: true, organizer: { email: 'chefe@empresa.com' } } };
-    expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: invited }))[0].problem)
-      .toMatch(/só quem organiza este evento \(chefe@empresa.com\)/);
+    const refused = prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: invited }));
+    expect(refused[0].problem).toMatch(/só quem organiza este evento \(chefe@empresa.com\)/);
+    // The card names the organizer; the model does not hear who it is.
+    expect(batchToolOutput(refused).problems).toEqual([{ index: 0, problem: expect.stringMatching(/só quem organiza este evento muda título/) }]);
     expect(prepareBatch('update_events', { items: [{ id: 'google', notificationOffsets: [15] }] }, context({ google: invited }))[0].problem).toBeUndefined();
     const colors = prepareBatch('update_events', { items: [{ id: 'google', color: '#dc2127' }] }, context({ google: synced }));
     expect(colors[0]).toMatchObject({ google: true, entry: { color: '#dc2127' } });

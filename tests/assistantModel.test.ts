@@ -1,16 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { requestChat } from '../src/assistant/request';
+import { answerTurn } from '../src/assistant/turn';
 import { delta, frame } from './support/steps';
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), key: vi.fn(), settings: vi.fn(), context: vi.fn(), saveMemory: vi.fn(),
+  fetch: vi.fn(), key: vi.fn(), settings: vi.fn(), context: vi.fn(), saveMemory: vi.fn(), save: vi.fn(),
 }));
 
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-fixture' }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
 vi.mock('../src/storage', () => ({
-  chatContext: mocks.context, saveChatMemory: mocks.saveMemory,
+  chatContext: mocks.context, saveChatMemory: mocks.saveMemory, updateChatReply: mocks.save,
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
@@ -20,7 +21,7 @@ vi.mock('../src/assistant/keys', () => ({ readApiKey: mocks.key }));
 vi.mock('../src/assistant/settings', () => ({ readSettings: mocks.settings }));
 
 const scope = { profile: 'profile', account: 'openrouter' };
-const input = { role: 'user', text: 'Quero um despertador', attachments: [], id: 4, at: 1 };
+const input = { role: 'user' as const, text: 'Quero um despertador', attachments: [], id: 4, at: 1 };
 const settings = { chat: { id: 'anthropic/claude-sonnet-5.5', effort: 'medium' }, compaction: { id: 'openai/gpt-6-luna', effort: 'low' }, zdr: true };
 const usage = (cost: number) => frame({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, cost } });
 const answer = (text: string, cost = 0.001) => new Response(delta({ content: text }) + delta({}, 'stop') + usage(cost) + 'data: [DONE]\n\n');
@@ -123,6 +124,66 @@ it('repete uma vez quando o streaming cai ou o servidor falha, com a mesma requi
   mocks.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockRejectedValueOnce(new Error('Segunda falha'));
   await expect(request()).rejects.toThrow('Segunda falha');
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('não paga duas vezes uma resposta cortada pelo tamanho e conta o que foi gasto sem resposta', async () => {
+  const cut = () => new Response(delta({ content: 'Metade' }) + delta({}, 'length') + usage(0.5) + 'data: [DONE]\n\n');
+  const saved = vi.fn(async () => undefined);
+  const ask = () => requestChat(scope, input.id, new AbortController().signal, vi.fn(), saved);
+  mocks.fetch.mockResolvedValueOnce(cut());
+  await expect(ask()).rejects.toThrow(/limite de tamanho/);
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(saved).toHaveBeenLastCalledWith({ cost: expect.objectContaining({ steps: 1, total: 0.5 }) });
+  // A connection that falls leaves the price unknown, never lower than it was.
+  mocks.fetch.mockResolvedValueOnce(new Response(delta({ content: 'Parte' }))).mockResolvedValueOnce(answer('Resposta', 0.25));
+  expect((await ask()).cost).toMatchObject({ steps: 2, total: null });
+  // A refused request spent nothing.
+  saved.mockClear();
+  mocks.fetch.mockResolvedValueOnce(Response.json({}, { status: 402 }));
+  await expect(ask()).rejects.toThrow(/créditos/);
+  expect(saved).not.toHaveBeenCalled();
+  // A summary that comes back cut is dropped, but what it cost stays in the answer.
+  mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
+  mocks.fetch.mockResolvedValueOnce(cut()).mockResolvedValueOnce(answer('Resposta', 0.25));
+  expect(await ask()).toMatchObject({ text: 'Resposta', cost: { total: 0.75, compaction: { cost: 0.5, failed: true } } });
+  expect(mocks.saveMemory).not.toHaveBeenCalled();
+});
+
+it('espera enquanto chega qualquer coisa, mesmo só a proposta sendo escrita, e desiste depois de 3 minutos de silêncio', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, 16));
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id));
+  try {
+    const encoder = new TextEncoder();
+    const slowly = (piece: string, seconds: number, end?: string) => async (_url: string, { signal }: { signal: AbortSignal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      let passed = 0;
+      const timer = setInterval(() => {
+        if (++passed <= seconds) controller.enqueue(encoder.encode(piece));
+        if (passed !== seconds || !end) return;
+        clearInterval(timer);
+        controller.enqueue(encoder.encode(end));
+        controller.close();
+      }, 1000);
+      signal.addEventListener('abort', () => { clearInterval(timer); controller.error(new Error('Aborted')); });
+    } }));
+    const turn = async (seconds: number, job = new AbortController()) => {
+      const pending = { role: 'assistant' as const, text: '', status: 'pending' as const, id: 5, at: 1 };
+      const done = answerTurn(scope, { sent: input, pending }, job, { reply: vi.fn(), stage: vi.fn() });
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      await done;
+      return mocks.save.mock.calls.at(-1)![1];
+    };
+    const writing = delta({ tool_calls: [{ index: 0, function: { arguments: ' ' } }] });
+    const start = delta({ tool_calls: [{ index: 0, id: 'lote', function: { name: 'create_alarms', arguments: '{"items":[{"startTime":"08:00"}]}' } }] });
+    mocks.fetch.mockImplementationOnce(slowly(writing, 240, start + delta({}, 'tool_calls') + usage(0.4) + 'data: [DONE]\n\n'));
+    expect(await turn(250)).toMatchObject({ status: 'complete', batch: { items: [{ operation: 'create' }] }, cost: { total: 0.4 } });
+    mocks.fetch.mockImplementationOnce(slowly(writing, 5));
+    expect(await turn(200)).toMatchObject({ status: 'error', error: expect.stringMatching(/3 minutos sem mandar nada/), cost: { total: null } });
+    const job = new AbortController();
+    setTimeout(() => job.abort(), 3_000);
+    mocks.fetch.mockImplementationOnce(slowly(writing, 10));
+    expect(await turn(12, job)).toMatchObject({ status: 'error', error: expect.stringMatching(/^Resposta interrompida/), cost: { total: null } });
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
 
 it('desiste da tentativa adicional se o usuário cancelar', async () => {

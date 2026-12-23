@@ -31,7 +31,7 @@ export {
   completeGoogleCreation, cancelGoogleCreation,
 } from './googleCreations';
 export {
-  readChatPage, startChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, clearAssistantChat,
+  readChatPage, startChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, attachmentsInUse, clearAssistantChat,
 } from './assistantChat';
 export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction } from './assistantActions';
 export { resolveAssistantBatch } from './assistantBatch';

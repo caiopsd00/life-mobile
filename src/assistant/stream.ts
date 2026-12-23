@@ -9,6 +9,16 @@ export type AssistantTurn = {
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
   reasoning_details?: Detail[];
 };
+/** An answer that began and did not finish: what it spent, when the provider said, and whether asking again could end otherwise. */
+export class InterruptedAnswer extends Error {
+  readonly usage?: Usage;
+  readonly repeatable: boolean;
+  constructor(message: string, usage?: Usage, repeatable = true) {
+    super(message);
+    this.usage = usage;
+    this.repeatable = repeatable;
+  }
+}
 export type StepResult = {
   text: string; reasoning: string; calls: ToolCall[]; message: AssistantTurn;
   usage?: Usage; model?: string; provider?: string;
@@ -52,9 +62,10 @@ const visibleReasoning = (piece: Detail) =>
 
 /**
  * Reads a streamed chat completion of any size: only the event being received is kept as text, so a long
- * batch, many tool calls or a long reasoning never need a cap. The usage with the price comes in the last event.
+ * batch, many tool calls or a long reasoning never need a cap. The usage with the price comes in the last event, also of an
+ * answer that was cut. `onData` hears of everything that arrives, even what has nothing to show yet.
  */
-export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void): Promise<StepResult> {
+export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void, onData?: () => void): Promise<StepResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
@@ -63,6 +74,8 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
   let detailed = false;
   let finished = false;
   let done = false;
+  /** Why the model stopped before the end; the same request would stop again. */
+  let cut: string | undefined;
   const details: Detail[] = [];
   const calls: { id: string; name: string; arguments: string }[] = [];
   const result: Partial<StepResult> = {};
@@ -73,11 +86,11 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     if (data === '[DONE]') { done = true; return; }
     let chunk: Chunk;
     try { chunk = JSON.parse(data); }
-    catch { throw new Error('A resposta do modelo veio incompleta. Nada foi salvo.'); }
+    catch { throw new InterruptedAnswer('A resposta do modelo veio incompleta. Nada foi salvo.', result.usage); }
     const choice = chunk.choices?.[0];
     if (chunk.error || choice?.finish_reason === 'error') {
       const reason = typeof chunk.error?.message === 'string' && chunk.error.message ? ` (${chunk.error.message})` : '';
-      throw new Error(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`);
+      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`, chunk.usage ? readUsage(chunk.usage) : result.usage);
     }
     if (chunk.model) result.model = chunk.model;
     if (chunk.provider) result.provider = chunk.provider;
@@ -110,16 +123,20 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     }
     const reason = choice?.finish_reason;
     if (reason) {
-      if (reason === 'length') throw new Error('O modelo chegou ao limite de tamanho e parou no meio da resposta. Nada foi salvo. Tente um nível de raciocínio menor ou outro modelo.');
-      if (reason === 'content_filter') throw new Error('O provedor do modelo recusou o pedido pelo filtro de conteúdo. Nada foi salvo.');
+      if (reason === 'length') cut = 'O modelo chegou ao limite de tamanho e parou no meio da resposta. Nada foi salvo. Tente um nível de raciocínio menor ou outro modelo.';
+      if (reason === 'content_filter') cut = 'O provedor do modelo recusou o pedido pelo filtro de conteúdo. Nada foi salvo.';
       finished = true;
     }
   }
 
   try {
     while (!done) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch((error: unknown) => {
+        // The connection fell, or the user stopped: what was spent so far is still spent.
+        throw cut ? new InterruptedAnswer(cut, result.usage, false) : new InterruptedAnswer(error instanceof Error ? error.message : String(error), result.usage);
+      });
       if (chunk.done) break;
+      onData?.();
       pending += decoder.decode(chunk.value, { stream: true });
       let match: RegExpExecArray | null;
       while (!done && (match = /\r?\n\r?\n/.exec(pending))) {
@@ -129,7 +146,8 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     }
     if (!done) consume(pending + decoder.decode());
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
-  if (!finished) throw new Error('A conexão terminou antes da resposta completa. Nada foi salvo.');
+  if (cut) throw new InterruptedAnswer(cut, result.usage, false);
+  if (!finished) throw new InterruptedAnswer('A conexão terminou antes da resposta completa. Nada foi salvo.', result.usage);
   const toolCalls = calls.filter(Boolean);
   const message: AssistantTurn = {
     role: 'assistant', content: text || null,

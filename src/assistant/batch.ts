@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { calendarDefaults } from '../settings/creationDefaults';
 import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { editReachesGoogle, googleAllDayOffsets } from '../googleCalendar/update';
-import { entryEditBlock } from '../googleCalendar/rights';
+import { entryEditBlock, withoutOrganizer } from '../googleCalendar/rights';
 import {
   attendanceFor, canCreateIn, changeEntryAlert, entryAlerts, onClock, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type CreationDefaults,
   type Entry, type EventAlarm,
@@ -345,6 +345,6 @@ export function batchToolOutput(items: BatchItem[]) {
   const { ready, blocked } = batchSummary(items);
   return {
     ok: ready > 0, message: ready ? `${ready} item(ns) aguardando aprovação no Life.` : 'Nenhum item pode ser proposto.',
-    ...(blocked ? { problems: items.flatMap((item, index) => item.problem ? [{ index, problem: item.problem }] : []) } : {}),
+    ...(blocked ? { problems: items.flatMap((item, index) => item.problem ? [{ index, problem: withoutOrganizer(item.problem) }] : []) } : {}),
   };
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import type { Calendar, Entry } from '../model';
 import {
-  assistantCostRecord, chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn,
+  assistantCostRecord, attachmentsInUse, chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn,
 } from '../storage';
 import { errorMessage } from '../shared/text';
 import { useStableCallback } from '../shared/useStableCallback';
@@ -11,7 +11,7 @@ import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useThe
 import type { DraftReview } from './AssistantActionCard';
 import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from './actions';
-import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './attachments';
+import { attachmentUri, pickDocuments, pickPhotos, removeAttachment, removeLostAttachments } from './attachments';
 import { pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope } from './history';
 import { readApiKey, removeApiKey } from './keys';
 import { effortLabel, shortModel } from './models';
@@ -108,6 +108,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
   useEffect(() => {
     alive.current = true;
     reload();
+    void removeLostAttachments(attachmentsInUse).catch(() => undefined);
     return () => {
       alive.current = false;
       operation.current?.abort();

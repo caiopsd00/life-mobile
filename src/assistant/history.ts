@@ -1,3 +1,4 @@
+import { withoutOrganizer } from '../googleCalendar/rights';
 import type { Entry } from '../model';
 import type { AssistantAction } from './actions';
 import type { BatchProposal } from './batch';
@@ -14,6 +15,12 @@ export const keepRecentTokens = 6_000;
 export const photoTokens = 1_100;
 const charactersPerToken = 4;
 export const estimateTokens = (text: string | null | undefined) => text ? Math.ceil(text.length / charactersPerToken) : 0;
+
+/** PDF and Office files carry layout, fonts and pictures: only a small part of their size is text. */
+const bytesPerFileToken = 25;
+/** Rough size of the documents of a message, which go again with every request until they enter the summary. */
+export const documentTokens = (message: Message) => message.role !== 'user' ? 0 : message.attachments.reduce((total, { kind, mime, size }) =>
+  kind === 'file' ? total + Math.ceil(size / (/^text\/|\/json$/.test(mime) ? charactersPerToken : bytesPerFileToken)) : total, 0);
 
 /** Documents go inline in the request, so their size stays bounded: 2 MB together per message. */
 export const maxAttachmentBytes = 2 * 1024 * 1024;
@@ -33,7 +40,7 @@ export type Usage = { prompt: number; completion: number; cached: number; cacheW
 /** What an answer cost: every model call of the turn, plus the summary of older messages when one was made. */
 export type MessageCost = {
   model: string; effort: string | null; provider?: string; steps: number; usage: Usage; total: number | null;
-  compaction?: { model: string; cost: number | null };
+  compaction?: { model: string; cost: number | null; failed?: boolean };
 };
 export const emptyUsage: Usage = { prompt: 0, completion: 0, cached: 0, cacheWrite: 0, reasoning: 0, cost: 0 };
 /** Adds two calls. A call without a reported price makes the total unknown instead of silently lower. */
@@ -96,7 +103,7 @@ export function contextText(message: Message): string {
   }[batch.state]}`, ...batch.items.map(item => {
     const entry = item.entry ?? item.before;
     const label = `${{ create: 'criar', edit: 'editar', delete: 'excluir' }[item.operation]} ${entry ? `“${entry.title}” ${entry.startDay} ${entry.startTime}` : item.targetId ?? ''}`;
-    const state = item.problem ? `bloqueado: ${item.problem}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}` }[item.outcome.state] : '';
+    const state = item.problem ? `bloqueado: ${withoutOrganizer(item.problem)}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}` }[item.outcome.state] : '';
     return `- ${label}${state ? ` (${state})` : ''}`;
   })].join('\n') : '';
   const failures = message.traces?.flatMap(trace => {

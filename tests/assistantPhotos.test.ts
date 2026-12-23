@@ -10,11 +10,18 @@ const mocks = vi.hoisted(() => {
     }
     get exists() { return files.has(this.uri); }
     get size() { return files.get(this.uri) ?? 0; }
+    get name() { return this.uri.split('/').at(-1)!; }
     delete() { files.delete(this.uri); }
     move(target: File) { files.set(target.uri, this.size); files.delete(this.uri); this.uri = target.uri; }
     copy(target: File) { files.set(target.uri, this.size); }
   }
-  class Directory { uri: string; constructor(base: { uri: string }, name: string) { this.uri = `${base.uri}/${name}`; } create() {} }
+  class Directory {
+    uri: string;
+    constructor(base: { uri: string }, name: string) { this.uri = `${base.uri}/${name}`; }
+    create() {}
+    get exists() { return this.list().length > 0; }
+    list() { return [...files.keys()].filter(uri => uri.startsWith(`${this.uri}/`)).map(uri => new File(uri)); }
+  }
   return {
     files, File, Directory,
     launch: vi.fn(),
@@ -56,7 +63,7 @@ vi.mock('expo-image-manipulator', () => {
   return { ImageManipulator: { manipulate }, SaveFormat: { JPEG: 'jpeg' } };
 });
 
-import { photoScale, pickPhotos } from '../src/assistant/attachments';
+import { photoScale, pickPhotos, removeLostAttachments } from '../src/assistant/attachments';
 import { answerChat, messagesWithPhotos, type Respond } from '../src/assistant/chat';
 import { reply } from './support/steps';
 import { contextText, type Attachment, type Message, type UserMessage } from '../src/assistant/history';
@@ -113,6 +120,19 @@ it('desfaz todas as fotos preparadas se uma falhar', async () => {
   ] });
   await expect(pickPhotos()).rejects.toThrow('Não consegui preparar uma das fotos');
   expect([...mocks.files.keys()].filter(uri => uri.startsWith('file:///docs/'))).toEqual([]);
+});
+
+it('apaga só os anexos que nenhuma mensagem usa', async () => {
+  const saved = (name: string) => `file:///docs/assistant-attachments/${name}`;
+  for (const name of ['enviada.jpg', 'esquecida.jpg']) mocks.files.set(saved(name), 10);
+  await removeLostAttachments(async () => {
+    // A photo picked while the messages are read is not a lost one.
+    mocks.files.set(saved('nova.jpg'), 10);
+    return new Set(['enviada.jpg']);
+  });
+  expect([...mocks.files.keys()]).toEqual([saved('enviada.jpg'), saved('nova.jpg')]);
+  await expect(removeLostAttachments(async () => { throw new Error('banco ocupado'); })).rejects.toThrow('banco ocupado');
+  expect(mocks.files.size).toBe(2);
 });
 
 it('envia as fotos mais novas inteiras e troca as antigas por um aviso quando passam do limite', () => {

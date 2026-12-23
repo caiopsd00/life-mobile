@@ -45,6 +45,9 @@ export function googleEditBlock(details: Pick<GoogleEvent, 'organizer' | 'guests
     + 'repetição, disponibilidade, visibilidade e videochamada. Você muda sua resposta, as notificações, a cor e as preferências do Life.';
 }
 
+/** The same reason without who organizes the event: what goes to the Assistant's model names nobody. */
+export const withoutOrganizer = (reason: string) => reason.replace(/(quem organiza este evento) \(.*\)(?= muda título)/, '$1');
+
 type AgendaAddresses = Pick<Calendar, 'googleWriteAccount' | 'googleSource'>;
 const ownersOf = (entry: Pick<Entry, 'googleSource'>, calendar?: AgendaAddresses) =>
   [calendar?.googleWriteAccount, calendar?.googleSource ?? entry.googleSource];

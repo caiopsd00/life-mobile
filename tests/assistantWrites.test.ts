@@ -120,3 +120,16 @@ it('liga o despertador de uma série do Google também no dia que o Google guard
   const saved = await records(series.id, apart.id);
   for (const { id } of [series, apart]) expect(saved.get(id)!.entry).toMatchObject({ mode: 'alarm', alarmOffset: 20 });
 });
+
+it('conta ao modelo o lote aprovado numa resposta que terminou em erro', async () => {
+  const { storage } = await life();
+  const items: BatchItem[] = [{ operation: 'create', kind: 'alarm', entry: alarm('Remédio', '2027-03-01', '14:00') }];
+  const file = { kind: 'image' as const, key: 'foto.jpg', name: 'foto.jpg', mime: 'image/jpeg', size: 10 };
+  const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [file] });
+  await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'error', text: '', error: 'A conexão caiu.', batch: { state: 'pending', items } });
+  const heard = async () => (await storage.chatContext(scope, Number.MAX_SAFE_INTEGER)).recent.map(message => message.role);
+  expect(await heard()).toEqual(['user']);
+  await storage.resolveAssistantBatch(scope, pending.id, [0]);
+  expect(await heard()).toEqual(['user', 'assistant']);
+  expect(await storage.attachmentsInUse()).toEqual(new Set(['foto.jpg']));
+});

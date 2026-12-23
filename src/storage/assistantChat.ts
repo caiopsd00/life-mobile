@@ -55,13 +55,17 @@ export async function updateChatReply(scope: ChatScope, message: AssistantMessag
   });
 }
 
-/** Every finished message after the last summary, oldest first: the assistant decides what to fold, by size. */
+/**
+ * Every finished message after the last summary, oldest first: the assistant decides what to fold, by size. An answer that
+ * failed still counts when its proposal was decided, or the model would propose again what the user already approved.
+ */
 export async function chatContext(scope: ChatScope, through: number) {
   const db = await database();
   const memory = await db.getFirstAsync<ChatMemory>(`SELECT summary, through_id AS through FROM assistant_memory WHERE ${chatWhere}`,
     scope.profile, scope.account);
   const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages
-    WHERE ${chatWhere} AND id > ? AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete')
+    WHERE ${chatWhere} AND id > ? AND id <= ? AND (json_extract(body, '$.role') = 'user' OR json_extract(body, '$.status') = 'complete'
+      OR coalesce(json_extract(body, '$.batch.state'), json_extract(body, '$.action.state'), 'pending') <> 'pending')
     ORDER BY id`, scope.profile, scope.account, memory?.through ?? 0, through);
   return { recent: rows.map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
 }
@@ -85,6 +89,13 @@ export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
   await runWrite(`INSERT INTO assistant_memory VALUES (?, ?, ?, ?)
     ON CONFLICT(profile, account) DO UPDATE SET summary = excluded.summary, through_id = excluded.through_id
       WHERE assistant_memory.through_id < excluded.through_id`, scope.profile, scope.account, memory.summary, memory.through);
+}
+
+/** The files every message of this phone uses, of all profiles. */
+export async function attachmentsInUse() {
+  const rows = await (await database()).getAllAsync<{ key: string }>(`SELECT DISTINCT json_extract(item.value, '$.key') AS key
+    FROM assistant_messages, json_each(assistant_messages.body, '$.attachments') item`);
+  return new Set(rows.map(row => row.key));
 }
 
 export async function clearAssistantChat(scope: ChatScope) {

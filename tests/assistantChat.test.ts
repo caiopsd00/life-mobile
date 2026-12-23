@@ -97,6 +97,14 @@ it('reenvia o diagnóstico da ferramenta em perguntas de acompanhamento sem expo
   expect(contextText(previous)).not.toContain('Cannot read property');
 });
 
+it('diz ao modelo quando cada mensagem foi enviada, também no resumo', async () => {
+  const sent = { role: 'user' as const, text: 'Marca para amanhã', attachments: [], at: now.minus({ days: 1 }).toMillis() };
+  const respond = vi.fn<Respond>().mockResolvedValue(reply('Pronto.'));
+  await answerChat({ respond, encode, summary: '', recent: [sent, ...recent], now, eventId: 'fixture' });
+  await compactConversation(respond, '', [sent], encode, now);
+  for (const [{ messages }] of respond.mock.calls) expect(messages[1]).toEqual({ role: 'user', content: '[2027-01-03T16:20, domingo] Marca para amanhã' });
+});
+
 it('compacta só mensagens antigas com a memória anterior, sem ferramentas e terminando num pedido do usuário', async () => {
   const respond = vi.fn<Respond>().mockResolvedValue(reply('Resumo atualizado', { usage }));
   const older = [...recent, { role: 'assistant' as const, status: 'complete' as const, text: 'Marquei.' }];
@@ -137,7 +145,9 @@ it('lê o streaming: texto, raciocínio visível, chamadas em partes e o custo d
 it('recusa o streaming com erro do provedor, cortado pelo limite ou terminado antes do fim', async () => {
   await expect(readChatStream(stream(frame({ error: { code: 502, message: 'Provider disconnected' }, choices: [{ delta: { content: '' }, finish_reason: 'error' }] }))))
     .rejects.toThrow(/falhou no meio da resposta \(Provider disconnected\)/);
-  await expect(readChatStream(stream(delta({ content: 'Parte' }, 'length')))).rejects.toThrow(/limite de tamanho/);
+  // Cut by size, it waits for the price that comes last and says that asking again would end the same way.
+  const cut = readChatStream(stream(delta({ content: 'Parte' }, 'length') + frame({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 4, cost: 0.5 } }) + 'data: [DONE]\n\n'));
+  await expect(cut).rejects.toMatchObject({ message: expect.stringMatching(/limite de tamanho/), usage: { cost: 0.5 }, repeatable: false });
   await expect(readChatStream(stream(delta({ content: 'Parte' })))).rejects.toThrow(/antes da resposta completa/);
   await expect(readChatStream(stream('data: {"choices": [\n\n'))).rejects.toThrow(/incompleta/);
 });

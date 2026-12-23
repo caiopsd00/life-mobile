@@ -68,7 +68,8 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
       {!!action && <AssistantActionCard action={action} calendars={calendars} disabled={disabled}
         confirm={approval => decideAction(message, approval)} deny={() => decideAction(message, null)} viewEvent={viewEvent} review={review}
         updateReview={next => updateReview(message.id, next)} />}
-      {!!message.batch && <AssistantBatchCard batch={message.batch} disabled={disabled || !!working}
+      {/* A new card once the answer ends: what the model corrected on the way comes marked like the rest. */}
+      {!!message.batch && <AssistantBatchCard key={working ? 'preparing' : 'ready'} batch={message.batch} disabled={disabled || !!working}
         approve={indexes => decideBatch(message, indexes)} deny={() => decideBatch(message, null)} />}
       {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
       {!!message.cost && !working && <Txt muted size={11}>{costLine(message.cost)}</Txt>}
@@ -169,7 +170,7 @@ function costDetails(cost: MessageCost) {
     `Entrada: ${thousands(usage.prompt)} tokens${usage.cached ? ` (${thousands(usage.cached)} do cache)` : ''}`,
     `Saída: ${thousands(usage.completion)} tokens${usage.reasoning ? ` (${thousands(usage.reasoning)} de raciocínio)` : ''}`,
     `${cost.steps} chamada${cost.steps === 1 ? '' : 's'} ao modelo${cost.provider ? ` via ${cost.provider}` : ''}`,
-    cost.compaction ? `Resumo do histórico (${shortModel(cost.compaction.model)}): ${cost.compaction.cost === null ? 'custo indisponível' : formatCost(cost.compaction.cost)}` : '',
+    cost.compaction ? `Resumo do histórico (${shortModel(cost.compaction.model)}${cost.compaction.failed ? ', não concluído' : ''}): ${cost.compaction.cost === null ? 'custo indisponível' : formatCost(cost.compaction.cost)}` : '',
     usage.cost === null ? 'O provedor não informou o preço de alguma chamada.' : '',
   ].filter(Boolean).join('\n');
 }
