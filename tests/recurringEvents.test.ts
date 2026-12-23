@@ -2,7 +2,7 @@ import { strToU8 } from 'fflate';
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { parseCalendarFile } from '../src/model/calendarImport';
-import { freshEntry, nextOccurrence, occurrences, occurrenceStatusKey, type Entry } from '../src/model';
+import { freshEntry, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
 import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/model/recurringEvents';
 import { alertJobs } from './support/alerts';
 
@@ -138,6 +138,25 @@ END:VCALENDAR`));
     const moved = recurringOccurrence(edited, '2027-01-04')!;
     expect(edited.occurrenceStatuses?.[occurrenceStatusKey(moved)!]).toBe('done');
   });
+});
+
+it('mantém a quantidade de vezes, os dias tirados e o que cada ocorrência mudou à parte, qualquer que seja a ocorrência aberta', () => {
+  const series = withCountedUntil(diary({ frequency: 'weekly', weekdays: [6], count: 5, until: '', recurrenceRange: { excluded: [+at('2027-01-16T09:00')] } }));
+  const apart: Entry = { ...diary({ frequency: 'none', until: '', offsets: [45] }), id: 'apart', icalParentId: 'series', recurrenceId: +at('2027-01-23T09:00'),
+    startDay: '2027-01-23', endDay: '2027-01-23' };
+  const master = { ...series, recurrenceRange: { excluded: [...series.recurrenceRange!.excluded!, apart.recurrenceId!] } };
+  const second = recurringOccurrence(master, '2027-01-09')!;
+  // O editor conta de novo o fim a partir da ocorrência aberta, e a proposta do chat volta do banco como objeto novo.
+  const edit = (fields: Partial<Entry>) => JSON.parse(JSON.stringify(withCountedUntil({ ...occurrenceDraft(master, second), ...fields }))) as Entry;
+  const shown = (scope: 'all' | 'following', fields: Partial<Entry>) =>
+    projection(change(master, { scope, occurrence: second, edited: edit(fields), newId: 'next' }, [apart]).updates, '2027-01-01', '2027-03-01').map(([start]) => start);
+  expect(shown('all', { title: 'Fisioterapia' })).toEqual(['02 09:00', '09 09:00', '23 09:00', '30 09:00']);
+  expect(shown('all', { startDay: '2027-01-10', endDay: '2027-01-10' })).toEqual(['03 09:00', '10 09:00', '24 09:00', '31 09:00']);
+  expect(shown('following', { startTime: '15:00', endTime: '16:00' })).toEqual(['02 09:00', '09 15:00', '23 15:00', '30 15:00']);
+  // Com repetição nova, a quantidade vale desde o começo da série.
+  expect(shown('all', { weekdays: [3, 6] })).toEqual(['02 09:00', '06 09:00', '09 09:00', '13 09:00', '16 09:00', '23 09:00']);
+  expect(change(master, { scope: 'all', occurrence: second, edited: edit({ title: 'Fisioterapia' }) }, [apart]).updates.find(entry => entry.id === 'apart'))
+    .toMatchObject({ title: 'Fisioterapia', offsets: [45] });
 });
 
 it('move um compromisso arrastado mantendo a duração, inclusive para outro dia', () => {

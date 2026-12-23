@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { editImportedTiming } from './icalSchedule';
 import {
-  dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, recurrenceInstant, recurrencePointFor, repeats,
+  countedUntil, dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, recurrenceInstant, recurrencePointFor, repeats,
   shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
 } from './index';
 
@@ -79,10 +79,14 @@ const recurrenceFields = (entry: Entry) => ({ frequency: entry.frequency, interv
   count: entry.count, monthlyWeek: entry.monthlyWeek });
 const noRecurrence = { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } as const satisfies Partial<Entry>;
 
-/** Whether the repetition draws other days. A count alone does not: `until` already keeps the date of its last occurrence. */
+/**
+ * Whether the repetition draws other days. A count alone does not: `until` already keeps the date of its last occurrence.
+ * With the same count, `until` says nothing either: it was counted from the opened occurrence, not from the series' start.
+ */
 function changedRule(original: Entry, edited: Entry, keepImportedRepeat: boolean) {
   if (original.icalSeries) return !keepImportedRepeat;
-  const days = (entry: Entry) => JSON.stringify({ ...recurrenceFields(entry), count: undefined });
+  const counted = !!original.count && original.count === edited.count;
+  const days = (entry: Entry) => JSON.stringify({ ...recurrenceFields(entry), count: undefined, ...(counted ? { until: '' } : {}) });
   return days(original) !== days(edited);
 }
 
@@ -130,9 +134,8 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
     recurrenceShift: newRule ? undefined : recurrenceShift,
   };
   next.occurrenceStatuses = moveStatusKeys({ ...series, occurrenceStatuses: edited.occurrenceStatuses }, startDelta, next.allDay, next.zone);
-  if (!newRule && next.until && startDelta) {
-    next.until = calendarDate(next.until, Math.round(midnight(next.startDay).diff(midnight(series.startDay), 'days').days));
-  }
+  if (newRule) next.until = countedUntil(next) ?? next.until;
+  else if (series.until) next.until = calendarDate(series.until, Math.round(midnight(next.startDay).diff(midnight(series.startDay), 'days').days));
   if (newRule && next.until && next.until < next.startDay) throw new Error('O fim da repetição ficou antes do início da série.');
   return { next, newRule, changedTiming };
 }
@@ -146,7 +149,9 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   if (!edited && scope === 'all') return { updates, deletes: [series.id, ...children.map(entry => entry.id)] };
 
   const reference = occurrenceDraft(original, occurrence, child ? series : undefined);
-  const changes = edited ? Object.fromEntries(Object.entries(edited).filter(([key, value]) => value !== reference[key as keyof Entry])) : {};
+  // By content: a proposal approved in the chat comes back from the database with every list and object made anew.
+  const changes = edited ? Object.fromEntries(Object.entries(edited).filter(([key, value]) =>
+    JSON.stringify(value) !== JSON.stringify(reference[key as keyof Entry]))) : {};
   if (edited && !Object.keys(changes).length && (!series.icalSeries || keepImportedRepeat)) return { updates, deletes };
 
   if (scope === 'this') {
