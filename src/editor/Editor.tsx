@@ -27,7 +27,7 @@ import { editImportedTiming } from '../model/icalSchedule';
 import {
   alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
-  type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, scheduleStandaloneAlarm, standaloneWeekdays,
+  type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, alarmToSave, standaloneWeekdays,
   timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
@@ -198,9 +198,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const upcomingRing = snooze?.at ?? (savedAlarm && original.enabled ? nextAlarmFiring(original, alarmNow)?.at : undefined);
   // Filing the alarm in a group leaves it on or off, as it was.
   const groupOnly = isAlarm && existing && !proposal && onlyGroupChanged(initial, edited);
-  // What the alarm will do once saved: saving switches it on and moves a past one-time alarm forward.
-  const nextRing = groupOnly ? nextAlarmFiring(original, alarmNow)?.at : isAlarm ? (nextAlarmFiring({ ...draft, enabled: true }, alarmNow)
-    ?? nextAlarmFiring(scheduleStandaloneAlarm({ ...draft, enabled: true }, alarmNow), alarmNow))?.at : undefined;
+  // What the alarm will do once saved: saving switches it on. A proposal keeps the date the Assistant gave it.
+  const nextRing = groupOnly ? nextAlarmFiring(original, alarmNow)?.at : isAlarm
+    ? nextAlarmFiring(proposal ? { ...draft, enabled: true } : alarmToSave({ ...draft, enabled: true }, original, !existing, alarmNow), alarmNow)?.at : undefined;
   const attendance = attendanceFor(draft);
   const awayForGoogle = draft.kind === 'away' && (newOutOfOffice || strandedInGoogle) && !!calendar?.googleSource;
   const canPublish = !proposal && (!existing || strandedInGoogle) && (draft.kind === 'event' && !!calendar?.googleWritable ||
@@ -299,10 +299,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       ...(entry.alarms && { alarms: entry.alarms.map(alarm => alarm.alarmGroup === undefined ? alarm
         : { ...alarm, alarmGroup: alarmGroupName(alarm.alarmGroup) }) }),
       ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal || review ? {} : { enabled: true }) } : {}) };
-    const passed = timed.frequency === 'none' && +DateTime.fromISO(`${timed.startDay}T${timed.startTime}`, { zone: timed.zone }) <= Date.now();
-    const reschedule = !proposal && isAlarm && !groupOnly && (!existing || passed || timed.startTime !== original.startTime || timed.frequency !== original.frequency
-      || timed.weekdays.join(',') !== original.weekdays.join(','));
-    const normalized = withCountedUntil(reschedule ? scheduleStandaloneAlarm(timed) : timed);
+    const normalized = withCountedUntil(!proposal && isAlarm && !groupOnly ? alarmToSave(timed, original, !existing) : timed);
     const invalid = validateEntry(scoped || proposal?.occurrenceOnly ? { ...normalized, until: '' } : normalized);
     const unassigned = existing && original.calendarId === null && normalized.calendarId === null;
     if (invalid || (!isAlarm && !calendar && !unassigned)) { setError(invalid || 'Selecione uma agenda.'); return; }

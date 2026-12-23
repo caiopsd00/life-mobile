@@ -6,7 +6,7 @@ import { editImportedTiming } from '../src/model/icalSchedule';
 import { moveException } from '../src/model/recurringEvents';
 import {
   alarmPauseFor, appearsInTimeline, changeEntryAlert, entryAlerts, freshEntry, hasAlarm, legacyEntry, maxRingMinutes, maxSnooze, newEventAlarm,
-  nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry,
+  alarmToSave, nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry,
 } from '../src/model';
 import { alertJobs } from './support/alerts';
 
@@ -172,6 +172,25 @@ it('agenda despertadores avulsos no próximo horário escolhido sem cadastrar ag
   expect(jobs[0]).toMatchObject({ at: +at('2027-01-07T07:00'), alarmAt: +at('2027-01-07T09:00') });
   expect(jobs[1]).toMatchObject({ at: +at('2027-01-07T09:00'), mode: 'alarm' });
   expect(scheduleStandaloneAlarm({ ...standalone, frequency: 'none', weekdays: [] }, now).startDay).toBe('2027-01-05');
+});
+
+it('o despertador salvo com outra hora toca no próximo horário, e o que tem data marcada fica na data', () => {
+  const now = at('2027-01-07T22:00');
+  const alarm = (startDay: string, startTime: string, more: Partial<Entry> = {}): Entry =>
+    ({ ...event, kind: 'alarm', calendarId: null, mode: 'alarm', frequency: 'none', weekdays: [], startDay, endDay: startDay, startTime, endTime: startTime, ...more });
+  const saved = (original: Entry, change: Partial<Entry>, created = false) => { const { startDay, startTime, frequency } = alarmToSave({ ...original, ...change }, original, created, now); return [startDay, startTime, frequency]; };
+  const tomorrow = alarm('2027-01-08', '07:00');
+  expect(saved(tomorrow, { startTime: '23:00' })).toEqual(['2027-01-07', '23:00', 'none']);
+  expect(saved(tomorrow, { startTime: '06:00' })).toEqual(['2027-01-08', '06:00', 'none']);
+  // Set for a date by the Assistant or "1 h antes" of an event: another time, or a copy of it, keeps that date.
+  const dated = alarm('2027-01-12', '09:00');
+  expect(saved(dated, { startTime: '10:00' })).toEqual(['2027-01-12', '10:00', 'none']);
+  expect(saved(dated, {}, true)).toEqual(['2027-01-12', '09:00', 'none']);
+  expect(saved(dated, { title: 'Outro nome' })).toEqual(['2027-01-12', '09:00', 'none']);
+  // Repeating, it starts from its next day; no longer repeating, or with the date past, from its next time.
+  expect(saved(dated, { frequency: 'weekly', weekdays: [5] })).toEqual(['2027-01-08', '09:00', 'weekly']);
+  expect(saved(alarm('2027-01-04', '07:00', { frequency: 'weekly', weekdays: [1] }), { frequency: 'none', weekdays: [] })).toEqual(['2027-01-08', '07:00', 'none']);
+  expect(saved(alarm('2027-01-05', '07:00'), {})).toEqual(['2027-01-08', '07:00', 'none']);
 });
 
 it('seleciona o início e o fim da pausa no mesmo calendário', () => {

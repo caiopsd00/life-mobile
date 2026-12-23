@@ -25,6 +25,19 @@ export function scheduleStandaloneAlarm(entry: Entry, now: DateTime = DateTime.l
   return { ...entry, startDay, endDay: startDay, weekdays, frequency: weekdays.length ? 'weekly' : 'none', interval: 1, until: '', alarmOffset: 0 };
 }
 
+/**
+ * A clock alarm as saving it leaves it, also for its editor to say when it rings. A new time, other days or a time already
+ * past start it again from its next ring; a one-time alarm set for a later date keeps the date, which the editor only shows.
+ */
+export function alarmToSave(entry: Entry, original: Entry, created: boolean, now: DateTime = DateTime.local()): Entry {
+  const passed = entry.frequency === 'none' && +zoned(entry.startDay, entry.startTime, entry.zone) <= +now;
+  if (!created && !passed && entry.startTime === original.startTime && entry.frequency === original.frequency
+    && entry.weekdays.join() === original.weekdays.join()) return entry;
+  const next = scheduleStandaloneAlarm(entry, now);
+  const dated = next.frequency === 'none' && original.frequency === 'none' && original.startDay > scheduleStandaloneAlarm(original, now).startDay;
+  return dated ? { ...next, startDay: original.startDay, endDay: original.startDay } : next;
+}
+
 const alertReserve = 32;
 // Agenda reminders only plan the next five weeks. A yearly series used to keep 32
 // years of jobs, which made the native queue large and slow to rewrite. The plan
