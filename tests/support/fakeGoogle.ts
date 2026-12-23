@@ -1,0 +1,169 @@
+import ICAL from 'ical.js';
+import { DateTime } from 'luxon';
+import type { GoogleCalendar, GoogleDate, GoogleEvent } from '../../src/googleCalendar/types';
+
+type Sent = { method: string; path: string; query: Record<string, string>; body?: Record<string, unknown>; account?: string };
+/** What happens to a request instead of the usual: no network, the answer lost on the way back, or Google's refusal. */
+type Outcome = 'offline' | 'lost' | { status: number; reason: string } | ((request: Sent) => unknown);
+type Stored = { info: GoogleCalendar & { accounts?: string[] }; events: Map<string, { event: GoogleEvent; seq: number }> };
+
+export const zone = 'America/Sao_Paulo';
+export const at = (day: string, time: string, timeZone = zone): GoogleDate =>
+  ({ dateTime: DateTime.fromISO(`${day}T${time}`, { zone: timeZone }).toISO({ suppressMilliseconds: true })!, timeZone });
+const instant = (when: GoogleDate) => when.dateTime ? DateTime.fromISO(when.dateTime) : DateTime.fromISO(when.date!, { zone });
+const stamp = (when: DateTime, allDay: boolean) => allDay ? when.toFormat('yyyyMMdd') : when.toUTC().toFormat("yyyyMMdd'T'HHmmss'Z'");
+const refusal = (status: number, reason: string) => Response.json({ error: { errors: [{ reason }] } }, { status });
+
+/**
+ * A Google Calendar in memory with what its API documents and the Life relies on: sync cursors, partial PATCH, the caller's
+ * own ids (409), an occurrence addressed by its series and original start, move, and which writes e-mail the guests.
+ */
+export class FakeGoogle {
+  private seq = 1;
+  private oldest = 0;
+  private readonly calendars: Map<string, Stored>;
+  readonly requests: Sent[] = [];
+  readonly emails: string[] = [];
+  private readonly rules: { match: (request: Sent) => boolean; outcome: Outcome; times: number }[] = [];
+  constructor(...calendars: Stored['info'][]) {
+    this.calendars = new Map(calendars.map(info => [info.id, { info: { timeZone: zone, accessRole: 'owner', defaultReminders: [], ...info }, events: new Map() }]));
+  }
+  put(calendarId: string, event: GoogleEvent) {
+    const saved: GoogleEvent = { status: 'confirmed', iCalUID: `${event.id}@google.com`, organizer: { email: calendarId, self: true } as GoogleEvent['organizer'],
+      reminders: { useDefault: true }, ...event, etag: `"${++this.seq}"` };
+    this.calendars.get(calendarId)!.events.set(event.id, { event: saved, seq: this.seq });
+    return saved;
+  }
+  /** The next `times` requests that match go wrong; what is returned undoes it. */
+  fail(outcome: Outcome, match: (request: Sent) => boolean = () => true, times = Infinity) {
+    const rule = { match, outcome, times };
+    this.rules.push(rule);
+    return () => { rule.times = 0; };
+  }
+  expireCursors() { this.oldest = ++this.seq; }
+  writes() { return this.requests.filter(item => item.method !== 'GET'); }
+  calendar(id: string) { return this.calendars.get(id)!.info; }
+
+  private occurrences(series: GoogleEvent, from: DateTime, to: DateTime) {
+    const start = instant(series.start!).setZone(series.start!.timeZone ?? zone);
+    const length = +instant(series.end!) - +instant(series.start!);
+    const rule = series.recurrence?.find(line => line.startsWith('RRULE:'));
+    const [, day, time] = /;UNTIL=(\d{8})(T\d{6}Z)?/.exec(rule ?? '') ?? [];
+    const last = !day ? Infinity : time ? +DateTime.fromFormat(day + time, "yyyyMMdd'T'HHmmss'Z'", { zone: 'utc' })
+      : +DateTime.fromFormat(day, 'yyyyMMdd', { zone: start.zone }).endOf('day');
+    const excluded = new Set((series.recurrence ?? []).filter(line => line.startsWith('EXDATE')).flatMap(line => line.split(':')[1].split(',')));
+    // As Google: the series' own start always shows, even outside its rule.
+    const starts = new Map([[+start, start]]);
+    if (rule) {
+      const iterator = ICAL.Recur.fromString(rule.slice(6).replace(/;UNTIL=[^;]*/, '')).iterator(ICAL.Time.fromDateTimeString(start.toFormat("yyyy-MM-dd'T'HH:mm:ss")));
+      for (let next = iterator.next(), steps = 0; next && steps < 500; next = iterator.next(), steps++) {
+        const value = DateTime.fromISO(next.toString(), { zone: start.zone });
+        if (+value > last || +value >= +to) break;
+        starts.set(+value, value);
+      }
+    }
+    return [...starts.values()].filter(value => +value <= last && +value < +to && +value + length > +from
+      && !excluded.has(value.toFormat("yyyyMMdd'T'HHmmss")) && !excluded.has(stamp(value, false))).map(value => ({ start: value, end: value.plus(length) }));
+  }
+  /** What Google Agenda draws between two days: "day time title". */
+  shows(calendarId: string, from: string, to: string) {
+    const events = [...this.calendars.get(calendarId)!.events.values()].map(item => item.event);
+    const [begin, end] = [from, to].map(day => DateTime.fromISO(day, { zone }));
+    return events.filter(event => event.status !== 'cancelled').flatMap(event => {
+      if (event.recurringEventId) return [{ start: instant(event.start!), title: event.summary }];
+      const apart = new Set(events.filter(item => item.recurringEventId === event.id).map(item => +instant(item.originalStartTime!)));
+      return this.occurrences(event, begin, end).filter(item => !apart.has(+item.start)).map(item => ({ start: item.start, title: event.summary }));
+    }).filter(item => +item.start >= +begin && +item.start < +end).sort((a, b) => +a.start - +b.start)
+      .map(item => `${item.start.setZone(zone).toFormat('yyyy-MM-dd HH:mm')} ${item.title}`);
+  }
+  private occurrence(calendarId: string, id: string): GoogleEvent | undefined {
+    const [, seriesId, day] = /^(.+)_(\d{8})(?:T\d{6}Z)?$/.exec(id) ?? [];
+    const series = seriesId && this.calendars.get(calendarId)!.events.get(seriesId)?.event;
+    if (!series || series.status === 'cancelled') return undefined;
+    const allDay = !!series.start!.date;
+    const around = DateTime.fromFormat(day, 'yyyyMMdd', { zone: 'utc' });
+    const found = this.occurrences(series, around.minus({ days: 1 }), around.plus({ days: 2 })).find(item => `${seriesId}_${stamp(item.start, allDay)}` === id);
+    if (!found) return undefined;
+    const when = (value: DateTime): GoogleDate => allDay ? { date: value.toISODate()! } : { dateTime: value.toISO({ suppressMilliseconds: true })!, timeZone: series.start!.timeZone };
+    const { recurrence: _recurrence, ...inherited } = series;
+    return { ...inherited, id, recurringEventId: seriesId, originalStartTime: when(found.start), start: when(found.start), end: when(found.end) };
+  }
+  private email(calendarId: string, event: GoogleEvent, what: string) {
+    for (const guest of event.attendees ?? []) if (guest.email !== calendarId && !guest.self) this.emails.push(`${what} ${guest.email}: ${event.summary}`);
+  }
+
+  fetch = async (input: unknown, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const request: Sent = { method: init.method ?? 'GET', path: decodeURIComponent(url.pathname.replace('/calendar/v3', '')), query: Object.fromEntries(url.searchParams),
+      body: init.body ? JSON.parse(String(init.body)) : undefined, account: (init.headers as Record<string, string> | undefined)?.Authorization?.split(':')[1] };
+    this.requests.push(request);
+    const rule = this.rules.find(item => item.times > 0 && item.match(request));
+    if (rule) rule.times--;
+    if (rule?.outcome === 'offline') throw new TypeError('Network request failed');
+    if (typeof rule?.outcome === 'function') await rule.outcome(request);
+    else if (typeof rule?.outcome === 'object') return refusal(rule.outcome.status, rule.outcome.reason);
+    const response = this.answer(request);
+    if (rule?.outcome === 'lost') throw new TypeError('Network request failed');
+    return response;
+  };
+  private answer({ method, path, query, body, account }: Sent): Response {
+    if (path === '/users/me/calendarList') {
+      return Response.json({ items: [...this.calendars.values()].filter(({ info }) => !info.accounts || info.accounts.includes(account ?? '')).map(({ info }) => ({ ...info, primary: info.id === account || undefined })) });
+    }
+    if (path === '/colors') return Response.json({ event: {} });
+    const [, calendarId, eventId, extra] = /^\/calendars\/([^/]+)\/events(?:\/([^/]+))?(?:\/(move|instances))?$/.exec(path) ?? [];
+    const calendar = this.calendars.get(calendarId);
+    if (!calendar) return refusal(404, 'notFound');
+    if (method !== 'GET' && !['owner', 'writer'].includes(calendar.info.accessRole!)) return refusal(403, 'forbidden');
+    if (!eventId && method === 'GET') {
+      const since = query.syncToken ? Number(query.syncToken) : 0;
+      if (query.syncToken && since < this.oldest) return refusal(410, 'fullSyncRequired');
+      const items = [...calendar.events.values()].filter(item => item.seq > since && (query.syncToken || item.event.status !== 'cancelled' || item.event.recurringEventId));
+      return Response.json({ items: items.map(item => item.event), nextSyncToken: String(this.seq) });
+    }
+    if (!eventId) {
+      const created = body as GoogleEvent;
+      if (calendar.events.has(created.id)) return refusal(409, 'duplicate');
+      const event = this.put(calendarId, created);
+      if (query.sendUpdates === 'all') this.email(calendarId, event, 'convite');
+      return Response.json(event);
+    }
+    const stored = calendar.events.get(eventId)?.event;
+    if (extra === 'instances') return Response.json({ items: [] });
+    if (extra === 'move') {
+      if (!stored || stored.status === 'cancelled') return refusal(404, 'notFound');
+      const target = this.calendars.get(query.destination)!;
+      for (const [id, item] of [...calendar.events]) if (id === eventId || item.event.recurringEventId === eventId) {
+        calendar.events.set(id, { event: { id, status: 'cancelled' }, seq: ++this.seq });
+        target.events.set(id, { event: { ...item.event, organizer: { email: query.destination, self: true } as GoogleEvent['organizer'] }, seq: ++this.seq });
+      }
+      return Response.json(target.events.get(eventId)!.event);
+    }
+    const current = stored ?? this.occurrence(calendarId, eventId);
+    if (!current) return refusal(404, 'notFound');
+    if (method === 'GET') return Response.json(current);
+    if (method === 'DELETE') {
+      if (current.status === 'cancelled') return refusal(410, 'deleted');
+      if (query.sendUpdates === 'all') this.email(calendarId, current, 'cancelamento');
+      const { recurringEventId, originalStartTime } = current;
+      calendar.events.set(eventId, { event: { id: eventId, status: 'cancelled', ...(recurringEventId ? { recurringEventId, originalStartTime } : {}) }, seq: ++this.seq });
+      if (!recurringEventId) for (const [id, item] of [...calendar.events]) if (item.event.recurringEventId === eventId) calendar.events.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    if (current.status === 'cancelled') return refusal(404, 'notFound');
+    const next: Record<string, unknown> = structuredClone(current);
+    for (const [key, value] of Object.entries(body ?? {})) {
+      if (key === 'attendeesOmitted') continue;
+      if (value === null) delete next[key];
+      else if (key === 'attendees' && body!.attendeesOmitted) {
+        const [answer] = value as NonNullable<GoogleEvent['attendees']>;
+        next.attendees = current.attendees?.map(guest => guest.email === answer.email ? { ...guest, ...answer } : guest);
+      } else if (key === 'start' || key === 'end') {
+        next[key] = Object.fromEntries(Object.entries({ ...next[key] as object, ...value as object }).filter(([, part]) => part !== null));
+      } else next[key] = value;
+    }
+    const saved = this.put(calendarId, next as GoogleEvent);
+    if (query.sendUpdates === 'all') this.email(calendarId, saved, 'alteração');
+    return Response.json(saved);
+  }
+}

@@ -4,7 +4,7 @@ import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import type { GoogleCreateBody } from '../googleCalendar/create';
 import { guestEmails } from '../model/guests';
 import { googleEditBlock } from '../googleCalendar/rights';
-import { continuedFrom, endedBefore, googleInstanceId, googleOccurrenceEntryId } from '../googleCalendar/recurring';
+import { continuedFrom, endedBefore, googleInstanceId, googleOccurrenceEntryId, movedRule } from '../googleCalendar/recurring';
 import { googleSchedule } from '../googleCalendar/schedule';
 import {
   editableGoogleFields, editReachesGoogle, effectiveReminders, googleFieldChanges, googleGuestEmails, googleGuestList, googleGuestPermissions,
@@ -168,7 +168,8 @@ async function queueContinuation({ db, action, series, edited, remote, defaults,
   const emailReminders = creation.emailReminders ?? effectiveReminders(remote.reminders, defaults)
     .flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
   await queueCreation(db, { ...creation, googleAlertOverride: false, emailReminders }, { inviteEmail: sender, schedule: {
-    start: schedule.start, end: schedule.end, recurrence: newRule ? schedule.recurrence ?? [] : continuedFrom(remote.recurrence ?? [], before),
+    start: schedule.start, end: schedule.end, recurrence: newRule ? schedule.recurrence ?? []
+      : movedRule(continuedFrom(remote.recurrence ?? [], before), cutStart.setZone(series.zone).toISODate()!, edited.startDay),
     ...(colorId ? { colorId } : {}), ...carriedOver(remote, edited),
   } });
 }

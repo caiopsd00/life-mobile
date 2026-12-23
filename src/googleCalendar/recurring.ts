@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { calendarOccurrenceId } from '../model/calendarImport';
 import type { RecurrencePoint } from '../model';
-import type { GoogleEvent } from './types';
+import type { GoogleDate, GoogleEvent } from './types';
 
 /**
  * Edits of one occurrence, or of an occurrence and the ones after it, in a Google series, done as Google Agenda
@@ -36,6 +36,45 @@ export function continuedFrom(recurrence: string[], before: number) {
   return recurrence.map(line => isRule(line)
     ? line.replace(/([:;])COUNT=(\d+)/i, (_, mark: string, count: string) => `${mark}COUNT=${Math.max(1, Number(count) - before)}`) : line);
 }
+
+const weekdays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+const rulePart = (line: string, name: string) => line.match(new RegExp(`[:;]${name}=([^;]*)`, 'i'))?.[1];
+const withPart = (line: string, name: string, value: string | number) => line.replace(new RegExp(`([:;]${name}=)[^;]*`, 'i'), (_, mark: string) => `${mark}${value}`);
+
+/**
+ * The series' rules once its first day goes from one date to another, as the Life draws the series then: the days of the
+ * week, the day or week of the month and the end date go along. Throws for a rule that does not say where it would go.
+ */
+export function movedRule(recurrence: string[], from: string, to: string) {
+  const [before, start] = [from, to].map(day => DateTime.fromISO(day, { zone: 'utc' }));
+  const days = Math.round(start.diff(before, 'days').days);
+  if (!days) return recurrence;
+  const weekday = (name: string) => weekdays[((weekdays.indexOf(name.toUpperCase()) + days) % 7 + 7) % 7];
+  return recurrence.map(line => {
+    if (!isRule(line)) {
+      return line.replace(/\d{8}(?=T\d{6}|,|\/|$)/g, day => DateTime.fromFormat(day, 'yyyyMMdd', { zone: 'utc' }).plus({ days }).toFormat('yyyyMMdd'));
+    }
+    const [byDay, byMonthDay, byMonth, until] = ['BYDAY', 'BYMONTHDAY', 'BYMONTH', 'UNTIL'].map(name => rulePart(line, name));
+    if (/[:;]BY(SETPOS|WEEKNO|YEARDAY)=/i.test(line) || [byMonthDay, byMonth].some(value => value !== undefined && !/^\d+$/.test(value))) {
+      throw new Error('Esta série tem uma repetição que não muda de dia sozinha. Escolha também a nova repetição.');
+    }
+    let moved = line;
+    if (byDay) {
+      // "The 2nd Friday" becomes the week of the new day; the 5th one exists only in some months, so it means the last.
+      const nth = (week: string) => (week.startsWith('-') && start.day + 7 > start.daysInMonth!) || start.day > 28 ? -1 : Math.ceil(start.day / 7);
+      moved = withPart(moved, 'BYDAY', byDay.split(',').map(item => item.replace(/^([+-]?\d+)?(\w\w)$/, (_, week: string | undefined, day: string) =>
+        `${week ? nth(week) : ''}${weekday(day)}`)).join(','));
+    }
+    if (byMonthDay) moved = withPart(moved, 'BYMONTHDAY', start.day);
+    if (byMonth) moved = withPart(moved, 'BYMONTH', start.month);
+    if (until) moved = withPart(moved, 'UNTIL', DateTime.fromFormat(until.slice(0, 8), 'yyyyMMdd', { zone: 'utc' }).plus({ days }).toFormat('yyyyMMdd') + until.slice(8));
+    return moved;
+  });
+}
+
+/** The day a Google series starts on, in the zone its rule counts the days in. */
+export const googleStartDay = (start?: GoogleDate) => start?.date
+  ?? (start?.dateTime ? DateTime.fromISO(start.dateTime, { zone: start.timeZone || undefined, setZone: !start.timeZone }).toISODate() ?? undefined : undefined);
 
 /**
  * Whether an occurrence kept apart from a series (an exception) starts after the series' end date. Google keeps

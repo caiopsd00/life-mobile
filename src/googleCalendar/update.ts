@@ -3,6 +3,7 @@ import { guestEmails } from '../model/guests';
 import type {
   GoogleAttendee, GoogleDate, GoogleEvent, GoogleEventFields, GooglePush, GooglePushJob, GoogleReminder, GoogleReminders, GoogleWhen,
 } from './types';
+import { googleStartDay, movedRule } from './recurring';
 import { googleSchedule } from './schedule';
 
 /**
@@ -65,7 +66,7 @@ export function editableGoogleFields(entry: Entry) {
     startDay: entry.startDay, startTime: entry.startTime, endDay: entry.endDay, endTime: entry.endTime,
     frequency: entry.frequency, interval: entry.interval, weekdays: entry.weekdays, until: entry.until,
     count: entry.count, monthlyWeek: entry.monthlyWeek,
-    icalSchedule: entry.icalSchedule, icalSeries: entry.icalSeries,
+    icalSchedule: entry.icalSchedule, icalSeries: entry.icalSeries, recurrenceShift: entry.recurrenceShift,
     busy: entry.busy, visibility: entry.visibility, meeting: entry.meeting,
   };
 }
@@ -269,6 +270,13 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
   const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) });
   if (fields && target.blocked) throw new Error(target.blocked);
   if (fields) {
+    // A series that goes to another day takes its rule along: Google would keep the old days of the week.
+    if (fields.start && !fields.recurrence && !prior.icalParentId) {
+      const waiting = pending.fields?.recurrence;
+      const day = waiting ? prior.startDay : googleStartDay(target.remote?.start);
+      const rule = waiting ?? target.remote?.recurrence;
+      if (rule?.length && day && day !== next.startDay) fields.recurrence = movedRule(rule, day, next.startDay);
+    }
     edited = true;
     entry = { ...entry, ...editableGoogleFields(next) };
     pending.fields = { ...pending.fields, ...fields };
