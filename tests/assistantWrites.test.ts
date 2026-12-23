@@ -1,0 +1,122 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DateTime } from 'luxon';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { prepareBatch, type BatchItem, type BatchTool } from '../src/assistant/batch';
+import type { GoogleEvent } from '../src/googleCalendar/types';
+import { projectGoogleCalendar } from '../src/googleCalendar/projection';
+import { freshEntry, occurrences, type Calendar, type Entry } from '../src/model';
+import { parseCalendarFile } from '../src/model/calendarImport';
+import { creationDefaults } from '../src/settings/creationDefaults';
+
+/** What a proposal approved in the chat leaves in the database, item by item. */
+
+vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
+vi.mock('expo-file-system', () => import('../server/phone/files'));
+
+const zone = 'America/Sao_Paulo';
+const scope = { profile: 'teste', account: 'openrouter' };
+const local: Calendar = { id: 'local', name: 'Pessoal', mode: 'silent', color: '#ffffff', visible: true };
+const folders: string[] = [];
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-03-01T06:00:00-03:00') }); });
+afterEach(() => { vi.useRealTimers(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+
+async function life() {
+  vi.resetModules();
+  const folder = mkdtempSync(join(tmpdir(), 'life-assistente-'));
+  folders.push(folder);
+  (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(folder);
+  const storage = await import('../src/storage');
+  await storage.saveCalendar(local);
+  let made = 0;
+  const records = async (...ids: string[]) => storage.loadAssistantRecords(ids);
+  return {
+    storage, records,
+    /** The proposals the model asks for, as the chat prepares them. */
+    async prepare(...asks: [BatchTool, Record<string, unknown>][]) {
+      const { calendars } = await storage.loadOverview();
+      const ids = asks.flatMap(([, input]) => (input.ids as string[] | undefined) ?? (input.items as { id?: string; alarms?: { copyFrom?: string }[] }[])
+        .flatMap(item => [item.id, ...(item.alarms ?? []).map(alarm => alarm.copyFrom)].filter(id => id !== undefined)));
+      const context = { now: DateTime.local({ zone }), calendars, defaults: creationDefaults(), newId: () => `novo-${++made}`, records: await records(...ids) };
+      const items = asks.flatMap(([tool, input]) => prepareBatch(tool, input, context));
+      const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+      await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta', batch: { state: 'pending', items } });
+      return { items, async approve(indexes = items.map((_, index) => index)) {
+        const { batch } = await storage.resolveAssistantBatch(scope, pending.id, indexes) as unknown as { batch: { items: BatchItem[] } };
+        return batch.items.map(item => item.outcome);
+      } };
+    },
+    async agenda(from = '2027-03-01', to = '2027-03-23') {
+      const entries = await storage.loadEntriesBetween(from, to, (await storage.loadOverview()).revision);
+      return entries.flatMap(entry => occurrences(entry, DateTime.fromISO(from, { zone }), DateTime.fromISO(to, { zone })))
+        .map(item => item.start.setZone(zone).toFormat('dd/MM HH:mm')).sort();
+    },
+  };
+}
+
+const event = (id: string, day: string, start: string, end: string, extra: Partial<Entry> = {}): Entry =>
+  ({ ...freshEntry(id, 'local', day), zone, title: id, startDay: day, endDay: day, startTime: start, endTime: end, ...extra });
+const alarm = (id: string, day: string, time: string): Entry =>
+  ({ ...freshEntry(id, null, day, 'alarm'), zone, title: id, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, frequency: 'none' });
+
+it('muda o horário da série inteira sem trazer de volta o dia tirado nem soltar o dia mudado à parte', async () => {
+  const { storage, prepare, agenda, records } = await life();
+  const at = (day: string) => +DateTime.fromISO(`${day}T07:00`, { zone });
+  await storage.saveEntry(event('academia', '2027-03-01', '07:00', '08:00', { frequency: 'weekly', weekdays: [1], recurrenceRange: { excluded: [at('2027-03-08'), at('2027-03-15')] } }));
+  await storage.saveEntry(event('mudada', '2027-03-15', '10:00', '11:00', { icalParentId: 'academia', recurrenceId: at('2027-03-15'), offsets: [45] }));
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:x', 'BEGIN:VEVENT', 'UID:aula', 'DTSTART;TZID=America/Sao_Paulo:20270302T100000',
+    'DTEND;TZID=America/Sao_Paulo:20270302T110000', 'RRULE:FREQ=WEEKLY;BYDAY=TU', 'SUMMARY:Aula', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const [imported] = parseCalendarFile('aulas.ics', new TextEncoder().encode(ics));
+  await storage.saveCalendar(imported.calendar);
+  const [aula] = imported.groups[0];
+  await storage.saveEntry(aula);
+  expect(await agenda()).toEqual(['01/03 07:00', '02/03 10:00', '09/03 10:00', '15/03 10:00', '16/03 10:00', '22/03 07:00']);
+  const { approve } = await prepare(['update_events', { items: [{ id: 'academia', startTime: '14:00' }, { id: aula.id, startTime: '16:00' }] }]);
+  expect(await approve()).toMatchObject([{ state: 'applied' }, { state: 'applied' }]);
+  expect(await agenda()).toEqual(['01/03 14:00', '02/03 16:00', '09/03 16:00', '15/03 17:00', '16/03 16:00', '22/03 14:00']);
+  expect((await records('mudada')).get('mudada')!.entry).toMatchObject({ icalParentId: 'academia', offsets: [45] });
+});
+
+it('não salva um despertador que já passou nem apaga o avulso que ia para um compromisso que não mudou', async () => {
+  const { storage, prepare, records } = await life();
+  const consulta = event('consulta', '2027-03-03', '15:00', '16:00');
+  for (const entry of [consulta, alarm('sair', '2027-03-03', '14:00'), alarm('ligar', '2027-03-01', '18:00')]) await storage.saveEntry(entry);
+  const { approve } = await prepare(
+    ['delete_records', { ids: ['sair'] }],
+    ['update_events', { items: [{ id: 'consulta', alarms: [{ copyFrom: 'sair', offset: 60 }] }] }],
+    ['create_alarms', { items: [{ title: 'Remédio', startTime: '14:00', weekdays: [] }] }],
+    ['update_alarms', { items: [{ id: 'ligar', startTime: '14:00' }] }]);
+  await storage.saveEntry({ ...consulta, location: 'Endereço novo' });
+  vi.setSystemTime(new Date('2027-03-01T14:05:00-03:00'));
+  expect(await approve()).toEqual([
+    { state: 'skipped', message: expect.stringMatching(/Mantido/) }, { state: 'failed', message: expect.stringMatching(/mudou depois/) },
+    { state: 'failed', message: expect.stringMatching(/já passou/) }, { state: 'failed', message: expect.stringMatching(/já passou/) },
+  ]);
+  const after = await records('consulta', 'sair', 'ligar');
+  expect(after.get('ligar')!.entry).toMatchObject({ startTime: '18:00', enabled: true });
+  expect((await storage.loadStandaloneAlarms()).map(item => item.id).sort()).toEqual(['ligar', 'sair']);
+  // With the commitment changed in the same approval, the alarm leaves its old place whatever the order of the items.
+  const again = await prepare(['delete_records', { ids: ['sair'] }], ['update_events', { items: [{ id: 'consulta', alarms: [{ copyFrom: 'sair', offset: 60 }] }] }]);
+  expect(await again.approve()).toMatchObject([{ state: 'applied' }, { state: 'applied' }]);
+  expect((await records('consulta', 'sair')).has('sair')).toBe(false);
+  expect((await records('consulta')).get('consulta')!.entry.alarms).toHaveLength(1);
+});
+
+it('liga o despertador de uma série do Google também no dia que o Google guarda à parte', async () => {
+  const { storage, prepare, records } = await life();
+  const source = { id: 'time@exemplo.com', summary: 'Time', timeZone: zone, accessRole: 'owner' as const, defaultReminders: [] };
+  const time = (day: string, hour: string) => ({ dateTime: `2027-03-${day}T${hour}:00-03:00`, timeZone: zone });
+  const events: GoogleEvent[] = [
+    { id: 'daily', iCalUID: 'daily@x', status: 'confirmed', summary: 'Daily', start: time('02', '09:00'), end: time('02', '09:30'), recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=TU'] },
+    { id: 'daily_20270309T120000Z', iCalUID: 'daily@x', status: 'confirmed', summary: 'Daily', recurringEventId: 'daily', originalStartTime: time('09', '09:00'),
+      start: time('09', '11:00'), end: time('09', '11:30') },
+  ];
+  const { calendar, entries } = projectGoogleCalendar(source, events);
+  await storage.saveGoogleSource({ id: source.id, email: 'eu@exemplo.com', rank: 1, token: 'cursor' }, calendar, { events, entries });
+  const [series, apart] = [entries.find(entry => entry.icalSeries)!, entries.find(entry => entry.icalParentId)!];
+  const { approve } = await prepare(['update_events', { items: [{ id: series.id, wake: true, alarmOffset: 20 }] }]);
+  expect(await approve()).toMatchObject([{ state: 'applied' }]);
+  const saved = await records(series.id, apart.id);
+  for (const { id } of [series, apart]) expect(saved.get(id)!.entry).toMatchObject({ mode: 'alarm', alarmOffset: 20 });
+});

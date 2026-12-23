@@ -6,6 +6,7 @@ import {
 } from '../assistant/actions';
 import { type ChatScope, pendingAssistantAction } from '../assistant/history';
 import { type Calendar, dayKey, repeats } from '../model';
+import { editImportedTiming } from '../model/icalSchedule';
 import { recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
 import { uiSlice } from '../shared/uiSlice';
 import { entrySeries, ordinaryWindow } from './entryQueries';
@@ -122,11 +123,11 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
       && occurrence.occurrenceKey === approval.occurrenceKey)) {
     throw new Error('O registro escolhido não corresponde ao pedido.');
   }
-  if (target.googleSource || target.googlePending) throw new Error('Edite ou exclua este compromisso pelo Google Agenda.');
+  if (target.googleSource || target.googlePending) throw new Error('Edite ou exclua este compromisso na Agenda do Life ou no Google Agenda.');
   const parent = target.icalParentId ? await assistantRow(db, target.icalParentId) : undefined;
   if (parent?.revision !== approval.parentRevision) throw new Error('A série mudou. Atualize a proposta antes de confirmar.');
   const series = parent ? decodeEntry(parent) : target;
-  if (series.googleSource || series.googlePending) throw new Error('Edite ou exclua esta série pelo Google Agenda.');
+  if (series.googleSource || series.googlePending) throw new Error('Edite ou exclua esta série na Agenda do Life ou no Google Agenda.');
   const seriesAction = kind === 'event' && (repeats(series) || !!parent);
   if (seriesAction && (!approval.scope || approval.scope !== 'all' && !approval.occurrenceDay && !parent)) {
     throw new Error('Escolha a data da ocorrência e quais eventos da série quer alterar.');
@@ -147,6 +148,9 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
     +DateTime.fromISO(`${edited.startDay}T${edited.startTime}`, { zone: edited.zone }) <= +now) {
     throw new Error('Escolha um horário futuro para o despertador.');
   }
+  if (seriesAction && approval.scope !== 'this' && action.changes?.status) {
+    throw new Error('Numa série, o status é de cada dia. Escolha “Este evento”.');
+  }
   if (seriesAction) {
     const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(series, approval.occurrenceDay, approval.occurrenceKey) : undefined;
     if (approval.scope !== 'all' && !occurrence && !parent) throw new Error('A ocorrência escolhida não está mais disponível.');
@@ -155,7 +159,7 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
       keepImportedRepeat: approval.edited?.keepImportedRepeat ?? action.changes?.frequency == null,
     });
   } else if (edited) {
-    await writeEntry(db, edited);
+    await writeEntry(db, editImportedTiming(target, edited));
   } else {
     await deleteEntryRow(db, target.id);
   }

@@ -2,7 +2,7 @@ import { DateTime, IANAZone } from 'luxon';
 import { defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, eventAlarms, validateAlarmSettings } from './alarmSettings';
 import { calendarNotifies } from './calendars';
 import { dayKey, isDay, isTime, today, zoned } from './dates';
-import { maxRepeatCount, monthlyWeekOptions } from './recurrence';
+import { maxRepeatCount, monthlyWeekOptions, nextOccurrence, repeats } from './recurrence';
 import type { Attendance, Calendar, Entry, EventStatus, GuestPermissions, Kind, Mode, Occurrence } from './types';
 
 export const maxNotificationAdvance = 28 * 24 * 60;
@@ -62,6 +62,21 @@ export function legacyEntry(entry: Entry): Entry {
 
 export const eventStatus = (entry: Entry, occurrence?: string): EventStatus =>
   (occurrence ? entry.occurrenceStatuses?.[occurrence] : undefined) ?? entry.status ?? 'pending';
+
+/**
+ * A commitment with its day and time read in the zone of `now`, the phone's unless told. Whole days are the same everywhere.
+ * A series that already began reads as its next occurrence does: its first one may be on the other side of a clock change.
+ */
+export function onClock(entry: Entry, now: DateTime = DateTime.local()): Entry {
+  const zone = now.zoneName ?? 'UTC';
+  if (entry.allDay || entry.kind === 'alarm' || entry.zone === zone) return entry;
+  const start = zoned(entry.startDay, entry.startTime, entry.zone);
+  const next = repeats(entry) && +start < +now ? nextOccurrence(entry, now)?.start : undefined;
+  const apart = next && next.setZone(zone).offset - next.setZone(entry.zone).offset;
+  const read = (time: DateTime) => apart === undefined ? time.setZone(zone) : time.setZone(zone, { keepLocalTime: true }).plus({ minutes: apart });
+  const [from, to] = [read(start), read(zoned(entry.endDay, entry.endTime, entry.zone))];
+  return { ...entry, zone, startDay: dayKey(from), startTime: from.toFormat('HH:mm'), endDay: dayKey(to), endTime: to.toFormat('HH:mm') };
+}
 
 export const occurrenceStatusKey = (item: Occurrence) =>
   item.entry.frequency !== 'none' || item.entry.icalSeries

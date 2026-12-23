@@ -6,7 +6,7 @@ import { alarmDuration } from '../alarms/alarmLabels';
 import { EntryEditor } from '../editor/Editor';
 import { editorBack } from '../editor/editorBack';
 import {
-  attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, repeats, skippedDays, weekdayLabels,
+  attendanceFor, canCreateIn, entryAlerts, eventAlarms, eventStatus, eventStatuses, frequencies, nextAlarmTime, onClock, repeats, skippedDays, weekdayLabels,
   type Calendar, type Entry,
 } from '../model';
 import { recurringScopes, type RecurringScope } from '../model/recurringEvents';
@@ -23,7 +23,8 @@ const dayLabel = (day: string) => DateTime.fromISO(day).toFormat('dd/MM/yyyy');
 const targetKey = (target: Target) => `${target.entry.id}|${target.occurrenceKey ?? ''}`;
 const onOff = (value: boolean) => value ? 'Sim' : 'Não';
 
-function EntryDetails({ entry, calendars, showExtra = false }: { entry: Entry; calendars: Calendar[]; showExtra?: boolean }) {
+function EntryDetails({ entry: saved, calendars, showExtra = false }: { entry: Entry; calendars: Calendar[]; showExtra?: boolean }) {
+  const entry = onClock(saved);
   const calendar = calendars.find(item => item.id === entry.calendarId);
   const alarm = entry.kind === 'alarm';
   const end = alarm || entry.allDay ? '' : ` → ${entry.endDay === entry.startDay ? '' : dayLabel(entry.endDay) + ' às '}${entry.endTime}`;
@@ -103,7 +104,7 @@ export function AssistantActionCard({ action, calendars, disabled, confirm, deny
       issue = errorMessage(error, 'Os dados desta alteração são inválidos.');
     }
   }
-  if (managed) issue = 'Este compromisso é gerenciado pelo Google Agenda. Abra o Google para editar ou excluir.';
+  if (managed) issue = 'Este compromisso é do Google Agenda. Edite ou exclua pela Agenda do Life ou pelo Google.';
   if (recurring && scope && scope !== 'all' && !canScopeOccurrence) issue = 'Peça novamente informando a data da ocorrência.';
   const reviewTarget = JSON.stringify([target && targetKey(target), target?.revision, parentRead.value?.revision, scope, selected?.id]);
   const edited = review?.target === reviewTarget ? review.edit : undefined;

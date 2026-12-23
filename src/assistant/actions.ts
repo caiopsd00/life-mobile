@@ -2,7 +2,8 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import {
   attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, freshEntry, isTime, maxAlarmAdvance, maxNotificationAdvance,
-  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, type Calendar, type Entry, type EventAlarm,
+  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, onClock, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
+  type Calendar, type Entry, type EventAlarm,
 } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { guestEmails, isGuestEmail } from '../model/guests';
@@ -166,10 +167,12 @@ export function reviewedProposal(base: Entry, edited?: ProposalEdit) {
   });
 }
 
-export function patchEvent(original: Entry, fields: Fields, calendar?: Calendar) {
+/** A commitment with the changes asked for. Their day and time are the phone's; the commitment keeps its own zone. */
+export function patchEvent(stored: Entry, fields: Fields, now: DateTime, calendar?: Calendar) {
   const { title, startDay, endDay, startTime, endTime, durationMinutes, allDay, location, description, guests, meeting,
     frequency, interval, weekdays, until, attendance, includeInTimeline, status, busy, visibility, color,
     notificationOffsets, wake, alarmOffset } = fields;
+  const original: Entry = { ...onClock(stored, now), zone: now.zoneName ?? 'UTC' };
   let next = { ...original };
   for (const [key, value] of Object.entries({ title, location, description, guests, meeting, frequency, interval, until,
     attendance, includeInTimeline, status, busy, visibility, color })) {
@@ -207,12 +210,23 @@ export function patchEvent(original: Entry, fields: Fields, calendar?: Calendar)
     next = { ...changeEntryAlert(next, calendar, 'alarm', true), alarmOffset,
       ...(next.alarms?.length ? { alarms: next.alarms.map(alarm => ({ ...alarm, alarmOffset })) } : {}) };
   }
-  if (notificationOffsets) next = { ...changeEntryAlert(next, calendar, 'notification', notificationOffsets.length > 0), offsets: unique(notificationOffsets) };
+  if (notificationOffsets) next = { ...changeEntryAlert(next, calendar, 'notification', notificationOffsets.length > 0), offsets: unique(notificationOffsets),
+    // As in the editor: an agenda that takes no changes keeps them in the Life, where the next sync would undo them.
+    ...(stored.googleSource ? { googleAlertOverride: !calendar?.googleWritable } : {}) };
   if (attendanceFor(next) === 'online') {
     if (includeInTimeline === true) invalid('O Cronograma aceita apenas compromissos presenciais.');
     next.includeInTimeline = false;
   }
-  return validateActionEntry(next);
+  if (until != null) next.count = undefined;
+  next = validateActionEntry(next);
+  // A series that ends after a number of times goes on ending after them with a new repetition.
+  if ([frequency, interval, weekdays].some(value => value != null)) next = withCountedUntil(next);
+  const retimed = [startDay, endDay, startTime, endTime, durationMinutes, allDay].some(value => value != null);
+  const own = next.allDay ? { ...next, zone: stored.zone } : retimed ? onClock(next, now.setZone(stored.zone))
+    : { ...next, zone: stored.zone, startDay: stored.startDay, startTime: stored.startTime, endDay: stored.endDay, endTime: stored.endTime };
+  // The days of a new repetition are the phone's: read in a zone where it starts on another day, they would be others.
+  const repeated = next.frequency !== 'none' && (frequency != null || weekdays != null);
+  return wasAllDay && !next.allDay || repeated && own.startDay !== next.startDay ? next : own;
 }
 
 export function patchAlarm(original: Entry, fields: Fields, now: DateTime, creating = false) {
@@ -269,7 +283,7 @@ export function makeAction(kind: Category, operation: Operation, input: Record<s
   const base = { ...freshEntry(id, null, date, kind), zone, startDay: date, endDay: dayKey(end), startTime, endTime: end.toFormat('HH:mm'),
     offsets: [], alarmOffset: kind === 'alarm' ? 0 : defaultAlarmAdvance, alarmNoticeOffset: defaultAlarmNotice };
   const entry = kind === 'alarm' ? patchAlarm({ ...base, title: 'Despertador', endDay: date, endTime: startTime }, changes, now, true)
-    : patchEvent({ ...base, mode: 'silent', status: 'pending', includeInTimeline: false }, changes);
+    : patchEvent({ ...base, mode: 'silent', status: 'pending', includeInTimeline: false }, changes, now);
   return { kind, operation, selector: {}, changes, entry };
 }
 
@@ -278,16 +292,19 @@ export function matchesTarget(entry: Entry, calendar: string | null, selector: S
     (!selector.targetCalendar || searchKey(calendar ?? '') === searchKey(selector.targetCalendar));
 }
 
+/** What an asked day and time find, both as the phone shows them. */
 export function targetOccurrences(entry: Entry, selector: Selector): { day: string; time: string; occurrenceDay?: string; occurrenceKey?: string; detail: Entry }[] {
-  if (!selector.targetDay) return selector.targetTime && selector.targetTime !== entry.startTime ? [] :
-    [{ day: entry.startDay, time: entry.startTime, detail: entry }];
-  const zone = entry.allDay ? DateTime.local().zone : entry.zone;
+  const shown = onClock(entry);
+  if (!selector.targetDay) return selector.targetTime && selector.targetTime !== shown.startTime ? [] :
+    [{ day: shown.startDay, time: shown.startTime, detail: entry }];
+  const zone = entry.kind === 'alarm' ? entry.zone : undefined;
   const from = DateTime.fromISO(selector.targetDay, { zone });
   const to = DateTime.fromISO(selector.throughDay ?? selector.targetDay, { zone }).plus({ days: 1 });
   return occurrences(entry.kind === 'alarm' && !entry.enabled ? { ...entry, enabled: true } : entry, from, to).flatMap(item => {
     const detail = occurrenceDraft(entry, item);
-    if (selector.targetTime && detail.startTime !== selector.targetTime) return [];
-    return [{ day: detail.startDay, time: detail.startTime, occurrenceDay: item.day,
+    const { startDay, startTime } = onClock(detail);
+    if (selector.targetTime && startTime !== selector.targetTime) return [];
+    return [{ day: startDay, time: startTime, occurrenceDay: item.day,
       occurrenceKey: entry.icalSchedule && !entry.allDay ? String(+item.start) : item.day, detail }];
   });
 }
@@ -295,7 +312,7 @@ export function targetOccurrences(entry: Entry, selector: Selector): { day: stri
 export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | undefined, approval: Approval, now: DateTime, calendar?: Calendar) {
   const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(target, approval.occurrenceDay, approval.occurrenceKey) : undefined;
   const base = action.kind === 'event' && (occurrence || parent) ? occurrenceDraft(target, occurrence || undefined, parent) : target;
-  return action.kind === 'alarm' ? patchAlarm(base, action.changes ?? {}, now) : patchEvent(base, action.changes ?? {}, calendar);
+  return action.kind === 'alarm' ? patchAlarm(base, action.changes ?? {}, now) : patchEvent(base, action.changes ?? {}, now, calendar);
 }
 
 export function preferredCalendar(calendars: Calendar[], hint?: string | null) {

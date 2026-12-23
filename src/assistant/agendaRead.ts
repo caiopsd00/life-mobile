@@ -2,11 +2,13 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import { calendarDefaults } from '../settings/creationDefaults';
 import {
-  alarmPauseFor, attendanceFor, calendarNotifies, canCreateIn, dayKey, entryAlerts, eventStatus, isTime, nextAlarmFiring, occurrences, preferredCreationCalendar,
+  alarmPauseFor, attendanceFor, calendarNotifies, canCreateIn, dayKey, entryAlerts, eventStatus, isTime, nextAlarmFiring, occurrences, occurrenceStatusKey, preferredCreationCalendar,
   repeats, type Calendar, type CreationDefaults, type Entry, type EventAlarm,
 } from '../model';
+import { entryEditBlock } from '../googleCalendar/rights';
 import { guestEmails } from '../model/guests';
 import { searchKey } from '../shared/text';
+import { uiSlice } from '../shared/uiSlice';
 import { day, optional, weekdayNames } from './fields';
 
 /**
@@ -106,7 +108,15 @@ const alarmSummary = (alarm: EventAlarm) => ({ offset: alarm.alarmOffset ?? null
   rampSeconds: alarm.rampSeconds ?? 0, noticeOffset: alarm.alarmNoticeOffset ?? null });
 const domainOf = (text: string) => text.trim().toLowerCase().replace(/^.*@/, '');
 
-export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
+/** What the user must do elsewhere to change a Google event, so the model neither refuses nor promises what the Life does not do. */
+function googleNote(entry: Entry, calendar?: Calendar) {
+  if (entry.googlePending) return 'aguardando envio ao Google';
+  if (!entry.googleSource) return undefined;
+  if (!calendar?.googleWritable || entryEditBlock(entry, calendar)) return 'título e horário mudam só no Google Agenda';
+  return entry.icalSeries ? 'data, horário e repetição da série mudam só pelo editor do Life' : undefined;
+}
+
+export async function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
   const kind = input.kind ?? 'all';
   const limit = input.limit ?? 50;
   const offset = input.offset ?? 0;
@@ -121,7 +131,9 @@ export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
     const start = DateTime.fromISO(from);
     const end = DateTime.fromISO(to).plus({ days: 1 });
     const found: { at: string; item: Record<string, unknown> }[] = [];
+    const slice = uiSlice();
     for (const entry of data.events) {
+      if (slice.due()) await slice.pause();
       if (entry.kind === 'alarm') continue;
       const calendar = entry.calendarId ? byId.get(entry.calendarId) : undefined;
       if (calendarFilter && searchKey(calendar?.name ?? '') !== calendarFilter) continue;
@@ -132,19 +144,22 @@ export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
       const guests = otherGuests(entry, calendar);
       if (input.withGuests != null && (guests.length > 0) !== input.withGuests) continue;
       if (input.guestDomain && !guests.some(email => email.endsWith(`@${domainOf(input.guestDomain!)}`))) continue;
+      const google = googleNote(entry, calendar);
       for (const occurrence of occurrences(entry, start, end)) {
         const startAt = occurrence.start.setZone(now.zone);
+        // The day goes with the time: both as the phone shows them, whatever the event's own zone.
+        const at = entry.allDay ? occurrence.day : dayKey(startAt);
         const startTime = entry.allDay ? '00:00' : startAt.toFormat('HH:mm');
         if (!entry.allDay && !inTime(startTime)) continue;
         if ((input.timeFrom || input.timeTo) && entry.allDay) continue;
         if (input.weekday && startAt.weekday !== input.weekday) continue;
-        const status = eventStatus(entry, occurrence.day);
+        const status = eventStatus(entry, occurrenceStatusKey(occurrence));
         if (input.status && status !== input.status) continue;
         const endAt = occurrence.end.setZone(now.zone);
-        found.push({ at: `${occurrence.day}T${startTime}`, item: {
+        found.push({ at: `${at}T${startTime}`, item: {
           id: entry.id, kind: entry.kind === 'away' ? 'outOfOffice' : 'event', title: entry.title,
-          day: occurrence.day, ...(entry.allDay ? { allDay: true, endDay: dayKey(endAt.minus({ days: 1 })) } : {
-            start: startTime, end: endAt.toFormat('HH:mm'), ...(dayKey(endAt) !== occurrence.day ? { endDay: dayKey(endAt) } : {}) }),
+          day: at, ...(entry.allDay ? { allDay: true, endDay: dayKey(endAt.minus({ days: 1 })) } : {
+            start: startTime, end: endAt.toFormat('HH:mm'), ...(dayKey(endAt) !== at ? { endDay: dayKey(endAt) } : {}) }),
           calendar: calendar?.name ?? null,
           ...(entry.location ? { location: entry.location } : {}),
           ...(entry.description && (input.withDescription || (terms.length && matchesWords(terms, [entry.description]))) ? { description: entry.description } : {}),
@@ -154,8 +169,7 @@ export function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
           ...(guests.length ? { guests: guestSummary(guests) } : {}),
           ...(entry.alarms?.length ? { alarms: entry.alarms.map(alarmSummary) } : {}),
           online: attendanceFor(entry) === 'online',
-          ...(entry.googleSource ? { google: 'título e horário mudam só no Google Agenda' } : {}),
-          ...(entry.googlePending ? { google: 'aguardando envio ao Google' } : {}),
+          ...(google ? { google } : {}),
         } });
       }
     }
@@ -237,7 +251,8 @@ export function freeTime(input: FreeTimeInput, data: Pick<Lookup, 'events' | 'ca
     if (key < dayKey(now)) continue;
     const free: string[] = [];
     for (const [busyStart, busyEnd] of (busy.get(key) ?? []).sort((a, b) => a[0] - b[0])) {
-      if (busyStart - open >= minimum && busyStart <= dayEnd) free.push(`${timeOf(open)}-${timeOf(Math.min(busyStart, dayEnd))}`);
+      const until = Math.min(busyStart, dayEnd);
+      if (until - open >= minimum) free.push(`${timeOf(open)}-${timeOf(until)}`);
       open = Math.max(open, busyEnd);
     }
     if (dayEnd - open >= minimum) free.push(`${timeOf(open)}-${timeOf(dayEnd)}`);

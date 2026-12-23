@@ -46,7 +46,7 @@ it('aceita texto do usuário e lotes de qualquer tamanho', async () => {
 
 it('devolve resultado grande em página de itens inteiros, com como pedir o resto', () => {
   const results = Array.from({ length: 900 }, (_, index) => ({ id: `id${index}`, title: `Compromisso ${index} `.padEnd(160, '.') }));
-  const reduced = JSON.parse(reduceToolOutput({ ok: true, total: 900, offset: 0, shown: 900, results },
+  const reduced = JSON.parse(reduceToolOutput({ ok: true, total: 2_000, offset: 0, shown: 900, nextOffset: 900, note: 'Continue com offset 900.', results },
     (returned, total) => `Vieram ${returned} de ${total}; repita com offset ${returned}.`, 50_000));
   expect(reduced.results.length).toBeLessThan(900);
   expect(reduced.results.length).toBeGreaterThan(200);
@@ -54,6 +54,9 @@ it('devolve resultado grande em página de itens inteiros, com como pedir o rest
   reduced.results.forEach((item: { id: string; title: string }, index: number) => expect(item).toEqual(results[index]));
   expect(reduced.page).toMatchObject({ returned: reduced.results.length, total: 900, complete: false,
     guidance: `Vieram ${reduced.results.length} de 900; repita com offset ${reduced.results.length}.` });
+  // The way on from the whole page would skip what did not fit.
+  expect(JSON.stringify(reduced)).not.toContain('offset 900');
+  expect(reduced).not.toHaveProperty('nextOffset');
   const small = { ok: true, results: results.slice(0, 3) };
   expect(reduceToolOutput(small, () => '')).toBe(JSON.stringify(small));
 });

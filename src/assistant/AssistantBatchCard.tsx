@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { frequencies, weekdayLabels, type Entry } from '../model';
+import { frequencies, onClock, weekdayLabels, type Entry } from '../model';
 import { Button, Card, Icon, Txt, s, useTheme, type IconName } from '../ui';
 import { batchSummary, type BatchItem, type BatchProposal } from './batch';
 
@@ -9,7 +9,8 @@ const operationIcon: Record<BatchItem['operation'], IconName> = { create: 'add-c
 const operationName: Record<BatchItem['operation'], string> = { create: 'Criar', edit: 'Editar', delete: 'Excluir' };
 const collapsedCount = 8;
 
-function when(entry: Entry) {
+function when(saved: Entry) {
+  const entry = onClock(saved);
   const day = DateTime.fromISO(entry.startDay).setLocale('pt-BR').toFormat("ccc, dd/MM");
   if (entry.kind === 'alarm') {
     const days = entry.frequency === 'daily' ? 'Todos os dias'

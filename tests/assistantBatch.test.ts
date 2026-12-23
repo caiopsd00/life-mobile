@@ -29,49 +29,67 @@ describe('consultas do Assistente', () => {
   ];
   const alarms = [alarm('acordar', 'Acordar', '06:30', [1, 2, 3, 4, 5]), alarm('cochilo', 'Cochilo', '14:00', [], false)];
 
-  it('busca por texto sem acentos e por campos, em ordem de horário', () => {
-    const found = searchAgenda({ text: 'clinica', kind: 'event' }, { events, alarms, calendars }, now);
+  it('busca por texto sem acentos e por campos, em ordem de horário', async () => {
+    const found = await searchAgenda({ text: 'clinica', kind: 'event' }, { events, alarms, calendars }, now);
     expect(found.results).toMatchObject([{ id: 'dentista', day: '2027-03-03', start: '15:00', calendar: 'Pessoal', location: 'Clínica Sorriso' }]);
-    const wednesdays = searchAgenda({ kind: 'event', weekday: 3, toDay: '2027-03-07' }, { events, alarms, calendars }, now);
+    const wednesdays = await searchAgenda({ kind: 'event', weekday: 3, toDay: '2027-03-07' }, { events, alarms, calendars }, now);
     expect(wednesdays.results.map(item => item.id)).toEqual(['academia', 'dentista']);
-    const work = searchAgenda({ calendar: 'trabalho', kind: 'event' }, { events, alarms, calendars }, now);
+    const work = await searchAgenda({ calendar: 'trabalho', kind: 'event' }, { events, alarms, calendars }, now);
     expect(work.results.map(item => item.id)).toEqual(['reuniao']);
   });
 
-  it('filtra despertadores ligados, por dia e horário, com o próximo toque', () => {
-    const on = searchAgenda({ kind: 'alarm', enabled: true }, { events, alarms, calendars }, now);
+  it('filtra despertadores ligados, por dia e horário, com o próximo toque', async () => {
+    const on = await searchAgenda({ kind: 'alarm', enabled: true }, { events, alarms, calendars }, now);
     expect(on.results).toMatchObject([{ id: 'acordar', time: '06:30', repeat: 'seg,ter,qua,qui,sex', nextRing: '2027-03-02T06:30' }]);
-    expect(searchAgenda({ kind: 'alarm', timeFrom: '12:00' }, { events, alarms, calendars }, now).results.map(item => item.id)).toEqual(['cochilo']);
+    expect((await searchAgenda({ kind: 'alarm', timeFrom: '12:00' }, { events, alarms, calendars }, now)).results.map(item => item.id)).toEqual(['cochilo']);
   });
 
-  it('atende qualquer limite e manda os campos inteiros, sem cortar', () => {
+  it('atende qualquer limite e manda os campos inteiros, sem cortar', async () => {
     const title = 'Despertador com um nome bem comprido '.repeat(4).trim();
     const many = Array.from({ length: 230 }, (_, index) => ({ ...freshEntry(`a${index}`, null, '2027-03-01', 'alarm'), zone,
       title: index ? `Alarme ${index}` : title, startTime: `${String(Math.floor(index / 60) + 6).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}` }));
-    const found = searchAgenda({ kind: 'alarm', limit: 500 }, { events: [], alarms: many, calendars: [] }, now);
+    const found = await searchAgenda({ kind: 'alarm', limit: 500 }, { events: [], alarms: many, calendars: [] }, now);
     expect(found).toMatchObject({ total: 230, shown: 230, offset: 0 });
     expect(found).not.toHaveProperty('nextOffset');
     expect(found.results[0].title).toBe(title);
   });
-  it('pagina resultados com offset e diz como pedir a página seguinte', () => {
-    const first = searchAgenda({ kind: 'event', limit: 2, toDay: '2027-03-31' }, { events, alarms, calendars }, now);
+  it('pagina resultados com offset e diz como pedir a página seguinte', async () => {
+    const first = await searchAgenda({ kind: 'event', limit: 2, toDay: '2027-03-31' }, { events, alarms, calendars }, now);
     expect(first).toMatchObject({ shown: 2, offset: 0, nextOffset: 2, note: expect.stringContaining('offset 2') });
     expect(first.total).toBeGreaterThan(2);
-    const second = searchAgenda({ kind: 'event', limit: 2, offset: 2, toDay: '2027-03-31' }, { events, alarms, calendars }, now);
+    const second = await searchAgenda({ kind: 'event', limit: 2, offset: 2, toDay: '2027-03-31' }, { events, alarms, calendars }, now);
     expect(second.offset).toBe(2);
     expect(second.results[0]).not.toEqual(first.results[0]);
   });
-  it('busca períodos longos sem recusar', () => {
-    expect(() => searchAgenda({ kind: 'event', toDay: '2030-12-31' }, { events, alarms, calendars }, now)).not.toThrow();
+  it('busca períodos longos sem recusar', async () => {
+    await expect(searchAgenda({ kind: 'event', toDay: '2030-12-31' }, { events, alarms, calendars }, now)).resolves.toMatchObject({ offset: 0 });
   });
 
-  it('acha horários livres ignorando eventos marcados como livres', () => {
+  it('acha horários livres ignorando eventos marcados como livres e os que começam depois do fim do dia', () => {
     const free = freeTime({ fromDay: '2027-03-03', toDay: '2027-03-03', dayStart: '08:00', dayEnd: '18:00', minMinutes: 30 },
-      { events: [...events, event('almoco', 'Almoço', '2027-03-03', '12:00', '13:00', { busy: false })], calendars }, now);
+      { events: [...events, event('almoco', 'Almoço', '2027-03-03', '12:00', '13:00', { busy: false }), event('jantar', 'Jantar', '2027-03-03', '19:00', '21:00')], calendars }, now);
     expect(free.days).toEqual([{ day: '2027-03-03', weekday: 'qua', free: ['08:00-15:00', '16:00-18:00'] }]);
   });
 
-  it('filtra por participantes de um domínio sem contar o usuário nem salas, e não revela os e-mails', () => {
+  it('mostra o dia e o status de cada ocorrência no fuso do celular e diz o que dá para mudar num evento do Google', async () => {
+    const schedule = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART:20270303T010000Z', 'DTEND:20270303T020000Z', 'RRULE:FREQ=WEEKLY;COUNT=2', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    const synced = { calendarId: 'trabalho', googleSource: 'g1' };
+    const data = { alarms: [], calendars, events: [
+      event('aula', 'Aula', '2027-03-03', '01:00', '02:00', { ...synced, zone: 'UTC', icalSeries: true, icalSchedule: schedule,
+        occurrenceStatuses: { [String(+DateTime.fromISO('2027-03-10T01:00:00Z'))]: 'done' } }),
+      event('voo', 'Voo', '2027-03-04', '01:30', '04:00', { ...synced, zone: 'UTC' }),
+      event('leitura', 'Leitura', '2027-03-05', '10:00', '11:00', { calendarId: 'feriados', googleSource: 'g2' }),
+    ] };
+    const { results } = await searchAgenda({ kind: 'event', toDay: '2027-03-10' }, data, now);
+    expect(results.map(item => [item.id, item.day, item.start, item.endDay ?? item.day, item.status, item.google])).toEqual([
+      ['aula', '2027-03-02', '22:00', '2027-03-02', undefined, expect.stringContaining('editor do Life')],
+      ['voo', '2027-03-03', '22:30', '2027-03-04', undefined, undefined],
+      ['leitura', '2027-03-05', '10:00', '2027-03-05', undefined, expect.stringContaining('só no Google Agenda')],
+      ['aula', '2027-03-09', '22:00', '2027-03-09', 'done', expect.stringContaining('editor do Life')],
+    ]);
+  });
+
+  it('filtra por participantes de um domínio sem contar o usuário nem salas, e não revela os e-mails', async () => {
     const work = { ...google, googleSource: 'eu@empresa.com' } as Calendar;
     const guests = (...emails: string[]) => ({ calendarId: 'trabalho', googleDetails: { reminders: [], usesDefaultReminders: true, attendees: emails.map(email => ({ email })) } });
     const meetings = [
@@ -82,10 +100,10 @@ describe('consultas do Assistente', () => {
       event('cliente', 'Cliente', '2027-03-03', '15:00', '16:00', guests('eu@empresa.com', 'bob@cliente.com')),
     ];
     const data = { events: meetings, alarms: [], calendars: [pessoal, work] };
-    const company = searchAgenda({ kind: 'event', guestDomain: 'empresa.com' }, data, now).results;
+    const company = (await searchAgenda({ kind: 'event', guestDomain: 'empresa.com' }, data, now)).results;
     expect(company).toEqual([expect.objectContaining({ id: 'time', guests: { count: 2, domains: ['cliente.com', 'empresa.com'] } })]);
     expect(JSON.stringify(company)).not.toContain('ana@');
-    expect(searchAgenda({ kind: 'event', withGuests: false }, data, now).results.map(item => item.id)).toEqual(['foco', 'sala']);
+    expect((await searchAgenda({ kind: 'event', withGuests: false }, data, now)).results.map(item => item.id)).toEqual(['foco', 'sala']);
   });
 });
 
@@ -147,6 +165,46 @@ describe('propostas em lote', () => {
       alarmPause: { startDay: '2027-03-10', endDay: '2027-03-12' } } });
     expect(item.changes).toEqual(expect.arrayContaining(['Hora inicial: 06:30 → 06:00', 'Aumento gradual (s): — → 60', 'Pausa: — → 2027-03-10 a 2027-03-12']));
     expect(item.changes).toHaveLength(3);
+  });
+
+  it('entende o horário pedido no fuso do celular e grava no fuso do compromisso', () => {
+    const update = (before: Entry, fields: Record<string, unknown>, at = now) =>
+      prepareBatch('update_events', { items: [{ id: before.id, ...fields }] }, { ...context({ [before.id]: before }), now: at })[0];
+    const instant = (item: { entry?: Entry }) => DateTime.fromISO(`${item.entry!.startDay}T${item.entry!.startTime}`, { zone: item.entry!.zone }).setZone(zone).toFormat('yyyy-MM-dd HH:mm');
+    // 01:00 UTC on the 4th is 22:00 on the 3rd here.
+    const flight = event('voo', 'Voo', '2027-03-04', '01:00', '02:00', { zone: 'UTC', calendarId: 'trabalho', googleSource: 'g1' });
+    const moved = update(flight, { startTime: '16:00' });
+    expect(moved.changes).toEqual(['Hora inicial: 22:00 → 16:00', 'Hora final: 23:00 → 17:00']);
+    expect(moved.entry).toMatchObject({ zone: 'UTC', startDay: '2027-03-03', startTime: '19:00', endTime: '20:00' });
+    expect(instant(update(flight, { startDay: '2027-03-05' }))).toBe('2027-03-05 22:00');
+    const renamed = update(flight, { title: 'Voo de volta' });
+    expect(renamed.changes).toEqual(['Título: Voo → Voo de volta']);
+    expect(renamed.entry).toMatchObject({ zone: 'UTC', startDay: '2027-03-04', startTime: '01:00', endDay: '2027-03-04' });
+    // The days of a new repetition are the ones the user reads.
+    expect(update({ ...flight, googleSource: undefined, calendarId: 'pessoal' }, { weekdays: [3] }).entry)
+      .toMatchObject({ zone, startDay: '2027-03-03', startTime: '22:00', weekdays: [3], frequency: 'weekly' });
+    // A series from New York's winter, asked about in its summer: what counts is the hour of the next times.
+    const daily = event('daily', 'Daily', '2027-01-04', '10:00', '10:30', { zone: 'America/New_York', frequency: 'weekly', weekdays: [1] });
+    const summer = update(daily, { startTime: '16:00' }, DateTime.fromISO('2027-07-01T09:00:00', { zone }));
+    expect(summer.changes).toEqual(['Hora inicial: 11:00 → 16:00', 'Hora final: 11:30 → 16:30']);
+    expect(summer.entry).toMatchObject({ zone: 'America/New_York', startDay: '2027-01-04', startTime: '15:00', endTime: '15:30' });
+  });
+
+  it('mantém a quantidade de vezes, onde ficam os avisos e o dia do aviso de dia inteiro, e não marca a série toda como feita', () => {
+    const update = (before: Entry, fields: Record<string, unknown>) =>
+      prepareBatch('update_events', { items: [{ id: before.id, ...fields }] }, context({ [before.id]: before }))[0];
+    const physio = event('fisio', 'Fisioterapia', '2027-03-01', '08:00', '09:00', { frequency: 'weekly', weekdays: [1], count: 5, until: '2027-03-29' });
+    expect(update(physio, { weekdays: [1, 3] }).entry).toMatchObject({ count: 5, until: '2027-03-15' });
+    expect(update(physio, { until: '2027-04-30' }).entry).toMatchObject({ until: '2027-04-30', count: undefined });
+    expect(update(physio, { status: 'done' }).problem).toMatch(/cada dia/);
+    const synced = event('reuniao', 'Reunião', '2027-03-02', '10:00', '11:00', { calendarId: 'trabalho', googleSource: 'g1', mode: 'notification', offsets: [0] });
+    expect(update(synced, { notificationOffsets: [30] }).entry).toMatchObject({ offsets: [30], googleAlertOverride: false });
+    expect(update({ ...synced, calendarId: 'feriados' }, { notificationOffsets: [30] }).entry).toMatchObject({ offsets: [30], googleAlertOverride: true });
+    // Google counts a whole day's notices from midnight: "on the day at 9" is only possible the day before.
+    const [party] = prepareBatch('create_events', { items: [{ title: 'Festa', startDay: '2027-03-06', allDay: true, calendar: 'Trabalho', notificationOffsets: [0] }] }, context());
+    expect(party.problem).toBeUndefined();
+    expect(party.entry!.offsets).toEqual([1440]);
+    expect(update(synced, { allDay: true }).entry).toMatchObject({ allDay: true, offsets: [1440] });
   });
 
   it('protege eventos do Google, ids desconhecidos e repetidos', () => {
