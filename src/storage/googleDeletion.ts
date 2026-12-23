@@ -2,6 +2,7 @@ import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import type { GoogleEvent } from '../googleCalendar/types';
 import { afterSeriesEnd, daysMoved, endedBefore, googleInstanceId } from '../googleCalendar/recurring';
+import { assertOrganizes } from '../googleCalendar/rights';
 import { type RecurrencePoint, recurrencePointFor } from '../model';
 import { maxRangeOccurrences, type RecurringAction, recurringRange } from '../model/recurringEvents';
 import { database, writeTransaction } from './connection';
@@ -43,6 +44,7 @@ export async function planGoogleDeletion(entryId: string, action?: RecurringActi
   if (pointMs(cut) <= pointMs(seriesStart(series))) return all;
   const { remote } = await storedGoogleEvent(db, series.googleSource!, series.googleEventId);
   if (!remote?.recurrence?.length || !remote.start) throw changedInSync();
+  assertOrganizes(remote, [base.email, series.googleSource]);
   return { ...seriesPart, eventId: series.googleEventId!, scope: 'following', recurrence: endedBefore(remote.recurrence, cut, remote.start) };
 }
 

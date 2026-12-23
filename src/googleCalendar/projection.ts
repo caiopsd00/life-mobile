@@ -94,7 +94,7 @@ function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, cale
     return component;
   }
   if (!event.start) throw new Error('Evento do Google sem horário.');
-  const eventZone = event.start.timeZone || (event.recurrence?.length ? calendarZone : 'UTC');
+  const eventZone = event.start.timeZone || master?.start?.timeZone || calendarZone;
   const mode = event.recurrence?.length ? 'rule' : 'instant';
   addDate(component, 'dtstart', event.start, eventZone, mode);
   if (event.end) addDate(component, 'dtend', event.end, eventZone, mode);

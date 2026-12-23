@@ -48,6 +48,8 @@ async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
 }
 
 const windows = new Map<string, Promise<Entry[]>>();
+/** A search that finds nothing reads 26 windows, which serve its next words. */
+const windowLimit = 32;
 export function loadEntriesBetween(earliest: string, latest: string, revision: number, timeline = false) {
   const key = JSON.stringify([earliest, latest, revision, timeline]);
   let result = windows.get(key);
@@ -59,7 +61,7 @@ export function loadEntriesBetween(earliest: string, latest: string, revision: n
   }
   windows.delete(key);
   windows.set(key, result);
-  if (windows.size > 16) windows.delete(windows.keys().next().value!);
+  if (windows.size > windowLimit) windows.delete(windows.keys().next().value!);
   const request = result;
   void request.catch(() => { if (windows.get(key) === request) windows.delete(key); });
   return request;

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { NotifyGuestsDialog } from '../editor/EditorDialogs';
+import { editingRights } from '../googleCalendar/rights';
 import { googleGuestEmails } from '../googleCalendar/update';
 import { type Entry, occurrenceStatusKey, repeats } from '../model';
 import { guestEmails } from '../model/guests';
@@ -44,7 +45,7 @@ export function useMoveFlow(move: MoveEvent) {
   const dialogs = <>
     {scopeFor && <ModalCard title="Mover evento recorrente" icon="repeat-outline" close={() => setScopeFor(undefined)}>
       <View accessibilityRole="radiogroup">
-        {recurringScopes.map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}
+        {recurringScopes.filter(({ id }) => id !== 'following' || editingRights(scopeFor.drop.item.entry, scopeFor.drop.item.calendar).organizes).map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}
           choose={() => setScopeFor({ ...scopeFor, scope: option.id })} />)}
       </View>
       <View style={s.wrap}>

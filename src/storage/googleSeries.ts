@@ -3,7 +3,7 @@ import type { GoogleDate, GoogleEvent, GoogleReminder } from '../googleCalendar/
 import type { GoogleCreateBody } from '../googleCalendar/create';
 import { guestEmails } from '../model/guests';
 import { googleTiming } from '../googleCalendar/projection';
-import { googleEditBlock } from '../googleCalendar/rights';
+import { assertOrganizes, googleEditBlock } from '../googleCalendar/rights';
 import { continuedFrom, endedBefore, excludedLines, googleInstanceId, googleOccurrenceEntryId, movedRule, startAt } from '../googleCalendar/recurring';
 import { googleSchedule } from '../googleCalendar/schedule';
 import {
@@ -56,6 +56,7 @@ export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: Recu
     await excludeOccurrences(open, [cut]);
     return true;
   }
+  assertOrganizes(open.remote, [open.sender, series.googleSource]);
   return splitSeries(open, cut);
 }
 

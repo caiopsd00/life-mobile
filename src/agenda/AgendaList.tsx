@@ -1,14 +1,13 @@
 import { DateTime } from 'luxon';
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, Text, View } from 'react-native';
 import { occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
 import type { AgendaSelection } from './agendaSelection';
-import { agendaListEmptyReach, agendaListPage, agendaListSections, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
+import { agendaListReader, agendaListSections, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
 import { agendaRange } from './agendaQueries';
-import type { ShownOccurrence } from './agendaView';
 
 type Props = {
   /** The first day on screen; the past is a scroll up. */
@@ -24,13 +23,13 @@ type Props = {
  */
 export function AgendaList({ start, revision, calendars, selection, query, color, open, onTopDay }: Props) {
   const t = useTheme();
-  const first = useMemo(() => DateTime.fromISO(start).startOf('day'), [start]);
-  const [range, setRange] = useState({ from: first, to: first });
-  const [items, setItems] = useState(() => new Map<string, ShownOccurrence>());
-  const [ends, setEnds] = useState({ past: false, future: false });
-  const [loading, setLoading] = useState<'past' | 'future'>();
-  const [error, setError] = useState<string>();
-  const busy = useRef(false);
+  const [reader] = useState(() => agendaListReader(DateTime.fromISO(start).startOf('day')));
+  const [days, showDays] = useState(reader.days);
+  const { ends, loading, error } = days;
+  useEffect(() => {
+    reader.follow((from, to) => agendaRange(from, to, revision, calendars, selection, query, color), showDays);
+    return () => reader.follow();
+  }, [reader, revision, calendars, selection, query, color]);
   const list = useRef<SectionList<AgendaListRow, AgendaListSection>>(null);
   // Until the user scrolls, the first day (in a search, today's line) is kept at the top: the past comes in above it, page after page.
   const touched = useRef(false);
@@ -45,51 +44,7 @@ export function AgendaList({ start, revision, calendars, selection, query, color
       if (Math.abs(at - top) > 1) list.current?.getScrollResponder()?.scrollTo({ y: Math.max(0, offset.current + at - top), animated: false });
     }));
   });
-  const current = useRef({ range, ends });
-  current.current = { range, ends };
-  const read = useCallback((from: DateTime, to: DateTime) => agendaRange(from, to, revision, calendars, selection, query, color),
-    [revision, calendars, selection, query, color]);
-
-  // Reads page after page toward one side until something shows up, or a long stretch is empty.
-  const extend = useCallback(async (side: 'past' | 'future') => {
-    if (busy.current || current.current.ends[side]) return;
-    busy.current = true;
-    setLoading(side);
-    setError(undefined);
-    try {
-      let { from, to } = current.current.range;
-      const found: ShownOccurrence[] = [];
-      for (let read_ = 0; read_ < agendaListEmptyReach && !found.length; read_ += agendaListPage) {
-        const next = side === 'past' ? { from: from.minus({ days: agendaListPage }), to: from } : { from: to, to: to.plus({ days: agendaListPage }) };
-        found.push(...await read(next.from, next.to));
-        if (side === 'past') from = next.from; else to = next.to;
-      }
-      setItems(previous => {
-        const merged = new Map(previous);
-        for (const item of found) merged.set(item.key, item);
-        return merged;
-      });
-      setRange({ from, to });
-      if (!found.length) setEnds(previous => ({ ...previous, [side]: true }));
-    } catch {
-      setError('Não consegui carregar estes dias.');
-    } finally {
-      busy.current = false;
-      setLoading(undefined);
-    }
-  }, [read]);
-  useEffect(() => { void extend('future'); }, [extend]);
-  // A change saved elsewhere reads again the days already listed.
-  const shownRevision = useRef(revision);
-  useEffect(() => {
-    if (shownRevision.current === revision) return;
-    shownRevision.current = revision;
-    const { from, to } = current.current.range;
-    if (+from === +to) return;
-    void read(from, to).then(list => setItems(new Map(list.map(item => [item.key, item])))).catch(() => setError('Não consegui atualizar a lista.'));
-  }, [revision, read]);
-
-  const sections = useMemo(() => agendaListSections(items.values(), range.from, range.to), [items, range]);
+  const sections = useMemo(() => agendaListSections(days.items, days.from, days.to), [days.items, days.from, days.to]);
   const onViewable = useRef(({ viewableItems }: { viewableItems: { item?: AgendaListRow | null }[] }) => {
     const top = viewableItems.find(token => token.item)?.item;
     if (top) topDay.current?.(top.day);
@@ -106,8 +61,8 @@ export function AgendaList({ start, revision, calendars, selection, query, color
     sections={sections} keyExtractor={row => row.key} stickySectionHeadersEnabled keyboardShouldPersistTaps="handled"
     ref={list} onScrollBeginDrag={() => { touched.current = true; }} onLayout={event => setHeight(event.nativeEvent.layout.height)}
     scrollEventThrottle={16} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} onContentSizeChange={keepFirstDay}
-    onStartReached={() => void extend('past')} onStartReachedThreshold={0.5}
-    onEndReached={() => void extend('future')} onEndReachedThreshold={0.5}
+    onStartReached={() => reader.more('past')} onStartReachedThreshold={0.5}
+    onEndReached={() => reader.more('future')} onEndReachedThreshold={0.5}
     onViewableItemsChanged={onViewable} viewabilityConfig={{ itemVisiblePercentThreshold: 10 }}
     renderSectionHeader={({ section }) => <View ref={section.day === firstDay ? anchor : undefined} collapsable={false} style={{ backgroundColor: t.background }}>
       {section.day === lineDay && <TodayLine />}
@@ -119,7 +74,7 @@ export function AgendaList({ start, revision, calendars, selection, query, color
     // A search may find little ahead: room below lets today's line still reach the top of the screen.
     ListFooterComponent={<View ref={firstDay ? undefined : anchor} collapsable={false} style={{ minHeight: query ? height : 0 }}>
       {!lineDay && ends.future && sections.length > 0 && <TodayLine />}
-      {error && <View style={s.row}><ErrorLabel message={error} /><Chip text="Tentar novamente" onPress={() => void extend(loading ?? 'future')} /></View>}
+      {error && <View style={s.row}><ErrorLabel message={error} /><Chip text="Tentar novamente" onPress={reader.retry} /></View>}
       {loading === 'future' && <ActivityIndicator color={t.accent} style={{ marginTop: 8 }} />}
     </View>}
     ListEmptyComponent={empty || (ends.future && !loading && !sections.length) ? <Card>

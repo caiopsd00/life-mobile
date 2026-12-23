@@ -111,6 +111,21 @@ it('recusa mudar de dia a série com uma repetição que não diz para onde iria
   expect(google.writes()).toEqual([]);
 });
 
+it('não divide nem encerra a série de outra pessoa, mesmo quando ela deixa os convidados modificarem', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), guestsCanModify: true, organizer: { email: 'colega@exemplo.com' },
+    attendees: [{ email: 'colega@exemplo.com', organizer: true, responseStatus: 'accepted' }, { email: me, self: true, responseStatus: 'accepted' }] });
+  const app = await life(google);
+  await expect(app.drag(await app.find('Treino'), '2035-03-12', 1, 'following')).rejects.toThrow('Só quem organiza esta série');
+  await expect(app.change(await app.find('Treino'), '2035-03-12', 'following')).rejects.toThrow('Só quem organiza esta série');
+  await app.drag(await app.find('Treino'), '2035-03-12', 1, 'this');
+  await app.settled();
+  await app.sync.syncGoogleCalendars();
+  const expected = ['2035-03-05 10:00 Treino', '2035-03-13 10:00 Treino', '2035-03-19 10:00 Treino'];
+  expect(google.shows(me, '2035-03-01', '2035-03-20')).toEqual(expected);
+  expect(await app.shows('2035-03-01', '2035-03-20')).toEqual(expected);
+});
+
 it('mostra e toca no horário novo da série antes de o Google responder, e uma vez só depois', async () => {
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'));

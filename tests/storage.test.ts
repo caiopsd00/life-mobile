@@ -206,6 +206,8 @@ it('consulta somente o intervalo e conserva eventos longos e séries que começa
   const { revision } = await storage.loadOverview();
   const results = await storage.loadEntriesBetween('2027-01-10', '2027-01-17', revision);
   expect(results.map(e => e.id)).toEqual(['long', 'series']);
+  // As many months as a search with nothing to show reads, and the next words of the search read none of them again.
+  for (let month = 0; month < 25; month++) await storage.loadEntriesBetween(`${2028 + Math.floor(month / 12)}-${String(month % 12 + 1).padStart(2, '0')}-01`, '2031-01-01', revision);
   expect(await storage.loadEntriesBetween('2027-01-10', '2027-01-17', revision)).toBe(results);
   await storage.deleteEntry('long');
   const next = await storage.loadOverview();

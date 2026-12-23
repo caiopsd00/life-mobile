@@ -115,6 +115,9 @@ it('sincroniza todos os avisos de tela, os detalhes de participantes e múltiplo
     guests: attendees[0].email, googleDetails: { attendees, attachments, reminders, organizer: event.organizer, color: '#102030' } });
   expect(alertJobs([entry], [{ ...projected.calendar, notify: true }], DateTime.fromISO('2027-03-01T00:00Z'))).toHaveLength(4);
   expect(projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: false } }]).entries[0].mode).toBe('silent');
+  // Without a zone of its own, an event is in its agenda's, and not in UTC, where the editor would show another hour.
+  expect(projectGoogleCalendar({ ...source, timeZone: 'America/Sao_Paulo' }, [{ ...event, start: { dateTime: '2027-04-01T13:00:00Z' }, end: { dateTime: '2027-04-01T14:00:00Z' } }]).entries[0])
+    .toMatchObject({ zone: 'America/Sao_Paulo', startDay: '2027-04-01', startTime: '10:00', endTime: '11:00' });
   const inherited = projectGoogleCalendar(source, [{ ...event, reminders: { useDefault: true } }]).entries[0];
   // A reminder 30 minutes before an all-day event is 1 day before at 23:30, as Google Agenda shows it.
   expect(inherited).toMatchObject({ offsets: [1440], notificationTime: '23:30' });

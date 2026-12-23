@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { agendaGridCache } from './agenda/agendaQueries';
+import { useAgendaDay } from './agenda/useAgendaDay';
 import { AlarmList, type AlarmTab } from './alarms/AlarmListView';
 import { AndroidPermissions } from './permissions/AndroidPermissions';
 import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from './settings/displaySettings';
@@ -124,7 +125,8 @@ function Workspace({ account, accountChanged, leave }: {
   const t = useTheme();
   const { top } = useSafeAreaInsets();
   const [page, setPage] = useState<Page>(initialPage);
-  const [selected, select] = useState(today);
+  const agendaDay = useAgendaDay();
+  const { followToday } = agendaDay;
   const [agendaVisited, setAgendaVisited] = useState(false);
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
@@ -243,6 +245,7 @@ function Workspace({ account, accountChanged, leave }: {
   useEffect(() => {
     const resume = () => {
       refresh();
+      followToday();
       // Alarms created on event notifications while the app was closed enter the agenda now.
       if (alarms?.quickAlarms().length) resendPlan();
       void openTappedAlarm();
@@ -251,7 +254,7 @@ function Workspace({ account, accountChanged, leave }: {
     void openTappedAlarm();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
     return () => listener.remove();
-  }, [refresh, resendPlan, openTappedAlarm]);
+  }, [refresh, followToday, resendPlan, openTappedAlarm]);
 
   const covered = !!(review.session || editor);
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
@@ -327,7 +330,7 @@ function Workspace({ account, accountChanged, leave }: {
     setDisplay(next);
   };
   const navigate = (p: Page) => {
-    if (p === 'agenda') setAgendaVisited(true);
+    if (p === 'agenda') { setAgendaVisited(true); followToday(); }
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
     if (p === 'calendars' && page !== 'calendars') setCalendarTab('list');
     if (p === 'airDomo') { setAirDomoEditing(false); setAirDomoAgenda(null); }
@@ -335,7 +338,7 @@ function Workspace({ account, accountChanged, leave }: {
   };
   /** Each part of the panel opens at its start, also when the panel was already open. */
   const openPanel = (area: PanelArea) => { setAirDomoArea(area); setAirDomoReload(value => value + 1); navigate('airDomo'); };
-  const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
+  const create = (day = page === 'timeline' ? today() : agendaDay.dayForNew(), time?: string) => {
     if (!calendars) return;
     if (page === 'calendars') {
       setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[calendars.length % colors.length], mode: 'silent', visible: true,
@@ -469,7 +472,7 @@ function Workspace({ account, accountChanged, leave }: {
       {ready && <View style={s.screen}>
         <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
-            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
+            day={agendaDay.day} turn={agendaDay.turn} onDay={agendaDay.select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
             add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
             filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
@@ -487,7 +490,7 @@ function Workspace({ account, accountChanged, leave }: {
               // Commitments the assistant saved in a Google agenda wait in the outbox.
               google.sendOutbox();
             }}
-            viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
+            viewEvent={event => { if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); agendaDay.select(event.startDay); }} />}
           {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults}
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} remove={entry => records.remove(entry)} />}

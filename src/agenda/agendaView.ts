@@ -41,6 +41,9 @@ function rangeProjector(eligible: (entry: Entry) => AgendaEntry | undefined, fro
   };
 }
 
+/** Left on today, the Agenda goes on to the new day when the day turns; another chosen day stays. */
+export const dayOnReturn = (shown: string, lastToday: string, today: string) => shown === lastToday ? today : shown;
+
 /** What the Agenda shows between two dates, in order. */
 export async function projectAgenda(entries: Entry[], calendars: Calendar[], selection: AgendaSelection,
   from: DateTime, to: DateTime, query: string, color: string) {

@@ -1,8 +1,9 @@
 import { DateTime } from 'luxon';
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Keyboard, Pressable, View, useWindowDimensions } from 'react-native';
 import type { AgendaStep, AgendaViewSettings } from '../settings/displaySettings';
 import { today, type Calendar, type Entry } from '../model';
+import { useTyped } from '../shared/useTyped';
 import { Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import type { AgendaSelection } from './agendaSelection';
 import { AgendaGrid } from './AgendaGrid';
@@ -12,20 +13,21 @@ import { AgendaList } from './AgendaList';
 import type { AgendaDayCache } from './agendaView';
 
 const pt = (date: DateTime) => date.setLocale('pt-BR');
-type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void;
+type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; /** Changes when the day turned and the view must go to it. */ turn: number; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void;
   /** An editor is open over the Agenda, which keeps its place underneath. */
   covered: boolean };
 
-export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open, add, move: moveEvent, selection, display, changeDisplay, covered }: Props) {
+export function Agenda({ defaultGridCache, calendars, revision, day, turn, onDay, open, add, move: moveEvent, selection, display, changeDisplay, covered }: Props) {
   const t = useTheme();
   const [focusVersion, focusToday] = useState(0);
+  const placed = `${focusVersion}:${turn}`;
   const [centered, setCentered] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const closePicker = useCallback(() => { Keyboard.dismiss(); setPickerOpen(false); }, []);
   // Open, the month picker would take the back button of the editor above.
   useEffect(() => { if (covered) closePicker(); }, [covered, closePicker]);
   const [searchOpen, setSearchOpen] = useState(false); const [query, setQuery] = useState('');
-  const search = useDeferredValue(query);
+  const search = useTyped(query.trim());
   const { width } = useWindowDimensions();
   // A search always lists what it finds, from today: in the grid the results would have to be hunted down.
   const listed = searchOpen || display.view === 'list';
@@ -58,9 +60,9 @@ export function Agenda({ defaultGridCache, calendars, revision, day, onDay, open
         choose={date => { if (searchOpen) { setSearchOpen(false); setQuery(''); } jumpTo(date, true); }} close={closePicker} />}
       {searchOpen && <Field label="Buscar na agenda" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={setQuery} autoFocus />}
     </View>
-    {listed ? <AgendaList key={searchOpen ? `search:${search}` : `list:${focusVersion}`} start={searchOpen ? today() : day} revision={revision}
+    {listed ? <AgendaList key={searchOpen ? `search:${search}` : `list:${placed}`} start={searchOpen ? today() : day} revision={revision}
       calendars={calendars} selection={selection} query={searchOpen ? search : ''} color={t.accent} open={open} onTopDay={searchOpen ? undefined : onDay} />
-      : <AgendaGrid key={focusVersion} day={day} revision={revision} cache={defaultGridCache}
+      : <AgendaGrid key={placed} day={day} revision={revision} cache={defaultGridCache}
         dayCount={display.days} width={width} step={display.step} centered={centered} open={open} add={add} move={moveEvent} zoom={zoom}
         onVisiblePeriod={showPeriod} />}
   </View>;
