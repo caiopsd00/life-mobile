@@ -3,8 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { type Calendar, freshEntry } from '../src/model';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
-  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated,
+  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
 vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, loadDisplaySettings: mocks.display,
@@ -25,7 +25,39 @@ it('manda a soneca padrão do app em cada despertador, para a fila nativa juntar
   expect(jobs.every((job: { mode: string; groupSnooze?: number }) => job.mode !== 'alarm' || job.groupSnooze === 7)).toBe(true);
 });
 
-it('mantém válido o despertador desligado que toca mais uma vez hoje, até ele mudar', async () => {
+it('a soneca e o toque deslocado só caem quando o próprio toque deixa de existir, nunca por uma mudança em outro dia', async () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string, time = '07:00') => DateTime.fromISO(`${day}T${time}`, { zone }).toMillis();
+  vi.useFakeTimers({ now: at('2027-01-07', '07:05'), toFake: ['Date'] });
+  const daily = { ...freshEntry('acordar', null, '2027-01-04', 'alarm'), zone, startTime: '07:00', frequency: 'daily' as const };
+  // Today's ring is in snooze, and Saturday's was moved to another time.
+  const [today, saturday] = [at('2027-01-07'), at('2027-01-09')];
+  mocks.held.mockReturnValue([{ source: 'acordar', at: today + 660_000, original: today }, { source: 'acordar', at: saturday + 3_600_000, original: saturday, postponedFrom: saturday }]);
+  mocks.display.mockResolvedValue(undefined);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])); };
+  expect(await verdicts(daily)).toEqual([true, true]);
+  expect(await verdicts({ ...daily, skipDay: '2027-01-08 2027-01-10', alarmNoticeOffset: 30, title: 'Outro nome' })).toEqual([true, true]);
+  // Saved again after today's time, it only starts tomorrow; paused from Friday on, the moved ring is judged by its new time.
+  expect(await verdicts({ ...daily, startDay: '2027-01-08', endDay: '2027-01-08', alarmPause: { startDay: '2027-01-08' } })).toEqual([true, true]);
+  expect(await verdicts({ ...daily, skipDay: '2027-01-09' })).toEqual([true, false]);
+  expect(await verdicts({ ...daily, frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5] })).toEqual([true, false]);
+  expect(await verdicts({ ...daily, startTime: '07:30' })).toEqual([false, false]);
+  expect(await verdicts()).toEqual([]);
+  // The same for a commitment's alarm, 30 minutes before: another day of the series changed in Google, or this one was completed.
+  const series = { ...freshEntry('aula', null, '2027-01-04'), zone, startTime: '07:30', endTime: '08:30', icalSeries: true, mode: 'alarm' as const, alarmOffset: 30,
+    icalSchedule: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/Sao_Paulo:20270104T073000\r\nDTEND;TZID=America/Sao_Paulo:20270104T083000\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR' };
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
+  const without = (day: string) => ({ ...series, icalSchedule: series.icalSchedule.replace('END:VEVENT', `EXDATE;TZID=America/Sao_Paulo:${day}T073000\r\nEND:VEVENT`) });
+  expect([await verdicts(series), await verdicts(without('20270108')), await verdicts(without('20270107')), await verdicts({ ...series, completed: ['2027-01-07'] })]).toEqual([[true], [true], [false], [false]]);
+  // "Reativar hoje" counts even with the alarm off or that day dismissed, until its time changes.
+  mocks.held.mockReturnValue([{ source: 'acordar', at: today + 7_200_000, original: today, postponedFrom: today, again: true }]);
+  const off = { ...daily, enabled: false, skipDay: '2027-01-07' };
+  expect([await verdicts(off), await verdicts({ ...off, enabled: true }), await verdicts({ ...off, startTime: '08:00' })]).toEqual([[true], [true], [false]]);
+  mocks.held.mockReturnValue([]);
+});
+
+it('manda ao Android a identidade do despertador desligado que toca mais uma vez hoje, e ela muda com ele', async () => {
   const off = { ...freshEntry('off', null, '2027-01-07', 'alarm'), startTime: '07:00', enabled: false };
   mocks.entries.mockResolvedValue([off, { ...off, id: 'outro' }]);
   mocks.reactivated.mockReturnValue(['off']);

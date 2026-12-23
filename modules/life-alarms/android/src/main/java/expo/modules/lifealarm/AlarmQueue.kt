@@ -65,10 +65,10 @@ internal object AlarmQueue {
             if (mode == ALARM) addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    @Synchronized fun replace(c: Context, incoming: JSONArray, signatures: JSONObject, pauses: JSONObject, generatedAt: Long, renewAt: Long) {
+    @Synchronized fun replace(c: Context, incoming: JSONArray, signatures: JSONObject, pauses: JSONObject, generatedAt: Long, renewAt: Long, verdicts: JSONObject) {
         val state = state(c)
         val jobs = objects(incoming)
-        state.replace(jobs.map(AlarmPresentation::strip), signatures, pauses, generatedAt, renewAt)
+        state.replace(jobs.map(AlarmPresentation::strip), signatures, pauses, generatedAt, renewAt, verdicts)
         cached = null
         // Preserve labels for active/snoozed items whose occurrence is already in the past.
         val keys = jobs.map(AlarmPresentation::keyOf).toHashSet()
@@ -408,16 +408,18 @@ internal object AlarmQueue {
         if (state.restoreDispensed(source, System.currentTimeMillis())) persist(c, state)
     }
 
-    @Synchronized fun snoozes(c: Context): List<Map<String, Any>> =
-        state(c).snoozes(System.currentTimeMillis()).map { job ->
-            buildMap {
-                put("source", job.getString("source"))
-                put("at", job.getLong("at").toDouble())
-                put("original", originalTime(job).toDouble())
-                if (job.has(POSTPONED)) put(POSTPONED, job.getLong(POSTPONED).toDouble())
-                if (job.optBoolean(AGAIN)) put(AGAIN, true)
-            }
-        }
+    /** A ring as the app reads it. */
+    private fun ringMap(job: JSONObject): Map<String, Any> = buildMap {
+        put("source", job.getString("source"))
+        put("at", job.getLong("at").toDouble())
+        put("original", originalTime(job).toDouble())
+        if (job.has(POSTPONED)) put(POSTPONED, job.getLong(POSTPONED).toDouble())
+        if (job.optBoolean(AGAIN)) put(AGAIN, true)
+    }
+
+    @Synchronized fun snoozes(c: Context): List<Map<String, Any>> = state(c).snoozes(System.currentTimeMillis()).map(::ringMap)
+
+    @Synchronized fun held(c: Context): List<Map<String, Any>> = state(c).held(System.currentTimeMillis()).map(::ringMap)
 
     @Synchronized fun cancelSnooze(c: Context, source: String): Boolean {
         val state = state(c)

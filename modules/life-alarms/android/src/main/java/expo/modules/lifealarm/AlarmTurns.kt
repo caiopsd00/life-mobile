@@ -101,6 +101,9 @@ private fun idleAlarm(job: JSONObject) = job.optString("mode") == ALARM && !job.
 /** The alarm's own time, before it snoozed or was postponed. */
 internal fun originalTime(job: JSONObject): Long = job.optLong(POSTPONED, job.optLong(ORIGINAL, job.getLong("at")))
 
+/** Names a ring of [AlarmTurns.held] for the app: its alarm and its own time. */
+internal fun heldKey(job: JSONObject) = "${job.getString("source")}@${originalTime(job)}"
+
 /** By the time of the ring; those that ring together, by their original times. */
 private val byRing = compareBy<JSONObject>({ it.getLong("at") }, ::originalTime)
 
@@ -127,7 +130,25 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     private fun sameOccurrence(first: JSONObject, second: JSONObject) =
         first.getString("id") == second.getString("id") && first.getLong("at") == second.getLong("at")
 
-    fun replace(incoming: List<JSONObject>, newSignatures: JSONObject, newPauses: JSONObject, generatedAt: Long, renewAt: Long) {
+    /** The rings that no longer depend on the plan: they wait for another time or in the queue, ring now, or are late. */
+    fun held(now: Long) = jobs.filter {
+        it.optString("mode") == ALARM && !domoAlarm(it) && (!idleAlarm(it) || it.optBoolean("snoozed") || it.getLong("at") <= now)
+    }
+
+    /**
+     * The app's new plan. [verdicts] says, for each ring of [held], by [heldKey], whether its alarm still has it: skipping,
+     * completing or editing another day changes the alarm's signature, but not the ring that waits. A ring it does not speak
+     * of follows the signature, or, if it began to ring meanwhile, goes on as it is.
+     */
+    fun replace(
+        incoming: List<JSONObject>, newSignatures: JSONObject, newPauses: JSONObject, generatedAt: Long, renewAt: Long, verdicts: JSONObject = JSONObject(),
+    ) {
+        fun stays(job: JSONObject): Boolean {
+            val source = job.getString("source")
+            val signature = job.optString("signature", signatures.optString(source))
+            return newSignatures.has(source) && (verdicts.opt(heldKey(job)) as? Boolean
+                ?: (job.has(RING_UNTIL) || signature.isEmpty() || signature == newSignatures.optString(source)))
+        }
         handled = handled.filter {
             it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L ||
                 (it.optBoolean("dispensed") && it.getLong("at") > generatedAt)
@@ -135,17 +156,16 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         quickRequests = quickRequests.filter { it.getLong("at") > generatedAt - 60 * 60_000L }
         val pendingQuick = quickRequests.map { it.getString("key") }.toHashSet()
         val preserve = jobs.filter { job ->
-            val source = job.getString("source")
-            val signature = job.optString("signature", signatures.optString(source))
-            val compatible = newSignatures.has(source) && (signature.isEmpty() || signature == newSignatures.optString(source))
             val at = job.getLong("at")
-            job.has(RING_UNTIL) || compatible && !inPause(at, newPauses.optJSONObject(source)) &&
+            job.has(RING_UNTIL) || stays(job) && !inPause(at, newPauses.optJSONObject(job.getString("source"))) &&
                 (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || at in (generatedAt - MAX_DELAY)..generatedAt) ||
                 // The app does not know the panel's alarms: only the panel, or the user, ends them.
                 domoAlarm(job) ||
                 // An alarm from a notification button stays until the app saves it, and while it rings or snoozes.
                 job.has(QUICK) && (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optString(QUICK) in pendingQuick)
         }
+        // Its next snooze is judged by the alarm of now, not by the one from before the change that did not touch this ring.
+        for (job in preserve) if (stays(job)) job.put("signature", newSignatures.optString(job.getString("source")))
         // An edited alarm loses its postponed ring: the original time counts again if it is still in the plan.
         val undone = jobs.filter { job -> job.has(POSTPONED) && preserve.none { it === job } }
             .map { it.getString("source") to it.getLong(POSTPONED) }.toHashSet()

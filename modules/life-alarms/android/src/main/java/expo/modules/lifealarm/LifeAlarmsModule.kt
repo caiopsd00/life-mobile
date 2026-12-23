@@ -63,6 +63,7 @@ class LifeAlarmsModule : Module() {
         Function("checkAirDomo") { AirDomoWatch.checkNow(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
+        Function("heldRings") { AlarmQueue.held(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
         Function("dismissals") { AlarmQueue.dismissals(context) }
         Function("quickAlarms") { AlarmQueue.quickRequests(context) }
@@ -80,8 +81,8 @@ class LifeAlarmsModule : Module() {
         AsyncFunction("dismissAlarm") { source: String, at: Double -> AlarmQueue.dismiss(context, source, at.toLong()) }
         AsyncFunction("undoDismissal") { source: String, at: Double -> AlarmQueue.undoDismissal(context, source, at.toLong()) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
-        AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
-            AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())
+        AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double, held: String ->
+            AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong(), JSONObject(held))
             AlarmSystem.status(context)
         }
         Function("completeRenewal") { request: String, success: Boolean ->

@@ -241,6 +241,26 @@ fun main() {
     val intoPause = AlarmTurns()
     intoPause.replace(listOf(alarm("pill", 7 * hour)), laterSources, JSONObject().put("pill", JSONObject().put("startAt", 8 * hour)), 0L, 0L)
     check(!intoPause.move("pill", 7 * hour, 8 * hour, 0L) && intoPause.jobs.single().getLong("at") == 7 * hour)
+    // Another day of the alarm was dismissed: its signature is another, but the app says which rings it still has.
+    val week = listOf(alarm("pill", 7 * hour), alarm("pill-2", 31 * hour).put("source", "pill"), alarm("pill-3", 55 * hour).put("source", "pill"))
+    val otherDay = AlarmTurns()
+    otherDay.replace(week, laterSources, JSONObject(), 0L, 0L)
+    otherDay.collect(ALARM, 7 * hour)
+    check(otherDay.finish(checkNotNull(otherDay.selectAlarm(7 * hour)), 7 * hour, snooze = true) != null && otherDay.move("pill", 31 * hour, 33 * hour, 7 * hour))
+    check(otherDay.held(7 * hour).map(::heldKey) == listOf("pill@${7 * hour}", "pill@${31 * hour}"))
+    fun verdicts(vararg said: Pair<Long, Boolean>) = JSONObject().apply { for ((at, stays) in said) put("pill@$at", stays) }
+    fun changed(said: JSONObject, signature: String = "v2") = AlarmTurns(JSONObject(otherDay.encode().toString()))
+        .apply { replace(week.take(2), JSONObject().put("pill", signature).put("gym", "v1"), JSONObject(), 7 * hour + minute, 0L, said) }
+    val kept = changed(verdicts(7 * hour to true, 31 * hour to true))
+    check(kept.snoozes(7 * hour).map { it.getLong("at") } == listOf(7 * hour + 10 * minute, 33 * hour) && kept.dispensed(8 * hour).size == 1)
+    // From then on it is of the alarm as it is now: the next change, or its next snooze, finds nothing old in it.
+    kept.collect(ALARM, 7 * hour + 10 * minute)
+    val rang = checkNotNull(kept.selectAlarm(7 * hour + 10 * minute))
+    kept.replace(week.take(2), JSONObject().put("pill", "v3").put("gym", "v1"), JSONObject(), 7 * hour + 11 * minute, 0L, verdicts(7 * hour to true, 31 * hour to true))
+    check(kept.finish(rang, 7 * hour + 12 * minute, snooze = true)?.snoozed != null)
+    // The day of the moved ring was dismissed: only it goes. The signature alone, as when the time changed, takes both.
+    check(changed(verdicts(7 * hour to true, 31 * hour to false)).snoozes(7 * hour).map { it.getLong("at") } == listOf(7 * hour + 10 * minute))
+    check(changed(JSONObject()).snoozes(7 * hour).isEmpty() && changed(JSONObject(), "v1").snoozes(7 * hour).size == 2)
     println("Próximo despertador deslocado OK")
     // "Reativar hoje": one that is off rings once more, snoozes as any other and, once turned off, leaves nothing behind.
     val again = AlarmTurns()

@@ -3,7 +3,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
-  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, calendarNotifies, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, notifiesPhone, occurrences, planEntryAlerts,
+  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, calendarNotifies, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, keepsRing, notifiesPhone, occurrences, planEntryAlerts,
   quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
@@ -23,7 +23,7 @@ export type AlarmTone = { title: string; uri: string };
 export const alarms = requireOptionalNativeModule<{
   status: () => AlarmStatus;
   diagnostics: () => AlarmDiagnostics;
-  replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number) => Promise<AlarmStatus>;
+  replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number, held: string) => Promise<AlarmStatus>;
   completeRenewal: (request: string, success: boolean) => void;
   /** Asks the Air Domo panel every 5 minutes for the guest messages that need the host; an empty address stops it. */
   watchAirDomo: (address: string) => Promise<void>;
@@ -40,6 +40,8 @@ export const alarms = requireOptionalNativeModule<{
   openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
   /** Snoozes waiting to ring again, by alarm source. */
   snoozes: () => Snooze[];
+  /** Every ring that no longer depends on the plan: the snoozes, and also the ones in the queue, ringing or late. */
+  heldRings: () => Snooze[];
   /** Moves only the ring at this time to `to`, earlier or later. False when it no longer waits, or `to` passed or falls in a pause. */
   moveAlarm: (source: string, at: number, to: number) => Promise<boolean>;
   /** Rings once more, at this time, an alarm (`AlertJob`) whose own time passed. False while it rings or waits, or in a pause. */
@@ -94,10 +96,7 @@ const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.strin
 
 let queue = Promise.resolve<AlarmStatus | null>(null);
 const timingFingerprints = new WeakMap<Entry, string>();
-/**
- * Invalidates queued turns and snoozes when the occurrence was removed or moved. It stays the same when only the title or
- * visual settings change.
- */
+/** Tells an alarm or an event from what it was. It stays the same when only the title or visual settings change. */
 function timingFingerprint(entry: Entry) {
   let timing = timingFingerprints.get(entry);
   if (!timing) {
@@ -223,14 +222,23 @@ export function configureAlerts() {
           () => [timing, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, previous]);
       }
     }
-    // An alarm that is off but rings once more today stays valid until it is edited, switched on or deleted.
+    // An alarm that is off but rings once more today is not in the plan, and still has to be known by Android.
     const again = new Set(native.reactivated());
     for (const entry of again.size ? entries : []) for (const alarm of eventAlarms(entry)) {
       const id = alarmSource(entry, alarm);
       if (again.has(id)) signatures[id] ??= fingerprint(['off', timingFingerprint(entry), alarm.alarmTime, alarm.alarmOffset]);
     }
+    // A snooze or a moved ring stays while its alarm still has that very ring, whatever changed in the other days.
+    const held: Record<string, boolean> = Object.create(null);
+    const byId = new Map(entries.map(entry => [entry.id, entry]));
+    for (const { source, original, again: asked } of native.heldRings()) {
+      const { entryId, alarmId } = alarmOfSource(source);
+      const entry = byId.get(entryId);
+      const alarm = entry && eventAlarms(entry).find(item => item.id === alarmId);
+      if (entry && alarm) held[`${source}@${original}`] = keepsRing(entry, alarm, original, asked);
+    }
     jobs.sort((a, b) => a.at - b.at);
-    const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0);
+    const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0, JSON.stringify(held));
     // From here on the plan just sent rings them, so Android drops its own copies.
     if (fromNotifications.length) await native.acknowledgeQuickAlarms(fromNotifications);
     // The alerts are already armed: a notification left on screen is not a failure of the plan.

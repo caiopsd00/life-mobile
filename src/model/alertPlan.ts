@@ -117,14 +117,29 @@ function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; ke
   };
 }
 
+/** The clock alarm as it was on the day of `here`: saved after its time, a repeated one only starts on its next day. */
+function asOfDay(entry: Entry, here: DateTime): Entry {
+  const [day, weekdays] = [dayKey(here), standaloneWeekdays(entry)];
+  return entry.kind === 'alarm' && entry.startDay > day && weekdays.includes(here.weekday) ? { ...entry, weekdays, startDay: day, endDay: day } : entry;
+}
+/** The same, switched on and with nothing dismissed: off or dismissed, a clock alarm has no ring. */
+const asIfOn = (entry: Entry, here: DateTime): Entry => entry.kind !== 'alarm' ? entry : { ...asOfDay(entry, here), enabled: true, skipDay: '' };
+
+/**
+ * Whether the alarm, as it is now, still has its own ring at this time, which Android holds in a snooze, moved or ringing.
+ * Other days of it do not matter, nor does a pause: that one is judged by the time the ring now has. `again`: the user asked
+ * for it once more, so it counts even with the alarm off or that day dismissed.
+ */
+export function keepsRing(entry: Entry, alarm: EventAlarm, at: number, again = false) {
+  const before = DateTime.fromMillis(at - 1, { zone: entry.zone });
+  const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), before, alarm.alarmTime, alarm.alarmOffset ?? 0, 1,
+    undefined, 0, again ? undefined : alarm.alarmSkipDay);
+  return ring?.at === at;
+}
+
 /** The last ring of this alarm whose time passed today, even if the alarm is off or that ring was dismissed. */
 export function passedAlarmJob(entry: Entry, alarm: EventAlarm, now: DateTime): AlertJob | undefined {
-  const here = now.setZone(entry.zone);
-  const today = dayKey(here);
-  const weekdays = standaloneWeekdays(entry);
-  // Switched off or dismissed, a clock alarm has no ring; edited after its time, a repeated one only starts on its next day.
-  const on = entry.kind !== 'alarm' ? entry : { ...entry, enabled: true, skipDay: '', weekdays,
-    ...(entry.startDay > today && weekdays.includes(here.weekday) ? { startDay: today, endDay: today } : {}) };
+  const on = asIfOn(entry, now.setZone(entry.zone));
   let passed: AlertJob | undefined;
   for (const firing of upcomingFirings(on, now.startOf('day').minus(1), alarm.alarmTime, alarm.alarmOffset ?? 0, alertReserve,
     alarmPauseWindow(alarm, entry.zone))) {
