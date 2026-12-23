@@ -43,3 +43,6 @@ oauth-client*.json
 *.ifb
 *.zip
 .codex-attachments/
+
+# Arquivos que o macOS cria ao lado dos outros
+._*

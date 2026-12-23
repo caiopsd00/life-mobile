@@ -39,12 +39,21 @@ export const bookingsAsChanges = ({ reservations, blocks }: PanelBookings): Pane
   ...blocks.map(({ uid, checkIn, checkOut, note }) => ({ action: 'new' as const, kind: 'block' as const, key: uid, checkIn, checkOut, title: note ? `${note} (Bloqueio)` : 'Bloqueio' })),
 ];
 
-const codeLine = (code: string) => `Código Airbnb: ${code}`;
+const codeLabel = 'Código Airbnb: ';
+const codeLine = (code: string) => `${codeLabel}${code}`;
+/** What the description of every reservation the panel knows has, for the domo's agenda to be searched by it. */
+export const reservationMark = codeLabel;
+const blockDescription = 'Bloqueio do Airbnb';
+/** The domo's own time zone: the phone may be in another one. */
+const domoZone = 'America/Sao_Paulo';
 const reservationDescription = (code: string, guest: NonNullable<PanelChange['guest']>) =>
   [`Telefone: ${guest.phone}`, `O hóspede pagou: ${brl(guest.paidCents)}`, `Você recebe: ${brl(guest.payoutCents)}`, codeLine(code)].join('\n');
-/** After a cancellation the money may change; whatever else the description has stays. */
+/** With other dates or a cancellation the money may change; whatever else the description has stays. */
 const withMoney = (description: string, guest: NonNullable<PanelChange['guest']>) => description
-  .replace(/^O hóspede pagou: .*$/m, `O hóspede pagou: ${brl(guest.paidCents)}`).replace(/^Você recebe: .*$/m, `Você recebe: ${brl(guest.payoutCents)}`);
+  .replace(/(O hóspede pagou: )-?R\$ [\d.]+,\d\d/, (_, label: string) => `${label}${brl(guest.paidCents)}`)
+  .replace(/(Você recebe: )-?R\$ [\d.]+,\d\d/, (_, label: string) => `${label}${brl(guest.payoutCents)}`);
+const isCancelled = ({ title }: { title: string }) => /\(cancelad[ao]\)/i.test(title);
+const isBlock = ({ title, description }: Entry) => description === blockDescription || /\bbloqueio\b/i.test(title);
 
 const shortDay = (day: string) => day.split('-').reverse().slice(0, 2).join('/');
 const stay = ({ checkIn, checkOut }: { checkIn: string; checkOut: string }) => `${shortDay(checkIn)} a ${shortDay(checkOut)}`;
@@ -58,30 +67,52 @@ const decorationLine = (code: string) => `Decoração do ${codeLine(code)}`;
 export const decorationCode = ({ description }: Pick<Entry, 'description'>) => /Decoração do Código Airbnb: (\w+)/.exec(description)?.[1];
 
 /**
- * What the domo's agenda needs for these items, from 14:00 of the check-in to 11:00 of the check-out. A new reservation
- * is already there when a commitment has its code or takes the same days; a new block, when one takes the same days.
- * A changed or cancelled item is found by its code or by how the agenda has it, and takes the new days and title; one
- * that was never there is created, unless it was cancelled. New ones go to the Cronograma, in person, with the agenda's
- * own notifications. A cancelled one leaves the Cronograma and stays in the agenda, as money came in; only one refunded
- * in full leaves the agenda. Its decoration is another matter: it stays until the user deletes it.
+ * The commitment each item is in the agenda: by its code or, without one, by how the agenda has it, as the user wrote it by
+ * hand. The same days are not the same stay: one that is another reservation's, already cancelled, or that another item of
+ * this list changes stands for nobody else.
+ */
+function commitmentsOf(changes: PanelChange[], mine: Entry[]) {
+  const found = new Map<PanelChange, Entry>();
+  const taken = new Set<string>();
+  const onDays = (change: PanelChange) => {
+    const { checkIn, checkOut, title } = change.action === 'new' ? change : change.before ?? change;
+    const free = mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut && !taken.has(entry.id) && !entry.description.includes(codeLabel));
+    if (change.kind === 'reservation') return free.find(entry => !isCancelled(entry) && !isBlock(entry));
+    // A block that comes back is found as it was left, cancelled.
+    return free.find(entry => entry.title === title && (change.action !== 'new' || !isCancelled(entry))) ?? free.find(entry => !isCancelled(entry));
+  };
+  const look = (items: PanelChange[], where: (change: PanelChange) => Entry | undefined) => {
+    for (const change of items) {
+      const entry = found.has(change) ? undefined : where(change);
+      if (entry) { found.set(change, entry); taken.add(entry.id); }
+    }
+  };
+  // The decoration's description has the reservation's code too.
+  look(changes.filter(change => change.kind === 'reservation'), change => mine.find(entry => entry.description.includes(codeLine(change.key)) && !decorationCode(entry)));
+  look(changes.filter(change => change.action !== 'new'), onDays);
+  look(changes, onDays);
+  return found;
+}
+
+/**
+ * What the domo's agenda needs for these items, from 14:00 of the check-in to 11:00 of the check-out. One that is not there
+ * is created, unless it was cancelled; a new one already there stays as it is. A changed or cancelled one takes the new days
+ * and title. New ones go to the Cronograma, in person, with the agenda's own notifications. A cancelled one leaves the
+ * Cronograma and stays in the agenda, as money came in; only one refunded in full leaves the agenda, and one that stands
+ * again comes back to the Cronograma. Its decoration is another matter: it stays until the user deletes it.
  */
 export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
   const mine = agenda.filter(entry => entry.calendarId === calendar.id && entry.kind === 'event' && entry.frequency === 'none');
-  const onDays = ({ checkIn, checkOut }: { checkIn: string; checkOut: string }) => mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut);
-  const find = (change: PanelChange) => {
-    // The decoration's description has the reservation's code too.
-    if (change.kind === 'reservation') return mine.find(entry => entry.description.includes(codeLine(change.key)) && !decorationCode(entry)) ?? (change.action === 'new' ? onDays(change)[0] : undefined);
-    const where = change.before ?? change;
-    const blocks = change.action === 'new' ? onDays(where) : onDays(where).filter(entry => !entry.description.includes('Código Airbnb:'));
-    return blocks.find(entry => entry.title === where.title) ?? blocks[0];
-  };
+  const commitments = commitmentsOf(changes, mine);
   const plan: AgendaPlan = { create: [], update: [], remove: [], present: [] };
   for (const change of changes) {
     const { before } = change;
-    const label = `${change.title} · ${stay(change)}${before && change.action === 'changed' && stay(before) !== stay(change) ? ` (antes ${stay(before)})` : ''}`;
-    const found = find(change);
-    const description = change.guest ? reservationDescription(change.key, change.guest) : 'Bloqueio do Airbnb';
-    if (found && change.action === 'new') { plan.present.push({ key: change.key, label }); continue; }
+    const found = commitments.get(change);
+    // One written by hand is told by its own title: he sees what is about to change.
+    const byHand = found && change.kind === 'reservation' && !found.description.includes(codeLabel);
+    const label = `${change.title} · ${stay(change)}${before && change.action === 'changed' && stay(before) !== stay(change) ? ` (antes ${stay(before)})` : ''}${byHand && change.action !== 'new' ? `, na agenda como "${found.title}"` : ''}`;
+    const description = change.guest ? reservationDescription(change.key, change.guest) : blockDescription;
+    if (found && change.action === 'new' && !isCancelled(found)) { plan.present.push({ key: change.key, label }); continue; }
     if (found && change.action === 'cancelled' && change.refunded) {
       const decorated = mine.some(entry => decorationCode(entry) === change.key);
       plan.remove.push({ key: change.key, label: `${label}${decorated ? '. A decoração continua na agenda.' : ''}`, entry: found });
@@ -89,16 +120,17 @@ export function planChanges(changes: PanelChange[], calendar: Calendar, defaults
     }
     if (found) {
       const cancelled = change.action === 'cancelled';
+      const kept = change.guest ? withMoney(found.description, change.guest) : found.description;
       // It stays in the agenda, as a record, but no longer shows in the Cronograma.
-      const entry = { ...found, title: change.title, startDay: change.checkIn, startTime: checkInTime, endDay: change.checkOut, endTime: checkOutTime,
-        description: change.guest && cancelled ? withMoney(found.description, change.guest) : found.description, ...(cancelled ? { includeInTimeline: false } : {}) };
-      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'description', 'includeInTimeline'] as const).every(field => entry[field] === found[field]);
+      const entry = { ...found, title: change.title, startDay: change.checkIn, startTime: checkInTime, endDay: change.checkOut, endTime: checkOutTime, zone: domoZone,
+        description: byHand ? [kept, codeLine(change.key)].filter(Boolean).join('\n') : kept, ...(cancelled ? { includeInTimeline: false } : isCancelled(found) ? { includeInTimeline: true } : {}) };
+      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'zone', 'description', 'includeInTimeline'] as const).every(field => entry[field] === found[field]);
       if (same) plan.present.push({ key: change.key, label }); else plan.update.push({ key: change.key, label, entry, original: found });
       continue;
     }
     if (change.action === 'cancelled') { plan.present.push({ key: change.key, label: `${label} (não estava na agenda)` }); continue; }
     const entry = newCommitment(newId(), calendar, change.checkIn, defaults, { time: checkInTime, inTimeline: true });
-    plan.create.push({ key: change.key, label, entry: { ...entry, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime } });
+    plan.create.push({ key: change.key, label, entry: { ...entry, zone: domoZone, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime } });
   }
   plan.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
   return plan;
@@ -125,10 +157,17 @@ export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[]
       continue;
     }
     const entry = newCommitment(newId(), calendar, item.day, defaults, { time: '14:00', inTimeline: true });
-    next.create.push({ key: item.key, label, entry: { ...changeEntryAlert(entry, calendar, 'alarm', true), title: item.title, description, endDay: item.day, endTime: '14:30', alarms, alarmOffset: alarms[0]!.alarmOffset } });
+    next.create.push({ key: item.key, label, entry: { ...changeEntryAlert(entry, calendar, 'alarm', true), zone: domoZone, title: item.title, description, endDay: item.day, endTime: '14:30', alarms, alarmOffset: alarms[0]!.alarmOffset } });
   }
   next.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
   return next;
+}
+
+/** What is left of a plan when part of it already went in: that part is in the agenda now, and only the panel may not know it yet. */
+export function planLeft(plan: AgendaPlan, applied: Set<string>): AgendaPlan {
+  const left = <T extends Booking>(items: T[]) => items.filter(item => !applied.has(item.key));
+  const done = [...plan.create, ...plan.update, ...plan.remove].filter(item => applied.has(item.key)).map(({ key, label }) => ({ key, label }));
+  return { create: left(plan.create), update: left(plan.update), remove: left(plan.remove), present: [...plan.present, ...done] };
 }
 
 /** The Google agendas the Life may create events in. */

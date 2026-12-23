@@ -6,7 +6,7 @@ export { prepareDatabase } from './connection';
 export { withDatabaseSnapshot } from './snapshot';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
-  loadEntriesBetween, loadTimelineCandidates, loadAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, hasUnassignedEntries,
+  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, hasUnassignedEntries,
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';

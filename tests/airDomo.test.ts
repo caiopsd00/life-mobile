@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { isPanelArea, panelPage } from '../src/airDomo/areas';
 import { panelAddress, samePanel } from '../src/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
-import { bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations } from '../src/airDomo/reservations';
+import { bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations, planLeft } from '../src/airDomo/reservations';
 import type { Calendar, Entry } from '../src/model';
 import { entryAlerts, freshEntry } from '../src/model/entries';
 import { builtInDefaults } from '../src/settings/creationDefaults';
@@ -39,8 +39,8 @@ it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da e
     blocks: [{ uid: 'b1', checkIn: '2026-12-18', checkOut: '2026-12-19', note: 'Beltrana Fictícia' }, { uid: 'b2', checkIn: '2027-01-13', checkOut: '2027-01-14', note: '' }],
     problems: [],
   };
-  const agenda = [existing({ startDay: '2026-12-21', endDay: '2026-12-26', title: 'Fulana' }), existing({ startDay: '2027-02-01', endDay: '2027-02-02', description: 'Código Airbnb: HMBR' }),
-    existing({ calendarId: 'outra', startDay: '2026-12-18', endDay: '2026-12-19' })];
+  const agenda = [existing({ id: 'fulana', startDay: '2026-12-21', endDay: '2026-12-26', title: 'Fulana' }), existing({ id: 'bruno', startDay: '2027-02-01', endDay: '2027-02-02', description: 'Código Airbnb: HMBR' }),
+    existing({ id: 'outra', calendarId: 'outra', startDay: '2026-12-18', endDay: '2026-12-19' })];
   let id = 0;
   const plan = planChanges(bookingsAsChanges(bookings), domo, builtInDefaults, agenda, () => `n${++id}`);
   expect(plan.present.map(item => item.label)).toEqual(['Fulana De Teste (Airbnb) · 21/12 a 26/12', 'Bruno (Airbnb) · 24/01 a 25/01']);
@@ -50,6 +50,8 @@ it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da e
     ['Bloqueio', 'domo', '2027-01-13', '14:00', '2027-01-14', '11:00', true, 'inPerson'],
   ]);
   expect(plan.create[1]!.entry.description).toBe('Telefone: +55 16 99999-1234\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMTESTE003');
+  // The check-in is at 14:00 of the domo, wherever the phone is.
+  expect(plan.create.map(({ entry }) => entry.zone)).toEqual(Array(3).fill('America/Sao_Paulo'));
   expect(brl(123456)).toBe('R$ 1.234,56');
   const personal = { ...domo, id: 'pessoal', name: 'Pessoal' };
   expect(domoCalendar([personal, domo], '')?.id).toBe('domo');
@@ -99,6 +101,47 @@ it('tira da agenda só a reserva cancelada e toda reembolsada, sem confundir com
   const moved = planChanges([{ ...cancelled('HMANA'), action: 'changed', checkOut: '2027-01-15' }], domo, builtInDefaults, agenda, () => 'novo');
   expect(moved.update.map(({ original, entry }) => [original.id, entry.endDay])).toEqual([['ana', '2027-01-15']]);
   expect([decoration, agenda[1]!].map(decorationCode)).toEqual(['HMANA', undefined]);
+});
+
+it('os mesmos dias não são a mesma reserva: a nova entra mesmo onde outra foi cancelada, saiu agora ou era um bloqueio', () => {
+  const guest = { name: 'x', phone: '', paidCents: 50000, payoutCents: 40000 };
+  const item = (action: PanelChange['action'], kind: PanelChange['kind'], key: string, title: string, days: [string, string], more: Partial<PanelChange> = {}): PanelChange =>
+    ({ action, kind, key, title, checkIn: days[0], checkOut: days[1], ...(kind === 'reservation' ? { guest } : {}), ...(action === 'new' ? {} : { before: { checkIn: days[0], checkOut: days[1], title } }), ...more });
+  const [first, second, third, fourth]: [string, string][] = [['2027-01-12', '2027-01-13'], ['2027-02-12', '2027-02-13'], ['2027-03-12', '2027-03-13'], ['2027-04-12', '2027-04-13']] as [string, string][];
+  const kept = (id: string, [startDay, endDay]: [string, string], change: Partial<Entry>) => existing({ id, startDay, endDay, includeInTimeline: true, ...change });
+  const agenda = [
+    kept('ana', first!, { title: 'Ana (Airbnb)', description: 'Código Airbnb: HMANA' }),
+    kept('bia', second!, { title: 'Bia (Airbnb) (Cancelada)', description: 'Código Airbnb: HMBIA', includeInTimeline: false }),
+    kept('bloqueio', third!, { title: 'Bloqueio', description: 'Bloqueio do Airbnb' }),
+    kept('caio', fourth!, { title: 'Caio (Bloqueio) (Cancelado)', description: 'Bloqueio do Airbnb', includeInTimeline: false }),
+  ];
+  let id = 0;
+  const plan = planChanges([
+    item('cancelled', 'reservation', 'HMANA', 'Ana (Airbnb) (Cancelada) (Reembolsada)', first!, { refunded: true }), item('new', 'reservation', 'HMDANI', 'Dani (Airbnb)', first!),
+    item('new', 'reservation', 'HMEVA', 'Eva (Airbnb)', second!),
+    item('new', 'reservation', 'HMFABI', 'Fabi (Airbnb)', third!), item('cancelled', 'block', 'b1', 'Bloqueio (Cancelado)', third!, { before: { checkIn: third![0], checkOut: third![1], title: 'Bloqueio' } }),
+    item('new', 'block', 'b2', 'Gil (Bloqueio)', fourth!),
+  ], domo, builtInDefaults, agenda, () => `n${++id}`);
+  expect(plan.create.map(({ entry }) => entry.title)).toEqual(['Dani (Airbnb)', 'Eva (Airbnb)', 'Fabi (Airbnb)', 'Gil (Bloqueio)']);
+  expect([plan.remove.map(({ entry }) => entry.id), plan.update.map(({ original }) => original.id), plan.present]).toEqual([['ana'], ['bloqueio'], []]);
+  // The one that stands again comes back to the Cronograma, with the money of now.
+  const back = planChanges([item('changed', 'reservation', 'HMBIA', 'Bia (Airbnb)', second!), item('changed', 'block', 'b3', 'Caio (Bloqueio)', fourth!, { before: { checkIn: fourth![0], checkOut: fourth![1], title: 'Caio (Bloqueio) (Cancelado)' } })],
+    domo, builtInDefaults, agenda.map(entry => entry.id === 'bia' ? { ...entry, description: 'O hóspede pagou: R$ 1.423,00<br>Você recebe: R$ 0,00<br>Código Airbnb: HMBIA' } : entry), () => 'novo');
+  expect(back.update.map(({ original, entry }) => [original.id, entry.title, entry.includeInTimeline])).toEqual([['bia', 'Bia (Airbnb)', true], ['caio', 'Caio (Bloqueio)', true]]);
+  expect(back.update[0]!.entry.description).toBe('O hóspede pagou: R$ 500,00<br>Você recebe: R$ 400,00<br>Código Airbnb: HMBIA');
+});
+
+it('a reserva escrita à mão é achada quando muda ou é cancelada, e o que já entrou não fica por aplicar', () => {
+  const change = (action: 'changed' | 'cancelled', key: string, checkIn: string, checkOut: string, before: [string, string]): PanelChange =>
+    ({ action, kind: 'reservation', key, checkIn, checkOut, title: `${key} (Airbnb)${action === 'cancelled' ? ' (Cancelada)' : ''}`, before: { checkIn: before[0], checkOut: before[1], title: `${key} (Airbnb)` }, refunded: action === 'cancelled' });
+  const agenda = [existing({ id: 'fulana', startDay: '2027-01-12', endDay: '2027-01-14', title: 'Fulana', description: 'Chega tarde' }), existing({ id: 'mila', startDay: '2027-02-12', endDay: '2027-02-14', title: 'Mila' })];
+  const plan = planChanges([change('changed', 'HMJULI', '2027-01-13', '2027-01-15', ['2027-01-12', '2027-01-14']), change('cancelled', 'HMMILA', '2027-02-12', '2027-02-14', ['2027-02-12', '2027-02-14'])], domo, builtInDefaults, agenda, () => 'novo');
+  expect(plan.create).toEqual([]);
+  expect(plan.update.map(({ original, entry }) => [original.id, entry.startDay, entry.description])).toEqual([['fulana', '2027-01-13', 'Chega tarde\nCódigo Airbnb: HMJULI']]);
+  expect(plan.remove.map(({ entry, label }) => [entry.id, label])).toEqual([['mila', 'HMMILA (Airbnb) (Cancelada) · 12/02 a 14/02, na agenda como "Mila"']]);
+  // Without the panel at the end, everything already applied is told to it in the next try.
+  const left = planLeft(plan, new Set(['HMJULI']));
+  expect([left.update, left.remove.map(item => item.key), left.present.map(item => item.key)]).toEqual([[], ['HMMILA'], ['HMJULI']]);
 });
 
 it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', () => {

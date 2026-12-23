@@ -14,7 +14,7 @@ import { ReservationSync } from './ReservationSync';
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
 /** The Air Domo panel, running on the server and reached through the private network. */
-export function AirDomoPanel({ area, showArea, reload, called, editing, edit, agenda, openAgenda, back, calendars, general, revision, publish, update, remove }: {
+export function AirDomoPanel({ area, showArea, reload, called, editing, edit, agenda, openAgenda, back, calendars, general, publish, update, remove }: {
   /** The part of the panel the menu asked for. The panel tells when a button of its own goes to another part. */
   area: PanelArea; showArea: (area: PanelArea) => void;
   reload: number;
@@ -23,9 +23,9 @@ export function AirDomoPanel({ area, showArea, reload, called, editing, edit, ag
   editing: boolean; edit: (editing: boolean) => void;
   /** A panel result being taken to the agenda, in place of the panel. Its button in the page opens it. */
   agenda: AgendaSource | null; openAgenda: (source: AgendaSource | null) => void;
-  /** The phone's back button inside the page, while it has a window to close or a screen to go back to. */
+  /** The phone's back button inside the panel, while it has a window to close or a screen to go back to. */
   back: RefObject<(() => void) | null>;
-  calendars: Calendar[]; general: CreationDefaults; revision: number;
+  calendars: Calendar[]; general: CreationDefaults;
   publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>; remove: (entry: Entry) => Promise<void>;
 }) {
   const t = useTheme();
@@ -46,7 +46,7 @@ export function AirDomoPanel({ area, showArea, reload, called, editing, edit, ag
   if (address === undefined) return <ActivityIndicator style={s.screen} color={t.accent} />;
   if (!address || editing) return <AddressForm current={address} cancel={address ? () => edit(false) : undefined}
     save={async next => { await savePanelAddress(next); setAddress(next); setFailed(false); edit(false); }} />;
-  if (agenda) return <ReservationSync address={address} source={agenda} calendars={calendars} general={general} revision={revision} publish={publish} update={update} remove={remove} close={() => openAgenda(null)} />;
+  if (agenda) return <ReservationSync address={address} source={agenda} calendars={calendars} general={general} publish={publish} update={update} remove={remove} close={() => openAgenda(null)} back={back} />;
   if (failed) return <View style={s.body}>
     <ErrorLabel message={unreachable} />
     <Button title="Tentar de novo" icon="refresh" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} />

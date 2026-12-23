@@ -60,6 +60,11 @@ export function loadEntriesBetween(earliest: string, latest: string, revision: n
   return request;
 }
 
+/** The commitments of an agenda with these words in the description, whatever their day. */
+export function loadEntriesDescribed(calendarId: string, words: string) {
+  return queryEntries(`${entrySelect} WHERE e.calendar_id = ? AND instr(json_extract(e.body, '$.description'), ?) > 0 ORDER BY e.rowid`, calendarId, words);
+}
+
 export function loadTimelineCandidates(latest: string) {
   return queryEntries(`${entrySelect} WHERE e.id IN (${timelineIds})
     AND (${entrySeriesOnE} OR json_extract(e.body, '$.startDay') <= ?) ORDER BY e.rowid`, latest);

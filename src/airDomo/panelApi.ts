@@ -31,9 +31,9 @@ export async function readRun<T>(address: string, { stage, run }: AgendaSource) 
   return found.data as T;
 }
 
-/** Tells the panel which items of the last registration are now in the agenda, so they stop showing as pending. */
-export async function markMapped(address: string, keys: string[]) {
-  await post<{ marked: number }>(address, 'api/mapped', { keys });
+/** Tells the panel which items of this registration are now in the agenda, so they stop showing as pending. */
+export async function markMapped(address: string, run: number, keys: string[]) {
+  await post<{ marked: number }>(address, 'api/mapped', { run, keys });
 }
 
 /** A decoration the user takes out of the agenda. `counted`: what the guest paid for it stays in the domo's revenue. */
