@@ -50,9 +50,10 @@ export function DateField({ label, value, change, clear }: { label: string; valu
   const [month, setMonth] = useState<DateTime>();
   const t = useTheme();
   const open = () => setMonth((value ? DateTime.fromISO(value) : DateTime.local()).startOf('month'));
+  const shown = value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar';
   return <View style={{ gap: 7, flex: 1 }}><Txt size={13} bold>{label}</Txt>
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
-      <Txt bold>{value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar'}</Txt><Icon name="calendar-outline" size={17} />
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${shown}`} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
+      <Txt bold>{shown}</Txt><Icon name="calendar-outline" size={17} />
     </Pressable>
     {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
       <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />

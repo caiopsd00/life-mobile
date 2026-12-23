@@ -178,7 +178,7 @@ export function TimeField({ label, value, change, large, hero }: {
       <Text style={{ color: t.text, fontSize: 76, fontWeight: '300', letterSpacing: -1, includeFontPadding: false }}>{value}</Text>
       <Txt size={13} bold color={t.accent}>Alterar horário</Txt>
     </Pressable> :
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
       <Txt bold size={large ? 42 : 17}>{value}</Txt><Icon name="time-outline" size={large ? 28 : 17} />
     </Pressable>}
     {editing && <TimePickerDialog title={label} value={value} close={() => setEditing(false)}

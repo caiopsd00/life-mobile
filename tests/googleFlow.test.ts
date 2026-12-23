@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Entry } from '../src/model';
+import type { Calendar, Entry } from '../src/model';
 import type { RecurringScope } from '../src/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 
@@ -50,8 +50,11 @@ async function life(google: FakeGoogle, accounts = [me]) {
     /** What the screens send in the background. */
     async settled() { while (sending.length) await sending.shift(); },
     shows: async (from: string, to: string) => (await occurrencesOf(from, to)).map(item => `${item.start.setZone(zone).toFormat('yyyy-MM-dd HH:mm')} ${item.entry.title}`),
-    alarms: async (from: string) => (await entries()).flatMap(entry => model.planEntryAlerts(entry, calendars.find(item => item.id === entry.calendarId), DateTime.fromISO(from, { zone })).jobs)
-      .filter(job => job.mode === 'alarm').map(job => DateTime.fromMillis(job.at, { zone }).toFormat('yyyy-MM-dd HH:mm')).sort(),
+    async alarms(from: string) {
+      const agendas = (await storage.loadOverview()).calendars;
+      return (await entries()).flatMap(entry => model.planEntryAlerts(entry, agendas.find(item => item.id === entry.calendarId), DateTime.fromISO(from, { zone })).jobs)
+        .filter(job => job.mode === 'alarm').map(job => DateTime.fromMillis(job.at, { zone }).toFormat('yyyy-MM-dd HH:mm')).sort();
+    },
     /** Drags the occurrence of a day by some days. */
     async drag(entry: Entry, day: string, days: number, scope: RecurringScope) {
       const occurrence = recurring.recurringOccurrence(entry, day)!;
@@ -61,7 +64,13 @@ async function life(google: FakeGoogle, accounts = [me]) {
     async change(entry: Entry, day: string, scope: RecurringScope, edit?: Partial<Entry>) {
       const occurrence = recurring.recurringOccurrence(entry, day);
       await screen.changeSeries({ series: entry, original: entry, occurrence, scope, ...(edit ? {
-        edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit }, ...(scope === 'following' ? { newId: 'parte-nova' } : {}) } : { notify: true }) });
+        edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit }, ...(scope !== 'all' ? { newId: `${entry.id}-${day}` } : {}) } : { notify: true }) });
+    },
+    /** Saves a series that is only in the Life in a Google agenda, as its editor does. */
+    async publishSeries(entry: Entry, day: string, edit: Partial<Entry>, inviteEmail?: string) {
+      const occurrence = recurring.recurringOccurrence(entry, day);
+      const edited = { ...recurring.occurrenceDraft(entry, occurrence), ...edit };
+      await screen.publish(edited, false, !!inviteEmail, inviteEmail, false, { series: entry, original: entry, occurrence, scope: 'all', edited });
     },
   };
 }
@@ -370,4 +379,97 @@ it('muda a série de agenda com o despertador de cada ocorrência, mesmo se a re
       google.expireCursors();
     }
   }
+});
+
+it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem internet', async () => {
+  const other = 'outra@exemplo.com';
+  const boss = { email: 'chefe@exemplo.com', organizer: true };
+  const changes: Record<string, (entry: Entry, agenda: string) => Partial<Entry>> = {
+    Reunião: () => ({ title: 'Outra', startTime: '15:00', endTime: '16:00', googleColorChoice: '11', googleGuests: 'colega@exemplo.com, nova@exemplo.com', optionalGuests: ['colega@exemplo.com'],
+      guestPermissions: { modify: true, invite: true, seeList: true }, emailReminders: [60], includeInTimeline: false, googleNotify: true }),
+    Convite: () => ({ googleResponse: { status: 'declined', email: me } }),
+    Aula: () => ({ frequency: 'weekly', weekdays: [4] }),
+    Viagem: (_entry, agenda) => ({ calendarId: agenda, location: 'Aeroporto' }),
+  };
+  for (const undone of ['sent', 'flying', 'offline'] as const) {
+    const google = new FakeGoogle({ id: me }, { id: other });
+    google.put(me, { ...single('2035-03-06', 'Reunião'), colorId: '7', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }, attendees: guests });
+    google.put(me, { ...single('2035-03-07', 'Convite'), organizer: boss, attendees: [boss, { email: me, self: true, responseStatus: 'needsAction' }] });
+    google.put(me, single('2035-03-08', 'Aula'));
+    google.put(me, single('2035-03-09', 'Viagem'));
+    const app = await life(google);
+    const agenda = app.calendars.find(item => item.googleSource === other)!.id;
+    for (const [title, change] of Object.entries(changes)) {
+      const id = title.toLowerCase();
+      const [there, before] = [google.event(me, id)!, await app.find(title)];
+      const edited = { ...before, ...change(before, agenda) };
+      const undo = () => app.screen.undoEdit(before, edited);
+      if (edited.calendarId !== before.calendarId) {
+        // Without internet the agenda does not change, so there is nothing to undo; on its way, the undo waits for it.
+        if (undone !== 'sent') continue;
+        await app.screen.moveCalendar(before.id, edited.calendarId!, true);
+        edited.googleSource = other;
+      }
+      const online = undone === 'offline' ? google.fail('offline', written) : undone === 'flying' ? google.fail(undo, sent('PATCH'), 1) : () => undefined;
+      await app.screen.save(edited, before);
+      await app.settled();
+      if (undone !== 'flying') await undo();
+      await app.settled();
+      online();
+      for (let time = 0; time < 2; time++) await app.sync.syncGoogleCalendars();
+      const { etag: _etag, organizer: _organizer, ...back } = there;
+      expect(google.event(me, id), `${title}, ${undone}`).toMatchObject(back);
+      expect(google.event(me, id)!.recurrence ?? []).toEqual([]);
+      // Notifications that follow Google: said so, or not said, is the same. One that changed agenda is found as one of the Life.
+      const { googleDetails, ...own } = { googleAlertOverride: false, googleCreated: true, ...await app.find(title) };
+      const { googleDetails: details, ...record } = { googleAlertOverride: false, googleCreated: true, ...before };
+      expect(own, `${title}, ${undone}`).toEqual(record);
+      expect([googleDetails!.colorId, googleDetails!.reminders, googleDetails!.usesDefaultReminders]).toEqual([details!.colorId, details!.reminders, details!.usesDefaultReminders]);
+    }
+    // Whoever heard of the change hears that it was taken back.
+    expect(google.emails.filter(line => line.includes('nova@'))).toEqual(undone === 'offline' ? [] : ['alteração nova@exemplo.com: Outra']);
+  }
+});
+
+it('leva inteira ao Google a série que só existia no Life, com os mesmos dias, status e despertadores', async () => {
+  const google = new FakeGoogle({ id: me });
+  const app = await life(google);
+  const agenda = (id: string): Calendar => ({ id, name: id, color: '#60a5fa', mode: 'silent', visible: true });
+  for (const id of ['casa', 'sítio']) await app.storage.saveCalendar(agenda(id));
+  const { model } = app;
+  const rules: [string, Partial<Entry>][] = [
+    ['Curso', { frequency: 'weekly', weekdays: [2, 4], until: '2035-04-20', guests: 'ana@exemplo.com' }],
+    ['Remédio', { frequency: 'daily', count: 30, until: '2035-04-04', allDay: true }],
+  ];
+  for (const [title, rule] of rules) {
+    const entry = { ...model.freshEntry(title, 'casa', '2035-03-06'), title, startTime: '10:00', endTime: '11:00', ...rule };
+    await app.screen.save({ ...model.changeEntryAlert(entry, undefined, 'alarm', true), alarms: [model.newEventAlarm('primary', { alarmOffset: 30, alarmTime: '08:00' })] });
+    const of = async (id: string) => (await app.entries()).find(item => item.id === id)!;
+    // One day out, one at another time, all of it a day ahead, and later on from a day.
+    await app.change(await of(title), '2035-03-08', 'this');
+    await app.change(await of(title), '2035-03-13', 'this', { title: `${title} mudado`, ...(rule.allDay ? {} : { startTime: '15:00', endTime: '16:00' }) });
+    await app.change(await of(title), '2035-03-06', 'all', { startDay: '2035-03-07', endDay: '2035-03-07', calendarId: 'sítio' });
+    expect((await app.entries()).filter(item => item.title.startsWith(title)).map(item => item.calendarId)).toEqual(['sítio', 'sítio']);
+    await app.change(await of(title), '2035-03-21', 'following', { title: `${title} novo`, ...(rule.allDay ? {} : { startTime: '18:00', endTime: '19:00' }) });
+    await app.screen.save({ ...await of(title), occurrenceStatuses: { '2035-03-16': 'done' } });
+  }
+  const seen = async () => {
+    const items = (await app.entries()).flatMap(entry => model.occurrences(entry, DateTime.fromISO('2035-03-01', { zone }), DateTime.fromISO('2035-05-01', { zone })));
+    return { shows: await app.shows('2035-03-01', '2035-05-01'), alarms: await app.alarms('2035-03-01T00:00'),
+      done: items.filter(item => model.eventStatus(item.entry, model.occurrenceStatusKey(item)) === 'done').map(item => `${item.day} ${item.entry.title}`).sort() };
+  };
+  const before = await seen();
+  expect(before.done).toEqual(['2035-03-16 Curso', '2035-03-16 Remédio']);
+  for (const [title] of rules) for (const [id, day] of [[title, '2035-03-16'], [`${title}-2035-03-21`, '2035-03-22']]) {
+    const entry = (await app.entries()).find(item => item.id === id)!;
+    await app.publishSeries(entry, day, { calendarId: app.calendars[0].id }, title === 'Curso' ? me : undefined);
+  }
+  expect(await seen()).toEqual(before);
+  await app.settled();
+  expect(google.shows(me, '2035-03-01', '2035-05-01')).toEqual(before.shows);
+  // The day changed on its own went too, with the guests the user confirmed.
+  expect(google.emails.sort()).toEqual(['', ' mudado', ' novo'].map(part => `convite ana@exemplo.com: Curso${part}`));
+  google.expireCursors();
+  await app.sync.syncGoogleCalendars();
+  expect(await seen()).toEqual(before);
 });

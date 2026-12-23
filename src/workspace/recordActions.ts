@@ -4,6 +4,7 @@ import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';
 import { entryEditBlock } from '../googleCalendar/rights';
 import { stopGoogleCreation } from '../googleCalendar/sync';
+import { withoutEdit } from '../googleCalendar/update';
 import { editImportedTiming } from '../model/icalSchedule';
 import type { Calendar, Entry } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
@@ -31,9 +32,26 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     else if (await db.changeRecurringEvent(action)) sendOutbox();
     await done?.();
   });
+  /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where it is if Google did not answer. */
+  const moveCalendar = async (id: string, calendarId: string, notify?: boolean) => {
+    try { await write(() => moveGoogleEventToAgenda(id, calendarId, notify)); }
+    finally { syncNow(); }
+  };
   return {
     save,
     changeSeries,
+    moveCalendar,
+    /** Takes an edit back: the record returns to how it was before it, in the agenda it was in. */
+    async undoEdit(before: Entry, edited: Entry) {
+      const google = !!(before.googleSource || before.googlePending);
+      if (before.googleSource && before.calendarId && edited.calendarId !== before.calendarId) await moveCalendar(before.id, before.calendarId, edited.googleNotify);
+      let current: Entry | undefined;
+      await write(async () => {
+        if (google) current = (await db.loadEntryContext(before.id)).entry;
+        await save(current ? withoutEdit(current, before, edited) : before, edited);
+      });
+      if (current && before.meeting && !edited.meeting && current.googlePush?.fields?.conferenceData !== null) throw new Error('O Google não devolve uma videochamada que já saiu do evento.');
+    },
     /** A Google event is deleted in Google first; any other record only in the Life. */
     remove: (entry: Entry, notify?: boolean, decoration?: RemovedDecoration) => write(async () => {
       if (entry.googlePending) throw new Error('Este compromisso ainda está indo para o Google. Espere o envio e tente de novo.');
@@ -48,11 +66,6 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
     }),
-    /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where it is if Google did not answer. */
-    async moveCalendar(id: string, calendarId: string, notify?: boolean) {
-      try { await write(() => moveGoogleEventToAgenda(id, calendarId, notify)); }
-      finally { syncNow(); }
-    },
     /** Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. */
     async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
@@ -67,8 +80,9 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       const edited = { ...shiftEntry(occurrenceDraft(entry, occurrence, parent), shift), ...told };
       await changeSeries({ series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined });
     },
-    async publish(entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean) {
-      await db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail, quiet);
+    /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
+    async publish(entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) {
+      await (series ? db.queueGoogleSeries(series, { addMeet, sendInvites, inviteEmail, quiet }) : db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail, quiet));
       refresh();
       sendOutbox();
     },

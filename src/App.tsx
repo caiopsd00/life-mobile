@@ -395,33 +395,31 @@ function Workspace({ account, accountChanged, leave }: {
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
-    // A Google event follows what the sync brings while it is open.
-    const followsGoogle = editor.value.googleSource || editor.value.googlePending;
+    // The editor follows what changes in the record while it is open, as a sync does.
+    const current = context.value?.entry ?? editor.value;
     const parent = context.value?.parent;
-    return <EntryEditor key={editor.value.id} defaults={defaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
+    return <EntryEditor key={editor.value.id} defaults={defaults} original={current} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
       duplicate={draft => setEditor({ type: 'entry', value: duplicateEntry(draft, randomUUID()) })}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
       rings={alarmListActions}
       changeRecurring={async action => {
         await records.changeSeries(action);
-        leftTimeline(editor.value, action.edited, editor.occurrenceStatus);
+        leftTimeline(current, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
         const before = context.value?.entry;
         await write(async () => {
-          await records.save(e, editor.value);
-          if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
+          await records.save(e, current);
+          if (e.kind === 'alarm' && !onlyGroupChanged(current, e)) await restoreSavedAlarm(e.id);
         });
-        leftTimeline(editor.value, e, editor.occurrenceStatus);
+        leftTimeline(current, e, editor.occurrenceStatus);
         // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: () => write(async () => {
-          await records.save(before, e);
-          if (before.kind === 'alarm') await restoreSavedAlarm(before.id);
-        }) });
+        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: () => before.kind !== 'alarm'
+          ? records.undoEdit(before, e) : write(async () => { await records.save(before, e); await restoreSavedAlarm(before.id); }) });
       }}
       remove={async (_id, notify, decoration) => {
-        await records.remove(editor.value, notify, decoration);
+        await records.remove(current, notify, decoration);
         if (decoration) notifyAlarm({ text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
       }}
       publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;

@@ -60,6 +60,9 @@ it('alterna notificação e despertador separadamente sem reativar um despertado
   expect(entryAlerts(silent, alarmCalendar)).toEqual({ alarm: false, notification: false });
   const restarted = changeEntryAlert(silent, alarmCalendar, 'alarm', true);
   expect(restarted).toMatchObject({ alarmEnabled: true, alarmOffset: 15 });
+  // Each alarm of the commitment, switched off or dismissed on its own in the alarm list, rings again too; a pause stays.
+  const own = { ...newEventAlarm('um'), alarmEnabled: false, alarmSkipDay: '2035-03-06', alarmPause: { startDay: '2035-03-01', endDay: '2035-03-05' } };
+  expect(changeEntryAlert({ ...silent, alarms: [own] }, alarmCalendar, 'alarm', true).alarms).toEqual([{ ...own, alarmEnabled: true, alarmSkipDay: '' }]);
 });
 
 it('permite horários independentes de dia inteiro e conserva o horário legado', () => {

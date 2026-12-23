@@ -21,6 +21,7 @@ export {
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
 export { changeRecurringEvent } from './recurringWrites';
+export { queueGoogleSeries } from './localSeries';
 export {
   listGoogleAccounts, connectGoogleAccount, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
   readGoogleEventFamilies, readGoogleEvents, saveGoogleSource, retireGoogleSource, advanceGoogleSource, setGoogleWritePermission,

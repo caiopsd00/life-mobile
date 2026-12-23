@@ -1,4 +1,7 @@
-import { changeEntryAlert, defaultGuestPermissions, entryAlerts, eventAlarms, maxNotificationAdvance, notificationClock, type Entry, type GuestPermissions } from '../model';
+import {
+  changeEntryAlert, defaultGuestPermissions, entryAlerts, eventAlarms, keepUntouched, maxNotificationAdvance, notificationClock, type Entry, type GoogleResponse,
+  type GuestPermissions,
+} from '../model';
 import { guestEmails } from '../model/guests';
 import type {
   GoogleAttendee, GoogleDate, GoogleEvent, GoogleEventFields, GoogleGuestChange, GooglePush, GooglePushJob, GoogleReminder, GoogleReminders, GoogleWhen,
@@ -48,6 +51,17 @@ export function withGuestChange(current: GoogleAttendee[] | undefined, { add = [
     const guest = optional[key] === undefined || item.organizer || item.resource ? item : optional[key] ? { ...required, optional: true } : required;
     return answer?.email && key === emailKey(answer.email) ? { ...guest, comment: undefined, ...answer } : guest;
   });
+}
+
+/** What takes Google's list to these guests. Whoever a waiting change names stays named: it can be on its way, or there without an answer. */
+function guestsToSend(confirmed: GoogleAttendee[] | undefined, emails: string[], optional: string[], waiting: GoogleGuestChange): GoogleGuestChange {
+  const change = guestChange(confirmed, emails, optional) ?? {};
+  const [wanted, marked] = [emails, optional].map(list => new Set(list.map(emailKey)));
+  const named = [...new Set([waiting, change].flatMap(({ add = [], remove = [] }) => [...add, ...remove]))];
+  const [add, remove] = [true, false].map(comes => named.filter(email => wanted.has(email) === comes));
+  const flags = Object.keys({ ...waiting.optional, ...change.optional });
+  return { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}),
+    ...(flags.length ? { optional: Object.fromEntries(flags.map(email => [email, marked.has(email)])) } : {}) };
 }
 
 /** The user's own attendee entry in a Google event: Google marks it, or it carries one of the user's addresses. */
@@ -156,7 +170,7 @@ const sameMinutes = (a: number[], b: number[]) => [...new Set(a)].sort((x, y) =>
  * What changed in Google's own fields of an event between two versions of it, as Google stores them. Throws the
  * changes Google cannot take: a repetition on one occurrence of a series, or a series turned into a single event.
  */
-export function googleFieldChanges(prior: Entry, next: Entry): GoogleEventFields | undefined {
+export function googleFieldChanges(prior: Entry, next: Entry, single = false): GoogleEventFields | undefined {
   const fields: GoogleEventFields = {};
   if (next.title !== prior.title) fields.summary = next.title;
   if (next.description !== prior.description) fields.description = next.description;
@@ -171,7 +185,7 @@ export function googleFieldChanges(prior: Entry, next: Entry): GoogleEventFields
   const repetition = ruleReplaced || next.frequency !== prior.frequency || next.interval !== prior.interval
     || !sameList(next.weekdays, prior.weekdays) || next.until !== prior.until || next.count !== prior.count || next.monthlyWeek !== prior.monthlyWeek;
   if (repetition && prior.icalParentId) throw new Error('Uma ocorrência de uma série do Google não pode ter repetição própria. Mude a repetição da série.');
-  if (repetition && (prior.icalSeries || prior.frequency !== 'none') && next.frequency === 'none') {
+  if (repetition && (prior.icalSeries || prior.frequency !== 'none') && next.frequency === 'none' && !single) {
     throw new Error('Para uma série do Google deixar de se repetir, defina uma data de término na repetição.');
   }
   if (timing || repetition) {
@@ -219,6 +233,10 @@ function googlePopupMinutes(entry: Entry): number[] {
   if (minutes.some(value => value > maxNotificationAdvance)) throw new Error('O Google Agenda aceita notificações com até 28 dias de antecedência.');
   return minutes;
 }
+
+/** Google's e-mail reminders, in minutes before the start. */
+const emailMinutes = (reminders: GoogleReminder[] = []) =>
+  reminders.flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
 
 const reminderKey = (reminders: GoogleReminder[]) =>
   [...new Set(reminders.map(item => `${item.method}:${item.minutes}`))].sort().join(',');
@@ -290,14 +308,16 @@ export type GoogleEditTarget = {
  * shows it right away; in a read-only agenda those changes stay in the Life, as the editor tells the user.
  */
 export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTarget): { entry: Entry; pushed: boolean } {
-  let entry: Entry = { ...prior, ...definedOnly(localGoogleEventSettings(next)) };
+  // The record always arrives whole: a setting it does not have was cleared. Not saying whether the notifications follow Google changes nothing.
+  let entry: Entry = { ...prior, ...localGoogleEventSettings(next), googleAlertOverride: next.googleAlertOverride ?? prior.googleAlertOverride };
   if (!target.writable) return { entry, pushed: false };
   const confirmed = confirmedState(prior, target);
+  // What waits can be on its way to Google right now. Changed back, it is one more change to send, not nothing to send.
   const { problem: _problem, blocked: _blocked, ...pending } = prior.googlePush ?? {};
   let edited = false;
 
   // Title, description, location, date, time and repetition: the entry shows them now and Google gets them next.
-  const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) });
+  const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) }, next.googleSingle);
   if (fields && target.blocked) throw new Error(target.blocked);
   if (fields) {
     // A series that goes to another day or time takes its rule along: Google would keep the old days of the week, end and exclusions.
@@ -312,17 +332,25 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
     pending.fields = { ...pending.fields, ...fields };
   }
 
+  // A video call still waiting to be removed stays. One Google already removed only comes back as a new one.
+  if (next.meeting && !prior.meeting && pending.fields?.conferenceData === null) {
+    const { conferenceData: _removed, ...kept } = pending.fields;
+    edited = true;
+    entry = { ...entry, meeting: next.meeting };
+    if (Object.keys(kept).length) pending.fields = kept;
+    else delete pending.fields;
+  }
+
   const overrideCleared = prior.googleAlertOverride === true && entry.googleAlertOverride === false;
-  const confirmedEmails = confirmed.reminders.flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
-  const emailsChanged = next.emailReminders !== undefined && !sameMinutes(next.emailReminders, confirmedEmails);
+  const shownEmails = emailMinutes(pending.reminders && prior.googleDetails ? prior.googleDetails.reminders : confirmed.reminders);
+  const emailsChanged = next.emailReminders !== undefined && !sameMinutes(next.emailReminders, shownEmails);
   if (overrideCleared || emailsChanged || notificationState(prior) !== notificationState(entry)) {
     edited = true;
-    const emails = emailsChanged ? [...new Set(next.emailReminders)] : confirmedEmails;
+    const emails = emailsChanged ? [...new Set(next.emailReminders)] : shownEmails;
     const overrides = checkedOverrides(entry, emails);
     const usesDefault = overrides.length > 0 && sameReminders(overrides, target.defaults);
     const reminders = usesDefault ? target.defaults : overrides;
-    if (sameReminders(reminders, confirmed.reminders)) delete pending.reminders;
-    else pending.reminders = usesDefault ? { useDefault: true } : { useDefault: false, overrides };
+    if (pending.reminders || !sameReminders(reminders, confirmed.reminders)) pending.reminders = usesDefault ? { useDefault: true } : { useDefault: false, overrides };
     entry = { ...entry, googleAlertOverride: false,
       ...(entry.googleDetails ? { googleDetails: { ...entry.googleDetails, reminders, usesDefaultReminders: usesDefault } } : {}) };
   }
@@ -333,8 +361,7 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
     : (next.color ?? '') !== (prior.color ?? '') ? googleColorId(next.color) : undefined;
   if (colorId !== undefined) {
     edited = true;
-    if (colorId === confirmed.colorId) delete pending.colorId;
-    else pending.colorId = colorId;
+    if (pending.colorId !== undefined || colorId !== confirmed.colorId) pending.colorId = colorId;
     entry = { ...entry, color: '',
       ...(entry.googleDetails ? { googleDetails: { ...entry.googleDetails, colorId: colorId ?? undefined, color: googleColor(colorId) } } : {}) };
   }
@@ -374,7 +401,7 @@ function guestsAfter(prior: Entry, next: Entry, confirmed: GoogleAttendee[] | un
     const optional = next.optionalGuests ?? optionalGuestEmails(shown);
     if (guestChange(shown, emails, optional)) {
       edited = true;
-      list = guestChange(confirmed, emails, optional) ?? {};
+      list = guestsToSend(confirmed, emails, optional, waiting);
     }
   }
   const given = next.googleResponse;
@@ -382,9 +409,53 @@ function guestsAfter(prior: Entry, next: Entry, confirmed: GoogleAttendee[] | un
   const same = (who?: GoogleAttendee) => who?.responseStatus === given?.status && (who?.comment ?? '') === (given?.comment ?? '');
   if (given && self && !same(self)) {
     edited = true;
-    answer = same(selfAttendee(confirmed, [self.email])) ? undefined : { email: self.email, responseStatus: given.status, ...(given.comment ? { comment: given.comment } : {}) };
+    answer = !waiting.answer && same(selfAttendee(confirmed, [self.email])) ? undefined
+      : { email: self.email, responseStatus: given.status, ...(given.comment ? { comment: given.comment } : {}) };
   }
   return edited ? { ...list, ...(answer ? { answer } : {}) } : undefined;
+}
+
+/** A list of e-mails with what changed in it from `shown` to `edited`: who came in comes in, who went out goes out. */
+function mergedEmails(current: string[], shown: string[], edited: string[]) {
+  const [before, after] = [shown, edited].map(list => new Set(list.map(emailKey)));
+  const kept = current.filter(email => after.has(emailKey(email)) || !before.has(emailKey(email)));
+  const present = new Set(kept.map(emailKey));
+  return [...kept, ...edited.filter(email => !before.has(emailKey(email)) && !present.has(emailKey(email)))];
+}
+
+/**
+ * An event as it is now, with what changed from `shown` to `edited` on top. A guest who came in or out meanwhile stays that way:
+ * only the ones the user added or took out change.
+ */
+export function mergedGoogleEdit(current: Entry, shown: Entry, edited: Entry): Entry {
+  const merged = keepUntouched(current, shown, edited);
+  const guests = (entry: Entry) => entry.googleGuests === undefined ? googleGuestEmails(entry.googleDetails?.attendees) : guestEmails(entry.googleGuests);
+  const optional = (entry: Entry) => entry.optionalGuests ?? optionalGuestEmails(entry.googleDetails?.attendees);
+  const [listed, marked] = (['googleGuests', 'optionalGuests'] as const).map(key => [shown, edited].some(entry => entry[key] !== undefined));
+  return !listed && !marked ? merged : { ...merged,
+    ...(listed ? { googleGuests: mergedEmails(guests(current), guests(shown), guests(edited)).join(', ') } : {}),
+    ...(marked ? { optionalGuests: mergedEmails(optional(current), optional(shown), optional(edited)) } : {}) };
+}
+
+/**
+ * The event to save to take an edit back: as it was before it, over whatever changed since. What the editor names on its own
+ * (color, guests, answer, permissions, e-mail reminders) is spelled out, and whoever was told about the edit is told about this.
+ */
+export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry {
+  const details = before.googleDetails;
+  const self = edited.googleResponse && selfAttendee(details?.attendees, [edited.googleResponse.email]);
+  const named: Entry = { ...before,
+    ...(edited.googleAlertOverride !== before.googleAlertOverride ? { googleAlertOverride: before.googleAlertOverride ?? !!before.googleCreated } : {}),
+    ...(edited.googleColorChoice !== undefined || edited.color !== before.color
+      ? { googleColorChoice: (details ? details.colorId : googleColorId(before.color)) ?? null } : {}),
+    ...(edited.emailReminders ? { emailReminders: before.emailReminders ?? emailMinutes(details?.reminders) } : {}),
+    ...(edited.guestPermissions ? { guestPermissions: googleGuestPermissions(details) } : {}),
+    ...(edited.googleGuests !== undefined ? { googleGuests: googleGuestEmails(details?.attendees).join(', ') } : {}),
+    ...(edited.optionalGuests ? { optionalGuests: optionalGuestEmails(details?.attendees) } : {}),
+    ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
+  };
+  const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
+  return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}) };
 }
 
 /**
@@ -395,7 +466,7 @@ export function editReachesGoogle(before: Entry, after: Entry, writable: boolean
   if (!before.googleSource || !writable) return false;
   const fields = googleFieldChanges(before, after);
   const notifications = (before.googleAlertOverride === true && after.googleAlertOverride === false) || notificationState(before) !== notificationState(after);
-  if (notifications) checkedOverrides(after, (before.googleDetails?.reminders ?? []).flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []));
+  if (notifications) checkedOverrides(after, emailMinutes(before.googleDetails?.reminders));
   const color = !!after.color && after.color !== before.color;
   if (color && !googleColorId(after.color)) {
     throw new Error(`Em eventos do Google, use uma das cores do Google Agenda: ${googleEventColors.map(item => `${item.label} (${item.color})`).join(', ')}.`);

@@ -1,0 +1,50 @@
+import { DateTime } from 'luxon';
+import { googleAllDayOffsets } from '../googleCalendar/update';
+import { type Calendar, defaultAlarmTitle, type Entry, type Occurrence } from '../model';
+import { occurrenceDraft, type RecurringScope } from '../model/recurringEvents';
+
+/** What the editor decides, apart from the screen. */
+
+/** A record as the editor opens it: the chosen occurrence of a series, and an alarm without a name of its own with the name empty. */
+export function openedDraft(original: Entry, selected?: Occurrence, parent?: Entry): Entry {
+  const entry = occurrenceDraft(original, selected, parent);
+  return entry.kind === 'alarm' && entry.title === defaultAlarmTitle ? { ...entry, title: '' } : entry;
+}
+
+/** When a commitment that cannot change here happens, in one line. */
+export function momentText({ startDay, endDay, startTime, endTime, allDay }: Entry) {
+  const [first, last] = [startDay, endDay].map(day => DateTime.fromISO(day).toFormat('dd/MM/yyyy'));
+  if (allDay) return `${first === last ? first : `${first} a ${last}`} · Dia inteiro`;
+  return first === last ? `${first} · ${startTime}–${endTime}` : `${first}, ${startTime} – ${last}, ${endTime}`;
+}
+
+/** Whether the user changed something. The names and photos of the guests arrive on their own, from a search. */
+export function changedByUser(edited: Entry, opened: Entry) {
+  const chosen = (entry: Entry) => JSON.stringify({ ...entry, guestContacts: undefined });
+  return chosen(edited) !== chosen(opened);
+}
+
+/** A commitment that exists only in the Life goes to Google whole once its agenda is a Google one. */
+export const leavesLife = (entry: Entry, agenda?: Calendar) =>
+  !entry.googleSource && !entry.googlePending && entry.kind !== 'alarm' && !!agenda?.googleSource;
+
+export type AllDayOffsets = { timed: number[]; allDay: number[] };
+/**
+ * "Dia inteiro" on or off. Google counts a whole day's notifications from midnight, so on a commitment that goes to Google
+ * (`counted`) a later one moves to the day before. Switched off again without touching them, they are the ones it had.
+ */
+export function switchAllDay(entry: Entry, allDay: boolean, counted: boolean, kept?: AllDayOffsets): { entry: Entry; kept?: AllDayOffsets } {
+  const next = { ...entry, allDay };
+  if (!allDay) return { entry: kept && JSON.stringify(entry.offsets) === JSON.stringify(kept.allDay) ? { ...next, offsets: kept.timed } : next };
+  if (!counted) return { entry: next };
+  const offsets = googleAllDayOffsets(next);
+  return { entry: { ...next, offsets }, kept: { timed: entry.offsets, allDay: offsets } };
+}
+
+/** Which events a change starts on in "which events?": the opened one, unless one alone cannot have that change. */
+export function startingScope({ occurrence, movesAgenda, changesRepeat, wholeSeriesOnly, organizes }: {
+  occurrence: boolean; movesAgenda: boolean; changesRepeat: boolean; wholeSeriesOnly: boolean; organizes: boolean;
+}): RecurringScope {
+  if (!occurrence || movesAgenda || wholeSeriesOnly) return 'all';
+  return !changesRepeat ? 'this' : organizes ? 'following' : 'all';
+}

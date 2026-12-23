@@ -74,8 +74,10 @@ export type GoogleEditChoices = {
   googleColorChoice?: string | null;
   /** The guests chosen, and whether Google e-mails them about the change. */
   googleGuests?: string; googleNotify?: boolean;
-  /** The user's answer to an invitation, with an optional note for the organizer. */
-  googleResponse?: { status: GoogleResponse; comment?: string; email?: string };
+  /** The user's answer to an invitation, with an optional note for the organizer; none yet when an answer is taken back. */
+  googleResponse?: { status: GoogleResponse | 'needsAction'; comment?: string; email?: string };
+  /** The edit that made the event repeat is taken back: it is a single event again. */
+  googleSingle?: boolean;
 };
 export type Entry = AlarmSettings & GoogleEditChoices & {
   id: string; calendarId: string | null; title: string; kind: Kind;

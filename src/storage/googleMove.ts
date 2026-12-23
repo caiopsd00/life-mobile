@@ -66,7 +66,9 @@ export async function finishGoogleMove(move: GoogleMove) {
       WHERE (id = ? OR json_extract(body, '$.icalParentId') = ?) AND json_extract(body, '$.googleSource') = ?`, move.entryId, move.entryId, move.sourceId);
     for (const row of rows) {
       const entry = JSON.parse(row.body) as Entry;
-      const moved = { ...entry, googleSource: move.destination, calendarId: calendar.id, googlePush: entry.googlePush && settled(entry.googlePush) };
+      // From here on it is found as an event the Life created: whether its notifications follow Google has to be said now.
+      const moved = { ...entry, googleSource: move.destination, calendarId: calendar.id, googleAlertOverride: entry.googleAlertOverride ?? !!entry.googleCreated,
+        googlePush: entry.googlePush && settled(entry.googlePush) };
       await deleteEntryRow(transaction, row.id);
       // A sync names an occurrence kept apart after its agenda: with the old name, it would come again without the user's settings.
       await insertEntry(transaction, event && entry.icalParentId && entry.recurrenceId !== undefined

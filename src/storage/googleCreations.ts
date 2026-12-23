@@ -1,4 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
+import { DateTime } from 'luxon';
 import { calendarEventId } from '../model/calendarImport';
 import { googleMeetStatus, googleVideoLink } from '../googleCalendar/meet';
 import type { GoogleEvent } from '../googleCalendar/types';
@@ -87,6 +88,13 @@ export async function noteGoogleCreationProblem(entryId: string, problem: string
   await runWrite('UPDATE google_outbox SET problem = ?, blocked = ? WHERE entry_id = ?', problem, blocked ? 1 : 0, entryId);
 }
 
+/** A series with a time marks each occurrence by its day while it is the Life's own, and by its moment once Google draws it. */
+export function withInstantStatuses(entry: Entry, prior: Entry): Entry {
+  if (!entry.occurrenceStatuses || prior.icalSchedule || !entry.icalSchedule || entry.allDay) return entry;
+  return { ...entry, occurrenceStatuses: Object.fromEntries(Object.entries(entry.occurrenceStatuses).map(([day, status]) =>
+    [/^-?\d+$/.test(day) ? day : String(+DateTime.fromISO(`${day}T${entry.startTime}`, { zone: entry.zone })), status])) };
+}
+
 /**
  * The event as the sync brings it, with the Life's settings: its own, its series' when Google has just started to keep
  * the occurrence apart, or the defaults of its agenda when it is new.
@@ -95,7 +103,7 @@ export function adoptGoogleEntry(entry: Entry, prior?: Entry, series?: Entry, de
   // The Timeline choice stays unset, which already follows the series.
   if (!prior && series) return { ...withSeriesPreferences(withSeriesNotifications(entry, series), series), includeInTimeline: entry.includeInTimeline };
   if (!prior) return defaults ? withArrivalDefaults(entry, defaults) : entry;
-  const preferred = { ...keepLocalGooglePreferences(entry, prior), guestContacts: prior.guestContacts };
+  const preferred = { ...withInstantStatuses(keepLocalGooglePreferences(entry, prior), prior), guestContacts: prior.guestContacts };
   if (!entry.googleCreated) return preferred;
   const details = prior.googleLocalDetails ?? (!prior.googleSource ? {
     guests: entry.googleDetails?.attendees?.length ? '' : prior.guests, meeting: prior.meeting, attachment: prior.attachment,

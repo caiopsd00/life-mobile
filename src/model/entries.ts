@@ -47,7 +47,9 @@ export function changeEntryAlert(entry: Entry, calendar: Calendar | undefined, a
   const alarmOffset = alarm && !current.alarm ? entry.alarmOffset ?? defaultAlarmAdvance
     : alarm && notification && !current.notification ? entry.alarmOffset ?? entry.offsets[0] ?? 0 : entry.alarmOffset;
   return { ...entry, mode, notifyWithAlarm: alarm && notification, alarmOffset,
-    ...(alarm && !current.alarm ? { alarmEnabled: true, alarmNoticeOffset: entry.alarmNoticeOffset === undefined ? defaultAlarmNotice : entry.alarmNoticeOffset } : {}) };
+    // Switched on, it rings: alarms switched off or dismissed in the alarm list come back too, as switching them on there does.
+    ...(alarm && !current.alarm ? { alarmEnabled: true, alarmNoticeOffset: entry.alarmNoticeOffset === undefined ? defaultAlarmNotice : entry.alarmNoticeOffset,
+      ...(entry.alarms ? { alarms: entry.alarms.map(item => ({ ...item, alarmEnabled: true, alarmSkipDay: '' })) } : {}) } : {}) };
 }
 
 export function attendanceFor(entry: Entry): Attendance {
@@ -76,6 +78,21 @@ export function onClock(entry: Entry, now: DateTime = DateTime.local()): Entry {
   const read = (time: DateTime) => apart === undefined ? time.setZone(zone) : time.setZone(zone, { keepLocalTime: true }).plus({ minutes: apart });
   const [from, to] = [read(start), read(zoned(entry.endDay, entry.endTime, entry.zone))];
   return { ...entry, zone, startDay: dayKey(from), startTime: from.toFormat('HH:mm'), endDay: dayKey(to), endTime: to.toFormat('HH:mm') };
+}
+
+/** What goes together in a change: half of a moment, of a repetition or of the alerts would be something nobody chose. */
+const wholes: readonly (readonly (keyof Entry)[])[] = [
+  ['allDay', 'zone', 'startDay', 'startTime', 'endDay', 'endTime'],
+  ['frequency', 'interval', 'weekdays', 'until', 'count', 'monthlyWeek', 'icalSchedule', 'icalSeries'],
+  ['mode', 'notifyWithAlarm', 'offsets', 'notificationTime', 'googleAlertOverride', 'alarms', 'alarmOffset', 'alarmTime', 'alarmNoticeOffset', 'alarmPause',
+    'alarmSkipDay', 'alarmEnabled', 'sound', 'alarmTone', 'vibrate', 'snooze', 'ringMinutes', 'rampSeconds'],
+];
+
+/** A record as it is now, with only what changed from `shown` to `edited` on top. Without a change, the record itself. */
+export function keepUntouched(current: Entry, shown: Entry, edited: Entry): Entry {
+  const touched = new Set((Object.keys({ ...shown, ...edited }) as (keyof Entry)[]).filter(key => JSON.stringify(shown[key]) !== JSON.stringify(edited[key])));
+  for (const whole of wholes) if (whole.some(key => touched.has(key))) for (const key of whole) touched.add(key);
+  return touched.size ? { ...current, ...Object.fromEntries([...touched].map(key => [key, edited[key]])) } : current;
 }
 
 export const occurrenceStatusKey = (item: Occurrence) =>

@@ -35,16 +35,15 @@ export function Field({ label, ...rest }: TextInputProps & { label: string; ref?
 }
 export function Toggle({ label, hint, value, onChange, icon }: { label: string; hint?: string; value: boolean; onChange: (value: boolean) => void; icon?: IconName }) {
   const t = useTheme();
-  if (icon) return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ checked: value }}
-    onPress={() => onChange(!value)} android_ripple={{ color: t.tint }}
-    style={[s.row, { minHeight: 58, paddingHorizontal: 16, paddingVertical: 10, gap: 12 }]}>
-    <Icon name={icon} size={22} color={t.accent} />
-    <View style={{ flex: 1, gap: 2 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
+  // The whole row switches it, as in the phone's own settings.
+  return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ checked: value }}
+    onPress={() => onChange(!value)} android_ripple={icon && { color: t.tint }}
+    style={icon ? [s.row, { minHeight: 58, paddingHorizontal: 16, paddingVertical: 10, gap: 12 }] : s.between}>
+    {icon && <Icon name={icon} size={22} color={t.accent} />}
+    <View style={{ flex: 1, gap: icon ? 2 : 0 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
     <Switch importantForAccessibility="no-hide-descendants" value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }}
       thumbColor={value ? t.switchThumb : undefined} />
   </Pressable>;
-  return <View style={s.between}><View style={{ flex: 1 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
-    <Switch accessibilityLabel={label} accessibilityHint={hint} value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }} thumbColor={value ? t.switchThumb : undefined} /></View>;
 }
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return <Card><Txt bold size={17} header>{title}</Txt>{children}</Card>;
