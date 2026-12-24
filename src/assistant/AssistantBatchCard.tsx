@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { frequencies, onClock, weekdayLabels, type Entry } from '../model';
 import { Button, Card, Icon, Txt, s, useTheme, type IconName } from '../ui';
 import { batchSummary, type BatchItem, type BatchProposal } from './batch';
+import { readChoice, saveChoice } from './batchChoice';
 
 const operationIcon: Record<BatchItem['operation'], IconName> = { create: 'add-circle-outline', edit: 'create-outline', delete: 'trash-outline' };
 const operationName: Record<BatchItem['operation'], string> = { create: 'Criar', edit: 'Editar', delete: 'Excluir' };
@@ -72,24 +73,25 @@ function ItemRow({ item, selected, toggle, resolved }: { item: BatchItem; select
 }
 
 /** Many proposed changes, approved together or item by item. Nothing is written before "Aprovar". */
-export function AssistantBatchCard({ batch, disabled, approve, deny }: {
-  batch: BatchProposal; disabled: boolean; approve: (indexes: number[]) => void; deny: () => void;
+export function AssistantBatchCard({ messageId, batch, disabled, approve, deny }: {
+  messageId: number; batch: BatchProposal; disabled: boolean; approve: (indexes: number[]) => void; deny: () => void;
 }) {
   const t = useTheme();
   const pending = batch.state === 'pending';
   const usable = useMemo(() => batch.items.flatMap((item, index) => item.problem ? [] : [index]), [batch.items]);
-  const [chosen, setChosen] = useState<Set<number>>(() => new Set(usable));
+  const [chosen, setChosen] = useState(() => readChoice(messageId, usable));
+  const choose = (next: Set<number>) => { saveChoice(messageId, usable, next); setChosen(next); };
   const [expanded, setExpanded] = useState(false);
   const shown = expanded ? batch.items : batch.items.slice(0, collapsedCount);
   const summary = batchSummary(batch.items);
   const all = chosen.size === usable.length;
   const deletes = [...chosen].some(index => batch.items[index]?.operation === 'delete');
   const google = [...chosen].some(index => batch.items[index]?.google);
-  const toggle = (index: number) => setChosen(current => {
-    const next = new Set(current);
+  const toggle = (index: number) => {
+    const next = new Set(chosen);
     if (next.has(index)) next.delete(index); else next.add(index);
-    return next;
-  });
+    choose(next);
+  };
 
   return <Card>
     <View style={[s.row, { gap: 8 }]}>
@@ -100,7 +102,7 @@ export function AssistantBatchCard({ batch, disabled, approve, deny }: {
           {summary.blocked ? ` · ${summary.blocked} bloqueado(s)` : ''}</Txt>
       </View>
       {pending && usable.length > 1 && <Pressable accessibilityRole="button" disabled={disabled} hitSlop={8}
-        onPress={() => setChosen(all ? new Set() : new Set(usable))}>
+        onPress={() => choose(all ? new Set() : new Set(usable))}>
         <Txt size={13} bold color={t.accent}>{all ? 'Desmarcar todos' : 'Marcar todos'}</Txt>
       </Pressable>}
     </View>

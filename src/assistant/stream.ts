@@ -87,14 +87,14 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     let chunk: Chunk;
     try { chunk = JSON.parse(data); }
     catch { throw new InterruptedAnswer('A resposta do modelo veio incompleta. Nada foi salvo.', result.usage); }
+    if (chunk.usage) result.usage = readUsage(chunk.usage);
     const choice = chunk.choices?.[0];
     if (chunk.error || choice?.finish_reason === 'error') {
       const reason = typeof chunk.error?.message === 'string' && chunk.error.message ? ` (${chunk.error.message})` : '';
-      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`, chunk.usage ? readUsage(chunk.usage) : result.usage);
+      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`, result.usage);
     }
     if (chunk.model) result.model = chunk.model;
     if (chunk.provider) result.provider = chunk.provider;
-    if (chunk.usage) result.usage = readUsage(chunk.usage);
     const delta = choice?.delta;
     if (delta) {
       if (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length) {
@@ -129,22 +129,26 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     }
   }
 
+  /** After the end of the answer only its price was missing: whatever breaks then does not throw it away nor pay for it again. */
+  const receive = (frame: string) => { try { consume(frame); } catch (error) { if (!finished) throw error; } };
+
   try {
     while (!done) {
       const chunk = await reader.read().catch((error: unknown) => {
+        if (finished) return { done: true as const, value: undefined };
         // The connection fell, or the user stopped: what was spent so far is still spent.
-        throw cut ? new InterruptedAnswer(cut, result.usage, false) : new InterruptedAnswer(error instanceof Error ? error.message : String(error), result.usage);
+        throw new InterruptedAnswer(error instanceof Error ? error.message : String(error), result.usage);
       });
       if (chunk.done) break;
       onData?.();
       pending += decoder.decode(chunk.value, { stream: true });
       let match: RegExpExecArray | null;
       while (!done && (match = /\r?\n\r?\n/.exec(pending))) {
-        consume(pending.slice(0, match.index));
+        receive(pending.slice(0, match.index));
         pending = pending.slice(match.index + match[0].length);
       }
     }
-    if (!done) consume(pending + decoder.decode());
+    if (!done) receive(pending + decoder.decode());
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
   if (cut) throw new InterruptedAnswer(cut, result.usage, false);
   if (!finished) throw new InterruptedAnswer('A conexão terminou antes da resposta completa. Nada foi salvo.', result.usage);

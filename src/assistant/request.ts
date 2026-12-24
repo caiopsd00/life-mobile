@@ -12,7 +12,7 @@ import { readTools } from './eventTool';
 import { readAssistantLookups } from './readPreference';
 import { encodeAttachment } from './attachments';
 import {
-  answerChat, compactConversation, contextTokens, splitForCompaction, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
+  answerChat, compactConversation, contextTokens, splitForCompaction, turnCost, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
 } from './chat';
 import { compactionTriggerTokens, type AssistantMessage, type ChatScope, type Usage } from './history';
 import { readApiKey } from './keys';
@@ -52,6 +52,9 @@ function requestBody(choice: ModelChoice, zdr: boolean, request: Request) {
   };
 }
 
+/** Android's words for a connection that never opened: the request did not go out, so it cost nothing. */
+const neverSent = (error: unknown) => /unable to resolve host|failed to connect/i.test(String(error));
+
 /** What happens to a request on the way: a second try, anything that arrives, and what an answer spent without finishing. */
 type Watch = { retry: () => void; data: () => void; wasted: (usage?: Usage) => void };
 
@@ -61,6 +64,10 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
       method: 'POST', redirect: 'error', signal,
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(requestBody(choice, zdr, request)),
+    }).catch((error: unknown) => {
+      // Stopped or dropped before the first sign of life: the provider may have charged it.
+      if (!neverSent(error)) watch.wasted();
+      throw error;
     });
     if (!response.ok) throw await responseError(response, choice.id, zdr);
     if (!response.body) throw new Error('O OpenRouter não retornou o fluxo da resposta.');
@@ -136,36 +143,47 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
   const [key, settings] = await Promise.all([readApiKey(scope.profile), readSettings(scope.profile)]);
   if (!key) throw new Error('Cadastre a chave do OpenRouter nas configurações do Assistente.');
   const watch = { retry: () => onProgress({ stage: 'retry' }), data: onData };
-  const meter: Meter = { model: settings.chat.id, effort: settings.chat.effort, wasted: [] };
-  const respond = responder(settings.chat, key, settings.zdr, signal, { ...watch, wasted: usage => meter.wasted!.push(usage) });
+  const meter: Meter = { model: settings.chat.id, effort: settings.chat.effort, calls: [] };
+  const respond = responder(settings.chat, key, settings.zdr, signal, { ...watch, wasted: usage => meter.calls.push(usage) });
   /** The summary's price adds up every try; one without a price leaves it unknown. */
   const paySummary = (usage: Usage | undefined, failed: boolean) => {
-    const before = meter.compaction?.cost;
-    meter.compaction = { model: settings.compaction.id, cost: before === null || usage?.cost == null ? null : (before ?? 0) + usage.cost, ...(failed ? { failed } : {}) };
+    const before = meter.compaction;
+    const paid = (before?.cost ?? before?.known ?? 0) + (usage?.cost ?? 0);
+    const priced = before?.cost !== null && usage?.cost != null;
+    meter.compaction = { model: settings.compaction.id, ...(priced ? { cost: paid } : { cost: null, known: paid }), ...(failed ? { failed } : {}) };
   };
-  const summarize = responder(settings.compaction, key, settings.zdr, signal, { ...watch, wasted: usage => paySummary(usage, true) });
+  const askSummary = responder(settings.compaction, key, settings.zdr, signal, { ...watch, wasted: usage => paySummary(usage, true) });
+  const summarize: Respond = async request => {
+    const step = await askSummary(request);
+    paySummary(step.usage, !step.text);
+    return step;
+  };
   const context = await chatContext(scope, userMessageId);
   if (!context.recent.length) throw new Error('Não consegui abrir o contexto desta conversa.');
-  let summary = context.memory.summary;
-  let recent = context.recent;
-  if (contextTokens(summary, recent) > compactionTriggerTokens) {
-    const { older, recent: kept } = splitForCompaction(recent);
-    if (older.length) {
-      try {
-        const compacted = await compactConversation(summarize, summary, older, encodeForRequest(signal));
-        summary = compacted.summary;
-        paySummary(compacted.usage, false);
-        await saveChatMemory(scope, { summary, through: older[older.length - 1].id });
-        recent = kept;
-      } catch (error) {
-        // Like the orchestrator: a summary that fails or comes back cut is dropped and the full history goes instead.
-        if (signal.aborted || (error instanceof ResponseError && [401, 402, 429].includes(error.status))) throw error;
-        summary = context.memory.summary;
+  try {
+    let summary = context.memory.summary;
+    let recent = context.recent;
+    if (contextTokens(summary, recent) > compactionTriggerTokens) {
+      const { older, recent: kept } = splitForCompaction(recent);
+      if (older.length) {
+        try {
+          summary = await compactConversation(summarize, summary, older, encodeForRequest(signal));
+          await saveChatMemory(scope, { summary, through: older[older.length - 1].id });
+          recent = kept;
+        } catch (error) {
+          // Like the orchestrator: a summary that fails or comes back cut is dropped and the full history goes instead.
+          if (signal.aborted || (error instanceof ResponseError && [401, 402, 429].includes(error.status))) throw error;
+          summary = context.memory.summary;
+        }
       }
     }
+    if (signal.aborted) throw new Error('Envio interrompido.');
+    return await answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress, meter,
+      saveTrace, agenda: agendaTools });
+  } catch (error) {
+    // Stopped, refused or broken on the way: what was paid until here goes to the record.
+    const cost = turnCost(meter);
+    if (cost) await saveTrace({ cost });
+    throw error;
   }
-  if (signal.aborted) throw new Error('Envio interrompido.');
-  return answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress, meter,
-    saveCost: cost => saveTrace({ cost }),
-    saveTrace: async update => { if (signal.aborted) throw new Error('Envio interrompido.'); await saveTrace(update); }, agenda: agendaTools });
 }

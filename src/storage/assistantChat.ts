@@ -51,7 +51,7 @@ export async function updateChatReply(scope: ChatScope, message: AssistantMessag
     if (body.cost) await db.runAsync(`INSERT INTO assistant_costs (profile, account, message_id, at, model, total)
       SELECT profile, account, id, at, ?, ? FROM assistant_messages WHERE ${chatWhere} AND id = ?
       ON CONFLICT(profile, account, message_id) DO UPDATE SET model = excluded.model, total = excluded.total`,
-    body.cost.model, body.cost.total, scope.profile, scope.account, id);
+    body.cost.model, body.cost.total ?? body.cost.known ?? null, scope.profile, scope.account, id);
   });
 }
 
@@ -73,15 +73,16 @@ export async function chatContext(scope: ChatScope, through: number) {
 /** What the conversation has cost so far, and how many answers came without a price from the provider. */
 export async function chatCost(scope: ChatScope) {
   const row = await (await database()).getFirstAsync<{ total: number | null; unknown: number | null }>(`SELECT
-    sum(json_extract(body, '$.cost.total')) AS total,
+    sum(coalesce(json_extract(body, '$.cost.total'), json_extract(body, '$.cost.known'))) AS total,
     sum(json_type(body, '$.cost') IS NOT NULL AND json_type(body, '$.cost.total') = 'null') AS unknown
     FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
   return { total: row?.total ?? 0, unknown: row?.unknown ?? 0 };
 }
 
-/** Every answer's cost on this phone, also of conversations already cleared, for the cost control. */
+/** Every answer's cost on this phone, also of conversations already cleared, for the cost control. Whether a price is missing is only in the message. */
 export async function assistantCostRecord(scope: ChatScope): Promise<CostRecord[]> {
-  return (await database()).getAllAsync<CostRecord>(`SELECT at, model, total FROM assistant_costs WHERE ${chatWhere} ORDER BY at`,
+  return (await database()).getAllAsync<CostRecord>(`SELECT at, model, total, coalesce((SELECT json_type(body, '$.cost.total') = 'null'
+    FROM assistant_messages WHERE id = message_id), 0) AS partial FROM assistant_costs WHERE ${chatWhere} ORDER BY at`,
     scope.profile, scope.account);
 }
 

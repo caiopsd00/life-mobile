@@ -214,6 +214,9 @@ function target(record: BatchRecord | undefined, kind: 'event' | 'alarm' | undef
   return record;
 }
 
+/** The standalone alarms an edit takes into the commitment. */
+const takenAlarms = (fields: Record<string, unknown>) => (fields.alarms as EventAlarmInput[] | null | undefined)?.flatMap(alarm => alarm.copyFrom ?? []);
+
 function updateEvent(fields: Record<string, unknown>, context: BatchContext): BatchItem {
   const record = target(context.records.get(String(fields.id)), 'event', String(fields.id));
   const before = record.entry;
@@ -250,10 +253,11 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
     after = { ...after, calendarId: destination.id };
   }
   const changes = describeChanges(before, after, context);
-  if (!changes.length) throw new Error('Nada mudaria neste compromisso.');
+  // Nothing to wait for here: an alarm this commitment would take is already in it.
+  if (!changes.length) return { operation: 'edit', kind: 'event', before, targetId: before.id, problem: 'Nada mudaria neste compromisso.' };
   return { operation: 'edit', kind: 'event', before, entry: after, targetId: before.id, targetRevision: record.revision,
     calendarName: context.calendars.find(item => item.id === after.calendarId)?.name, series: repeats(before), changes,
-    ...(has(alarms) ? { takes: (alarms as EventAlarmInput[]).flatMap(alarm => alarm.copyFrom ?? []) } : {}),
+    takes: takenAlarms(fields),
     ...(editReachesGoogle(before, after, sendsToGoogle(calendar)) ? { google: true } : {}) };
 }
 
@@ -307,7 +311,7 @@ export function prepareBatch(tool: BatchTool, input: unknown, context: BatchCont
   return data.items!.map(item => {
     const itemId = item.id as string | undefined;
     if (itemId) {
-      if (seen.has(itemId)) return { operation: 'edit', kind: tool === 'update_alarms' ? 'alarm' : 'event', targetId: itemId, problem: 'Item repetido neste pedido.' };
+      if (seen.has(itemId)) return { operation: 'edit', kind: tool === 'update_alarms' ? 'alarm' : 'event', targetId: itemId, takes: takenAlarms(item), problem: 'Item repetido neste pedido.' };
       seen.add(itemId);
     }
     switch (tool) {
@@ -315,10 +319,54 @@ export function prepareBatch(tool: BatchTool, input: unknown, context: BatchCont
         calendarName: (item.calendar as string | null) ?? undefined, changes: summaryOf(item) });
       case 'create_alarms': return run(() => createAlarm(item, context), { operation: 'create', kind: 'alarm', changes: summaryOf(item) });
       case 'update_events': return run(() => updateEvent(item, context), { operation: 'edit', kind: 'event', targetId: itemId,
-        before: context.records.get(itemId ?? '')?.entry });
+        takes: takenAlarms(item), before: context.records.get(itemId ?? '')?.entry });
       default: return run(() => updateAlarm(item, context), { operation: 'edit', kind: 'alarm', targetId: itemId,
         before: context.records.get(itemId ?? '')?.entry });
     }
+  });
+}
+
+/** What a proposal does, apart from the ids created for it. */
+const effect = ({ operation, kind, targetId, entry }: BatchItem) =>
+  JSON.stringify([operation, kind, targetId ?? null, entry ?? null], (key, value: unknown) => key === 'id' ? undefined : value);
+export const sameProposal = (one: BatchItem, other: BatchItem) => effect(one) === effect(other);
+
+export const keptAlarmMessage = 'Mantido: o compromisso que ficaria com este despertador não mudou.';
+/** An alarm is left behind when an edit that would take it is not done, unless another one brings it to the same commitment. */
+export function leftBehind(alarmId: string, items: BatchItem[], done: (item: BatchItem, index: number) => boolean) {
+  const takers = items.flatMap((item, index) => item.takes?.includes(alarmId) ? [{ targetId: item.targetId, done: done(item, index) }] : []);
+  return takers.some(taker => !taker.done && !takers.some(other => other.done && other.targetId === taker.targetId));
+}
+/** An alarm that would move into a commitment stays where it is when the change to that commitment cannot be done. */
+export function keepStranded(items: BatchItem[]): BatchItem[] {
+  return items.map(item => item.operation === 'delete' && !item.problem && leftBehind(item.targetId!, items, edit => !edit.problem)
+    ? { ...item, problem: keptAlarmMessage } : item);
+}
+
+/** How a commitment wakes the user, when it does. */
+const waking = (entry?: Entry) => entry?.mode === 'alarm' ? JSON.stringify([entry.alarmOffset, entry.alarms]) : undefined;
+/**
+ * Of the edits blocked in earlier rounds, the ones whose standalone alarms still have nowhere to go after this round: without
+ * them, deleting those alarms would leave the commitment with none. An alarm stops waiting when an edit takes it, or when the
+ * commitment gets alarms of its own instead.
+ */
+export function stillWaiting(blocked: BatchItem[], round: BatchItem[]) {
+  const taken = new Set(round.flatMap(item => item.takes ?? []));
+  const wakes = new Set(round.flatMap(({ entry, before, takes, targetId }) =>
+    !takes?.length && waking(entry) && waking(entry) !== waking(before) ? [targetId] : []));
+  return blocked.flatMap(old => {
+    const takes = wakes.has(old.targetId) ? [] : old.takes?.filter(id => !taken.has(id)) ?? [];
+    return takes.length ? [{ ...old, takes }] : [];
+  });
+}
+
+/** An update_events call refused as a whole still says which standalone alarms it would take: deleting them waits for the corrected call. */
+export function refusedTakes(tool: BatchTool, input: unknown, problem: string): BatchItem[] {
+  const list = (value: unknown) => (Array.isArray(value) ? value : []) as (Record<string, unknown> | null)[];
+  if (tool !== 'update_events') return [];
+  return list((input as { items?: unknown } | null)?.items).flatMap(item => {
+    const takes = list(item?.alarms).flatMap(alarm => typeof alarm?.copyFrom === 'string' ? [alarm.copyFrom] : []);
+    return takes.length ? [{ operation: 'edit', kind: 'event', targetId: typeof item?.id === 'string' ? item.id.trim() : undefined, takes, problem }] : [];
   });
 }
 

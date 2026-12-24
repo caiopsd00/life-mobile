@@ -54,7 +54,7 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
       });
     }, save, () => listen());
     clearFrame();
-    checkStopped();
+    // An answer that got to the end stays, even if the user stopped it at the last moment: it was paid in full.
     await save(result);
   } catch (error) {
     clearFrame();

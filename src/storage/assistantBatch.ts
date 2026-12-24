@@ -1,7 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
-import type { BatchItem } from '../assistant/batch';
+import { keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
 import type { ChatScope } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { type Entry, repeats } from '../model';
@@ -30,14 +30,14 @@ export async function resolveAssistantBatch(scope: ChatScope, messageId: number,
     } else {
       const chosen = new Set(approved);
       const outcomes: NonNullable<BatchItem['outcome']>[] = [];
-      const kept = (item: BatchItem) => item.operation === 'delete' && batch.items.some((other, index) =>
-        other.takes?.includes(item.targetId!) && outcomes[index].state !== 'applied');
+      const kept = (item: BatchItem) => item.operation === 'delete'
+        && leftBehind(item.targetId!, batch.items, (_, index) => outcomes[index].state === 'applied');
       // Deletions go last: an alarm that moves into a commitment only leaves once the commitment has it.
       const order = [...batch.items.keys()].sort((a, b) => Number(batch.items[a].operation === 'delete') - Number(batch.items[b].operation === 'delete'));
       for (const index of order) {
         const item = batch.items[index];
         if (!chosen.has(index) || item.problem) { outcomes[index] = { state: 'skipped' }; continue; }
-        if (kept(item)) { outcomes[index] = { state: 'skipped', message: 'Mantido: o compromisso que ficaria com este despertador não mudou.' }; continue; }
+        if (kept(item)) { outcomes[index] = { state: 'skipped', message: keptAlarmMessage }; continue; }
         await db.execAsync('SAVEPOINT assistant_item;');
         try {
           const message = await applyBatchItem(db, item);

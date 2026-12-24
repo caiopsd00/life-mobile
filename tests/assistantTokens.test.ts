@@ -90,7 +90,7 @@ it('compacta só as mensagens antigas e mantém a mais nova inteira', () => {
 it('não corta o resumo e pede economia de tokens no prompt', async () => {
   const summary = 's'.repeat(9_000);
   const respond = vi.fn<Respond>().mockResolvedValueOnce(answer(summary));
-  await expect(compactConversation(respond, '', [user('Oi')], encode)).resolves.toEqual({ summary });
+  await expect(compactConversation(respond, '', [user('Oi')], encode)).resolves.toBe(summary);
   expect(respond.mock.calls[0][0]).not.toHaveProperty('max_tokens');
   const prompt = systemPrompt(now);
   // The start of every request is the same, so the provider reuses it; the time goes with each message.

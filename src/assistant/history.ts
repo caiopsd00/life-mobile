@@ -1,5 +1,5 @@
 import { withoutOrganizer } from '../googleCalendar/rights';
-import type { Entry } from '../model';
+import { onClock, type Entry } from '../model';
 import type { AssistantAction } from './actions';
 import type { BatchProposal } from './batch';
 
@@ -40,7 +40,9 @@ export type Usage = { prompt: number; completion: number; cached: number; cacheW
 /** What an answer cost: every model call of the turn, plus the summary of older messages when one was made. */
 export type MessageCost = {
   model: string; effort: string | null; provider?: string; steps: number; usage: Usage; total: number | null;
-  compaction?: { model: string; cost: number | null; failed?: boolean };
+  /** What the calls with a price add up to, when another one came without it. */
+  known?: number;
+  compaction?: { model: string; cost: number | null; known?: number; failed?: boolean };
 };
 export const emptyUsage: Usage = { prompt: 0, completion: 0, cached: 0, cacheWrite: 0, reasoning: 0, cost: 0 };
 /** Adds two calls. A call without a reported price makes the total unknown instead of silently lower. */
@@ -101,7 +103,8 @@ export function contextText(message: Message): string {
   const batchStatus = batch ? [`Proposta em lote no Life: ${{
     pending: 'aguardando aprovação do usuário', confirmed: batch.result ?? 'aprovada', denied: 'recusada pelo usuário; nada foi alterado',
   }[batch.state]}`, ...batch.items.map(item => {
-    const entry = item.entry ?? item.before;
+    const saved = item.entry ?? item.before;
+    const entry = saved && onClock(saved);
     const label = `${{ create: 'criar', edit: 'editar', delete: 'excluir' }[item.operation]} ${entry ? `“${entry.title}” ${entry.startDay} ${entry.startTime}` : item.targetId ?? ''}`;
     const state = item.problem ? `bloqueado: ${withoutOrganizer(item.problem)}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}` }[item.outcome.state] : '';
     return `- ${label}${state ? ` (${state})` : ''}`;

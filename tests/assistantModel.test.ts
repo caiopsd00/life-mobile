@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import type { MessageCost } from '../src/assistant/history';
 import { requestChat } from '../src/assistant/request';
 import { answerTurn } from '../src/assistant/turn';
 import { delta, frame } from './support/steps';
@@ -147,6 +148,60 @@ it('não paga duas vezes uma resposta cortada pelo tamanho e conta o que foi gas
   mocks.fetch.mockResolvedValueOnce(cut()).mockResolvedValueOnce(answer('Resposta', 0.25));
   expect(await ask()).toMatchObject({ text: 'Resposta', cost: { total: 0.75, compaction: { cost: 0.5, failed: true } } });
   expect(mocks.saveMemory).not.toHaveBeenCalled();
+});
+
+it('registra o que foi pago mesmo quando não há resposta: vazia, ferramenta errada, resumo perdido ou Parar no meio', async () => {
+  const spent = async (signal?: AbortSignal, whileWorking?: () => void) => {
+    const saved = vi.fn(async () => whileWorking?.());
+    await expect(requestChat(scope, input.id, signal ?? new AbortController().signal, vi.fn(), saved)).rejects.toThrow();
+    return (saved.mock.calls.at(-1) as unknown as [{ cost: MessageCost }] | undefined)?.[0].cost;
+  };
+  mocks.fetch.mockResolvedValueOnce(answer('', 0.3));
+  expect(await spent()).toMatchObject({ steps: 1, total: 0.3 });
+  mocks.fetch.mockResolvedValueOnce(toolCall('delete_all', '{}'));
+  expect(await spent()).toMatchObject({ steps: 1, total: 0.002 });
+  // Stopped after a paid step, while its tool ran; the next call never goes out.
+  const job = new AbortController();
+  mocks.fetch.mockResolvedValueOnce(toolCall('search', '{}'));
+  expect(await spent(job.signal, () => job.abort())).toMatchObject({ steps: 1, total: 0.002 });
+  // Stopped in the middle of the second call: what the first one cost is still known.
+  mocks.fetch.mockResolvedValueOnce(toolCall('search', '{}')).mockResolvedValueOnce(new Response(delta({ content: 'Parte' }))).mockRejectedValueOnce(new Error('Caiu'));
+  expect(await spent()).toMatchObject({ steps: 3, total: null, known: 0.002 });
+  // Stopped before the first sign of life, it may have been charged; without internet, it never went out.
+  const waiting = new AbortController();
+  mocks.fetch.mockResolvedValueOnce(toolCall('search', '{}')).mockImplementationOnce(async () => { waiting.abort(); throw new Error('Cancelado'); });
+  expect(await spent(waiting.signal)).toMatchObject({ steps: 2, total: null, known: 0.002 });
+  const offline = new Error('fetch failed: Unable to resolve host "openrouter.ai"');
+  mocks.fetch.mockResolvedValueOnce(toolCall('search', '{}')).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline);
+  expect(await spent()).toMatchObject({ steps: 1, total: 0.002 });
+  // The summary was paid, also the empty one, and the answer was refused.
+  mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
+  for (const summary of ['Resumo', '']) {
+    mocks.fetch.mockResolvedValueOnce(answer(summary, 0.4)).mockResolvedValueOnce(Response.json({}, { status: 429 }));
+    expect(await spent()).toMatchObject({ steps: 0, total: 0.4, compaction: { cost: 0.4 } });
+  }
+});
+
+it('fica com a resposta que chegou inteira, sem pagar de novo, quando a conexão cai ou ele para só na espera do preço', async () => {
+  const whole = delta({ content: 'Resposta inteira' }) + delta({}, 'stop');
+  const falling = (text: string, fall: () => void = () => undefined) => {
+    let sent = false;
+    return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+      if (sent) { fall(); controller.error(new Error('Caiu')); } else controller.enqueue(new TextEncoder().encode(text));
+      sent = true;
+    } }, { highWaterMark: 0 }));
+  };
+  const job = new AbortController();
+  // The connection falls, closes in the middle of the price, the provider fails after the end, or the user stops it.
+  for (const response of [falling(whole), new Response(`${whole}data: {"usage":{"co`), new Response(whole + frame({ error: { message: 'Caiu' } })), falling(whole, () => job.abort())]) {
+    mocks.fetch.mockReset().mockResolvedValueOnce(response);
+    const pending = { role: 'assistant' as const, text: '', status: 'pending' as const, id: 5, at: 1 };
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    try { await answerTurn(scope, { sent: input, pending }, job, { reply: vi.fn(), stage: vi.fn() }); } finally { vi.unstubAllGlobals(); }
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    expect(mocks.save.mock.calls.at(-1)![1]).toMatchObject({ status: 'complete', text: 'Resposta inteira', cost: { steps: 1, total: null } });
+  }
 });
 
 it('espera enquanto chega qualquer coisa, mesmo só a proposta sendo escrita, e desiste depois de 3 minutos de silêncio', async () => {

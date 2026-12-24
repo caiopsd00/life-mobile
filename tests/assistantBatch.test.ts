@@ -2,6 +2,7 @@ import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { freeTime, searchAgenda } from '../src/assistant/agendaRead';
 import { batchSummary, batchToolOutput, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
+import { readChoice, saveChoice } from '../src/assistant/batchChoice';
 import { creationDefaults } from '../src/settings/creationDefaults';
 import { freshEntry, type Calendar, type Entry } from '../src/model';
 
@@ -240,6 +241,13 @@ describe('propostas em lote', () => {
     expect(prepareBatch('update_events', { items: [{ id: 'google', color: '#cae211' }] }, context({ google: synced }))[0].problem)
       .toMatch(/cores do Google Agenda/);
     expect(prepareBatch('delete_records', { ids: ['google'] }, context({ google: synced }))[0].problem).toMatch(/Google Agenda/);
+  });
+
+  it('lembra o que foi desmarcado em cada proposta quando o cartão volta à tela', () => {
+    expect([...readChoice(1, [0, 2, 3])]).toEqual([0, 2, 3]);
+    saveChoice(1, [0, 2, 3], new Set([0, 3]));
+    expect([...readChoice(1, [0, 2, 3])]).toEqual([0, 3]);
+    expect([...readChoice(2, [0, 1])]).toEqual([0, 1]);
   });
 
   it('recusa entradas fora do formato antes de preparar qualquer item', () => {

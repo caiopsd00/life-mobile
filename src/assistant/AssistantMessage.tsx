@@ -69,7 +69,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
         confirm={approval => decideAction(message, approval)} deny={() => decideAction(message, null)} viewEvent={viewEvent} review={review}
         updateReview={next => updateReview(message.id, next)} />}
       {/* A new card once the answer ends: what the model corrected on the way comes marked like the rest. */}
-      {!!message.batch && <AssistantBatchCard key={working ? 'preparing' : 'ready'} batch={message.batch} disabled={disabled || !!working}
+      {!!message.batch && <AssistantBatchCard key={working ? 'preparing' : 'ready'} messageId={message.id} batch={message.batch} disabled={disabled || !!working}
         approve={indexes => decideBatch(message, indexes)} deny={() => decideBatch(message, null)} />}
       {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
       {!!message.cost && !working && <Txt muted size={11}>{costLine(message.cost)}</Txt>}
@@ -161,7 +161,8 @@ const thousands = (value: number) => String(Math.round(value)).replace(/\B(?=(\d
 const effortName = (effort: string | null) => effort ? effortLabel[effort as Effort] ?? effort : 'padrão do modelo';
 /** Under each answer: what it cost, which model answered and at which reasoning level. */
 function costLine(cost: MessageCost) {
-  return [cost.total === null ? 'Custo indisponível' : formatCost(cost.total), shortModel(cost.model), effortName(cost.effort)].join(' · ');
+  const price = cost.total !== null ? formatCost(cost.total) : cost.known ? `${formatCost(cost.known)} · parcial` : 'Custo indisponível';
+  return [price, shortModel(cost.model), effortName(cost.effort)].join(' · ');
 }
 /** In the details: tokens, cache, reasoning, calls and the summary of older messages. */
 function costDetails(cost: MessageCost) {

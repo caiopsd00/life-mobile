@@ -1,4 +1,4 @@
-import { DateTime } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { expect, it, vi } from 'vitest';
 import { answerChat, compactConversation, type AgendaTools, type Respond } from '../src/assistant/chat';
 import { prepareBatch, type BatchRecord } from '../src/assistant/batch';
@@ -26,7 +26,7 @@ it('envia contexto e anexos, prepara o lote sem gravar, encerra sem outra chamad
   const saveTrace = vi.fn(async () => {});
   const compaction = { model: 'anthropic/claude-haiku-5.5', cost: 0.0001 };
   const result = await answerChat({ respond, encode, summary: 'O compromisso é terapia.', recent, now, eventId: 'fixture', saveTrace, agenda: agenda(),
-    meter: { model: 'anthropic/claude-sonnet-5.5', effort: 'medium', compaction } });
+    meter: { model: 'anthropic/claude-sonnet-5.5', effort: 'medium', calls: [], compaction } });
   expect(respond.mock.calls[0][0]).toMatchObject({
     messages: [{ role: 'system', content: expect.stringContaining('search') },
       { role: 'user', content: expect.stringContaining('O compromisso é terapia.') },
@@ -44,8 +44,8 @@ it('envia contexto e anexos, prepara o lote sem gravar, encerra sem outra chamad
 it('soma o custo das etapas e marca o total como desconhecido se uma etapa vier sem preço', async () => {
   const search = { id: 'busca', name: 'search', arguments: '{}' };
   const respond = vi.fn<Respond>().mockResolvedValueOnce({ ...calling(search), usage }).mockResolvedValueOnce(reply('Pronto.'));
-  const result = await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(), meter: { model: 'm', effort: null } });
-  expect(result.cost).toMatchObject({ steps: 2, total: null, usage: { prompt: 1_000, completion: 200, cost: null } });
+  const result = await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(), meter: { model: 'm', effort: null, calls: [] } });
+  expect(result.cost).toMatchObject({ steps: 2, total: null, known: 0.002, usage: { prompt: 1_000, completion: 200, cost: null } });
   const without = await answerChat({ respond: vi.fn<Respond>().mockResolvedValue(reply('Oi')), encode, summary: '', recent, now, eventId: 'fixture' });
   expect(without.cost).toBeUndefined();
 });
@@ -62,6 +62,69 @@ it('devolve os problemas do lote ao modelo e recusa ferramentas desconhecidas', 
   const forbidden = vi.fn<Respond>().mockResolvedValue(calling({ ...call, name: 'send_invite' }));
   await expect(answerChat({ respond: forbidden, encode, summary: '', recent, now, eventId: 'fixture' })).rejects.toThrow(/fora das ferramentas/);
   expect(forbidden).toHaveBeenCalledOnce();
+});
+
+it('não repete na proposta o que o modelo reenvia igual', async () => {
+  const other = { ...args, title: 'Dentista', startDay: '2027-01-09' };
+  const ask = (...items: unknown[]) => calling({ ...call, arguments: JSON.stringify({ items }) });
+  let made = 0;
+  const tools = { ...agenda(), batch: vi.fn<AgendaTools['batch']>(async (tool, input) => prepareBatch(tool, input,
+    { now, calendars: [calendar], defaults: creationDefaults(), newId: () => `novo-${++made}`, records: new Map() })) };
+  const respond = vi.fn<Respond>()
+    .mockResolvedValueOnce({ ...calling({ ...call, arguments: JSON.stringify({ items: [args] }) }, { id: 'call_2', name: 'create_events', arguments: JSON.stringify({ items: [{ ...other, endTime: '09:59' }] }) }) })
+    .mockResolvedValueOnce(ask(args, other));
+  const result = await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: tools });
+  expect(result.batch?.items.map(item => [item.entry?.title, item.problem])).toEqual([['Terapia', undefined], ['Dentista', undefined]]);
+  // Two equal ones asked for in the same round are two.
+  const single = { ...call, arguments: JSON.stringify({ items: [args] }) };
+  const twice = await answerChat({ respond: vi.fn<Respond>().mockResolvedValueOnce(calling(single, { ...single, id: 'call_2' })), encode, summary: '', recent, now, eventId: 'fixture', agenda: tools });
+  expect(twice.batch?.items).toHaveLength(2);
+});
+
+it('não propõe excluir o despertador avulso enquanto o compromisso que ficaria com ele está bloqueado', async () => {
+  const visit = { ...freshEntry('consulta', 'pessoal', '2027-01-06'), zone: 'America/Sao_Paulo', title: 'Consulta', startTime: '15:00', endTime: '16:00' };
+  const alarm = { ...freshEntry('sair', null, '2027-01-06', 'alarm'), zone: 'America/Sao_Paulo', title: 'Sair', startTime: '14:00', frequency: 'none' as const };
+  const records = new Map([visit, alarm, { ...alarm, id: 'levar', title: 'Levar' }].map(entry => [entry.id, { entry, revision: 1 } satisfies BatchRecord]));
+  const take = (extra = {}) => ({ id: 'a', name: 'update_events', arguments: JSON.stringify({ items: [{ id: 'consulta', alarms: [{ copyFrom: 'sair', offset: 60 }], ...extra }] }) });
+  const remove = { id: 'b', name: 'delete_records', arguments: '{"ids":["sair"]}' };
+  const propose = async (...steps: Parameters<typeof calling>[]) => {
+    const respond = vi.fn<Respond>();
+    for (const calls of steps) respond.mockResolvedValueOnce(calling(...calls));
+    respond.mockResolvedValue(reply('Pronto.'));
+    const { batch } = await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(records) });
+    return batch?.items.map(item => [item.targetId ?? 'novo', !item.problem]);
+  };
+  const [blocked, other] = [take({ wake: true }), { id: 'c', name: 'create_alarms', arguments: '{"items":[{"startTime":"08:00"}]}' }];
+  expect(await propose([blocked, remove])).toEqual([['sair', false], ['consulta', false]]);
+  // Another round that forgets the commitment does not free the deletion; one that corrects it does.
+  expect(await propose([blocked, remove], [other])).toEqual([['sair', false], ['novo', true], ['consulta', false]]);
+  expect(await propose([blocked, remove], [take()])).toEqual([['sair', true], ['consulta', true]]);
+  // Neither does one that changes the commitment without an alarm; one that gives it an alarm of its own does.
+  const edit = (fields: object) => ({ id: 'd', name: 'update_events', arguments: JSON.stringify({ items: [{ id: 'consulta', ...fields }] }) });
+  expect(await propose([blocked, remove], [edit({ title: 'Retorno' })])).toEqual([['sair', false], ['consulta', true], ['consulta', false]]);
+  expect(await propose([edit({ title: 'Retorno' }), blocked, remove], [other])).toEqual([['consulta', true], ['sair', false], ['novo', true], ['consulta', false]]);
+  expect(await propose([blocked, remove], [edit({ wake: true, alarmOffset: 60 })])).toEqual([['sair', true], ['consulta', true]]);
+  // Of two alarms, only the one the correction takes is free to go.
+  const both = edit({ wake: true, alarms: [{ copyFrom: 'sair', offset: 60 }, { copyFrom: 'levar', offset: 30 }] });
+  expect(await propose([both, { ...remove, arguments: '{"ids":["sair","levar"]}' }], [take()]))
+    .toEqual([['sair', true], ['levar', false], ['consulta', true], ['consulta', false]]);
+  // A call refused as a whole holds the deletion too, until it comes corrected.
+  expect(await propose([take({ campo: 1 }), remove])).toEqual([['sair', false], ['consulta', false]]);
+  expect(await propose([take({ campo: 1 }), remove], [take()])).toEqual([['sair', true], ['consulta', true]]);
+  // With nothing left to approve and no text from the model, the answer still says so.
+  const respond = vi.fn<Respond>().mockResolvedValueOnce(calling(blocked)).mockResolvedValueOnce(calling(remove));
+  expect(await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(records) }))
+    .toMatchObject({ text: expect.stringMatching(/^Nada pôde ser preparado/), batch: { items: [{ targetId: 'sair', problem: expect.stringMatching(/Mantido/) }, { targetId: 'consulta' }] } });
+});
+
+it('conta ao modelo a proposta no horário do celular', () => {
+  const { defaultZone } = Settings;
+  Settings.defaultZone = 'America/Sao_Paulo';
+  try {
+    const entry = { ...freshEntry('voo', 'pessoal', '2027-01-06'), zone: 'America/New_York', title: 'Voo', startTime: '22:30', endTime: '23:30' };
+    expect(contextText({ role: 'assistant', status: 'complete', text: '', batch: { state: 'pending', items: [{ operation: 'edit', kind: 'event', entry }] } }))
+      .toContain('editar “Voo” 2027-01-07 00:30');
+  } finally { Settings.defaultZone = defaultZone; }
 });
 
 it('consulta a agenda, devolve o resultado ao modelo e só então propõe a edição pelo id', async () => {
@@ -108,7 +171,7 @@ it('diz ao modelo quando cada mensagem foi enviada, também no resumo', async ()
 it('compacta só mensagens antigas com a memória anterior, sem ferramentas e terminando num pedido do usuário', async () => {
   const respond = vi.fn<Respond>().mockResolvedValue(reply('Resumo atualizado', { usage }));
   const older = [...recent, { role: 'assistant' as const, status: 'complete' as const, text: 'Marquei.' }];
-  await expect(compactConversation(respond, 'Antes: terapia', older, encode)).resolves.toEqual({ summary: 'Resumo atualizado', usage });
+  await expect(compactConversation(respond, 'Antes: terapia', older, encode)).resolves.toBe('Resumo atualizado');
   const { tools, messages } = respond.mock.calls[0][0];
   expect(tools).toBeUndefined();
   expect(messages[1]).toMatchObject({ role: 'user', content: expect.stringContaining('Antes: terapia') });

@@ -1,5 +1,5 @@
-/** One answer in the cost record: when it was made, by which model and what it cost (null when the provider gave no price). */
-export type CostRecord = { at: number; model: string | null; total: number | null };
+/** One answer in the cost record: when it was made, by which model and what it cost (null when the provider gave no price). `partial`: some of its calls came without one. */
+export type CostRecord = { at: number; model: string | null; total: number | null; partial?: number };
 export type CostPeriod = 'day' | 'week' | 'month' | 'all';
 export type CostTotals = Record<CostPeriod, { total: number; unknown: number; answers: number }>;
 
@@ -26,8 +26,8 @@ export function costTotals(record: CostRecord[], now: number): CostTotals {
       if (period !== 'all' && item.at < starts[period]) continue;
       const bucket = totals[period];
       bucket.answers++;
-      if (item.total === null) bucket.unknown++;
-      else bucket.total += item.total;
+      if (item.total === null || item.partial) bucket.unknown++;
+      bucket.total += item.total ?? 0;
     }
   }
   return totals;

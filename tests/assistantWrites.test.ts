@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { emptyUsage } from '../src/assistant/history';
 import { prepareBatch, type BatchItem, type BatchTool } from '../src/assistant/batch';
 import type { GoogleEvent } from '../src/googleCalendar/types';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
@@ -101,6 +102,36 @@ it('não salva um despertador que já passou nem apaga o avulso que ia para um c
   expect(await again.approve()).toMatchObject([{ state: 'applied' }, { state: 'applied' }]);
   expect((await records('consulta', 'sair')).has('sair')).toBe(false);
   expect((await records('consulta')).get('consulta')!.entry.alarms).toHaveLength(1);
+});
+
+it('mantém o avulso quando o compromisso que ficaria com ele foi bloqueado na proposta', async () => {
+  const { storage, prepare, records } = await life();
+  for (const entry of [event('consulta', '2027-03-03', '15:00', '16:00'), alarm('sair', '2027-03-03', '14:00')]) await storage.saveEntry(entry);
+  const { items, approve } = await prepare(
+    ['update_events', { items: [{ id: 'consulta', wake: true, alarms: [{ copyFrom: 'sair', offset: 60 }] }] }],
+    ['delete_records', { ids: ['sair'] }]);
+  expect(items[0].problem).toMatch(/apenas uma opção/);
+  expect(await approve([1])).toMatchObject([{ state: 'skipped' }, { state: 'skipped', message: expect.stringMatching(/Mantido/) }]);
+  expect((await records('sair')).has('sair')).toBe(true);
+  // Asked for twice, one edit already brings the alarm: the standalone one goes.
+  const take = { id: 'consulta', alarms: [{ copyFrom: 'sair', offset: 60 }] };
+  const twice = await prepare(['update_events', { items: [take, take] }], ['delete_records', { ids: ['sair'] }]);
+  expect(await twice.approve([0, 2])).toMatchObject([{ state: 'applied' }, { state: 'skipped' }, { state: 'applied' }]);
+  expect((await records('sair')).has('sair')).toBe(false);
+});
+
+it('guarda o que já se sabe do custo quando falta o preço de uma chamada', async () => {
+  const { storage } = await life();
+  const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+  const save = (total: number | null, known?: number) => storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'error', text: '',
+    cost: { model: 'm', effort: null, steps: 2, usage: { ...emptyUsage, cost: total }, total, known } });
+  await save(0.9);
+  expect(await storage.assistantCostRecord(scope)).toMatchObject([{ total: 0.9, partial: 0 }]);
+  await save(null, 0.9);
+  expect(await storage.assistantCostRecord(scope)).toMatchObject([{ total: 0.9, partial: 1 }]);
+  expect(await storage.chatCost(scope)).toEqual({ total: 0.9, unknown: 1 });
+  await storage.clearAssistantChat(scope);
+  expect(await storage.assistantCostRecord(scope)).toMatchObject([{ total: 0.9 }]);
 });
 
 it('liga o despertador de uma série do Google também no dia que o Google guarda à parte', async () => {
