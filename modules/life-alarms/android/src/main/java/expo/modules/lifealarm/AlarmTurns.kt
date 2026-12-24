@@ -77,9 +77,13 @@ internal fun needsAction(job: JSONObject) = customTone(job) || domoAlarm(job)
 /** Whether this ring only vibrates: [quietQueue] is on from the user's action on one alarm until the queue empties. */
 internal fun onlyVibrates(job: JSONObject, quietQueue: Boolean) = quietQueue && !needsAction(job)
 
-internal fun eventStart(job: JSONObject) = job.optJSONObject("reminder")?.optLong("start", 0L) ?: 0L
-/** The same start in the plan, which has nothing else of the event: a late reminder still matters until then. */
+internal fun eventStart(job: JSONObject) = job.optJSONObject("reminder")?.optLong("start", 0L) ?: job.optLong(EVENT_AT)
+/** The same start in the plan, which has no text of the event: a late reminder still matters until then. */
 internal const val EVENT_AT = "eventAt"
+/** In the plan too, the end of an event of whole days: its late reminder matters until then. */
+internal const val EVENT_UNTIL = "eventUntil"
+/** Marks a reminder that already went out before the first unlock, without its texts: it stays to be completed in silence. */
+internal const val UNTITLED = "untitled"
 
 /** One notification for each occurrence of an event: its later reminder takes the place of the earlier one. */
 internal fun eventTag(job: JSONObject) = "$EVENT_TAG${job.getString("source")}:${eventStart(job)}"
@@ -110,8 +114,15 @@ private fun idleAlarm(job: JSONObject) = job.optString("mode") == ALARM && !job.
 /** Too long after its time to go out as if nothing had happened, as with the phone off or its channel closed. */
 private fun late(job: JSONObject, now: Long) = job.getLong("at") < now - MAX_DELAY
 
-/** A late alert no longer goes out, except the reminder of an event that did not start yet. */
-private fun lost(job: JSONObject, now: Long) = late(job, now) && job.optLong(EVENT_AT) <= now
+/** A late alert no longer goes out, except the reminder of an event that still matters or that is on screen without its texts. */
+private fun lost(job: JSONObject, now: Long) =
+    late(job, now) && job.optLong(EVENT_UNTIL, job.optLong(EVENT_AT)) <= now && !job.optBoolean(UNTITLED)
+
+/** What waits for the first unlock, when the user's texts open: a late reminder, or one that went out without them. */
+private fun needsTexts(job: JSONObject, now: Long) = late(job, now) || job.optBoolean(UNTITLED)
+
+/** A snooze or a moved ring whose time passed with the phone off: it no longer rings, so it holds nothing back. */
+private fun lostSnooze(job: JSONObject, now: Long) = idleAlarm(job) && job.optBoolean("snoozed") && !domoAlarm(job) && lost(job, now)
 
 /** The alarm's own time, before it snoozed or was postponed. */
 internal fun originalTime(job: JSONObject): Long = job.optLong(POSTPONED, job.optLong(ORIGINAL, job.getLong("at")))
@@ -168,12 +179,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L ||
                 (it.optBoolean("dispensed") && it.getLong("at") > generatedAt)
         }
-        quickRequests = quickRequests.filter { it.getLong("at") > generatedAt - 60 * 60_000L }
+        jobs = jobs.filterNot { lostSnooze(it, generatedAt) }
+        quickRequests = quickRequests.filter { (quickTime(it) ?: it.getLong("at")) > generatedAt - 60 * 60_000L }
         val pendingQuick = quickRequests.map { it.getString("key") }.toHashSet()
         val preserve = jobs.filter { job ->
             val at = job.getLong("at")
             job.has(RING_UNTIL) || stays(job) && !inPause(at, newPauses.optJSONObject(job.getString("source"))) &&
-                (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || at <= generatedAt && !lost(job, generatedAt)) ||
+                (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optBoolean(UNTITLED) || at <= generatedAt && !lost(job, generatedAt)) ||
                 // The app does not know the panel's alarms: only the panel, or the user, ends them.
                 domoAlarm(job) ||
                 // An alarm from a notification button stays until the app saves it, and while it rings or snoozes.
@@ -198,12 +210,14 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         for (job in jobs) if (domoAlarm(job)) signatures.put(job.getString("source"), DOMO)
         pauses = newPauses
         replenishAt = renewAt
+        // Together with the plan that already brings them: if the app ended before confirming, each would ring as two.
+        acknowledgeQuick(quickRequests.map { it.getString("key") }.filter { newSignatures.has("$QUICK-$it") }.toHashSet())
     }
 
     /**
      * Puts what is due in the queue. Without the service [ringing], a turn that ended long ago is of a queue left in the
      * middle, as when the phone went off: it is lost too. The panel's alarm stays, as only the panel ends it. Until the phone
-     * is [unlocked] once there is no text of the user, so a late reminder waits for its title.
+     * is [unlocked] once there is no text of the user, so a late reminder waits for its title, and one that went out without it too.
      */
     fun collect(mode: String, now: Long, ringing: Boolean = true, unlocked: Boolean = true): Boolean {
         var changed = false
@@ -218,7 +232,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             }
             if (job.getLong("at") > now) return@filter true
             val lost = lost(job, now)
-            if (!lost && !unlocked && late(job, now)) return@filter true
+            if (!lost && !unlocked && needsTexts(job, now)) return@filter true
             changed = true
             if (lost) return@filter false
             job.put(AWAITING, true).put("signature", signatures.optString(job.getString("source")))
@@ -246,7 +260,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /** When Android has to wake the Life for the next alert of this [mode]: also one whose time passed and still goes out. */
     fun nextDue(mode: String, now: Long, unlocked: Boolean = true): Long? = jobs.filter {
-        it.getString("mode") == mode && !it.optBoolean(AWAITING) && !lost(it, now) && (unlocked || !late(it, now))
+        it.getString("mode") == mode && !it.optBoolean(AWAITING) && !lost(it, now) && (unlocked || !needsTexts(it, now))
     }.minOfOrNull { it.getLong("at") }
 
     /**
@@ -358,14 +372,26 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return jobs.size != before
     }
 
-    fun quickRequests() = quickRequests.toList()
+    /** When the alarm of a [request] will ring: nothing once it was turned off or rang. */
+    private fun quickTime(request: JSONObject) = jobs.firstOrNull {
+        it.optString(QUICK) == request.getString("key") && idleAlarm(it) && (!it.optBoolean("snoozed") || it.has(POSTPONED))
+    }?.getLong("at")
 
-    /** The app saved these alarms in the agenda: its own plan rings them from now on. */
+    /** The alarms for the app to save, each at the time it rings now: the user may have moved it, or turned it off, on its notice. */
+    fun quickRequests() = quickRequests.mapNotNull { request -> quickTime(request)?.let { JSONObject(request.toString()).put("at", it) } }
+
+    /**
+     * The app saved these alarms in the agenda: its own plan rings them from now on. One moved after the app read it is not in
+     * that plan at its new time, and stays.
+     */
     fun acknowledgeQuick(keys: Set<String>): Boolean {
         if (keys.isEmpty() || quickRequests.none { it.getString("key") in keys }) return false
         quickRequests = quickRequests.filterNot { it.getString("key") in keys }
+        fun planned(job: JSONObject) = jobs.any {
+            it.getString("id").startsWith("$QUICK-${job.optString(QUICK)}:") && it.getLong("at") / 60_000L == job.getLong("at") / 60_000L
+        }
         jobs = jobs.filterNot {
-            it.optString(QUICK) in keys && !it.optBoolean(AWAITING) && !it.has(RING_UNTIL) && !it.optBoolean("snoozed")
+            it.optString(QUICK) in keys && idleAlarm(it) && (!it.optBoolean("snoozed") || it.has(POSTPONED) && planned(it))
         }
         return true
     }
@@ -413,12 +439,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      */
     fun ringAgain(job: JSONObject, at: Long, now: Long): Boolean {
         val source = job.getString("source")
-        if (at <= now || inPause(at, pauses.optJSONObject(source)) || jobs.any { other ->
+        val current = jobs.filterNot { lostSnooze(it, now) }
+        if (at <= now || inPause(at, pauses.optJSONObject(source)) || current.any { other ->
                 other.getString("source") == source && other.optString("mode") == ALARM && (!idleAlarm(other) || other.optBoolean("snoozed"))
             }) return false
         // One switched off is not in the plan: from the next one on, the app sends its signature too.
         if (!signatures.has(source)) signatures.put(source, "")
-        jobs = jobs + JSONObject(job.toString()).put("id", "${job.getString("id")}:snooze:$now").put("at", at)
+        jobs = current + JSONObject(job.toString()).put("id", "${job.getString("id")}:snooze:$now").put("at", at)
             .put("snoozed", true).put(POSTPONED, job.getLong("at")).put(AGAIN, true)
         return true
     }
@@ -446,14 +473,15 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return true
     }
 
+    /** These reminders went out. One of an event that went out without its texts stays, to be completed once. */
     fun finishReminders(delivered: List<JSONObject>, now: Long): Boolean {
-        val keys = delivered.map { it.getString("id") to it.getLong("at") }.toHashSet()
-        val completed = jobs.filter { job ->
-            job.getString("mode") == REMINDER && job.optBoolean(AWAITING) &&
-                (job.getString("id") to job.getLong("at")) in keys
-        }.toHashSet()
-        if (completed.isEmpty()) return false
-        jobs = jobs.filterNot(completed::contains)
+        val sent = delivered.associateBy { it.getString("id") to it.getLong("at") }
+        fun sentAs(job: JSONObject) = sent[job.getString("id") to job.getLong("at")]
+        val finished = jobs.filter { it.getString("mode") == REMINDER && it.optBoolean(AWAITING) && sentAs(it) != null }
+        if (finished.isEmpty()) return false
+        val (untitled, completed) = finished.partition { it.has(EVENT_AT) && !it.optBoolean(UNTITLED) && sentAs(it)?.has("reminder") == false }
+        for (job in untitled) job.put(UNTITLED, true).remove(AWAITING)
+        jobs = jobs.filterNot { job -> completed.any { it === job } }
         handled = handled + completed.map { job ->
             JSONObject().put("id", job.getString("id")).put("at", job.getLong("at")).put("handledAt", now)
         }

@@ -367,8 +367,8 @@ internal object AlarmQueue {
     @Synchronized fun acknowledgeQuickAlarms(c: Context, keys: List<String>) {
         val state = state(c)
         if (!state.acknowledgeQuick(keys.toHashSet())) return
-        persist(c, state)
-        arm(c, state)
+        // The notices of these copies leave with them: their buttons would no longer reach the alarm that rings.
+        settle(c, state)
     }
 
     /** The queue's notice asked its alarms, the [sources] that return at [at], to return [minutes] later; the notice follows. */

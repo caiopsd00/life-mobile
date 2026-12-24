@@ -296,6 +296,14 @@ fun main() {
     check(again.ringAgain(passed, 12 * hour, 11 * hour))
     again.replace(emptyList(), JSONObject().put("gym", "v1"), JSONObject(), 11 * hour, 0L)
     check(again.snoozes(11 * hour).isEmpty())
+    // Its snooze was lost with the phone off: it holds nothing back, with a new plan in between or not.
+    val flat = AlarmTurns()
+    flat.replace(listOf(alarm("pill", 7 * hour)), JSONObject().put("pill", "v1"), JSONObject(), 0L, 0L)
+    flat.collect(ALARM, 7 * hour)
+    check(flat.finish(checkNotNull(flat.selectAlarm(7 * hour)), 7 * hour, snooze = true)?.snoozed != null)
+    val planned = AlarmTurns(JSONObject(flat.encode().toString())).apply { replace(emptyList(), JSONObject().put("pill", "v1"), JSONObject(), 8 * hour, 0L) }
+    check(planned.jobs.isEmpty() && !flat.ringAgain(passed, 9 * hour, 7 * hour + 40 * minute))
+    for (back in listOf(flat, planned)) check(back.ringAgain(passed, 9 * hour, 8 * hour) && back.jobs.single().getLong("at") == 9 * hour)
     println("Reativar hoje OK")
     // The phone was off from before 7:00 to 7:35: the alarm of 7:00 and its notice are lost, but a reminder matters until its event starts.
     fun reminder(id: String, at: Long) = alarm(id, at).put("mode", REMINDER)
@@ -314,6 +322,29 @@ fun main() {
     check(AlarmTurns(JSONObject(late.encode().toString())).run { collect(REMINDER, 8 * hour) && jobs.isEmpty() })
     check(late.nextDue(REMINDER, back) == 7 * hour && late.collect(REMINDER, back) && late.waiting(REMINDER).single().getString("id") == "visit")
     check(late.nextDue(REMINDER, back) == null && late.retryAt(REMINDER, back, ringing = true) == back + 15_000L)
+    // An event of whole days matters until it ends, though it began at midnight.
+    val holiday = AlarmPresentation.strip(reminder("holiday", 9 * hour).put("reminder", JSONObject().put("start", 0L).put("end", 24 * hour).put("allDay", JSONObject())))
+    val whole = AlarmTurns()
+    whole.replace(listOf(holiday), JSONObject().put("holiday", "v1"), JSONObject(), 0L, 0L)
+    check(whole.nextDue(REMINDER, 9 * hour + 35 * minute) == 9 * hour && whole.nextDue(REMINDER, 24 * hour) == null)
+    check(whole.collect(REMINDER, 9 * hour + 35 * minute) && whole.waiting(REMINDER).size == 1)
+    // Due before the first unlock, a reminder goes out on time without its texts, only once. After it, it is completed in the same
+    // notification, only once too, however late and even if the event began.
+    val pin = AlarmTurns()
+    pin.replace(listOf(JSONObject(visit.toString()).apply { remove(AWAITING) }), lateSources, JSONObject(), 0L, 0L)
+    check(pin.nextDue(REMINDER, 7 * hour, unlocked = false) == 7 * hour && pin.collect(REMINDER, 7 * hour, unlocked = false))
+    val nameless = pin.waiting(REMINDER)
+    check(!nameless.single().optBoolean(UNTITLED) && pin.finishReminders(nameless, 7 * hour))
+    check(pin.nextDue(REMINDER, 7 * hour, unlocked = false) == null && pin.retryAt(REMINDER, 7 * hour, ringing = false) == null)
+    check(!pin.collect(REMINDER, 7 * hour + minute, unlocked = false) && pin.waiting(REMINDER).isEmpty())
+    val named = AlarmTurns(JSONObject(pin.encode().toString()))
+    named.replace(emptyList(), lateSources, JSONObject(), 9 * hour, 0L)
+    check(named.nextDue(REMINDER, 9 * hour) == 7 * hour && named.collect(REMINDER, 9 * hour))
+    val complete = named.waiting(REMINDER).map { JSONObject(it.toString()).put("reminder", JSONObject().put("start", 8 * hour)) }
+    check(complete.single().optBoolean(UNTITLED) && eventTag(complete.single()) == eventTag(nameless.single()))
+    check(named.finishReminders(complete, 9 * hour) && named.jobs.isEmpty())
+    // Without texts even after it, as when they could not be kept, it does not go on forever.
+    check(pin.collect(REMINDER, 7 * hour + minute) && pin.finishReminders(pin.waiting(REMINDER), 7 * hour + minute) && pin.jobs.isEmpty())
     // It restarted in the middle of a ring: with nothing ringing it goes on in seconds, not at the end of the turn. On again long
     // after, that queue is lost as any late alarm, except the panel's. While it rings, a change of the clock takes nothing.
     val cut = AlarmTurns()
@@ -460,6 +491,25 @@ fun main() {
     check(paused.finish(checkNotNull(paused.selectAlarm(day)), day, snooze = true)?.snoozed != null)
     check(paused.extendSnoozes(setOf("pausado"), paused.snoozes(day).single().getLong("at"), 10, day) && paused.snoozes(day).isEmpty())
     check(agenda.acknowledgeQuick(setOf("meeting:$day:60:0")) && agenda.jobs.isEmpty() && agenda.quickRequests().isEmpty())
+    // Turned off or moved on its notice before the app saves it: the app saves nothing, or only the new time, and it rings once.
+    fun requested() = AlarmTurns().apply { replace(emptyList(), JSONObject(), JSONObject(), 0L, 0L); checkNotNull(addQuick(notice, day, 60, template, 0L)) }
+    val key = "meeting:$day:60:0"
+    fun saved(at: Long) = alarm("quick-$key:2026-01-01:0", at).put("source", "quick-$key")
+    val savedSources = JSONObject().put("quick-$key", "v1")
+    val refused = requested()
+    check(refused.dismissPending("quick:$key", day - hour, snoozed = false, now = minute) && refused.quickRequests().isEmpty())
+    val moved = requested()
+    check(moved.move("quick:$key", day - hour, day - 30 * minute, minute))
+    // Moved again after the app read it: the plan does not have that time, so Android's copy still rings.
+    val crossed = AlarmTurns(JSONObject(moved.encode().toString()))
+    check(crossed.move("quick:$key", day - 30 * minute, day, minute))
+    for ((turns, rings) in listOf(moved to listOf(day - 30 * minute), crossed to listOf(day, day - 30 * minute))) {
+        check(turns.quickRequests().single().getLong("at") == rings.first())
+        turns.replace(listOf(saved(day - 30 * minute)), savedSources, JSONObject(), 2 * minute, 0L)
+        // Saved with the plan itself: with the app ending right here, no second copy stays to ring after the first is turned off.
+        val reopened = AlarmTurns(JSONObject(turns.encode().toString()))
+        check(reopened.quickRequests().isEmpty() && reopened.jobs.map { it.getLong("at") } == rings)
+    }
     println("Botões da notificação do evento e soneca escolhida OK")
     val zone = TimeZone.getTimeZone("America/Sao_Paulo")
     fun format(pattern: String) = SimpleDateFormat(pattern, Locale.ROOT).apply { timeZone = zone }

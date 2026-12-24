@@ -95,7 +95,8 @@ class AlarmReceiver : BroadcastReceiver() {
             AlarmQueue.deliverAlarmNotices(context, notices)
             delivered.addAll(notices)
             for (job in events) {
-                EventReminders.post(context, job)
+                // It already made its sound before the first unlock: now it only gets its name.
+                EventReminders.post(context, job, quiet = job.optBoolean(UNTITLED))
                 delivered.add(job)
             }
             if (events.isNotEmpty()) AlarmQueue.noticedEvents(context, events)
