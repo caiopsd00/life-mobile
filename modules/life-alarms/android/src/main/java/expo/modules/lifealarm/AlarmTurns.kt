@@ -609,11 +609,12 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /**
      * "Dispensar" and "Desativar" in the app, which turn the upcoming alarm, the postponed one or the snooze off as the
-     * notification does. The app's own plan already leaves out an upcoming occurrence it dismissed.
+     * notification does, and also one whose turn in the queue did not come yet. The app's own plan already leaves out an
+     * upcoming occurrence it dismissed.
      */
     fun dismissWaiting(source: String, at: Long, now: Long): Boolean {
         val found = jobs.filter {
-            idleAlarm(it) && it.getString("source") == source && it.getLong("at") == at
+            it.optString("mode") == ALARM && !it.has(RING_UNTIL) && it.getString("source") == source && it.getLong("at") == at
         }
         val job = found.firstOrNull() ?: return false
         jobs = jobs.filterNot { other -> found.any { it === other } }
@@ -625,14 +626,16 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     fun undoable(): List<JSONObject> = dismissals.mapNotNull { it.optJSONObject(UNDO) }
 
     /**
-     * "Desfazer" in the app, after [dismissWaiting]: the ring waits again, as it was, and leaves the recent list. Gives
-     * the ring that is back, if it can still ring.
+     * "Desfazer" in the app, after [dismissWaiting]: the ring waits again, as it was, also in the queue, and leaves the
+     * recent list. Gives the ring that is back, if it can still ring.
      */
     fun undoDismissal(source: String, at: Long, now: Long): JSONObject? {
         val record = dismissals.lastOrNull { it.getString("source") == source && it.optJSONObject(UNDO)?.getLong("at") == at } ?: return null
         dismissals = dismissals.filterNot { it === record }
         val job = record.getJSONObject(UNDO)
-        if (at < now - MAX_DELAY || jobs.any { sameOccurrence(it, job) }) return null
+        // One in the queue is late only because others rang before it.
+        val since = if (job.optBoolean(AWAITING)) record.getLong("dismissedAt") else at
+        if (since < now - MAX_DELAY || jobs.any { sameOccurrence(it, job) }) return null
         jobs = jobs + job
         return job
     }

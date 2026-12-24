@@ -19,10 +19,10 @@ const ringTime = (at: number, now = DateTime.local()) => {
 };
 const ring = ({ source, snoozedUntil, nextAt }: AlarmCardState): Ring => ({ source, at: (snoozedUntil ?? nextAt)! });
 const sameRing = (a: Ring) => (b: Ring) => a.source === b.source && a.at === b.at;
-/** Every snooze and moved ring of these alarms that waits in Android, not only the next one the list shows. */
+/** Every ring of these alarms that waits in Android, also behind the one that rings, and not only the next one the list shows. */
 const waiting = (cards: AlarmRef[]) => {
   const sources = new Set(cards.map(({ entry, alarm }) => alarmSource(entry, alarm)));
-  return (alarms?.snoozes() ?? []).filter(({ source }) => sources.has(source));
+  return (alarms?.heldRings() ?? []).filter(({ source }) => sources.has(source));
 };
 
 /** What the alarm list does: each action saves the agenda, tells Android and shows a notice, with the way back when there is one. */

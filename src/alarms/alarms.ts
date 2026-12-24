@@ -49,7 +49,7 @@ export const alarms = requireOptionalNativeModule<{
   ringAgain: (job: string, at: number) => Promise<boolean>;
   /** The sources of the alarms `ringAgain` still keeps, waiting, ringing or snoozed. */
   reactivated: () => string[];
-  /** Turns off the next ring at this time, a postponed one or a snooze, and records it among the dismissed ones. */
+  /** Turns off the ring at this time, upcoming, postponed, in snooze or in the queue, and records it among the dismissed ones; not the one that rings now. */
   dismissAlarm: (source: string, at: number) => Promise<boolean>;
   /** Brings back a ring `dismissAlarm` turned off, as it was; false when it can no longer ring. */
   undoDismissal: (source: string, at: number) => Promise<boolean>;

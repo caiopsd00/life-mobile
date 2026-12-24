@@ -404,6 +404,13 @@ fun main() {
     check(lone.dismissWaiting("once", hour, minute) && lone.undoable().single().getString("id") == "once")
     check(AlarmTurns(JSONObject(lone.encode().toString())).undoDismissal("once", hour, 2 * hour) == null)
     check(lone.undoDismissal("once", hour, minute) != null && lone.jobs.single().getString("id") == "once")
+    // One that waits behind the one that rings comes back to its place, however long the queue took; the one that rings does not leave.
+    val behind = AlarmTurns(JSONObject().put("jobs", JSONArray(listOf(alarm("rings", minute), alarm("waits", 2 * minute), alarm("last", 3 * minute)))))
+    behind.collect(ALARM, 3 * minute)
+    behind.selectAlarm(3 * minute)
+    fun AlarmTurns.queue() = waiting(ALARM).map { it.getString("source") }
+    check(!behind.dismissWaiting("rings", minute, 40 * minute) && behind.dismissWaiting("waits", 2 * minute, 40 * minute) && behind.queue() == listOf("rings", "last"))
+    check(AlarmTurns(JSONObject(behind.encode().toString())).run { undoDismissal("waits", 2 * minute, 41 * minute) != null && queue() == listOf("rings", "waits", "last") })
     check(bundles.dismissWaiting("soon", 150 * minute, minute))
     // Events already notified: the latest reminder of each one still ahead and unchanged.
     fun event(id: String, source: String, start: Long, details: JSONObject = JSONObject()) = JSONObject().put("id", id).put("source", source)

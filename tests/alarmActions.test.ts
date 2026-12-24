@@ -3,10 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type Entry, alarmSource, eventAlarms, freshEntry, newEventAlarm } from '../src/model';
 
 type Ring = { source: string; at: number; original?: number };
-// In Android: the snoozes and moved rings that wait, and what rings now. The other rings are further ahead than what it has.
+// In Android: the rings that wait, in snooze, moved or in the queue, and what rings now. The other rings are further ahead than what it has.
 const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[], waits: [] as Ring[], ringing: [] as Ring[] }));
 vi.mock('../src/alarms/alarms', () => ({ alarms: {
-  snoozes: () => mocks.waits, heldRings: () => [...mocks.waits, ...mocks.ringing],
+  heldRings: () => [...mocks.waits, ...mocks.ringing],
   dismissAlarm: async (source: string, at: number) => {
     mocks.calls.push(`dispensa ${source} ${at}`);
     return mocks.waits.some(ring => ring.source === source && ring.at === at);
