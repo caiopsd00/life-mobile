@@ -63,6 +63,20 @@ const event = (id: string, day: string, start: string, end: string, extra: Parti
 const alarm = (id: string, day: string, time: string): Entry =>
   ({ ...freshEntry(id, null, day, 'alarm'), zone, title: id, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, frequency: 'none' });
 
+/** Approves the proposal of one commitment as its card shows it, with `edit` changed in "Editar proposta". Gives what the card showed. */
+const approveProposal = async (storage: Awaited<ReturnType<typeof life>>['storage'], reach: 'this' | 'all', input: Record<string, unknown>, edit?: Partial<Entry>) => {
+  const now = DateTime.local({ zone });
+  const action = makeAction('event', 'edit', { ...input, recurrenceScope: reach }, 'sem uso', now);
+  const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+  await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta', action: { ...action, state: 'pending' } });
+  const [{ entry, revision, occurrenceDay, occurrenceKey }] = (await storage.loadAssistantTargets(action)).items;
+  const approval = { targetId: entry.id, targetRevision: revision, scope: reach, occurrenceDay, occurrenceKey };
+  const next = previewEdit(action, entry, undefined, approval, now, local);
+  await storage.resolveAssistantAction(scope, pending.id, { ...approval, editSnapshot: JSON.stringify(next),
+    ...(edit && { edited: { entry: { ...next, ...edit }, keepImportedRepeat: true } }) }, 'mudado');
+  return next;
+};
+
 it('muda o horário da série inteira sem trazer de volta o dia tirado nem soltar o dia mudado à parte', async () => {
   const { storage, prepare, agenda, records } = await life();
   const at = (day: string) => +DateTime.fromISO(`${day}T07:00`, { zone });
@@ -92,18 +106,15 @@ it.each(['no lote', 'na proposta de um compromisso'])('muda a parte nova de uma 
     const { items, approve } = await prepare(['update_events', { items: [{ id: 'nova', ...changes }] }]);
     expect(items[0]!.changes).toContain('Início: 2027-03-08 → 2027-03-15');
     expect(await approve()).toMatchObject([{ state: 'applied' }]);
-  } else {
-    const now = DateTime.local({ zone });
-    const action = makeAction('event', 'edit', { targetTitle: 'Nova', recurrenceScope: 'all', ...changes }, 'sem uso', now);
-    const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
-    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta', action: { ...action, state: 'pending' } });
-    const [{ entry, revision }] = (await storage.loadAssistantTargets(action)).items;
-    const approval = { targetId: entry.id, targetRevision: revision, scope: 'all' as const };
-    const next = previewEdit(action, entry, undefined, approval, now, local);
-    expect(next.startDay).toBe('2027-03-15');
-    await storage.resolveAssistantAction(scope, pending.id, { ...approval, editSnapshot: JSON.stringify(next) }, 'sem uso');
-  }
+  } else expect(await approveProposal(storage, 'all', { targetTitle: 'Nova', ...changes })).toMatchObject({ startDay: '2027-03-15' });
   expect((await agenda()).slice(6)).toEqual(['07/03 07:00', '15/03 07:00', '17/03 07:00', '22/03 07:00']);
+});
+
+it('salva a proposta editada de um dia da série levado para depois do fim dela', async () => {
+  const { storage, agenda } = await life();
+  await storage.saveEntry(event('aula', '2027-03-01', '10:00', '11:00', { frequency: 'weekly', weekdays: [1], until: '2027-03-15' }));
+  await approveProposal(storage, 'this', { targetTitle: 'aula', targetDay: '2027-03-15', startDay: '2027-03-17' }, { startTime: '09:00' });
+  expect(await agenda()).toEqual(['01/03 10:00', '08/03 10:00', '17/03 09:00']);
 });
 
 it('não salva um despertador que já passou nem apaga o avulso que ia para um compromisso que não mudou', async () => {

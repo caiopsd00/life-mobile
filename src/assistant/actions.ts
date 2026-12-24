@@ -152,7 +152,8 @@ export function validateActionEntry(entry: Entry) {
   return entry;
 }
 
-export function reviewedProposal(base: Entry, edited?: ProposalEdit) {
+/** The proposal as the user left it in the editor. `occurrenceOnly`: where the series ends does not limit where one of its occurrences goes. */
+export function reviewedProposal(base: Entry, edited?: ProposalEdit, occurrenceOnly = false) {
   if (!edited) return base;
   const { entry } = edited;
   if (entry.id !== base.id || entry.kind !== base.kind || entry.googleSource || entry.googlePending) {
@@ -161,10 +162,9 @@ export function reviewedProposal(base: Entry, edited?: ProposalEdit) {
   if (entry.guests && guestEmails(entry.guests).some(email => !isGuestEmail(email))) {
     invalid('Informe e-mails válidos para os participantes.');
   }
-  return validateActionEntry({
-    ...entry,
-    includeInTimeline: attendanceFor(entry) === 'online' ? false : entry.includeInTimeline,
-  });
+  const next = { ...entry, includeInTimeline: attendanceFor(entry) === 'online' ? false : entry.includeInTimeline };
+  validateActionEntry(occurrenceOnly ? { ...next, until: '' } : next);
+  return next;
 }
 
 /** A commitment with the changes asked for. Their day and time are the phone's; the commitment keeps its own zone. */

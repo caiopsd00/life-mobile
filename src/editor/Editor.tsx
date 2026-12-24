@@ -316,7 +316,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     if (awayBlocked) { setError(awayBlocked); return; }
     if (proposal) {
       try {
-        const entry = reviewedProposal(original, { entry: normalized, keepImportedRepeat });
+        const entry = reviewedProposal(original, { entry: normalized, keepImportedRepeat }, proposal.occurrenceOnly);
         proposal.apply({ entry, keepImportedRepeat });
         close();
       } catch (failure) { setError(saveError(failure)); }

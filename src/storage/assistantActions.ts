@@ -141,7 +141,7 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
   if (preview && JSON.stringify(preview) !== approval.editSnapshot) {
     throw new Error('A prévia mudou. Atualize a proposta antes de confirmar.');
   }
-  const edited = preview && { ...reviewedProposal(preview, approval.edited),
+  const edited = preview && { ...reviewedProposal(preview, approval.edited, seriesAction && approval.scope === 'this'),
     calendarId: kind === 'alarm' ? null : approval.edited ? calendarId : preview.calendarId };
   if (edited?.kind === 'alarm' && edited.enabled && edited.frequency === 'none' && approval.edited &&
     (edited.startDay !== target.startDay || edited.startTime !== target.startTime || !target.enabled) &&
