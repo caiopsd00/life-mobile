@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { SendToMac } from './copies.ts';
+import type { Mac } from './copies.ts';
 
 const run = promisify(execFile);
 const FOLDER = 'Backups/life';
@@ -26,8 +26,10 @@ function script(host: string, text: string, ...values: string[]) {
   });
 }
 
-export const macCopies = (host: string): SendToMac => async (file, name, sha256) => {
-  await script(host, 'set -eu\nmkdir -p "$HOME/$1"; chmod 700 "$HOME/$1"', FOLDER);
-  await run('scp', ['-q', ...options, file, `${host}:${FOLDER}/.chegando-${name}`], { timeout: 1_800_000 });
-  await script(host, RECEIVE, FOLDER, name, sha256);
-};
+export const macCopies = (host: string): Mac => ({
+  ready: () => script(host, 'set -eu\nmkdir -p "$HOME/$1"; chmod 700 "$HOME/$1"', FOLDER),
+  async send(file, name, sha256) {
+    await run('scp', ['-q', ...options, file, `${host}:${FOLDER}/.chegando-${name}`], { timeout: 1_800_000 });
+    await script(host, RECEIVE, FOLDER, name, sha256);
+  },
+});

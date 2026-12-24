@@ -1,49 +1,105 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { request } from 'node:http';
+import { createServer, request, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
-import { compareDatabases, sameDays } from '../server/compare';
-import { copiesStore, type SendToMac } from '../server/copies';
+import { compareDatabases } from '../server/compare';
+import { copiesStore, type Mac } from '../server/copies';
 import { googleAccess, readScope } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
+import { projectGoogleCalendar } from '../src/googleCalendar/projection';
 import { countedTables } from '../src/lifeServer/copyFormat';
 import type { Phase } from '../src/lifeServer/phaseFormat';
-
-vi.mock('expo', () => import('../server/phone/expo'));
-vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
-vi.mock('expo-file-system', () => import('../server/phone/files'));
+import { currentPhaseRun, runPhaseAction, watchPhaseRun } from '../src/lifeServer/phaseRun';
 
 const phone = '100.64.0.7';
-const realFetch = globalThis.fetch;
+/** The addresses of the device behind each one. */
+const privateNetwork: Record<string, string[]> = { 'fd7a:115c:a1e0::7': [phone, 'fd7a:115c:a1e0::7'], 'fd7a:115c:a1e0::9': ['100.64.0.9', 'fd7a:115c:a1e0::9'], '2001:db8::7': [phone] };
+const mail = 'eu@exemplo.com';
+const other = 'outra@exemplo.com';
 let folder: string;
-let server: ReturnType<typeof createLifeServer>;
-let toMac: ReturnType<typeof vi.fn<SendToMac>>;
+let server: Server;
+const mac = { ready: vi.fn<Mac['ready']>(async () => undefined), send: vi.fn<Mac['send']>(async () => undefined) };
+let free: number;
 let copies: ReturnType<typeof copiesStore>;
 let reading: ReturnType<typeof googleReading>;
-let asked: ReturnType<typeof vi.fn<typeof fetch>>;
+
+const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
+  start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
+/** Google as it is now: the events of each account, which has one agenda with its own address, and also uses it as its access. */
+let agendas: Record<string, ReturnType<typeof event>[]>;
+/** The accounts Google no longer lets in, and the requests that go wrong, by the end of their address: with 599, whoever asked dies there. */
+let expired: string[];
+let failing: Record<string, number>;
+/** What reached Google. */
+let arrived: string[];
+let google: Server;
+
+function answer(method: string, { pathname, searchParams }: URL, account: string, body = ''): object {
+  if (method === 'POST') {
+    const created = JSON.parse(body) as ReturnType<typeof event>;
+    agendas[account].push({ ...created, etag: 'v1', iCalUID: `${created.id}@google.com`, status: 'confirmed' });
+    return agendas[account].at(-1)!;
+  }
+  if (pathname.endsWith('/calendarList/primary')) return { id: account };
+  if (pathname.endsWith('/calendarList')) return { items: [{ id: account, summary: 'Agenda', primary: true, accessRole: 'owner', backgroundColor: '#123456', timeZone: 'America/Sao_Paulo' }] };
+  return { items: searchParams.has('syncToken') ? [] : agendas[account], nextSyncToken: 'marca' };
+}
+/** The network of the server itself, which only asks for authorizations. */
+const network: typeof fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.hostname !== 'oauth2.googleapis.com') return Response.json(answer('GET', url, new Headers(init!.headers).get('authorization')!.slice(7)));
+  const form = new URLSearchParams(String(init!.body));
+  const account = form.get('code') ?? form.get('refresh_token')!;
+  return expired.includes(account) ? Response.json({ error: 'invalid_grant' }, { status: 400 })
+    : Response.json({ access_token: account, refresh_token: account, expires_in: 3600, scope: readScope });
+};
+/** The network of the processes that run the Life's code. At every answer they also try to write, which has to stop before it gets here. */
+const childNetwork = `const send = fetch;
+  globalThis.fetch = async (url, init) => {
+    const answer = await send(String(url).replace('https://www.googleapis.com', process.env.LIFE_TEST_GOOGLE), init);
+    if (answer.status === 599) process.kill(process.pid, 'SIGKILL');
+    if (init.method === 'GET') await fetch(url, { ...init, method: 'DELETE' }).catch(() => undefined);
+    return answer;
+  };`;
 
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'life-servidor-'));
-  toMac = vi.fn<SendToMac>(async () => undefined);
-  copies = copiesStore(join(folder, 'copias'), toMac);
-  asked = vi.fn<typeof fetch>(async () => Response.json({}));
-  globalThis.fetch = asked;
-  const google = googleAccess(join(folder, 'google.json'), 'https://life.teste/google/retorno', asked);
-  reading = googleReading(join(folder, 'leitura'), copies, google);
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google, reading });
+  mac.ready.mockReset();
+  mac.send.mockReset();
+  free = Infinity;
+  [agendas, expired, failing, arrived] = [{}, [], {}, []];
+  google = createServer(async (request, response) => {
+    let body = '';
+    for await (const piece of request) body += piece;
+    const url = new URL(request.url!, 'http://google');
+    arrived.push(`${request.method} ${url.pathname}`);
+    response.writeHead(Object.entries(failing).find(([end]) => decodeURIComponent(url.pathname).endsWith(end))?.[1] ?? (request.method === 'DELETE' ? 403 : 200))
+      .end(JSON.stringify(answer(request.method!, url, request.headers.authorization!.slice(7), body)));
+  });
+  await new Promise<void>(resolve => { google.listen(0, '127.0.0.1', resolve); });
+  vi.stubEnv('LIFE_TEST_GOOGLE', `http://127.0.0.1:${(google.address() as AddressInfo).port}`);
+  vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${encodeURIComponent(childNetwork)}`);
+
+  copies = copiesStore(join(folder, 'copias'), mac, undefined, () => free);
+  const access = googleAccess(join(folder, 'google.json'), 'https://life.teste/google/retorno', network);
+  reading = googleReading(join(folder, 'leitura'), copies, access);
+  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading,
+    addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
 afterEach(async () => {
-  globalThis.fetch = realFetch;
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await copies.deliverPending();
-  await new Promise(resolve => server.close(resolve));
+  await Promise.all([server, google].map(item => new Promise(resolve => item.close(resolve))));
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -60,22 +116,23 @@ function call(method: string, path: string, body?: string | Uint8Array, headers:
   });
 }
 
-function phoneCopy(source?: string) {
-  const path = join(folder, 'celular.db');
+/** A database with little more than the tables a copy counts. */
+function smallDatabase() {
+  const path = join(folder, 'pequeno.db');
   rmSync(path, { force: true });
   const db = new DatabaseSync(path);
-  for (const table of countedTables) db.exec(`CREATE TABLE ${table} (id TEXT)`);
-  db.exec("INSERT INTO entries VALUES ('a'), ('b'); INSERT INTO calendars VALUES ('casa'); PRAGMA user_version = 17;");
+  db.exec(`BEGIN; ${countedTables.map(table => `CREATE TABLE ${table} (id TEXT);`).join(' ')}
+    INSERT INTO entries VALUES ('a'), ('b'); INSERT INTO calendars VALUES ('casa'); PRAGMA user_version = 17; COMMIT;`);
   db.close();
-  const database = new Uint8Array(readFileSync(source ?? path));
+  return path;
+}
+function phoneCopy(source = smallDatabase()) {
+  const db = new DatabaseSync(source);
+  const counts = Object.fromEntries(countedTables.map(table => [table, (db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number }).total]));
+  db.close();
+  const database = new Uint8Array(readFileSync(source));
   const photo = new Uint8Array([1, 2, 3]);
   const file = (name: string, bytes: Uint8Array) => ({ name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-  const counts: Record<string, number> = { ...Object.fromEntries(countedTables.map(table => [table, 0])), entries: 2, calendars: 1 };
-  if (source) {
-    const real = new DatabaseSync(source);
-    for (const table of countedTables) counts[table] = (real.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number }).total;
-    real.close();
-  }
   return { contents: [database, photo], manifest: { files: [file('life.db', database), file('foto/a-1.jpg', photo)], counts, preferences: { 'life.alarm.next-only.v1': '1' } } };
 }
 
@@ -92,7 +149,9 @@ async function send({ contents, manifest }: ReturnType<typeof phoneCopy>) {
 const kept = () => readdirSync(join(folder, 'copias'));
 
 it('keeps a copy only after checking it, and takes it to the Mac', async () => {
-  toMac.mockRejectedValueOnce(new Error('Mac dormindo'));
+  // With nowhere to pack the copy, it shows whether that was tried.
+  vi.stubEnv('TMPDIR', join(folder, 'nao-existe'));
+  mac.ready.mockRejectedValue(new Error('Mac dormindo'));
   const copy = phoneCopy();
   expect((await send(copy)).status).toBe(200);
   await copies.deliverPending();
@@ -100,9 +159,21 @@ it('keeps a copy only after checking it, and takes it to the Mac', async () => {
   expect(readFileSync(join(folder, 'copias', saved.name, 'life.db'))).toEqual(Buffer.from(copy.contents[0]));
   expect(saved).toMatchObject({ version: 17, mac: { error: 'Mac dormindo' } });
   expect((await call('GET', 'fases')).body.phases![0]).toMatchObject({ state: 'checking', note: expect.stringContaining('Falta o Mac') });
+  mac.ready.mockResolvedValue(undefined);
+  await copies.deliverPending();
+  expect(copies.list()[0].mac).toEqual({ error: expect.stringContaining('ENOENT') });
+  expect(mac.send).not.toHaveBeenCalled();
+  vi.stubEnv('TMPDIR', folder);
   await copies.deliverPending();
   expect(copies.list()[0].mac).toEqual({ at: expect.any(Number) });
-  expect(toMac).toHaveBeenCalledTimes(2);
+  expect(mac.send).toHaveBeenCalledTimes(1);
+
+  // Not even a result that cannot be noted, as with a full disk, reaches whoever asked for the delivery.
+  const logged = vi.spyOn(console, 'error').mockReturnValue(undefined);
+  await send(phoneCopy());
+  mac.send.mockImplementationOnce(async (_file, name) => rmSync(join(folder, 'copias', name), { recursive: true }));
+  await copies.deliverPending();
+  expect(logged).toHaveBeenCalled();
 });
 
 it('refuses a copy that differs from the phone, without touching the one already kept', async () => {
@@ -123,6 +194,14 @@ it('refuses a copy that differs from the phone, without touching the one already
   expect((await call('POST', 'copia', JSON.stringify(outside))).status).toBe(400);
   expect(kept()).toEqual(before);
   expect(existsSync(join(folder, 'fora.jpg'))).toBe(false);
+  // The one that stopped halfway leaves with the next, which only starts with room for it.
+  const start = () => call('POST', 'copia', JSON.stringify(phoneCopy().manifest));
+  await start();
+  await start();
+  expect(kept()).toHaveLength(before.length + 1);
+  free = 1_000_000;
+  expect((await start()).body.error).toContain('Falta espaço');
+  expect(kept()).toEqual(before);
 });
 
 it('answers only the listed devices, by its own address', async () => {
@@ -131,6 +210,10 @@ it('answers only the listed devices, by its own address', async () => {
   expect((await call('GET', 'fases', undefined, { host: 'outro.site' })).status).toBe(403);
   expect((await call('POST', 'copia', '{}', { 'x-life': '' })).status).toBe(403);
   expect((await call('GET', 'fases')).status).toBe(200);
+  // By IPv6, only a device the private network says is a listed one.
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const byIPv6 = ['fd7a:115c:a1e0::7', 'fd7a:115c:a1e0::9', 'fd7a:115c:a1e0::8', '2001:db8::7'].map(address => call('GET', 'fases', undefined, { 'x-forwarded-for': address }));
+  expect((await Promise.all(byIPv6)).map(({ status }) => status)).toEqual([200, 403, 403, 403]);
 });
 
 it('keeps the later steps locked, with nothing to press', () => {
@@ -142,49 +225,48 @@ it('keeps the later steps locked, with nothing to press', () => {
   expect(releases.read()).toBe(2);
 });
 
-const mail = 'eu@exemplo.com';
-const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
-  start: { dateTime: '2030-01-10T10:00:00-03:00' }, end: { dateTime: '2030-01-10T11:00:00-03:00' } });
-/** Google as it is now: every request that reaches it is recorded. */
-function google(events: ReturnType<typeof event>[]) {
-  asked.mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'acesso', refresh_token: 'renova', expires_in: 3600, scope: readScope });
-    expect(init?.method ?? 'GET').toBe('GET');
-    if (url.includes('/calendarList/primary')) return Response.json({ id: mail });
-    if (url.includes('/calendarList')) return Response.json({ items: [{ id: mail, summary: 'Eu', primary: true, accessRole: 'owner', backgroundColor: '#123456', timeZone: 'America/Sao_Paulo' }] });
-    return Response.json({ items: events, nextSyncToken: 'marca' });
-  });
-}
-
-/** The phone's database, made by the Life's own sync in another process, with a commitment waiting to be sent. */
-function phoneDatabase(events: ReturnType<typeof event>[]) {
+const run = promisify(execFile);
+/** The Life on the phone, in a process of its own: connects the accounts, does what the user did with it and syncs. Gives its database, with a commitment waiting to be sent. */
+async function phoneDatabase(accounts = [mail], use = '') {
   const path = join(folder, 'celular');
-  mkdirSync(path);
+  mkdirSync(path, { recursive: true });
   const root = new URL('../', import.meta.url).href;
-  execFileSync(process.execPath, ['--input-type=module', '-e', `
+  await run(process.execPath, ['--input-type=module', '-e', `
     await import('${root}server/loader.ts');
     (await import('${root}server/phone/sqlite.ts')).useDatabaseFolder(${JSON.stringify(path)});
-    (await import('${root}server/phone/expo.ts')).useAccounts(async email => ({ email, accessToken: 'celular' }));
-    globalThis.fetch = async url => Response.json(String(url).includes('/calendarList')
-      ? { items: [{ id: '${mail}', summary: 'Eu', primary: true, accessRole: 'owner', backgroundColor: '#123456', timeZone: 'America/Sao_Paulo' }] }
-      : { items: ${JSON.stringify(events)}, nextSyncToken: 'marca' });
+    const accounts = await import('${root}server/phone/expo.ts');
+    const allow = async email => ({ email, accessToken: email });
+    accounts.useAccounts(allow);
+    // Unlike the server, the phone may write.
+    accounts.requireOptionalNativeModule('LifeGoogleCalendar').authorizeCreate = allow;
     const storage = await import('${root}src/storage/index.ts');
-    await storage.connectGoogleAccount('${mail}');
+    const model = await import('${root}src/model/index.ts');
+    for (const email of ${JSON.stringify(accounts)}) { await storage.connectGoogleAccount(email); await storage.setGoogleWritePermission(email, true); }
+    ${use}
     await (await import('${root}src/googleCalendar/sync.ts')).syncGoogleCalendars();
-    process.exit();`], { stdio: 'pipe' });
+    process.exit();`]);
   const db = new DatabaseSync(join(path, 'life.db'));
-  db.exec(`UPDATE google_accounts SET can_create = 1; UPDATE google_sources SET write_email = '${mail}';
-    INSERT INTO google_outbox (entry_id, body) VALUES ('espera', '{}'); PRAGMA journal_mode = DELETE;`);
+  db.exec("INSERT OR IGNORE INTO google_outbox (entry_id, body) VALUES ('espera', '{}'); PRAGMA journal_mode = DELETE;");
   db.close();
   return join(path, 'life.db');
 }
 const post = (path: string, form: Record<string, string>, origin = 'https://life.teste') => call('POST', path, new URLSearchParams(form).toString(), { origin });
+const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
+/** Connects an account to the server, on its page and on Google's. */
+async function connect(email: string) {
+  const consent = new URL((await post('/google/conectar', { email })).location!);
+  expect(consent.searchParams.get('scope')).toBe(readScope);
+  return call('GET', `/google/retorno?code=${email}&state=${consent.searchParams.get('state')}`);
+}
+const secondPhase = async () => (await call('GET', 'fases')).body.phases![1];
 
 it('reads Google with the authorization given on the page, never writes, and says what differs from the phone', async () => {
-  const phoneFile = phoneDatabase([event('a', 'Igual'), event('b', 'Antes'), event('c', 'Lido errado')]);
+  // The Life does not show an event of every hour, and says so when it first reads one.
+  const hourly = { ...event('h', 'De hora em hora'), recurrence: ['RRULE:FREQ=HOURLY'] };
+  agendas = { [mail]: [event('a', 'Igual'), event('b', 'Antes'), event('c', 'Lido errado'), event('e', 'Apagado'), hourly] };
+  const phoneFile = await phoneDatabase();
   const db = new DatabaseSync(phoneFile);
-  db.exec("UPDATE entries SET body = json_set(body, '$.title', 'Outro') WHERE json_extract(body, '$.googleEventId') = 'c'");
+  db.exec(`UPDATE entries SET body = json_set(body, '$.title', 'Outro', '$.googlePush', json('{"moving":"${mail}"}')) WHERE json_extract(body, '$.googleEventId') = 'c'`);
   db.close();
   expect((await send(phoneCopy(phoneFile))).status).toBe(200);
   const kept = join(folder, 'copias', copies.list()[0].name, 'life.db');
@@ -194,47 +276,140 @@ it('reads Google with the authorization given on the page, never writes, and say
   expect((await call('POST', 'fases/2', '{}')).status).toBe(400);
   releaseStore(join(folder, 'fase.json')).save(2);
   expect((await call('POST', 'fases/2', '{}')).body.error).toContain('Conecte');
-  const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
   expect((await post('/google/cliente', client, 'https://outro.site')).status).toBe(403);
   expect((await post('/google/cliente', client)).text).not.toContain('segredo-de-teste');
-  expect((await post('/google/conectar', { email: 'outra@exemplo.com' })).status).toBe(404);
-  const consent = new URL((await post('/google/conectar', { email: mail })).location!);
-  expect(consent.searchParams.get('scope')).toBe(readScope);
+  expect((await post('/google/conectar', { email: other })).status).toBe(404);
+  await post('/google/conectar', { email: mail });
+  expect((await call('GET', `/google/retorno?code=${mail}&state=outro`)).text).toContain('não é do último pedido');
 
-  google([event('a', 'Igual'), event('b', 'Depois', 'v2'), event('c', 'Lido errado'), event('d', 'Novo')]);
-  const back = `/google/retorno?code=1&state=${consent.searchParams.get('state')}`;
-  expect((await call('GET', back.replace('state=', 'state=x'))).text).toContain('não é do último pedido');
-  const again = new URL((await post('/google/conectar', { email: mail })).location!);
-  expect((await call('GET', `/google/retorno?code=1&state=${again.searchParams.get('state')}`)).text).toContain('Tudo conectado');
+  agendas = { [mail]: [event('a', 'Igual'), event('b', 'Depois', 'v2'), event('c', 'Lido errado'), event('d', 'Novo'), { ...event('e', 'Apagado', 'v2'), status: 'cancelled' }, hourly] };
+  arrived = [];
+  // Without knowing where a moved event went, the Life leaves its agendas for later, with no problem to tell: nothing was compared.
+  failing = { '/events/c': 500 };
+  expect((await connect(mail)).text).toContain('Tudo conectado');
   await reading.run();
-
+  expect(reading.state()).toMatchObject({ running: false, problem: expect.stringContaining('não foi lido inteiro'), last: undefined });
+  failing = { '/events/c': 404 };
+  await reading.run();
   expect(reading.state()).toMatchObject({ running: false, problem: undefined, last: {
-    events: { same: 2, explained: 2, unexplained: 0 }, entries: { same: 1, explained: 2, unexplained: 1 }, samples: [expect.stringMatching(/^item .*title/)] } });
-  expect((await call('GET', 'fases')).body.phases![1]).toMatchObject({ state: 'checking', note: expect.stringContaining('1 diferença para') });
+    events: { same: 3, explained: 3, unexplained: 0 }, entries: { same: 1, explained: 3, unexplained: 1 }, samples: [expect.stringMatching(/^item .*title/)] } });
+  expect(await secondPhase()).toMatchObject({ state: 'checking', note: expect.stringContaining('1 diferença para') });
   expect(readFileSync(kept)).toEqual(before);
-  await expect(globalThis.fetch('https://www.googleapis.com/calendar/v3/x', { method: 'POST' })).rejects.toThrow('só lê');
-  await expect(globalThis.fetch('https://exemplo.com')).rejects.toThrow('só lê');
+  expect(arrived).not.toEqual([]);
+  expect(arrived.filter(request => !request.startsWith('GET '))).toEqual([]);
+
+  // Google ends an authorization by itself: the way to give another is there again.
+  expired = [mail];
+  await reading.run();
+  expect(await secondPhase()).toMatchObject({ note: expect.stringContaining('Falta conectar 1 conta'), actions: [{ label: 'Conectar o Google' }] });
+  expect((await call('GET', '/google')).text).toContain(`Conectar ${mail}`);
 });
 
-it('ignores a forgotten cancellation only when the series shows the same days', async () => {
-  const { DateTime } = await import('luxon');
-  const { occurrences } = await import('../src/model');
-  const now = DateTime.fromISO('2030-01-10').toMillis();
-  const cancelled = (day: string) => ({ ...event(`serie_${day.replaceAll('-', '')}`, 'Treino'), status: 'cancelled', recurringEventId: 'serie', iCalUID: 'serie@google.com',
-    originalStartTime: { dateTime: `${day}T10:00:00-03:00`, timeZone: 'America/Sao_Paulo' } });
-  const series = { ...event('serie', 'Treino'), recurrence: ['RRULE:FREQ=DAILY;COUNT=5'],
-    start: { dateTime: '2030-01-10T10:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2030-01-10T11:00:00-03:00', timeZone: 'America/Sao_Paulo' } };
-  const compare = (forgotten: string) => {
-    const [mine, theirs] = [[series, cancelled(forgotten)], [series]].map(events => {
-      rmSync(join(folder, 'celular'), { recursive: true, force: true });
-      const path = join(folder, `${events.length}.db`);
-      rmSync(path, { force: true });
-      renameSync(phoneDatabase(events), path);
-      return path;
-    });
-    return compareDatabases(mine, theirs, sameDays(occurrences, now));
-  };
+it('starts over from each new copy, and a reading that dies halfway leaves nothing that looks right', async () => {
+  releaseStore(join(folder, 'fase.json')).save(2);
+  agendas = { [mail]: [event('a', 'Um'), event('b', 'Dois')], [other]: [event('x', 'Trabalho')] };
+  await send(phoneCopy(await phoneDatabase()));
+  await post('/google/cliente', client);
+  await connect(mail);
+  await reading.run();
+  const [first] = copies.list();
+  expect(reading.state()).toMatchObject({ problem: undefined, last: { copy: first.name, agendas: { same: 1 }, events: { same: 2 }, entries: { same: 2 }, samples: [] } });
+
+  // A day of use: something done, a commitment created in the Life and another account.
+  await send(phoneCopy(await phoneDatabase([mail, other], `
+    const { calendars, revision } = await storage.loadOverview();
+    const [done] = await storage.loadEntriesBetween('2030-01-01', '2030-12-31', revision);
+    await storage.saveEntry({ ...done, status: 'done' }, done);
+    await storage.queueGoogleCreation({ ...model.freshEntry('11111111-2222-4333-8444-555555555555', calendars[0].id, '2030-03-03'), title: 'Criado no Life', startTime: '10:00', endTime: '11:00', endDay: '2030-03-03' });`)));
+  expect(agendas[mail]).toHaveLength(3);
+  expect((await secondPhase()).note).toContain('Falta conectar 1 conta');
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  failing = { [`${other}/events`]: 599 };
+  await connect(other);
+  await reading.run();
+  expect(reading.state()).toMatchObject({ running: false, problem: expect.stringContaining('parou no meio'), last: { copy: first.name } });
+
+  failing = {};
+  await reading.run();
+  const second = copies.list()[1];
+  const all = (same: number) => ({ same, explained: 0, unexplained: 0 });
+  expect(reading.state()).toMatchObject({ problem: undefined, last: { copy: second.name, agendas: all(2), events: all(4), entries: all(4), samples: [] } });
+  expect(readdirSync(join(folder, 'leitura')).sort()).toEqual([second.name, 'ultima.json']);
+}, 30_000);
+
+/** A daily series, and one of its days as Google keeps it apart. */
+const series = { ...event('serie', 'Treino'), recurrence: ['RRULE:FREQ=DAILY;COUNT=5'],
+  start: { dateTime: '2030-01-10T10:00:00-03:00', timeZone: 'America/Sao_Paulo' }, end: { dateTime: '2030-01-10T11:00:00-03:00', timeZone: 'America/Sao_Paulo' } };
+const dayOf = (day: string, change: object) => ({ ...event(`serie_${day.replaceAll('-', '')}`, 'Treino'), recurringEventId: 'serie', iCalUID: 'serie@google.com',
+  originalStartTime: { dateTime: `${day}T10:00:00-03:00`, timeZone: 'America/Sao_Paulo' }, ...change });
+const now = Date.parse('2030-01-10');
+/** What a database has of an agenda after reading these events from Google, in the tables that are compared. */
+function databaseOf(...events: ReturnType<typeof event>[]) {
+  const path = join(folder, `${readdirSync(folder).length}.db`);
+  const db = new DatabaseSync(path);
+  db.exec('BEGIN; CREATE TABLE google_sources (id TEXT); CREATE TABLE google_events (source_id TEXT, event_id TEXT, body TEXT); CREATE TABLE entries (id TEXT, body TEXT);');
+  db.prepare('INSERT INTO google_sources VALUES (?)').run(mail);
+  for (const item of events) db.prepare('INSERT INTO google_events VALUES (?, ?, ?)').run(mail, item.id, JSON.stringify(item));
+  for (const entry of projectGoogleCalendar({ id: mail, timeZone: 'America/Sao_Paulo' }, events).entries) db.prepare('INSERT INTO entries VALUES (?, ?)').run(entry.id, JSON.stringify(entry));
+  db.exec('COMMIT;');
+  db.close();
+  return path;
+}
+
+it('ignores a forgotten cancellation only when the series shows the same days', () => {
+  const compare = (forgotten: string) => compareDatabases(databaseOf(series, dayOf(forgotten, { status: 'cancelled' })), databaseOf(series), new Set(), now);
   // Before the series starts, nothing shows; in the middle of it, the cancelled day would come back.
   expect(compare('2030-01-02')).toMatchObject({ events: { forgotten: 1 }, entries: { same: 1, unexplained: 0 } });
   expect(compare('2030-01-12')).toMatchObject({ events: { forgotten: 1 }, entries: { same: 0, unexplained: 1 } });
-}, 20_000);
+});
+
+it('counts what only one side has, unless Google changed it, and not the same moment kept in another zone', () => {
+  const moved = dayOf('2030-01-12', { summary: 'Treino mudado' });
+  // Late enough to be the next day in UTC, and with seconds, which keep the exact time as text.
+  const late = { ...event('b', 'Tarde'), start: { dateTime: '2030-01-10T22:00:30-03:00' }, end: { dateTime: '2030-01-10T23:00:30-03:00' } };
+  const events = [event('a', 'Cedo'), late, series, moved];
+  const server = databaseOf(...events);
+  const without = (...tables: string[]) => {
+    const path = join(folder, 'sem.db');
+    copyFileSync(server, path);
+    const db = new DatabaseSync(path);
+    for (const table of tables) db.exec(`DELETE FROM ${table}`);
+    db.close();
+    return path;
+  };
+  const missing = (total: number) => ({ explained: 0, unexplained: total });
+  const empty = without('google_events', 'entries');
+  expect(compareDatabases(server, empty, new Set(), now)).toMatchObject({ agendas: missing(0), events: missing(4), entries: missing(4), samples: expect.arrayContaining([`evento ${mail} a: só no celular`]) });
+  // A day kept apart goes with the series Google deleted; and what is new in an agenda of the phone was created later.
+  expect(compareDatabases(server, empty, new Set([`${mail} serie`]), now)).toMatchObject({ events: { explained: 2, unexplained: 2 }, entries: { explained: 2, unexplained: 2 } });
+  expect(compareDatabases(empty, server, new Set(), now)).toMatchObject({ events: { explained: 4, unexplained: 0 }, entries: { explained: 4, unexplained: 0 } });
+  const none = without('google_sources', 'google_events', 'entries');
+  const lost = compareDatabases(server, none, new Set(), now);
+  expect(lost).toMatchObject({ agendas: missing(1), events: missing(4), entries: missing(4) });
+  expect(describePhases(2, [], { accounts: [], running: false, last: { copy: '', at: now, ...lost } })[1].note).toContain('nenhum mudou depois da cópia e 9 diferenças');
+  expect(compareDatabases(none, server, new Set(), now)).toMatchObject({ agendas: missing(1), events: missing(4), entries: missing(4) });
+
+  // An older Life kept in UTC what Google sends without a zone. The days of a series depend on theirs.
+  const inUtc = (when: { dateTime: string }) => ({ ...when, timeZone: 'UTC' });
+  const older = databaseOf(...events.map(item => ({ ...item, start: inUtc(item.start), end: inUtc(item.end) })));
+  const { entries, samples } = compareDatabases(older, server, new Set(), now);
+  expect(entries).toEqual({ same: 3, explained: 0, unexplained: 1 });
+  expect(samples.filter(sample => sample.startsWith('item '))).toEqual([expect.stringMatching(/startTime.*zone|zone.*startTime/)]);
+});
+
+it('runs one action at a time on the phone, whichever screen asks, and keeps its failure until the next one', async () => {
+  const seen: unknown[] = [];
+  const stop = watchPhaseRun(() => seen.push(currentPhaseRun()));
+  let fail!: (reason: Error) => void;
+  const copy = vi.fn(async (say: (label: string) => void) => { say('Enviando 40%'); await new Promise((_, reject) => { fail = reject; }); });
+  const first = runPhaseAction(1, copy);
+  await runPhaseAction(1, copy);
+  expect(copy).toHaveBeenCalledTimes(1);
+  expect(currentPhaseRun()).toEqual({ busy: { phase: 1, label: 'Enviando 40%' } });
+  fail(new Error('A rede caiu.'));
+  await first;
+  expect(currentPhaseRun()).toEqual({ problem: 'A rede caiu.' });
+  await runPhaseAction(2, async () => undefined);
+  stop();
+  expect(seen).toEqual([{ busy: { phase: 1, label: 'Preparando…' } }, { busy: { phase: 1, label: 'Enviando 40%' } }, { problem: 'A rede caiu.' }, { busy: { phase: 2, label: 'Preparando…' } }, {}]);
+});

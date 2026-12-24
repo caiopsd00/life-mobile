@@ -12,11 +12,11 @@ App Android de agenda, cronograma e despertador. Os compromissos e alertas ficam
 - **Revisão:** o item **Revisar** do menu segue a tela aberta e os filtros dela: **Revisar despertadores**, **Revisar cronograma** ou **Revisar agenda** (também nas outras telas). Primeiro, marque o que quer ajustar, por exemplo só **Notificações**. Depois, cada item aparece com nome e horário só para leitura e apenas os campos marcados, com **Excluir**, **Pular** e **Salvar**; os três levam ao próximo. Cada série aparece uma vez, na próxima ocorrência. Na Agenda entram os compromissos em andamento e os próximos; no Cronograma, também os atrasados que a tela mostra; em Despertadores, cada despertador da lista, na mesma ordem. Ao salvar ou excluir um item que se repete, escolha **Este evento até…**, **Este e os eventos seguintes** ou **Todos os eventos**. Salvar sem mudar nada só avança, e o status vale só para a ocorrência aberta. Em Despertadores, excluir tira só o despertador, e o compromisso continua; num despertador avulso que se repete, dá para pausar até uma data ou excluir de vez, e salvar vale para ele inteiro. Ajustar um despertador desligado não o liga. Numa série do Google, despertador e Cronograma valem sempre para a série inteira, porque ficam só no Life. As mudanças feitas na revisão vão para o Google sem e-mail aos participantes.
 - **Meu perfil:** uma conta local, identificada por e-mail, com senha e acesso opcional pela digital cadastrada no Android. A senha não é armazenada em texto puro; o verificador usa PBKDF2 com salt e fica no SecureStore. A biometria usa um item separado que exige autenticação do dispositivo. A foto vem da conta Google conectada, sem precisar escolher: a cada sincronização, inclusive ao abrir o app, o Life confere se ela mudou. Com mais de uma conta, continua a que já está em uso ou, sem nenhuma, a que tem o mesmo e-mail do perfil vem primeiro. A foto fica salva no aparelho para funcionar offline.
 
-Os compromissos incluem dias inteiros, fuso, recorrência, notificações e detalhes. No editor, escolha a agenda na lista, configure **Despertar** e **Notificar** separadamente e escolha a modalidade (presencial ou online). O Life pode ler agendas Google conectadas e, quando você habilita essa permissão, enviar novos eventos e editar os existentes. O formulário usa o fuso local nos novos compromissos e preserva o fuso recebido ao importar ou sincronizar. Instagram, WhatsApp e Airbnb não foram integrados.
+Os compromissos incluem dias inteiros, fuso, recorrência, notificações e detalhes. No editor, escolha a agenda na lista, configure **Despertar** e **Notificar** separadamente e escolha a modalidade (presencial ou online). O Life pode ler agendas Google conectadas e, quando você habilita essa permissão, enviar novos eventos e editar os existentes. O formulário usa o fuso local nos novos compromissos e preserva o fuso recebido ao importar ou sincronizar. As reservas do Airbnb chegam pelo painel do Air Domo.
 
 Ao atualizar uma instalação antiga, os registros das agendas padrão removidas ficam em **Sem agenda** e mantêm os alertas e a cor. É possível escolher uma agenda cadastrada editando o compromisso. Agendas personalizadas ou importadas são preservadas.
 
-O SQLite não é um cofre criptografado por senha: ele usa o isolamento do Android. Esta versão não tem backup nem recuperação por e-mail; limpar os dados ou desinstalar apaga a base.
+O SQLite não é um cofre criptografado por senha: ele usa o isolamento do Android. Em **Servidor**, no menu, o Life envia uma cópia de segurança para o servidor. Ainda não há um botão para restaurá-la, nem recuperação por e-mail; limpar os dados ou desinstalar apaga a base do aparelho.
 
 ## Consultas locais
 
@@ -86,13 +86,13 @@ Numa resposta, o modelo pode consultar e propor em até 16 etapas, com várias f
 
 Um compromisso novo usa duração de uma hora se você omitir o término, vai para a agenda preferencial, segue os padrões de alerta da Agenda e começa como pendente fora do Cronograma. Se pedir um despertador ligado sem informar antecedência, o padrão é 30 minutos. Despertadores avulsos usam o próximo horário válido quando não há data específica, vibram, tocam por cinco minutos e usam soneca de dez minutos e aviso duas horas antes por padrão. Os botões mostram os valores na prévia.
 
-Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico local e não entram no contexto reenviado ao modelo. Compromissos sincronizados do Google podem ser visualizados. Para editar ou excluir esses registros, use o Google Agenda. A criação pelo chat salva no Life.
+Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico local e não entram no contexto reenviado ao modelo. Compromissos sincronizados do Google podem ser vistos e editados com a sua aprovação. Para excluí-los, use o editor do Life ou o Google Agenda. A criação pelo chat salva no Life.
 
 No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correção de horário em mensagens separadas, uma conversa longa o bastante para gerar o resumo, o ditado e o envio de uma imagem e um PDF. Troque de modelo e de nível e confira o custo em cada resposta e o total na barra. Feche e reabra o app para conferir o histórico. Troque de perfil para validar o isolamento das conversas.
 
 ## Painel do Air Domo
 
-No menu lateral, **Air Domo** abre dentro do app o painel de reservas que roda no Mac (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do Mac, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, o Mac pode estar desligado, fora do carregador ou com o painel fechado.
+No menu lateral, **Airbnb Flow**, **Airbnb Finance**, **Personal Finance** e **LinkedIn Flow** abrem dentro do app as partes do painel, que roda no servidor (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do servidor, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, confira o Tailscale do celular; se ele estiver ligado, o servidor pode estar fora do ar.
 
 No painel, abaixo do resultado da etapa 0 ("Usar esses itens para atualizar a agenda") ou da etapa 2 ("Aplicar na agenda") do Airbnb manual flow, ou das etapas 7 e 8 do Teste Airbnb flow, um botão abre a tela da agenda com aqueles itens, sem buscar de novo. **Comparar com a agenda** mostra o que falta criar, o que ajustar e o que excluir na agenda do domo. Ela é escolhida no campo "Agenda do domo", entre as agendas do Google que recebem eventos do Life, e fica salva no aparelho; até a primeira escolha, vale a única agenda com "domo" no nome. Só depois de "Aplicar na agenda" os compromissos são criados ou ajustados, no Life e daí no Google Agenda, das 14:00 da entrada às 11:00 da saída, no Cronograma e com as notificações da agenda. Reservas viram `Nome (Airbnb)`, com telefone, valor pago pelo hóspede, valor recebido e código na descrição; bloqueios viram `Observação (Bloqueio)`, ou só `Bloqueio` sem observação. Uma reserva já está na agenda quando um compromisso dela tem o código ou ocupa os mesmos dias; um bloqueio, quando ocupa os mesmos dias. Uma alterada leva as datas novas; uma cancelada ganha `(Cancelada)` e como ficou o valor no título, os valores da descrição mudam e ela sai do Cronograma. A que o Airbnb reembolsou por inteiro é excluída da agenda, e a lista mostra isso antes. A decoração não acompanha a reserva: fica até você excluir o compromisso dela, e aí o Life pergunta se o valor também sai do faturamento do painel. Na etapa 2, o Life avisa ao painel o que aplicou, para não aparecer de novo.
 
@@ -106,6 +106,7 @@ Com o endereço salvo, o celular pergunta ao painel a cada 5 minutos o que esper
 - `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
 - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
 - `assistant/`: conversa, propostas e custos do Assistente.
+- `lifeServer/`: a cópia de segurança e as fases da ida do Life para o servidor (o servidor em si fica em `server/`, na raiz; veja `AGENTS.md`).
 - `airDomo/`: a tela que abre o painel do Air Domo e a que leva os resultados dele à agenda do domo.
 - `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
 - `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
@@ -122,6 +123,8 @@ npm run typecheck
 npm test
 npx expo export --platform android
 ```
+
+As regras dos despertadores em Kotlin têm um teste próprio, `tests/native/run.sh`, que usa o Kotlin baixado por um build Android anterior.
 
 ### Configuração local
 

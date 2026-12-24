@@ -3,6 +3,7 @@
  * `connection` opens the database and lines up the writes, `migrations` evolves its tables, and each other file keeps one subject.
  */
 export { prepareDatabase } from './connection';
+export { NewerDatabaseError } from './migrations';
 export { withDatabaseSnapshot } from './snapshot';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
@@ -10,7 +11,7 @@ export {
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
-export { loadDisplaySettings, saveDisplaySettings } from './displaySettings';
+export { loadDisplaySettings, changeDisplaySettings, saveDisplaySettings } from './displaySettings';
 export { saveEntry, changeEntry, deleteEntry } from './entryWrites';
 export { removeAlarmCard, restoreAlarmCard } from './alarmCards';
 export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';

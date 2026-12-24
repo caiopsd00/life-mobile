@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, AppState, Linking, ScrollView, View } from 'react-native';
 import { readPanelAddress } from '../airDomo/addressStore';
 import { errorMessage } from '../shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
 import { sendBackup } from './backup';
 import type { Phase, PhaseAction, PhaseState } from './phaseFormat';
+import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { readPhases, runPhase, serverAddress } from './serverApi';
 
 const looks: Record<PhaseState, { icon: IconName; label: string }> = {
@@ -21,45 +22,40 @@ export function ServerPhases() {
   const t = useTheme();
   const [address, setAddress] = useState<string>();
   const [phases, setPhases] = useState<Phase[]>();
+  /** Why the steps could not be read. What went wrong with an action is `problem`, which reading them does not solve. */
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState<{ phase: number; label: string }>();
-  const working = useRef(false);
+  const { busy, problem } = useSyncExternalStore(watchPhaseRun, currentPhaseRun);
+  const idle = !busy;
   useEffect(() => { void readPanelAddress().then(panel => setAddress(serverAddress(panel))); }, []);
   const refresh = useCallback(async () => {
     if (!address) return;
-    try { setPhases(await readPhases(address)); setError(undefined); } catch (problem) { setError(errorMessage(problem, 'Não consegui ler as fases.')); }
+    try { setPhases(await readPhases(address)); setError(undefined); } catch (reason) { setError(errorMessage(reason, 'Não consegui ler as fases.')); }
   }, [address]);
   useEffect(() => {
+    // Also once an action ends: it may be from before this screen was opened.
     void refresh();
-    const timer = setInterval(() => { if (!working.current && AppState.currentState === 'active') void refresh(); }, 10_000);
+    if (!idle) return;
+    const timer = setInterval(() => { if (AppState.currentState === 'active') void refresh(); }, 10_000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, idle]);
 
-  const run = async (phase: Phase, action: PhaseAction) => {
-    if (!address || working.current) return;
-    working.current = true;
-    setError(undefined);
-    setBusy({ phase: phase.id, label: 'Preparando…' });
-    let problem: string | undefined;
+  const run = (phase: Phase, action: PhaseAction) => void runPhaseAction(phase.id, async say => {
+    if (!address) return;
     try {
-      if (action.kind === 'copy') await sendBackup(address, done => setBusy({ phase: phase.id, label: done < 1 ? `Enviando ${Math.floor(done * 100)}%` : 'Conferindo no servidor…' }));
+      if (action.kind === 'copy') await sendBackup(address, done => say(done < 1 ? `Enviando ${Math.floor(done * 100)}%` : 'Conferindo no servidor…'));
       else if (action.kind === 'open' && action.url?.startsWith('https://')) await Linking.openURL(action.url);
       else if (action.kind === 'server') await runPhase(address, phase.id, action.label);
       else throw new Error('Esta fase pede uma versão mais nova do Life.');
-    } catch (reason) { problem = errorMessage(reason, 'Não consegui concluir. Nada foi mudado no Life.'); }
-    await refresh();
-    if (problem) setError(problem);
-    setBusy(undefined);
-    working.current = false;
-  };
+    } finally { await refresh(); }
+  });
   const press = (phase: Phase, action: PhaseAction) => action.confirm
-    ? Alert.alert(phase.title, action.confirm, [{ text: 'Cancelar', style: 'cancel' }, { text: action.label, onPress: () => void run(phase, action) }])
-    : void run(phase, action);
+    ? Alert.alert(phase.title, action.confirm, [{ text: 'Cancelar', style: 'cancel' }, { text: action.label, onPress: () => run(phase, action) }])
+    : run(phase, action);
 
   if (address === '') return <View style={s.body}><Txt muted>Abra primeiro o painel do Air Domo neste celular e salve o endereço. O Life usa o mesmo servidor.</Txt></View>;
   return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
     <Txt muted>São quatro fases. A próxima só libera depois que os dados da anterior forem conferidos.</Txt>
-    <ErrorLabel message={error} />
+    <ErrorLabel message={problem ?? error} />
     {!phases && (error ? <Button title="Tentar de novo" icon="refresh" onPress={() => void refresh()} /> : <ActivityIndicator color={t.accent} />)}
     {phases?.map(phase => {
       const look = looks[phase.state] ?? looks.locked;

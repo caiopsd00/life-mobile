@@ -1,32 +1,25 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
-import { compareDatabases, type Comparison, sameDays } from './compare.ts';
+import type { Comparison } from './compare.ts';
 import type { Copies } from './copies.ts';
-import { type GoogleAccess, readOnlyFetch } from './google.ts';
-import { useAccounts } from './phone/expo.ts';
-import { useDatabaseFolder } from './phone/sqlite.ts';
+import type { GoogleAccess } from './google.ts';
 
 export type Reading = { accounts: { email: string; connected: boolean }[]; running: boolean; problem?: string; last?: Comparison };
+/** What `ler.ts` needs to read once: where it works, the copy of the phone, by name and file, and an access to each account. */
+export type ReadingOrder = { folder: string; copy: string; copied: string; credentials: Awaited<ReturnType<GoogleAccess['credential']>>[] };
+/** The last comparison, beside the server's database. */
+export const comparisonFile = 'ultima.json';
 
-/** The server's own database starts as the phone's, without permission to send and with everything to be read again. */
-function prepareDatabase(source: string, folder: string) {
-  const target = join(folder, copyDatabase);
-  if (existsSync(target)) return;
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  copyFileSync(source, `${target}.novo`);
-  const db = new DatabaseSync(`${target}.novo`);
-  try {
-    db.exec(`BEGIN; UPDATE google_accounts SET can_create = 0, contacts_enabled = 0, directory_enabled = 0, synced_at = NULL, problem = NULL;
-      UPDATE google_sources SET sync_token = NULL, write_email = NULL; DELETE FROM google_outbox; COMMIT;`);
-  } finally { db.close(); }
-  renameSync(`${target}.novo`, target);
-}
+const script = fileURLToPath(new URL('./ler.ts', import.meta.url));
+const TIME_LIMIT = 15 * 60_000;
 
-/** Reads Google with the Life's own code, over a database of the server, and compares with the last copy of the phone. */
-export function googleReading(folder: string, copies: Copies, google: GoogleAccess, now: () => number = Date.now) {
-  const statePath = join(folder, 'comparacao.json');
+/** Reads Google and compares it with the last copy of the phone, in a process of its own; here is only whether it is going on and what went wrong. */
+export function googleReading(folder: string, copies: Copies, google: GoogleAccess) {
+  const comparisonPath = join(folder, comparisonFile);
   let running: Promise<void> | undefined;
   let problem: string | undefined;
   const accounts = () => {
@@ -39,30 +32,26 @@ export function googleReading(folder: string, copies: Copies, google: GoogleAcce
     } finally { db.close(); }
   };
 
+  /** Gives what went wrong, if anything did. */
   async function read() {
     const copy = copies.list().at(-1);
-    if (!copy || accounts().some(account => !account.connected)) return;
-    const copied = join(copies.path(copy.name), copyDatabase);
-    prepareDatabase(copied, folder);
-    useDatabaseFolder(folder);
-    useAccounts(email => google.credential(email));
-    globalThis.fetch = guarded;
-    const [{ syncGoogleCalendars }, { listGoogleAccounts }, { occurrences }] = await Promise.all([
-      import('../src/googleCalendar/sync.ts'), import('../src/storage/index.ts'), import('../src/model/recurrence.ts')]);
-    await syncGoogleCalendars();
-    const failed = (await listGoogleAccounts()).filter(account => account.problem);
-    if (failed.length) throw new Error(failed[0]!.problem!);
-    const last: Comparison = { copy: copy.name, at: now(), ...compareDatabases(copied, join(folder, copyDatabase), sameDays(occurrences, now())) };
-    writeFileSync(`${statePath}.novo`, JSON.stringify(last, null, 1), { mode: 0o600 });
-    renameSync(`${statePath}.novo`, statePath);
+    const known = accounts();
+    if (!copy || known.some(account => !account.connected)) return;
+    const order: ReadingOrder = { folder, copy: copy.name, copied: join(copies.path(copy.name), copyDatabase),
+      credentials: await Promise.all(known.map(({ email }) => google.credential(email))) };
+    return new Promise<string>(resolve => {
+      execFile(process.execPath, [script], { timeout: TIME_LIMIT }, (error, found) => {
+        if (error) console.error(error);
+        resolve(error ? 'A leitura do Google parou no meio. Leia de novo.' : found);
+      }).stdin!.end(JSON.stringify(order));
+    });
   }
-  const guarded = readOnlyFetch(globalThis.fetch);
 
   return {
     accounts,
-    state: (): Reading => ({ accounts: accounts(), running: !!running, problem, last: existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) as Comparison : undefined }),
+    state: (): Reading => ({ accounts: accounts(), running: !!running, problem, last: existsSync(comparisonPath) ? JSON.parse(readFileSync(comparisonPath, 'utf8')) as Comparison : undefined }),
     run() {
-      return running ??= read().then(() => { problem = undefined; }, (error: Error) => { problem = error.message; }).finally(() => { running = undefined; });
+      return running ??= read().catch((error: Error) => error.message).then(found => { problem = found || undefined; running = undefined; });
     },
   };
 }

@@ -41,7 +41,7 @@ function copyNote(copy: SavedCopy) {
 function readingPhase({ accounts, running, problem, last }: Reading, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
   const missing = accounts.filter(account => !account.connected).length;
   if (missing) return { state: 'ready', note: `Falta conectar ${total(missing, 'conta', 'contas')} do Google ao servidor, só para leitura.`, actions: [{ kind: 'open', label: 'Conectar o Google', url: googleUrl }] };
-  const compared = last && `Lido em ${moment(last.at)}: ${total(last.events.same, 'evento igual', 'eventos iguais')} ao celular, ${last.events.explained + last.entries.explained ? `${last.events.explained} mudaram no Google depois da cópia` : 'nenhum mudou depois da cópia'} e ${total(last.events.unexplained + last.entries.unexplained, 'diferença', 'diferenças')} para o Claude conferir.`;
+  const compared = last && `Lido em ${moment(last.at)}: ${total(last.events.same, 'evento igual', 'eventos iguais')} ao celular, ${last.events.explained + last.entries.explained ? `${last.events.explained} mudaram no Google depois da cópia` : 'nenhum mudou depois da cópia'} e ${total(last.agendas.unexplained + last.events.unexplained + last.entries.unexplained, 'diferença', 'diferenças')} para o Claude conferir.`;
   if (running) return { state: 'running', note: 'Lendo o Google e comparando com a última cópia…', actions: [] };
   return { state: problem ? 'failed' : last ? 'checking' : 'ready', note: [problem, compared].filter(Boolean).join(' ') || undefined, actions: [{ kind: 'server', label: last ? 'Ler de novo' : 'Ler o Google' }] };
 }

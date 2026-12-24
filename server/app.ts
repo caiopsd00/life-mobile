@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { CopyError, type Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';
+import { deviceAddresses, isPrivateIPv6 } from './network.ts';
 import { describePhases } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
 
@@ -23,10 +24,22 @@ async function readBytes(request: IncomingMessage, limit: number) {
  * The Life's server. It listens only on this computer; the private network brings the requests in and says which device
  * each one came from. Only the listed devices are answered, and `hosts` keeps a site open in a browser from reaching it by another name.
  */
-export function createLifeServer({ copies, released, hosts, devices, google, reading }: {
-  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading;
+export function createLifeServer({ copies, released, hosts, devices, google, reading, addressesOf = deviceAddresses }: {
+  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; addressesOf?: typeof deviceAddresses;
 }) {
   const origin = `https://${hosts[0]}`;
+
+  const byIPv6 = new Map<string, boolean>();
+  /** A browser may come by the IPv6 address of a device that is listed by its IPv4. */
+  async function isListed(address: unknown) {
+    if (typeof address !== 'string') return false;
+    if (devices.includes(address)) return true;
+    if (!isPrivateIPv6(address)) return false;
+    try {
+      if (!byIPv6.has(address)) byIPv6.set(address, (await addressesOf(address)).some(other => devices.includes(other)));
+      return byIPv6.get(address)!;
+    } catch (error) { console.error(error); return false; }
+  }
 
   /** The pages the browser opens to connect Google; closed until that step is released. */
   async function page(request: IncomingMessage, url: URL): Promise<{ status?: number; html?: string; location?: string }> {
@@ -82,12 +95,11 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     return { status: 404, body: { error: 'Endereço desconhecido.' } };
   }
 
-  return createServer((request, response) => {
+  return createServer(async (request, response) => {
     const send = (status: number, body: unknown) => response.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     }).end(JSON.stringify(body));
-    const device = request.headers['x-forwarded-for'];
-    if (!hosts.includes(request.headers.host ?? '') || typeof device !== 'string' || !devices.includes(device)) {
+    if (!hosts.includes(request.headers.host ?? '') || !await isListed(request.headers['x-forwarded-for'])) {
       send(403, { error: 'Este aparelho não tem acesso ao Life.' });
       return;
     }

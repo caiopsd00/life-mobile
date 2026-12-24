@@ -5,14 +5,15 @@ import { CopyError } from './copies.ts';
 /** While the server only compares, this is all it asks Google for: with it, Google itself refuses any change. */
 export const readScope = 'https://www.googleapis.com/auth/calendar.readonly';
 type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string> };
-type Token = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
+type Token = { access_token?: string; refresh_token?: string; scope?: string; error?: string };
+/** Google no longer takes an authorization: only the user can give another. */
+class ExpiredAccess extends CopyError {}
 
 /** The server's own authorization of each Google account, given once by the user on Google's page. Kept only on this computer. */
 export function googleAccess(path: string, redirect: string, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
   const read = (): Saved => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Saved : { accounts: {} };
   const save = (next: Saved) => { writeFileSync(`${path}.novo`, JSON.stringify(next), { mode: 0o600 }); renameSync(`${path}.novo`, path); };
   let pending: { state: string; verifier: string; email: string; at: number } | undefined;
-  const tokens = new Map<string, { value: string; until: number }>();
 
   async function token(body: Record<string, string>) {
     const { client } = read();
@@ -21,7 +22,8 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, ...body }) }).catch(() => { throw new CopyError('Não consegui falar com o Google.'); });
     const answer = await response.json().catch(() => ({})) as Token;
     if (response.ok && answer.access_token) return { ...answer, access_token: answer.access_token };
-    throw new CopyError(answer.error === 'invalid_grant' ? 'O acesso desta conta venceu ou foi retirado. Conecte de novo.' : `O Google recusou o acesso (${answer.error ?? response.status}).`);
+    if (answer.error === 'invalid_grant') throw new ExpiredAccess('O acesso desta conta venceu ou foi retirado. Conecte de novo.');
+    throw new CopyError(`O Google recusou o acesso (${answer.error ?? response.status}).`);
   }
 
   return {
@@ -32,7 +34,6 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       const saved = read();
       // An authorization belongs to the client that asked for it.
       save({ client: { id, secret }, accounts: saved.client?.id === id ? saved.accounts : {} });
-      tokens.clear();
     },
     start(email: string) {
       const { client } = read();
@@ -58,14 +59,18 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       const saved = read();
       save({ ...saved, accounts: { ...saved.accounts, [request.email]: answer.refresh_token } });
     },
+    /** A new access to an account, which lasts longer than a reading. An account whose authorization ended is no longer connected, so the page offers to connect it again. */
     async credential(email: string) {
-      const known = tokens.get(email);
-      if (known && known.until > now()) return { email, accessToken: known.value };
       const refresh = read().accounts[email];
       if (!refresh) throw new Error('Esta conta ainda não foi conectada ao servidor.');
-      const answer = await token({ grant_type: 'refresh_token', refresh_token: refresh });
-      tokens.set(email, { value: answer.access_token, until: now() + ((answer.expires_in ?? 600) - 120) * 1000 });
-      return { email, accessToken: answer.access_token };
+      try {
+        return { email, accessToken: (await token({ grant_type: 'refresh_token', refresh_token: refresh })).access_token };
+      } catch (error) {
+        const saved = read();
+        // Connected again while Google answered, the new authorization stays.
+        if (error instanceof ExpiredAccess && saved.accounts[email] === refresh) { delete saved.accounts[email]; save(saved); }
+        throw error;
+      }
     },
   };
 }

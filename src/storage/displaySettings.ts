@@ -13,6 +13,11 @@ export async function loadDisplaySettings(): Promise<DisplaySettings | undefined
   return { ...settings, agenda: agendaViewSettings(settings.agenda) };
 }
 
+/** Changes a part of the saved settings. The screen may be showing the default because it could not read them: only what is saved can be the base. */
+export async function changeDisplaySettings(change: (current: DisplaySettings) => DisplaySettings) {
+  await saveDisplaySettings(change(await loadDisplaySettings() ?? defaultDisplaySettings));
+}
+
 export async function saveDisplaySettings(settings: DisplaySettings) {
   await writeTransaction(async transaction => {
     await transaction.runAsync('INSERT INTO display_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body', JSON.stringify(settings));

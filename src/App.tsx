@@ -40,6 +40,7 @@ import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme
 import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
 import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
+import { ScreenBoundary } from './workspace/ScreenBoundary';
 import { recordActions } from './workspace/recordActions';
 import { ReviewScreen } from './review/ReviewScreen';
 import { useAlertPlan } from './workspace/useAlertPlan';
@@ -77,6 +78,7 @@ type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
 const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
+const unreadable = 'Não foi possível ler o banco local.';
 
 export default function App() {
   const scheme = useColorScheme();
@@ -147,15 +149,16 @@ function Workspace({ account, accountChanged, leave }: {
   const [display, setDisplay] = useState(defaultDisplaySettings);
   // Mount the views only with the saved settings, so the agenda does not load twice.
   const [displayLoaded, setDisplayLoaded] = useState(false);
-  const displayChanged = useRef(false);
-  useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
-  useEffect(() => {
-    let disposed = false;
-    void db.loadDisplaySettings().then(saved => {
-      if (!disposed && saved && !displayChanged.current) setDisplay(saved);
-    }).catch(() => { /* The default remains available. */ }).finally(() => { if (!disposed) setDisplayLoaded(true); });
-    return () => { disposed = true; };
+  const displayRead = useRef(false);
+  /** Puts the saved settings on screen. While they cannot be read the default stays there, so the settings screen, which saves all it shows, waits for them. */
+  const readDisplay = useCallback(async () => {
+    if (displayRead.current) return;
+    const saved = await db.loadDisplaySettings();
+    displayRead.current = true;
+    if (saved) setDisplay(saved);
   }, []);
+  useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
+  useEffect(() => { void readDisplay().catch(() => undefined).finally(() => setDisplayLoaded(true)); }, [readDisplay]);
   const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
   const { agenda: agendaView, timeline: timelineFilters, screens } = display;
 
@@ -182,7 +185,7 @@ function Workspace({ account, accountChanged, leave }: {
     return next;
   }, []);
   const refresh = useCallback(() => {
-    void readLocal().catch(() => setError('Não foi possível ler o banco local.'));
+    void readLocal().catch(error => setError(error instanceof db.NewerDatabaseError ? error.message : unreadable));
   }, [readLocal]);
   const plan = useAlertPlan(data, refresh);
   const google = useGoogleSync(refresh);
@@ -314,14 +317,12 @@ function Workspace({ account, accountChanged, leave }: {
     rearm: () => void readLocal().then(plan.send).catch(refresh) });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
-  const changeDisplay = (change: Partial<DisplaySettings>) => {
-    displayChanged.current = true;
-    setDisplay(current => ({ ...current, ...change }));
-    void db.saveDisplaySettings({ ...display, ...change }).catch(() => undefined);
+  const changeDisplay = (change: (current: DisplaySettings) => DisplaySettings) => {
+    setDisplay(change);
+    void db.changeDisplaySettings(change).catch(() => undefined);
   };
   const applySettings = async (next: DisplaySettings) => {
     await db.saveDisplaySettings(next);
-    displayChanged.current = true;
     // The plan in Android carries the default alarm.
     if (!samePlannedAlarm(creationDefaults(next.defaults).alarm, defaults.alarm)) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.
@@ -454,7 +455,7 @@ function Workspace({ account, accountChanged, leave }: {
         }} />
       <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
-        onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
+        onPress={() => { Keyboard.dismiss(); void readDisplay().then(() => setSettingsOpen(true), () => setError(unreadable)); }} />}
       {!covered && page === 'airDomo' && !airDomoEditing && !airDomoAgenda && <>
         <IconButton icon="refresh" label="Recarregar painel" onPress={() => setAirDomoReload(value => value + 1)} />
         <IconButton icon="link-outline" label="Endereço do painel" onPress={() => setAirDomoEditing(true)} />
@@ -470,12 +471,14 @@ function Workspace({ account, accountChanged, leave }: {
         onLayout={event => { if (!covered) setPageHeight(event.nativeEvent.layout.height); }} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
       {!covered && loading}
       {ready && <View style={s.screen}>
-        <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
+        <ScreenBoundary key={page}><Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
-            day={agendaDay.day} turn={agendaDay.turn} onDay={agendaDay.select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
+            day={agendaDay.day} turn={agendaDay.turn} onDay={agendaDay.select} open={open} display={agendaView}
+            changeDisplay={({ days, step }) => changeDisplay(current => ({ ...current, agenda: { ...current.agenda, days, step } }))}
             add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
-            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
+            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo}
+            changeZoom={zoom => changeDisplay(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
             open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError} notify={text => notifyAlarm({ text })}
@@ -496,7 +499,7 @@ function Workspace({ account, accountChanged, leave }: {
             publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} remove={entry => records.remove(entry)} />}
           {page === 'server' && <ServerPhases />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
-        </Suspense>
+        </Suspense></ScreenBoundary>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
           style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
             backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
@@ -515,8 +518,10 @@ function Workspace({ account, accountChanged, leave }: {
       </View>
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
-        {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
-          defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
+        <ScreenBoundary key={review.session ? 'review' : editor?.type}>
+          {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
+            defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
+        </ScreenBoundary>
       </View>}
     </View>
     {(page === 'alarms' || page === 'agenda' || page === 'timeline' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130}
