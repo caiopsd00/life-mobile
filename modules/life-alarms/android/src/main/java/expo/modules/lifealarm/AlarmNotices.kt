@@ -82,6 +82,12 @@ internal object AlarmNotices {
         }
     }
 
+    /** The notices on screen take the names their alarms have now, in silence. One the user closed stays closed. */
+    fun rename(context: Context, jobs: List<JSONObject>) {
+        val posted = runCatching { NoticeGroups.posted(context).mapNotNull { it.tag }.toHashSet() }.getOrDefault(hashSetOf())
+        show(context, jobs.filter { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) in posted })
+    }
+
     private fun title(job: JSONObject) = job.optString("title").ifBlank { "Despertador" }
 
     private fun post(context: Context, job: JSONObject, tag: String, quiet: Boolean) {

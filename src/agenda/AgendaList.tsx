@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { type ComponentRef, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, type LayoutRectangle, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Animated, type GestureResponderEvent, type LayoutRectangle, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { dayKey, occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
@@ -20,6 +20,7 @@ type Props = {
 type Place = LayoutRectangle & { rows: number };
 /** A day whose header stays at the top while the list is between `start` and `end`. */
 type Pin = { day: string; start: number; end: number };
+type OpenRow = (row: AgendaListRow, event: GestureResponderEvent) => void;
 
 const gap = 6;
 const dayGap = 12;
@@ -96,13 +97,24 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const touched = useRef(false);
   const contentHeight = useRef(0);
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const frameTop = useRef(0);
+  const offset = useRef(0);
+  const [headers] = useState(() => new Map<string, number>());
   const [scrolled] = useState(() => new Animated.Value(0));
   const latest = useRef({ sections, shownDay, open });
   latest.current = { sections, shownDay, open };
-  const [openRow] = useState((): Props['open'] => (...entry) => latest.current.open(...entry));
+  // A touch on the pinned header goes through it, for the list to scroll from there too, but never opens the row it hides.
+  const [openRow] = useState((): OpenRow => ({ item }, { nativeEvent: { pageY } }) => {
+    const { shownDay, open } = latest.current;
+    const place = shownDay && places.get(shownDay);
+    if (place && pageY - frameTop.current < Math.min(headers.get(shownDay) ?? headerHeight, place.y + place.height + dayGap - offset.current)) return;
+    open(item.entry, item.day, occurrenceStatusKey(item));
+  });
   const [place] = useState(() => (day: string, at: Place) => { places.set(day, at); if (latest.current.shownDay) pin(latest.current.shownDay); });
   const [onScroll] = useState(() => Animated.event([{ nativeEvent: { contentOffset: { y: scrolled } } }], { useNativeDriver: true,
     listener: ({ nativeEvent: { contentOffset, contentSize } }: NativeSyntheticEvent<NativeScrollEvent>) => {
+      offset.current = contentOffset.y;
       // Sent before the last change in the list reached the screen: its offset does not match the places anymore.
       if (Math.abs(contentSize.height - contentHeight.current) > 1) return;
       const day = latest.current.sections.find(section => { const place = places.get(section.day); return place && place.y + place.height > contentOffset.y + 1; })?.day;
@@ -112,7 +124,7 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const past = loading === 'past' || ends.past || +days.from < +DateTime.fromISO(opening);
   // With little ahead, room below lets the opening day still reach the top of the screen. With nothing ahead, the last ones found stay in sight.
   const room = ahead.length ? height - bottomRoom - ahead.reduce((sum, section) => sum + dayGap + (measured(section) ?? 0), 0) : 0;
-  return <View style={[s.screen, { overflow: 'hidden' }]}>
+  return <View ref={frame} style={[s.screen, { overflow: 'hidden' }]} onLayout={() => frame.current?.measureInWindow((_x, y) => { frameTop.current = y; })}>
   <Animated.ScrollView ref={list} style={s.screen} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomRoom, gap: dayGap }} keyboardShouldPersistTaps="handled"
     // What it holds is a day, never the progress of the past above them: that one stays where it is while days come in below it.
     maintainVisibleContentPosition={ready ? { minIndexForVisible: past ? 1 : 0 } : undefined}
@@ -139,13 +151,13 @@ export function AgendaList({ start, revision, calendars, selection, query, color
       {loading === 'future' && <ActivityIndicator color={t.accent} style={{ marginTop: 8 }} />}
     </View>
   </Animated.ScrollView>
-  {pinned.map(({ day, start, end }) => <PinnedDay key={day} day={day} line={!lineApart && day === lineDay} today={day === todayKey} start={start} end={end} scrolled={scrolled} />)}
+  {pinned.map(({ day, start, end }) => <PinnedDay key={day} day={day} line={!lineApart && day === lineDay} today={day === todayKey} start={start} end={end} scrolled={scrolled} headers={headers} />)}
   </View>;
 }
 
 /** A day of the list: with a `height`, it is away from the screen and only keeps its place. */
 const Day = memo(function Day({ section: { day, data }, height, line, today: isToday, place, open }: {
-  section: AgendaListSection; height?: number; line: boolean; today: boolean; place: (day: string, at: Place) => void; open: Props['open'];
+  section: AgendaListSection; height?: number; line: boolean; today: boolean; place: (day: string, at: Place) => void; open: OpenRow;
 }) {
   return <View collapsable={false} style={{ height, gap }} onLayout={event => place(day, { ...event.nativeEvent.layout, rows: data.length })}>
     {height === undefined && <>
@@ -159,7 +171,7 @@ const Day = memo(function Day({ section: { day, data }, height, line, today: isT
  * The header of a day over the list, while the day is at the top and until the next one pushes it away. It hides outside
  * that day, where the day's own header is: when the list moves before `start` and `end` do, that one shows, in its place.
  */
-function PinnedDay({ day, line, today: isToday, start, end, scrolled }: Pin & { line: boolean; today: boolean; scrolled: Animated.Value }) {
+function PinnedDay({ day, line, today: isToday, start, end, scrolled, headers }: Pin & { line: boolean; today: boolean; scrolled: Animated.Value; headers: Map<string, number> }) {
   const t = useTheme();
   const [height, setHeight] = useState(headerHeight);
   const [from] = useState(() => new Animated.Value(start));
@@ -168,7 +180,7 @@ function PinnedDay({ day, line, today: isToday, start, end, scrolled }: Pin & { 
   const translateY = useMemo(() => Animated.add(
     Animated.subtract(scrolled, from).interpolate({ inputRange: [-1, 0], outputRange: [-height, 0], extrapolate: 'clamp' }),
     Animated.subtract(scrolled, to).interpolate({ inputRange: [-height, 0], outputRange: [0, -height], extrapolate: 'clamp' })), [scrolled, from, to, height]);
-  return <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" onLayout={event => setHeight(event.nativeEvent.layout.height)}
+  return <Animated.View pointerEvents="none" importantForAccessibility="no-hide-descendants" onLayout={({ nativeEvent: { layout } }) => { headers.set(day, layout.height); setHeight(layout.height); }}
     style={{ position: 'absolute', top: 0, left: 16, right: 16, backgroundColor: t.background, transform: [{ translateY }] }}>
     <DayHeader day={day} line={line} today={isToday} />
   </Animated.View>;
@@ -197,7 +209,7 @@ function DayHeader({ day, line, today: isToday }: { day: string; line: boolean; 
 }
 
 /** A row as calendar lists show it: the time on the left, the color, the title and the agenda. */
-function ListRow({ row, open }: { row: AgendaListRow; open: Props['open'] }) {
+function ListRow({ row, open }: { row: AgendaListRow; open: OpenRow }) {
   const t = useTheme();
   const { item } = row;
   const start = item.start.toLocal();
@@ -208,7 +220,7 @@ function ListRow({ row, open }: { row: AgendaListRow; open: Props['open'] }) {
   const response = inviteResponse(item.entry.googleDetails);
   const details = [response && response !== 'accepted' ? responseLabels[response].replace(/^./, c => c.toUpperCase()) : '', item.calendar?.name ?? 'Sem agenda', item.entry.location, item.entry.googlePending && 'Envio pendente'].filter(Boolean).join(' · ');
   return <Pressable accessibilityRole="button" accessibilityLabel={`${item.entry.title}, ${time.join(' ')}`}
-    onPress={() => open(item.entry, item.day, occurrenceStatusKey(item))}>
+    onPress={event => open(row, event)}>
     <Card style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 10 }}>
       <View style={{ width: 46 }}>
         <Txt size={13} bold>{time[0]}</Txt>

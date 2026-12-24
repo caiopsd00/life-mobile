@@ -94,6 +94,7 @@ internal object AlarmQueue {
         arm(c, state, strict = true)
         AlarmNotices.reconcile(c, state)
         AlarmNotices.show(c, titled(c, shown))
+        AlarmNotices.rename(c, titled(c, state.ahead(System.currentTimeMillis())))
     }
 
     @Synchronized fun rearm(c: Context) {
