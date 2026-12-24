@@ -16,6 +16,8 @@ internal const val SNOOZE_ALL = "life.alarm.SNOOZE_ALL"
 internal const val SNOOZE_QUEUE = "life.alarm.SNOOZE_QUEUE"
 /** The panel no longer waits for the host: its alarm already left the queue and stops ringing. */
 internal const val SOLVED = "life.alarm.SOLVED"
+/** The queue behind the alarm that rings changed, or the user swiped its notification away: both are shown as they are now. */
+internal const val REFRESH = "life.alarm.REFRESH"
 internal const val OPEN_FULL_SCREEN = "life.alarm.FULL_SCREEN"
 internal const val OPEN_FROM_NOTIFICATION = "life.alarm.OPEN"
 internal const val OPEN_DIRECTLY = "life.alarm.DIRECT"
@@ -49,12 +51,13 @@ internal object RingScreen {
         summary = false
     }
     val listeners = mutableSetOf<(RingingAlarm?) -> Unit>()
-    var alarm: RingingAlarm? = null
+    /** Changed only on the main thread; the queue also reads it from the others, to know if something rings. */
+    @Volatile var alarm: RingingAlarm? = null
         set(value) {
             field = value
             listeners.toList().forEach { it(value) }
         }
-    /** Another alarm joined the queue: the screen updates how many wait. */
+    /** Another alarm joined or left the queue: the screen updates how many wait. */
     fun refresh() = listeners.toList().forEach { it(alarm) }
 }
 

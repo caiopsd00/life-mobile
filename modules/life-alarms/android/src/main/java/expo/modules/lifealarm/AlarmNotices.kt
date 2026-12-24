@@ -168,14 +168,17 @@ internal object AlarmNotices {
         if (Build.VERSION.SDK_INT >= 26) AlarmSystem.notify(context).deleteNotificationChannel(OLD_SNOOZE_CHANNEL)
     }
 
+    /** Takes off the screen the notices of the alarms that are no longer to come: in the queue, ended or moved. */
     fun reconcile(context: Context, state: AlarmTurns) {
         val now = System.currentTimeMillis()
-        // The queue's notice leaves once its snoozes ring, end or move.
-        queueNotice(context)?.let { (at, sources) -> if (state.queueSnoozes(sources, at, now).isEmpty()) cancelQueueNotice(context) }
-        val posted = NoticeGroups.posted(context).mapNotNull { it.tag }.filter { it.startsWith(PREFIX) }
-        val valid = state.jobs.asSequence()
-            .filter { it.optString("mode") == ALARM && !it.optBoolean(AWAITING) && it.getLong("at") > now }
-            .map { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) }.toHashSet()
-        NoticeGroups.cancel(context, posted.filter { it !in valid }, ID)
+        try {
+            // The queue's notice leaves once its snoozes ring, end or move.
+            queueNotice(context)?.let { (at, sources) -> if (state.queueSnoozes(sources, at, now).isEmpty()) cancelQueueNotice(context) }
+            val posted = NoticeGroups.posted(context).mapNotNull { it.tag }.filter { it.startsWith(PREFIX) }
+            val valid = state.ahead(now).map { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) }.toHashSet()
+            NoticeGroups.cancel(context, posted.filter { it !in valid }, ID)
+        } catch (error: RuntimeException) {
+            Log.w(LOG_TAG, "Não foi possível conferir os avisos dos despertadores.", error)
+        }
     }
 }

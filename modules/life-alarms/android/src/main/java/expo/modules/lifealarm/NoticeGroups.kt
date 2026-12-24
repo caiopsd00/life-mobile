@@ -74,8 +74,11 @@ internal object NoticeGroups {
                 val ordered = children.sortedWith(compareBy<StatusBarNotification> { it.notification.sortKey ?: "" }.thenByDescending { it.notification.`when` })
                 for ((index, time) in noticeRankTimes(ordered.map { it.notification.`when` }, System.currentTimeMillis())) {
                     val child = ordered[index]
-                    manager.notify(child.tag, child.id, Notification.Builder.recoverBuilder(context, child.notification)
-                        .setWhen(time).setShowWhen(false).setOnlyAlertOnce(true).build())
+                    val again = Notification.Builder.recoverBuilder(context, child.notification).setWhen(time).setShowWhen(false).setOnlyAlertOnce(true)
+                    // Android counts the time on screen from here again, and the notice would outlive its alarm.
+                    if (Build.VERSION.SDK_INT >= 26 && child.notification.timeoutAfter > 0)
+                        noticeLeft(child.notification.sortKey, System.currentTimeMillis())?.let(again::setTimeoutAfter)
+                    manager.notify(child.tag, child.id, again.build())
                 }
                 @Suppress("DEPRECATION")
                 val builder = if (Build.VERSION.SDK_INT >= 26) {

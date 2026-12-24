@@ -281,7 +281,10 @@ class RingActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) displayed?.let(::recordFocus)
+        if (!hasFocus) return
+        displayed?.let(::recordFocus)
+        // The notifications over this screen also move and turn off the alarms of the list.
+        closingPanel.refresh()
     }
 
     private fun recordFocus(alarm: RingingAlarm) {
@@ -306,6 +309,8 @@ class RingActivity : Activity() {
     private fun showPanel() {
         openPanel = false
         fun open() {
+            // Pulled before the first unlock, it was not kept.
+            OpenedAlarm.tapped(this, OpenedAlarm.AIR_DOMO)
             packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
             finish()
         }

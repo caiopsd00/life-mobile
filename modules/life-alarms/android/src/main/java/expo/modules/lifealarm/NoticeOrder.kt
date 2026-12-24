@@ -47,6 +47,10 @@ internal fun noticeRankTimes(whens: List<Long>, now: Long): Map<Int, Long> {
     return if (changed.values.all { it >= now - NOTICE_RECENT }) changed else whens.indices.associateWith { now - it }
 }
 
+/** How long a notification still has on screen when it is posted again: until the time that begins its [sortKey], when the alarm rings. */
+internal fun noticeLeft(sortKey: String?, now: Long): Long? =
+    sortKey?.substringBefore(':')?.toLongOrNull()?.let { (it - now).coerceAtLeast(1) }
+
 /** The time of a new notification that goes below the ones of its group with a nearer ring or event, whose times are [nearer]. */
 internal fun noticeTime(nearer: List<Long>, now: Long): Long =
     nearer.minOrNull()?.let { minOf(it - 1, now) }?.takeIf { it >= now - NOTICE_RECENT } ?: now

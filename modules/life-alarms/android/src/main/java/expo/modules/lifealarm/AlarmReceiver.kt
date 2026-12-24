@@ -1,5 +1,6 @@
 package expo.modules.lifealarm
 
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -61,7 +62,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 onPanel { AirDomoWatch.check(context) }
             }
             NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }
-            else -> inBackground {
+            // Blocked in Android's settings, what is armed stays as it is; allowed again, everything is armed as after a restart.
+            else -> if (!intent.getBooleanExtra(NotificationManager.EXTRA_BLOCKED_STATE, false)) inBackground {
                 AlarmQueue.rearm(context)
                 AirDomoWatch.arm(context, 30_000L)
                 if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||

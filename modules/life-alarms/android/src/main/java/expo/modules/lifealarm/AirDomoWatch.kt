@@ -19,6 +19,9 @@ import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
 /** Something the Air Domo panel says waits for the host. [sound]: which alarm calls him, or [NOTICE] for a plain notification. */
@@ -50,6 +53,9 @@ internal object AirDomoWatch {
     private const val CHANNEL = "air-domo"
     /** A broadcast has little time: a panel that does not answer is asked again on the next turn. */
     private const val TIMEOUT = 8_000
+    /** The most one question takes: [TIMEOUT] starts again at each address and at each read. */
+    private const val ANSWER = 15_000L
+    private val asking = ReentrantLock()
     /** Without an answer for this long there is nowhere to solve the case: its alarm waits in silence for the panel to be back. */
     private const val SILENCE = 15 * 60_000L
     private const val ANSWERED = "answeredAt"
@@ -108,21 +114,22 @@ internal object AirDomoWatch {
         }
     }
 
-    /** Nothing of this [kind] waits anymore: its alarm leaves the queue, and stops if it is the one that rings. */
+    /** Nothing of this [kind] waits anymore: its alarm leaves the queue. It stops if it rings; behind another one, the count follows. */
     private fun end(context: Context, kind: String) {
         if (!AlarmQueue.endDomo(context, kind)) return
         Handler(Looper.getMainLooper()).post {
-            val ringing = RingScreen.alarm?.takeIf { it.job.optString(DOMO) == kind } ?: return@post
-            runCatching { context.startService(ringAction(context, SOLVED, ringing)) }
-                .onFailure { Log.w(LOG_TAG, "Não foi possível parar o toque do caso resolvido.", it) }
+            val ringing = RingScreen.alarm ?: return@post
+            runCatching { context.startService(ringAction(context, if (ringing.job.optString(DOMO) == kind) SOLVED else REFRESH, ringing)) }
+                .onFailure { Log.w(LOG_TAG, "Não foi possível atualizar o toque com o caso resolvido.", it) }
         }
     }
 
     /** The open items not told yet. */
     fun fresh(items: List<AttentionItem>, seen: Set<String>) = items.filter { it.id !in seen }
 
-    fun parse(body: String): List<AttentionItem> {
-        val items = JSONObject(body).optJSONArray("items") ?: return emptyList()
+    /** Null when the answer is not the panel's list: only the panel itself says that nothing waits anymore. */
+    fun parse(body: String): List<AttentionItem>? {
+        val items = JSONObject(body).optJSONArray("items") ?: return null
         return (0 until items.length()).mapNotNull { index ->
             val item = items.optJSONObject(index) ?: return@mapNotNull null
             AttentionItem(item.optString("id"), item.optString("name"), item.optString("reason"), item.optString("text"), item.optString("title"),
@@ -130,20 +137,29 @@ internal object AirDomoWatch {
         }
     }
 
-    @Synchronized fun check(context: Context) {
+    /** What the panel at [address] says, or null without a whole answer within [limit], from the search for the address to the last read. */
+    fun ask(address: String, limit: Long = ANSWER): List<AttentionItem>? = runCatching {
+        val connection = URL("$address/api/attention").openConnection() as HttpURLConnection
+        connection.connectTimeout = TIMEOUT
+        connection.readTimeout = TIMEOUT
+        connection.instanceFollowRedirects = false
+        val answer = FutureTask { if (connection.responseCode != 200) null else parse(connection.inputStream.bufferedReader().use { it.readText() }) }
+        thread(name = "air-domo-ask", isDaemon = true) { answer.run() }
+        // Nothing interrupts the search for an address: past the limit its thread is left to end by itself.
+        try { answer.get(limit, TimeUnit.MILLISECONDS) } finally { connection.disconnect() }
+    }.getOrNull()
+
+    /** One question at a time, each with its answer followed. Waiting for the one before has a limit too: a broadcast has little time. */
+    fun check(context: Context) {
+        if (asking.tryLock(ANSWER, TimeUnit.MILLISECONDS)) try { follow(context) } finally { asking.unlock() }
+    }
+
+    private fun follow(context: Context) {
         if (!AlarmSystem.unlocked(context)) return
         val prefs = prefs(context)
         val address = prefs.getString("address", "").orEmpty().trimEnd('/')
         if (address.isEmpty()) return
-        val items = runCatching {
-            val connection = URL("$address/api/attention").openConnection() as HttpURLConnection
-            connection.connectTimeout = TIMEOUT
-            connection.readTimeout = TIMEOUT
-            connection.instanceFollowRedirects = false
-            try {
-                if (connection.responseCode != 200) null else parse(connection.inputStream.bufferedReader().use { it.readText() })
-            } finally { connection.disconnect() }
-        }.getOrNull()
+        val items = ask(address)
         val returned = unreachable(context)
         // Never answered before, the wait counts from the first try.
         if (items != null || !prefs.contains(ANSWERED)) prefs.edit().putLong(ANSWERED, System.currentTimeMillis()).apply()

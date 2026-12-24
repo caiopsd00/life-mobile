@@ -43,14 +43,16 @@ internal object AlarmPresentation {
         }
     }
 
-    /** The texts of one alert created natively, without touching the others. */
+    /** The texts of one alert created natively, without touching the others. It rings even with no room left to keep them. */
     fun add(c: Context, job: JSONObject, title: String, toneUri: String) {
         val saved = read(c).put(keyOf(job), JSONObject().put("title", title).apply { if (toneUri.isNotEmpty()) put("toneUri", toneUri) })
-        check(AlarmStorage.details(c).edit().putString("presentation", saved.toString()).commit())
+        runCatching { check(AlarmStorage.details(c).edit().putString("presentation", saved.toString()).commit()) }
+            .onFailure { AlarmDiagnostics.failure(c, "Gravação do nome do despertador", it) }
     }
 
-    /** The alert as the plan keeps it. */
+    /** The alert as the plan keeps it: of an event, only when it starts. */
     fun strip(job: JSONObject) = JSONObject(job.toString()).apply {
+        eventStart(job).takeIf { it > 0L }?.let { put(EVENT_AT, it) }
         remove("title")
         remove("toneUri")
         remove("reminder")

@@ -20,12 +20,13 @@ internal const val LOG_TAG = "LifeAlarms"
  * queue itself are in [AlarmTurns], which knows nothing about Android.
  */
 internal object AlarmQueue {
-    private const val RETRY = 15_000L
     /** The installation and the device's start whose notifications were already brought back. */
     private const val RESTORED_FOR = "noticesRestoredOnce"
     /** The installation whose event notifications were already brought back. */
     private const val EVENTS_RESTORED_FOR = "eventsRestoredFor"
     private var cached: AlarmTurns? = null
+    /** Whether the service is alive with a turn: after a restart of the phone, or if the process ended, there is none. */
+    private val ringing get() = RingScreen.alarm != null
 
     private fun state(c: Context): AlarmTurns = cached ?: readState(c).also { if (AlarmSystem.unlocked(c)) cached = it }
 
@@ -33,7 +34,7 @@ internal object AlarmQueue {
         val saved = AlarmStorage.plan(c).getString("state", null)
         if (saved != null) return AlarmTurns(JSONObject(saved))
         val oldState = AlarmStorage.plan(c, AlarmStorage.LEGACY).getString("state", null)
-        if (oldState != null) return AlarmTurns(JSONObject(oldState)).also { persist(c, it) }
+        if (oldState != null) return AlarmTurns(JSONObject(oldState)).also { persist(c, it, strict = false) }
         if (!AlarmSystem.unlocked(c)) return AlarmTurns()
         val legacy = AlarmStorage.details(c, AlarmStorage.LEGACY)
         val jobs = objects(JSONArray(legacy.getString("jobs", "[]") ?: "[]"))
@@ -43,15 +44,23 @@ internal object AlarmQueue {
         val initial = AlarmTurns(JSONObject().put("jobs", JSONArray(jobs.map(AlarmPresentation::strip)))
             .put("pauses", JSONObject(legacy.getString("pauses", "{}") ?: "{}")).put("signatures", signatures))
         if (jobs.isNotEmpty()) AlarmPresentation.save(c, jobs)
-        persist(c, initial)
+        persist(c, initial, strict = false)
         return initial
     }
 
-    private fun persist(c: Context, state: AlarmTurns) {
-        if (!AlarmStorage.plan(c).edit().putString("state", state.encode().toString()).commit()) {
-            cached = null
-            error("Não foi possível gravar a fila de alertas.")
-        }
+    /**
+     * Keeps the queue for when the process ends. With no room left, Android still holds the new one in memory, and what rings
+     * goes on with it: silence would be worse. In strict mode whoever asked for the change is told, and nothing of it stays.
+     */
+    private fun persist(c: Context, state: AlarmTurns, strict: Boolean = true) {
+        val plan = AlarmStorage.plan(c)
+        val before = plan.getString("state", null)
+        if (plan.edit().putString("state", state.encode().toString()).commit()) return
+        val error = IllegalStateException("Não foi possível gravar a fila de alertas.")
+        if (!strict) return AlarmDiagnostics.failure(c, "Gravação da fila", error)
+        plan.edit().putString("state", before).apply()
+        cached = null
+        throw error
     }
 
     /** These alerts with the user's own texts back. */
@@ -97,7 +106,7 @@ internal object AlarmQueue {
         val entering = reminders.filter { it.optLong("alarmAt") > now }
             .mapNotNull { state.pendingAlarm(it.getString("id").removeSuffix(":notice"), it.getLong("alarmAt"), snoozed = false)?.getString("id") }.toHashSet()
         val shown = state.enterGroups(now, entering)
-        persist(c, state)
+        persist(c, state, strict = false)
         arm(c, state)
         AlarmNotices.show(c, titled(c, shown), entering)
     }
@@ -149,7 +158,7 @@ internal object AlarmQueue {
         AlarmNotices.removeOldChannel(c)
         state.forgetGroups()
         val shown = state.enterGroups(System.currentTimeMillis())
-        persist(c, state)
+        persist(c, state, strict = false)
         AlarmNotices.show(c, titled(c, shown))
         NoticeGroups.sync(c)
     }
@@ -182,28 +191,22 @@ internal object AlarmQueue {
         val manager = c.getSystemService(AlarmManager::class.java)
         val now = System.currentTimeMillis()
         val status = AlarmSystem.status(c)
+        val unlocked = AlarmSystem.unlocked(c)
         // In strict mode the first refusal is reported, but only after every mode was armed or cleared.
         var failure: SecurityException? = null
         for (mode in listOf(ALARM, REMINDER)) {
             val intent = operation(c, mode)
             // The notifications also change with the clock: a postponed alarm comes 2 hours before, and each one changes groups.
             val regroup = if (mode == REMINDER) state.nextGroupChange(now) else null
-            val pending = state.waiting(mode)
-            val active = pending.firstOrNull { it.has(RING_UNTIL) }
-            val recovery = when {
-                active?.optBoolean(PRESENTED) == true -> active.getLong(RING_UNTIL).coerceAtLeast(now + RETRY)
-                pending.isNotEmpty() -> now + RETRY
-                else -> Long.MAX_VALUE
-            }
-            val scheduled = state.jobs.asSequence().filter { it.getString("mode") == mode && !it.optBoolean(AWAITING) }
-                .map { it.getLong("at") }.filter { it >= now - MAX_DELAY }.minOrNull()
+            val scheduled = state.nextDue(mode, now, unlocked)
+            val retry = state.retryAt(mode, now, ringing)
             val retryIntent = operation(c, mode, recovery = true)
             val enabled = status["notifications"] == true && status[if (mode == ALARM) "alarmChannel" else "reminderChannel"] == true
             val canExact = AlarmSystem.exact(manager)
             try {
                 val allowed = enabled && (mode != ALARM || canExact)
                 if (mode == ALARM && !allowed) AlarmDiagnostics.armed(c, null)
-                if (strict && !allowed && (scheduled != null || pending.isNotEmpty())) {
+                if (strict && !allowed && (scheduled != null || retry != null)) {
                     val refused = SecurityException("O Android não permite armar este alerta.")
                     if (mode == ALARM) AlarmDiagnostics.failure(c, "Agendamento", refused)
                     failure = failure ?: refused
@@ -220,9 +223,9 @@ internal object AlarmQueue {
                     } else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
                     else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
                 }
-                if (recovery == Long.MAX_VALUE || !allowed) manager.cancel(retryIntent)
-                else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, recovery, retryIntent)
-                else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, recovery, retryIntent)
+                if (retry == null || !allowed) manager.cancel(retryIntent)
+                else if (canExact) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, retry, retryIntent)
+                else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, retry, retryIntent)
             } catch (error: SecurityException) {
                 if (mode == ALARM) AlarmDiagnostics.failure(c, "Agendamento", error)
                 if (strict) failure = failure ?: error
@@ -234,8 +237,10 @@ internal object AlarmQueue {
 
     @Synchronized fun collect(c: Context, mode: String): List<JSONObject> {
         val state = state(c)
-        if (state.collect(mode, System.currentTimeMillis())) persist(c, state)
+        val changed = state.collect(mode, System.currentTimeMillis(), ringing, AlarmSystem.unlocked(c))
+        if (changed) persist(c, state, strict = false)
         arm(c, state)
+        if (changed && mode == ALARM) AlarmNotices.reconcile(c, state)
         return titled(c, state.waiting(mode))
     }
 
@@ -245,26 +250,26 @@ internal object AlarmQueue {
     @Synchronized fun next(c: Context): RingingAlarm? {
         val state = state(c)
         val now = System.currentTimeMillis()
-        val collected = state.collect(ALARM, now)
+        val collected = state.collect(ALARM, now, ringing)
         val job = state.selectAlarm(now)
-        if (collected || job != null) persist(c, state)
-        if (job == null) { arm(c, state); return null }
+        if (collected || job != null) persist(c, state, strict = false)
         arm(c, state)
-        AlarmNotices.cancel(c, job.getString("id"), job.getLong("at"), job.optBoolean("snoozed"))
-        return RingingAlarm(titled(c, listOf(job)).single())
+        return job?.let { RingingAlarm(titled(c, listOf(it)).single()) }
     }
 
+    /** The alarm rings and has its notification: the notices of it and of the ones now behind it leave. */
     @Synchronized fun presented(c: Context, job: JSONObject) {
         val state = state(c)
         if (!state.presented(job)) return
-        persist(c, state)
+        persist(c, state, strict = false)
         arm(c, state)
+        AlarmNotices.reconcile(c, state)
     }
 
     @Synchronized fun finish(c: Context, job: JSONObject, snooze: Boolean = false, chosen: Int? = null): AlarmFinish? {
         val state = state(c)
         val finished = state.finish(job, System.currentTimeMillis(), snooze, chosen) ?: return null
-        settle(c, state)
+        settle(c, state, strict = false)
         return finished
     }
 
@@ -276,7 +281,7 @@ internal object AlarmQueue {
         val state = state(c)
         val finished = state.snoozeAll(job, System.currentTimeMillis(), everyTone, chosen)
         if (finished.isEmpty()) return finished
-        settle(c, state)
+        settle(c, state, strict = false)
         val saved = AlarmPresentation.read(c)
         return finished.map { turn -> turn.copy(job = turn.job?.let { AlarmPresentation.restore(it, saved) }) }
     }
@@ -311,7 +316,7 @@ internal object AlarmQueue {
      */
     @Synchronized fun callDomo(c: Context, kind: String, title: String, now: Boolean) {
         val state = state(c)
-        val kept = state.domo(kind)
+        val kept = state.domo(kind, System.currentTimeMillis())
         if (!now && kept != null) {
             if (!AlarmSystem.unlocked(c) || titled(c, listOf(kept)).single().optString("title") == title) return
             AlarmPresentation.add(c, kept, title, "")
@@ -320,22 +325,22 @@ internal object AlarmQueue {
         }
         val job = state.ringDomo(kind, System.currentTimeMillis())
         if (AlarmSystem.unlocked(c)) AlarmPresentation.add(c, job, title, "")
-        settle(c, state)
+        settle(c, state, strict = false)
     }
 
     @Synchronized fun endDomo(c: Context, kind: String): Boolean {
         val state = state(c)
         if (!state.endDomo(kind)) return false
-        settle(c, state)
+        settle(c, state, strict = false)
         return true
     }
 
     @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()
 
     /** After a change in the queue: an alarm that entered a group, as when it snoozed, shows that whole group. */
-    private fun settle(c: Context, state: AlarmTurns) {
+    private fun settle(c: Context, state: AlarmTurns, strict: Boolean = true) {
         val shown = state.enterGroups(System.currentTimeMillis())
-        persist(c, state)
+        persist(c, state, strict)
         arm(c, state)
         followQueueNotice(c, state)
         AlarmNotices.reconcile(c, state)
@@ -431,7 +436,7 @@ internal object AlarmQueue {
     @Synchronized fun finishReminders(c: Context, jobs: List<JSONObject>) {
         val state = state(c)
         if (!state.finishReminders(jobs, System.currentTimeMillis())) return
-        persist(c, state)
+        persist(c, state, strict = false)
         arm(c, state)
     }
 

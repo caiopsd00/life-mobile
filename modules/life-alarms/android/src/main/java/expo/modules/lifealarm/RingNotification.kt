@@ -64,6 +64,8 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
         }
         return builder.setSmallIcon(R.drawable.life_notification).setContentTitle(withQueue("Despertador · Life", waiting))
             .setColor(RingColors.LIME).setOnlyAlertOnce(true).setFullScreenIntent(automatic, true).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(case ?: tapped)
+            // Since Android 14 an unlocked phone lets the user swipe even this one away: it comes back, as the sound goes on.
+            .setDeleteIntent(service(REFRESH))
             .apply { for ((label, intent) in actions) addAction(Notification.Action.Builder(null, label, intent).build()) }
     }
     // When personal content is hidden, keep the two controls on the

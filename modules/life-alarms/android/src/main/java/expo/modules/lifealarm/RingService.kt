@@ -118,7 +118,7 @@ class RingService : Service() {
         // presentation or persistence error must not kill a ringing turn.
         val id = notificationId++
         // An alarm with its own tone, or one of the panel, always rings with it, even after an action on another alarm.
-        val quiet = quietQueue && !needsAction(alarm.job)
+        val quiet = onlyVibrates(alarm.job, quietQueue)
         if (quiet) AlarmDiagnostics.note(this, "Fila em silêncio após uma ação: só vibração")
         sound.start(alarm, quiet)
         runCatching {
@@ -156,6 +156,12 @@ class RingService : Service() {
         runCatching { AlarmQueue.presented(this, alarm.job) }
             .onFailure { AlarmDiagnostics.failure(this, "Registro do toque na fila", it) }
     }
+
+    /** The notification and the screen of the [alarm] that rings, with the queue as it is now. A failure here never stops the ring. */
+    private fun refresh(alarm: RingingAlarm) = runCatching {
+        AlarmSystem.notify(this).notify(ringNotificationId, notification(alarm))
+        RingScreen.refresh()
+    }.onFailure { AlarmDiagnostics.failure(this, "Notificação do toque", it) }
 
     private fun record(alarm: RingingAlarm, snoozed: Boolean = true) {
         // What the panel asked for is seen in the panel, not in the list of the alarms.
@@ -267,16 +273,16 @@ class RingService : Service() {
                         startNext("Resolvido" to alarm.title)
                     }
                 }
-                else -> if (current == null) startNext()
+                else -> {
+                    val alarm = current
+                    if (alarm == null) startNext()
+                    else if (intent?.action == REFRESH) refresh(alarm)
                     else if (intent?.action == RESUME_RINGING) {
                         AlarmQueue.collect(this, ALARM)
                         // Another alarm joined the one that rings: its notification counts it and offers to snooze them all.
-                        val alarm = current
-                        if (alarm != null && queued() != notifiedQueue) {
-                            AlarmSystem.notify(this).notify(ringNotificationId, notification(alarm))
-                            RingScreen.refresh()
-                        }
+                        if (queued() != notifiedQueue) refresh(alarm)
                     }
+                }
             }
             return START_STICKY
         } catch (error: RuntimeException) {

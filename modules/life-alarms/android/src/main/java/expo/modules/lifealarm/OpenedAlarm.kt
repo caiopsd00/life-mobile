@@ -22,7 +22,10 @@ internal object OpenedAlarm {
             .setData(Uri.Builder().scheme("life-alarm").authority("open").appendPath(notice).build()),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    fun tapped(context: Context, source: String) = store(context).edit().putString(SOURCE, source).apply()
+    /** Before the first unlock there is nowhere to keep it, and asking for the storage would end the process. */
+    fun tapped(context: Context, source: String) {
+        if (AlarmSystem.unlocked(context)) store(context).edit().putString(SOURCE, source).apply()
+    }
 
     /** The tapped alarm, once. */
     @Synchronized fun take(context: Context): String? {

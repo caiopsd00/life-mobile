@@ -2,9 +2,12 @@ package expo.modules.lifealarm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.concurrent.thread
 
 private fun alarm(id: String, at: Long) = JSONObject().put("id", id).put("source", id).put("at", at).put("mode", "alarm")
 
@@ -176,6 +179,9 @@ fun main() {
     check(checkNotNull(queue.selectAlarm(30_000L)).getString("source") == "music")
     check(queue.snoozeAll(checkNotNull(queue.selectAlarm(30_000L)), 31_000L).isEmpty())
     check(queue.waiting(ALARM).map { it.getString("source") } == listOf("music"))
+    // After an action on one alarm the rest of the queue only vibrates, except the ones that need an action on the screen.
+    check(onlyVibrates(ringing, true) && !onlyVibrates(ringing, false))
+    check(!onlyVibrates(queue.waiting(ALARM).single(), true) && !onlyVibrates(alarm("panel", 0L).put(DOMO, DOMO_APPROVE), true))
     println("Volume e toque diferente OK")
     // The gesture on the screen snoozes the whole queue, also the custom tone; the list waits for the OK.
     queue.collect(ALARM, 11 * minute)
@@ -261,6 +267,17 @@ fun main() {
     // The day of the moved ring was dismissed: only it goes. The signature alone, as when the time changed, takes both.
     check(changed(verdicts(7 * hour to true, 31 * hour to false)).snoozes(7 * hour).map { it.getLong("at") } == listOf(7 * hour + 10 * minute))
     check(changed(JSONObject()).snoozes(7 * hour).isEmpty() && changed(JSONObject(), "v1").snoozes(7 * hour).size == 2)
+    // Another sound or length keeps the signature: a ring that waits follows its alarm at once, and one that rings goes on as it began.
+    val tuned = AlarmTurns()
+    fun pills(sound: String, minutes: Int) = listOf(7 * hour, 31 * hour, 55 * hour).map { alarm("pill:$it", it).put("source", "pill").put("sound", sound).put("ringMinutes", minutes) }
+    tuned.replace(pills("silent", 5).onEach { it.put("noticeLead", 60) }, laterSources, JSONObject(), 0L, 0L)
+    tuned.collect(ALARM, 7 * hour)
+    check(tuned.selectAlarm(7 * hour) != null && tuned.move("pill", 31 * hour, 33 * hour, 7 * hour))
+    val waited = tuned.snoozes(7 * hour).single().getString("id")
+    tuned.replace(pills("default", 20), laterSources, JSONObject(), 7 * hour + minute, 0L)
+    check(tuned.snoozes(7 * hour).single().run { getString("sound") == "default" && getInt("ringMinutes") == 20 && !has("noticeLead") &&
+        getString("id") == waited && getLong("at") == 33 * hour && getLong(POSTPONED) == 31 * hour })
+    check(tuned.waiting(ALARM).single().run { getString("sound") == "silent" && getInt("ringMinutes") == 5 })
     println("Próximo despertador deslocado OK")
     // "Reativar hoje": one that is off rings once more, snoozes as any other and, once turned off, leaves nothing behind.
     val again = AlarmTurns()
@@ -280,6 +297,35 @@ fun main() {
     again.replace(emptyList(), JSONObject().put("gym", "v1"), JSONObject(), 11 * hour, 0L)
     check(again.snoozes(11 * hour).isEmpty())
     println("Reativar hoje OK")
+    // The phone was off from before 7:00 to 7:35: the alarm of 7:00 and its notice are lost, but a reminder matters until its event starts.
+    fun reminder(id: String, at: Long) = alarm(id, at).put("mode", REMINDER)
+    val visit = AlarmPresentation.strip(reminder("visit", 7 * hour).put("title", "Visita").put("reminder", JSONObject().put("start", 8 * hour)))
+    check(visit.getLong(EVENT_AT) == 8 * hour && !visit.has("title") && !visit.has("reminder"))
+    val lateSources = JSONObject().put("pill", "v1").put("gym", "v1").put("visit", "v1").put("begun", "v1").put("old", "v1")
+    val late = AlarmTurns()
+    late.replace(listOf(alarm("pill", 7 * hour), alarm("gym", 8 * hour), visit, reminder("begun", 7 * hour).put(EVENT_AT, 7 * hour + minute),
+        // From a plan of before, without the start of the event, and the notice of an alarm.
+        reminder("old", 7 * hour), reminder("gym:notice", 7 * hour).put("source", "gym").put("alarmAt", 8 * hour)), lateSources, JSONObject(), 0L, 0L)
+    val back = 7 * hour + 35 * minute
+    check(late.nextDue(ALARM, 0L) == 7 * hour && late.nextDue(ALARM, 7 * hour + 30 * minute) == 7 * hour && late.nextDue(ALARM, back) == 8 * hour)
+    // Before the first unlock there is no title: it waits for it, and nothing wakes the phone in vain.
+    check(late.nextDue(REMINDER, back, unlocked = false) == null && late.collect(REMINDER, back, unlocked = false) && late.waiting(REMINDER).isEmpty())
+    late.replace(emptyList(), lateSources, JSONObject(), back, 0L)
+    check(AlarmTurns(JSONObject(late.encode().toString())).run { collect(REMINDER, 8 * hour) && jobs.isEmpty() })
+    check(late.nextDue(REMINDER, back) == 7 * hour && late.collect(REMINDER, back) && late.waiting(REMINDER).single().getString("id") == "visit")
+    check(late.nextDue(REMINDER, back) == null && late.retryAt(REMINDER, back, ringing = true) == back + 15_000L)
+    // It restarted in the middle of a ring: with nothing ringing it goes on in seconds, not at the end of the turn. On again long
+    // after, that queue is lost as any late alarm, except the panel's. While it rings, a change of the clock takes nothing.
+    val cut = AlarmTurns()
+    cut.replace(listOf(alarm("pill", 7 * hour), alarm("gym", 7 * hour)), lateSources, JSONObject(), 0L, 0L)
+    cut.ringDomo(DOMO_APPROVE, 7 * hour)
+    cut.collect(ALARM, 7 * hour)
+    check(cut.presented(checkNotNull(cut.selectAlarm(7 * hour))) && cut.nextDue(ALARM, 7 * hour) == null)
+    val restart = 7 * hour + minute
+    check(cut.retryAt(ALARM, restart, ringing = true) == 7 * hour + 5 * minute && cut.retryAt(ALARM, restart, ringing = false) == restart + 15_000L)
+    check(!cut.collect(ALARM, back, ringing = false) && !cut.collect(ALARM, 13 * hour, ringing = true) && cut.waiting(ALARM).size == 3)
+    check(cut.collect(ALARM, back + 1, ringing = false) && cut.waiting(ALARM).single().let(::domoAlarm))
+    println("Celular desligado, reiniciado e próximo horário a armar OK")
     // Postponed alarms leave the upcoming ones and wait in order.
     val bundles = AlarmTurns()
     val bundleSources = JSONObject().put("late", "v1").put("soon", "v1").put("far", "v1").put("meeting", "v1").put("holiday", "v1")
@@ -334,6 +380,8 @@ fun main() {
     val restarted = AlarmTurns(JSONObject(shade.encode().toString()))
     check(restarted.enterGroups(clock(21, 51)).isEmpty())
     check(ids(restarted.enterGroups(clock(21, 59))) == listOf("movie") && restarted.enterGroups(clock(21, 59)).isEmpty())
+    // One in the queue is no longer to come: its notice, whose "Dispensar" does nothing then, leaves.
+    check(AlarmTurns(JSONObject(shade.encode().toString())).run { collect(ALARM, clock(21, 52)) && "cookie" !in ids(ahead(clock(21, 51))) && "movie" in ids(ahead(clock(21, 51))) })
     // The ones of the next day come at 8:00, in the order of their own times, and change groups at 9:30.
     check(restarted.dismissWaiting("cookie", clock(21, 52), night) && restarted.dismissWaiting("movie", clock(22, 29), night))
     check(restarted.nextGroupChange(clock(23, 0)) == clock(32, 0))
@@ -370,6 +418,9 @@ fun main() {
         check(noticeRankTimes(after, clock).isEmpty())
     }
     check(noticeTime(emptyList(), clock) == clock && noticeTime(listOf(clock - 5, clock - 9), clock) == clock - 10 && noticeTime(listOf(old), clock) == clock)
+    // Posted again, a notice stays only until its alarm rings: Android counts its time from that moment.
+    val sorted = listOf(clock + 5 * minute, clock).joinToString(":") { it.toString().padStart(15, '0') }
+    check(noticeLeft(sorted, clock) == 5 * minute && noticeLeft(sorted, clock + hour) == 1L && noticeLeft(null, clock) == null && noticeLeft("", clock) == null)
     println("Grupos de notificações completos OK")
     // Event notification buttons: create, show as existing, ring natively, and hand over to the app's plan.
     val day = 10 * hour
@@ -455,11 +506,32 @@ fun main() {
     // Something else arrived during the snooze: it rings now. Solved or archived on the panel, it ends, also while it rings.
     check(domo.ringDomo(DOMO_APPROVE, 400_000L).getLong("at") == 400_000L && domo.jobs.count(::domoAlarm) == 1)
     domo.collect(ALARM, 400_000L)
-    check(domoAlarm(checkNotNull(domo.selectAlarm(400_000L))) && domo.domo(DOMO_APPROVE) != null)
+    // In the queue or ringing it is never lost; asked for while Android armed nothing, after 30 minutes it is, and it is asked for again.
+    check(domoAlarm(checkNotNull(domo.selectAlarm(400_000L))) && domo.domo(DOMO_APPROVE, 400_000L + hour) != null)
+    val unheard = AlarmTurns().apply { ringDomo(DOMO_PAYMENT, 0L) }
+    check(unheard.domo(DOMO_PAYMENT, 30 * minute) != null && unheard.domo(DOMO_PAYMENT, 31 * minute) == null)
+    check(unheard.ringDomo(DOMO_PAYMENT, 31 * minute).getLong("at") == 31 * minute && unheard.jobs.size == 1 && unheard.nextDue(ALARM, 31 * minute) == 31 * minute)
     check(domo.endDomo(DOMO_APPROVE) && domo.jobs.none(::domoAlarm) && domo.selectAlarm(400_000L) == null && domo.dismissals().isEmpty())
-    val waiting = AirDomoWatch.parse("""{"items":[{"id":"a","name":"Maria Air Domo 16-18/12","reason":"r","text":"t","title":"Resposta pronta","sound":"aprovar"},{"id":"b","name":"Bia","sound":"outro"},{"name":"sem id"}]}""")
+    val waiting = checkNotNull(AirDomoWatch.parse("""{"items":[{"id":"a","name":"Maria Air Domo 16-18/12","reason":"r","text":"t","title":"Resposta pronta","sound":"aprovar"},{"id":"b","name":"Bia","sound":"outro"},{"name":"sem id"}]}"""))
     check(waiting.map { it.sound } == listOf(DOMO_APPROVE, AttentionItem.NOTICE))
     check(domoTitle(waiting.take(1)) == "Resposta pronta · Maria" && domoTitle(waiting) == "Air Domo · 2 esperam você")
+    // Only the panel's own empty list ends the alarms: another answer counts as none, and so does one that never finishes.
+    check(AirDomoWatch.parse("""{"items":[]}""") == emptyList<AttentionItem>() && listOf("{}", """{"ok":true}""", """{"items":null}""").all { AirDomoWatch.parse(it) == null })
+    ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { panel ->
+        fun answer(text: String) = panel.accept().apply {
+            getInputStream().bufferedReader().run { while (!readLine().isNullOrEmpty()) Unit }
+            getOutputStream().write("HTTP/1.1 200 OK\r\n$text".toByteArray())
+        }
+        thread(isDaemon = true) { runCatching {
+            answer("Connection: close\r\n\r\n{\"items\":[]}").close()
+            val slow = answer("X-Slow: ").getOutputStream()
+            while (true) { slow.write(120); Thread.sleep(50) }
+        } }
+        val address = "http://127.0.0.1:${panel.localPort}"
+        check(AirDomoWatch.ask(address) == emptyList<AttentionItem>())
+        val began = System.nanoTime()
+        check(AirDomoWatch.ask(address, limit = 500L) == null && System.nanoTime() - began < 5_000_000_000L)
+    }
     println("Despertador do Air Domo OK")
     println("Fila persistente: recuperação, ordem, soneca, deduplicação e lembretes em lote OK")
 }

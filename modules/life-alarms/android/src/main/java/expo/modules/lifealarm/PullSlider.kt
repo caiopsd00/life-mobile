@@ -180,7 +180,8 @@ internal class PullSlider(context: Context) : View(context) {
         if (done) return
         done = true
         performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
-        moveTo(1f, back = false) { onPull?.invoke() }
+        // Taken now: when the handle arrives, this may already be the action of the next alarm.
+        moveTo(1f, back = false, after = onPull)
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
