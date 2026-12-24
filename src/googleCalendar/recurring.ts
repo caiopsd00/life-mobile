@@ -146,6 +146,11 @@ function movedDays(line: string, days: number, start: DateTime) {
     moved = withPart(moved, 'BYDAY', byDay.split(',').map(item => item.replace(/^([+-]?\d+)?(\w\w)$/, (_, week: string | undefined, day: string) =>
       `${week ? nth(week) : ''}${weekday(day)}`)).join(','));
   }
+  // Every 2 weeks on Monday and Friday: the week that counts moves too, or the days would fall in different ones.
+  if (byDay?.includes(',') && Number(rulePart(line, 'INTERVAL') ?? 1) > 1 && /^WEEKLY$/i.test(rulePart(line, 'FREQ') ?? '')) {
+    const week = rulePart(line, 'WKST');
+    moved = week ? withPart(moved, 'WKST', weekday(week)) : `${moved};WKST=${weekday('MO')}`;
+  }
   if (byMonthDay) moved = withPart(moved, 'BYMONTHDAY', start.day);
   if (byMonth) moved = withPart(moved, 'BYMONTH', start.month);
   return moved;

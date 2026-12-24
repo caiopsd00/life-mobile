@@ -72,4 +72,6 @@ export type GooglePushJob = { entryId: string; eventId: string;
     attendeesOmitted?: boolean;
   };
   /** The change this request was made from, to tell whether the user changed the event again before Google answered. */
-  change: string; notify?: boolean };
+  change: string; notify?: boolean;
+  /** The occurrences Google keeps apart that have to go before their series, whose new time would change Google's name for them. */
+  after?: string[] };

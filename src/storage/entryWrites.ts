@@ -1,5 +1,6 @@
 import type * as SQLite from 'expo-sqlite';
 import { importedTimingChanged } from '../model/icalSchedule';
+import { mergedGoogleEdit } from '../googleCalendar/update';
 import type { Entry } from '../model';
 import { moveException } from '../model/recurringEvents';
 import { write, writeTransaction } from './connection';
@@ -10,7 +11,11 @@ import { changedInSync } from './googleEventRows';
 
 /** Saves a record; for a Google event, resolves to whether a change now waits to be sent to Google. */
 export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
-  if (e.googleSource || e.googlePending) return writeTransaction(db => writeEntry(db, e));
+  if (e.googleSource || e.googlePending) return writeTransaction(async db => {
+    // The event can have changed since it was opened: only what the user changed goes over it.
+    const current = original?.id === e.id ? await readEntry(db, e.id) : undefined;
+    return writeEntry(db, current ? mergedGoogleEdit(current, original!, e) : e);
+  });
   if (original?.icalSeries && (!e.icalSeries || importedTimingChanged(original, e) || original.calendarId !== e.calendarId)) {
     return writeTransaction(async transaction => {
       await writeEntry(transaction, e);

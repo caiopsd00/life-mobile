@@ -36,7 +36,9 @@ export const removeGoogleEvent = (entryId: string, action?: RecurringAction, not
   for (const [index, plan] of plans.entries()) {
     try {
       if (plan.recurrence) {
-        const series = await patchGoogleEvent(accessToken, plan.sourceId, plan.eventId, { recurrence: plan.recurrence }, notify);
+        const end = () => patchGoogleEvent(accessToken, plan.sourceId, plan.eventId, { recurrence: plan.recurrence }, notify);
+        // Without an answer the series may have ended already, with the occurrences changed on their own after it left behind.
+        const series = await end().catch(error => { if (error instanceof GoogleCalendarHttpError) throw error; return end(); });
         // The series already ended in Google. If this cleaning stops halfway, the next sync finishes it.
         const cleaned = await dropStrandedOccurrences(accessToken, plan.sourceId, series).then(() => true, () => false);
         await db.finishGoogleDeletion(plan, series, cleaned);

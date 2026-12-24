@@ -2,7 +2,7 @@ import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { alarmGroupNames } from '../alarms/alarmGroups';
 import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
-import { dayKey, type Entry, legacyEntry } from '../model';
+import { dayKey, type Entry, legacyEntry, type RecurrencePoint } from '../model';
 import { uiSlice } from '../shared/uiSlice';
 import {
   alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
@@ -123,6 +123,12 @@ export async function loadEntryContext(id: string): Promise<EntryContext> {
   )`, id, id);
   const entry = items.find(item => item.id === id);
   return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
+}
+
+/** The occurrence kept apart from a series that started at this original point. */
+export async function findOccurrence(seriesId: string, point: RecurrencePoint | undefined): Promise<Entry | undefined> {
+  if (point === undefined) return;
+  return (await queryEntries(`${entrySelect} WHERE ${entryParent} = ?`, seriesId)).find(item => item.recurrenceId === point);
 }
 
 export async function hasUnassignedEntries(alarmsOnly: boolean) {

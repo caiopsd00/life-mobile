@@ -10,7 +10,7 @@ import { deleteEntryRow, parseEntry, readSeries, sameRecord, updateEntryBody } f
 import { googleWriteAccess } from './googleAccess';
 import { changedInSync, deleteGoogleEvent, readGoogleEvent, saveGoogleEvent, storedGoogleEvent, updateGoogleEvent } from './googleEventRows';
 import { withoutOccurrences } from './googleWaiting';
-import { drawnPoint, googleStartMs, pointMs, rulesAhead, seriesStart } from './seriesPoints';
+import { drawnPoint, googleStartMs, pointMs, rulesAhead, startsSeries } from './seriesPoints';
 
 /**
  * What deleting a Google event takes, decided in the Life before asking Google: the whole event or series, one
@@ -41,7 +41,7 @@ export async function planGoogleDeletion(entryId: string, action?: RecurringActi
   const seriesPart = { ...base, seriesId: series.id, seriesEventId: series.googleEventId!, cut };
   if (action.scope === 'this') return { ...seriesPart, eventId: googleInstanceId(series.googleEventId!, cut), scope: 'this' };
   // From the first occurrence on, the whole series goes.
-  if (pointMs(cut) <= pointMs(seriesStart(series))) return all;
+  if (startsSeries(series, cut)) return all;
   const { remote } = await storedGoogleEvent(db, series.googleSource!, series.googleEventId);
   if (!remote?.recurrence?.length || !remote.start) throw changedInSync();
   assertOrganizes(remote, [base.email, series.googleSource]);

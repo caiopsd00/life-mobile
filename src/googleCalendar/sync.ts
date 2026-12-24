@@ -83,6 +83,8 @@ type SyncRun = {
   problems: Map<string, string>;
   unsent: Map<string, string>;
   changed: boolean;
+  /** The agendas where a whole series has just moved in Google. */
+  moved: Set<string>;
   /** Google's event colors, read once and only if an event uses them. */
   colors: (credential: Credential) => ReturnType<typeof listGoogleEventColors>;
 };
@@ -95,7 +97,7 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
   const sources = await db.listGoogleSources();
   let colors: ReturnType<typeof listGoogleEventColors> | undefined;
   const run: SyncRun = { accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), readers: new Map(), writers: new Map(),
-    primaryAccounts: new Map(), problems: new Map(), unsent: new Map(), changed: false,
+    primaryAccounts: new Map(), problems: new Map(), unsent: new Map(), changed: false, moved: new Set(),
     colors: credential => colors ??= listGoogleEventColors(credential.accessToken).catch(() => ({})) };
 
   for (const account of accounts) {
@@ -245,7 +247,7 @@ async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Acce
       credentials.set(email, credential);
       const reachable = await sendEach(creations.map(job => () => sendCreation(run, calendar, writer, credential.accessToken, job)));
       // Only now: a new event can have been changed on its way, and a split series ends once its new part is there.
-      if (reachable) await sendEach((await db.listGooglePushJobs(calendar.id)).map(job => () => sendChange(run, calendar.id, credential, job)));
+      if (reachable) await sendChanges(run, calendar.id, credential);
     } catch (error) {
       run.unsent.set(email, creationError(error));
     }
@@ -253,6 +255,31 @@ async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Acce
   // What Google refused only goes out after the user looks at it, so it is said for as long as it is there.
   const refused = await db.refusedByGoogle(calendar.id);
   if (refused && !run.unsent.has(email)) run.unsent.set(email, refusedText[refused]);
+}
+
+/** Sends the changes of an agenda; the ones about occurrences that Google draws from a changed series go after it. */
+async function sendChanges(run: SyncRun, calendarId: string, credential: Credential) {
+  const tried = new Set<string>();
+  const waiting = new Set<string>();
+  const send = async (job: PushJob) => {
+    tried.add(job.entryId);
+    // With its new time, Google would no longer know by that name the occurrences that did not go yet.
+    if (job.after?.some(id => waiting.has(id))) return;
+    const failure = await sendChange(run, calendarId, credential, job);
+    if (failure && !pushError(failure).blocked) waiting.add(job.entryId);
+    return failure;
+  };
+  for (let reachable = true; reachable;) {
+    const jobs = (await db.listGooglePushJobs(calendarId)).filter(job => !tried.has(job.entryId));
+    if (!jobs.length) break;
+    reachable = await sendEach(jobs.map(job => () => send(job)));
+  }
+  // Google takes the occurrences kept apart, or deleted, along with their series: until they are read, the Life would draw them twice.
+  const reader = run.readers.get(calendarId);
+  if (!run.moved.delete(calendarId) || !reader) return;
+  const source = (await db.listGoogleSources()).find(item => item.id === calendarId);
+  if (source) run.previous.set(calendarId, source);
+  await readAgenda(run, reader);
 }
 
 const refusedText = { creation: 'Há um evento do Life que não pôde ser enviado.', change: 'Há uma alteração do Life que o Google não aceitou.' };
@@ -273,6 +300,7 @@ async function sendEach(jobs: (() => Promise<unknown>)[]) {
   return true;
 }
 
+type PushJob = Awaited<ReturnType<typeof db.listGooglePushJobs>>[number];
 type CreateJob = Awaited<ReturnType<typeof db.listGoogleCreateJobs>>[number];
 
 /** Why a commitment cannot go to this agenda with this account; `notify` when the account's status in the Life shows it too. */
@@ -319,7 +347,7 @@ async function sendCreation(run: SyncRun, calendar: GoogleCalendar, writer: Acce
 }
 
 /** Sends the fields changed in the Life for an event that already exists in Google, or notes on it why they still wait; the failure is returned. */
-async function sendChange(run: SyncRun, calendarId: string, { email, accessToken }: Credential, job: Awaited<ReturnType<typeof db.listGooglePushJobs>>[number]) {
+async function sendChange(run: SyncRun, calendarId: string, { email, accessToken }: Credential, job: PushJob) {
   let arrived = false;
   try {
     const event = await patchGoogleEvent(accessToken, calendarId, job.eventId, job.body, job.notify);
@@ -327,6 +355,7 @@ async function sendChange(run: SyncRun, calendarId: string, { email, accessToken
     // The change only ends after this cleaning: if it stops halfway, the next sync sends the change again and finishes it.
     if (job.body.recurrence) await dropStrandedOccurrences(accessToken, calendarId, event);
     await db.completeGooglePush(calendarId, job, event);
+    if (job.body.start && event.recurrence?.length) run.moved.add(calendarId);
     run.changed = true;
   } catch (error) {
     const { problem, blocked } = pushError(error);

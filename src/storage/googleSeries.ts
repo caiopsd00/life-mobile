@@ -18,7 +18,7 @@ import { queueCreation } from './googleCreations';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync, storedGoogleEvent } from './googleEventRows';
 import { withoutOccurrences } from './googleWaiting';
-import { drawnPoint, googleStartMs, pointMs, rulesAhead, seriesStart } from './seriesPoints';
+import { drawnPoint, googleStartMs, pointMs, rulesAhead, startsSeries } from './seriesPoints';
 
 /** A Google series open for a change, checked against what the screen showed. */
 type OpenSeries = {
@@ -48,7 +48,7 @@ export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: Recu
   // From the first occurrence, "this and following" is the whole series, and a change that exists only in the Life
   // (alarms, Timeline, status) does not split the series in Google: both change the series itself. A guest cannot
   // split the organizer's series either: the change then goes to the user's settings on all of it.
-  if (scope === 'all' || scope === 'following' && (blocked || cut !== undefined && pointMs(cut) <= pointMs(seriesStart(series))
+  if (scope === 'all' || scope === 'following' && (blocked || cut !== undefined && startsSeries(series, cut)
     || !editReachesGoogle(shownOccurrence(open), edited, true))) return changeWholeSeries(open);
   if (cut === undefined) throw new Error('Abra a ocorrência que você quer alterar.');
   if (scope === 'this') {

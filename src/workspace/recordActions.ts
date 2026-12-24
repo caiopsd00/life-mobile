@@ -3,6 +3,7 @@ import { readPanelAddress } from '../airDomo/addressStore';
 import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';
 import { entryEditBlock } from '../googleCalendar/rights';
+import { withSeriesInGoogle } from '../googleCalendar/seriesFirst';
 import { stopGoogleCreation } from '../googleCalendar/sync';
 import { withoutEdit } from '../googleCalendar/update';
 import { editImportedTiming } from '../model/icalSchedule';
@@ -28,7 +29,10 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
   /** Changes a series; deleting part of a Google series goes to Google first. */
   const changeSeries = (action: RecurringAction, done?: () => Promise<void>) => write(async () => {
     if (action.scope === 'following' && action.newId) seriesContinued(action.series.id, action.newId);
-    if (!action.edited && action.series.googleSource) await removeGoogleEvent(action.original.id, action, action.notify);
+    if (!action.edited && action.series.googleSource) {
+      const current = await withSeriesInGoogle(action);
+      await removeGoogleEvent(current.original.id, current, action.notify);
+    }
     else if (await db.changeRecurringEvent(action)) sendOutbox();
     await done?.();
   });

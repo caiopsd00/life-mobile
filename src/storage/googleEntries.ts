@@ -2,16 +2,17 @@ import type * as SQLite from 'expo-sqlite';
 import type { GoogleEvent, GooglePush, GooglePushJob, GoogleReminder } from '../googleCalendar/types';
 import { changedCreation, type GoogleCreateBody, type GoogleCreationLink } from '../googleCalendar/create';
 import { keepLocalGooglePreferences, projectGoogleCalendar } from '../googleCalendar/projection';
-import { movedRule } from '../googleCalendar/recurring';
+import { googleInstanceId, googleOccurrenceEntryId, movedRule } from '../googleCalendar/recurring';
 import { googleEditBlock } from '../googleCalendar/rights';
 import { googleSchedule } from '../googleCalendar/schedule';
-import { editableGoogleFields, googleColorPalette, pushBody, pushChange, stageGoogleEdit, withCurrentSyncFields } from '../googleCalendar/update';
+import { editableGoogleFields, googleColorPalette, googleWhen, pushBody, pushChange, stageGoogleEdit, withCurrentSyncFields } from '../googleCalendar/update';
 import { type Entry, validateEntry } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
-import { updateEntryBody } from './entryRows';
+import { deleteEntryRow, insertEntry, updateEntryBody } from './entryRows';
 import { writeAccountJoin } from './googleAccess';
 import { changedInSync, parseReminders, readGoogleEvent, saveGoogleEvent, storedGoogleEvent } from './googleEventRows';
 import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
+import { drawnPoint, googleStartMs, pointMs, seriesGoesFirst } from './seriesPoints';
 
 /** Google's copy of the event behind an entry, and of its series; an occurrence Google does not keep apart yet has only the series'. */
 export async function confirmedGoogleEvent(db: SQLite.SQLiteDatabase, entry: Entry): ReturnType<typeof storedGoogleEvent> {
@@ -93,14 +94,26 @@ export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJo
       AND coalesce(json_extract(body, '$.googlePush.blocked'), 0) = 0 AND json_extract(body, '$.googlePush.moving') IS NULL
       AND NOT EXISTS (SELECT 1 FROM json_each(entries.body, '$.googlePush.after') part JOIN google_outbox o ON o.entry_id = part.value)
     ORDER BY json_extract(body, '$.googlePush.problem') IS NOT NULL, json_extract(body, '$.icalParentId') IS NULL, rowid`, sourceId);
-  // What failed before goes last. An occurrence goes before its series, whose new time would change Google's name for it.
+  const entries = rows.map(row => JSON.parse(row.body) as Entry & { googlePush: GooglePush });
+  const drawn = new Set<string>();
+  const later = new Set<string>();
+  for (const { id, seriesId } of await waitingOccurrences(db, sourceId)) {
+    drawn.add(id);
+    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', seriesId);
+    if (row && seriesGoesFirst(JSON.parse(row.body) as Entry)) later.add(id);
+  }
+  // What failed before goes last. An occurrence Google keeps apart goes before its series; one it still draws waits for the series.
+  const kept = (series: Entry) => entries.filter(entry => entry.icalParentId === series.id && !drawn.has(entry.id));
+  const ids = new Set(entries.map(entry => entry.id));
+  const ordered = entries.filter(entry => drawn.has(entry.id) || !ids.has(entry.icalParentId ?? '')).flatMap(entry => [...kept(entry), entry]);
   const jobs: GooglePushJob[] = [];
-  for (const row of rows) {
-    const entry = JSON.parse(row.body) as Entry & { googlePush: GooglePush };
+  for (const entry of ordered) {
+    if (later.has(entry.id)) continue;
+    const after = kept(entry).map(item => item.id);
     const push = entry.googlePush;
     const { remote, master } = push.guests ? await confirmedGoogleEvent(db, entry) : {};
     jobs.push({ entryId: entry.id, eventId: entry.googleEventId!, body: pushBody(push, remote?.attendees ?? master?.attendees ?? entry.googleDetails?.attendees),
-      change: pushChange(push), ...(push.notify ? { notify: true } : {}) });
+      change: pushChange(push), ...(push.notify ? { notify: true } : {}), ...(after.length ? { after } : {}) });
   }
   return jobs;
 }
@@ -116,10 +129,28 @@ export async function completeGooglePush(sourceId: string, job: GooglePushJob, e
     const { googlePush, ...stored } = JSON.parse(row.body) as Entry;
     const entry = { ...stored, googleEventId: event.id };
     if (!googlePush || pushChange(googlePush) !== job.change) return;
+    if (job.body.start && entry.recurrenceShift) await moveWaitingOccurrences(transaction, sourceId, entry, event);
     // The entry now shows the event as Google returned it, with the Life's own settings.
     const { own } = await projectStoredGoogleFamily(transaction, entry, await sourceDefaults(transaction, sourceId));
     await updateEntryBody(transaction, own ? keepLocalGooglePreferences(own, entry) : entry);
   });
+}
+
+/** The occurrences that waited for their series to move are now, in Google, the ones it draws at the new time. */
+async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: string, series: Entry, event: GoogleEvent) {
+  for (const { id, point } of await waitingOccurrences(db, sourceId, series.id)) {
+    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
+    const child = JSON.parse(row!.body) as Entry & { googlePush: GooglePush };
+    const recurrenceId = drawnPoint(series, point);
+    // Changed before the series moved, it stays where the Life shows it instead of going along.
+    const { start, end } = googleSchedule(child);
+    const { fields } = child.googlePush;
+    const googlePush = fields?.start || googleStartMs(start) === pointMs(recurrenceId) ? child.googlePush
+      : { ...child.googlePush, fields: { ...fields, start: googleWhen(start), end: googleWhen(end) } };
+    await deleteEntryRow(db, id);
+    await insertEntry(db, { ...child, googlePush, id: googleOccurrenceEntryId(series.calendarId!, event, recurrenceId), recurrenceId,
+      googleEventId: googleInstanceId(event.id, recurrenceId) });
+  }
 }
 
 async function sourceDefaults(db: SQLite.SQLiteDatabase, sourceId: string) {
