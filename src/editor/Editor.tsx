@@ -41,6 +41,7 @@ import {
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
 import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, switchAllDay } from './decisions';
+import { copyToSave } from './duplicateEntry';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
@@ -306,7 +307,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       ...(entry.alarms && { alarms: entry.alarms.map(alarm => alarm.alarmGroup === undefined ? alarm
         : { ...alarm, alarmGroup: alarmGroupName(alarm.alarmGroup) }) }),
       ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal || review ? {} : { enabled: true }) } : {}) };
-    const normalized = withCountedUntil(!proposal && isAlarm && !groupOnly ? alarmToSave(timed, original, !existing) : timed);
+    const normalized = withCountedUntil(!proposal && isAlarm && !groupOnly ? alarmToSave(timed, original, !existing)
+      : existing || proposal ? timed : copyToSave(original, timed));
     const invalid = validateEntry(scoped || proposal?.occurrenceOnly ? { ...normalized, until: '' } : normalized);
     const unassigned = existing && original.calendarId === null && normalized.calendarId === null;
     if (invalid || (!isAlarm && !calendar && !unassigned)) { setError(invalid || 'Selecione uma agenda.'); return; }
@@ -680,7 +682,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   {confirmation && <RecurringScopeDialog deleting={confirmation.action === 'delete'} what={oneAlarm ? 'despertador' : 'evento'}
     date={selected || parent ? occurrenceDraft(original, selected).startDay : undefined}
     notes={[...(confirmation.action === 'delete' && managed && !confirmation.entry ? ['Também exclui no Google Agenda.'] : []),
-      ...(wholeSeriesOnly(confirmation.entry) ? [parent && !review ? 'Esta mudança fica só no Life. Vale para este evento ou para a série inteira.'
+      ...(!moving && wholeSeriesOnly(confirmation.entry) ? [parent && !review ? 'Esta mudança fica só no Life. Vale para este evento ou para a série inteira.'
         : 'Esta mudança fica só no Life e, numa série do Google, vale para todos os eventos.'] : [])]}
     choice={confirmation} change={choice => setConfirmation({ ...confirmation, ...choice })}
     options={{ rangeFirst: !!review, shows: id => id === 'all' || !!(selected || parent) && !(review && id === 'this')

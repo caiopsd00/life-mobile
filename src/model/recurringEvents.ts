@@ -2,8 +2,8 @@ import { DateTime } from 'luxon';
 import { dayDiff, laterWeekdays } from './dates';
 import { editImportedTiming } from './icalSchedule';
 import {
-  countedUntil, dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, recurrenceInstant, recurrencePointFor, repeats,
-  shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
+  countedUntil, dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
+  repeats, shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
 } from './index';
 
 export const recurringScopes = [
@@ -123,12 +123,15 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
   const newRule = changedRule(series, edited, keepImportedRepeat);
   const allDay = edited.allDay === reference.allDay ? series.allDay : edited.allDay;
   const zone = edited.zone === reference.zone ? series.zone : edited.zone;
-  const moved = wallStart(series).plus({ milliseconds: startDelta });
+  // A new repetition in one part of a divided series begins and ends where that part does, or it would draw over the other one.
+  const part = newRule && edited.frequency !== 'none' ? partDays(series) : {};
+  const ahead = part.first ? dayDiff(midnight(part.first), midnight(series.startDay)) : 0;
+  const moved = wallStart(series).plus({ milliseconds: startDelta, days: ahead });
   // "Every 2nd Friday", chosen on an occurrence of a series that began on a Tuesday, begins on the first such Friday.
   const aligned = newRule && edited.frequency === 'monthly' && edited.monthlyWeek
     ? midnight(firstMonthlyWeekday(edited, dayKey(moved))).diff(midnight(dayKey(moved)), 'days').days : 0;
   const start = moved.plus({ days: aligned });
-  const end = wallEnd(series).plus({ milliseconds: endDelta, days: aligned + (allDay ? -1 : 0) });
+  const end = wallEnd(series).plus({ milliseconds: endDelta, days: ahead + aligned + (allDay ? -1 : 0) });
   const changedTiming = startDelta !== 0 || endDelta !== 0 || reference.allDay !== edited.allDay || reference.zone !== edited.zone;
   const basis = series.recurrenceShift;
   const recurrenceShift = !changedTiming ? basis : {
@@ -144,7 +147,8 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
     recurrenceShift: newRule ? undefined : recurrenceShift,
   };
   next.occurrenceStatuses = moveStatusKeys({ ...series, occurrenceStatuses: edited.occurrenceStatuses }, startDelta, next.allDay, next.zone);
-  if (newRule) next.until = countedUntil(next) ?? next.until;
+  // Its editor does not show that end: only one chosen now goes past it.
+  if (newRule) next.until = countedUntil(next) ?? (part.last && (!edited.until || edited.until === series.until) ? part.last : next.until);
   else {
     const days = dayDiff(midnight(next.startDay), midnight(series.startDay));
     if (days) next.weekdays = laterWeekdays(series.weekdays, days);

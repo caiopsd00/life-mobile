@@ -23,7 +23,7 @@ export {
   freshEntry, validateEntry,
 } from './entries';
 export {
-  maxRepeatCount, monthlyWeekOptions, firstMonthlyWeekday, countedUntil, withCountedUntil, repeats, recurrencePointFor, drawnPoint, occurrences, nextOccurrence,
+  maxRepeatCount, monthlyWeekOptions, firstMonthlyWeekday, countedUntil, withCountedUntil, repeats, recurrencePointFor, drawnPoint, partDays, occurrences, nextOccurrence,
 } from './recurrence';
 export {
   standaloneWeekdays, scheduleStandaloneAlarm, alarmToSave, alertZone, nextAlarmTime, keepsRing, heldRing, ringKeptApart, nextAlarmFiring, alarmRingsAfter, passedAlarmJob, reminderCalendarLabel, planEntryAlerts,

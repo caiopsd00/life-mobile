@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
-import { duplicateEntry } from '../src/editor/duplicateEntry';
-import { eventAlarms, freshEntry, newEventAlarm, type Entry } from '../src/model';
+import { DateTime } from 'luxon';
+import { copyToSave, duplicateEntry } from '../src/editor/duplicateEntry';
+import { eventAlarms, freshEntry, newEventAlarm, occurrences, validateEntry, type Entry } from '../src/model';
+import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../src/model/recurringEvents';
 
 const event = (data: Partial<Entry>): Entry => ({ ...freshEntry('original', 'agenda', '2027-01-08'), title: 'Reunião', startTime: '10:00', endTime: '11:00', ...data });
 
@@ -28,6 +30,26 @@ it('a cópia de um evento já finalizado do Google nasce por fazer e com as mesm
 it('duplica uma ocorrência separada da série como um compromisso único na data dela', () => {
   const copy = duplicateEntry(event({ icalParentId: 'serie', startDay: '2027-01-15', endDay: '2027-01-15', frequency: 'weekly', weekdays: [5] }), 'copia');
   expect(copy).toMatchObject({ startDay: '2027-01-15', frequency: 'none', weekdays: [], icalParentId: undefined });
+});
+
+it('a cópia de uma série encerrada diz o fim dela, e o que saiu da série continua fora também em outro horário', () => {
+  const change = (series: Entry, day: string, scope: 'this' | 'following') =>
+    planRecurringChange({ series, original: series, occurrence: recurringOccurrence(series, day), scope }, []).updates[0]!;
+  const series = change(change(event({ frequency: 'weekly', weekdays: [5] }), '2027-01-22', 'this'), '2027-02-12', 'following');
+  const copy = duplicateEntry(occurrenceDraft(series, recurringOccurrence(series, '2027-01-15')), 'copia');
+  const saved = (fields: Partial<Entry>) => {
+    const entry = copyToSave(copy, { ...copy, ...fields });
+    return occurrences(entry, DateTime.fromISO('2027-01-01', { zone: entry.zone }), DateTime.fromISO('2027-03-01', { zone: entry.zone }))
+      .map(({ start }) => start.toFormat('dd/MM HH:mm'));
+  };
+  expect(copy).toMatchObject({ startDay: '2027-01-15', until: '2027-02-11' });
+  expect(saved({})).toEqual(['15/01 10:00', '29/01 10:00', '05/02 10:00']);
+  expect(saved({ startTime: '15:00', endTime: '16:00' })).toEqual(['15/01 15:00', '29/01 15:00', '05/02 15:00']);
+  expect(saved({ allDay: true })).toEqual(['15/01 00:00', '29/01 00:00', '05/02 00:00']);
+  // A repetition chosen for the copy has all its days, and a copy that starts after the end is not saved without a word.
+  expect(saved({ weekdays: [4, 5] }).slice(0, 4)).toEqual(['15/01 10:00', '21/01 10:00', '22/01 10:00', '28/01 10:00']);
+  expect(validateEntry({ ...copy, startDay: '2027-02-19', endDay: '2027-02-19' })).toBe('A repetição precisa terminar na data inicial ou depois dela.');
+  expect(saved({ startDay: '2027-02-19', endDay: '2027-02-19', until: '' })).toEqual(['19/02 10:00', '26/02 10:00']);
 });
 
 it('duplica os despertadores sem o dia dispensado no original', () => {

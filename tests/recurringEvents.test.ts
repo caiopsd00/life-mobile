@@ -195,6 +195,25 @@ it('passa a série para o dia inteiro nos mesmos dias, mesmo a partir de uma oco
   for (const next of [whole(series, skipped), whole(apart)]) expect(next).toMatchObject({ allDay: true, startDay: '2027-03-13', endDay: '2027-03-13' });
 });
 
+it('a repetição nova numa parte da série dividida fica nos dias dessa parte, a não ser que ganhe outro fim', () => {
+  const series = diary({ until: '' });
+  const split = recurringOccurrence(series, '2027-01-06')!;
+  const [first, second] = change(series, { scope: 'following', occurrence: split, newId: 'second', edited: { ...occurrenceDraft(series, split), title: 'Nova' } }).updates;
+  // The same days, now said as a weekly repetition, an hour later.
+  const weekly = (part: Entry, day: string, scope: 'all' | 'following', fields: Partial<Entry> = {}) => {
+    const occurrence = recurringOccurrence(part, day)!;
+    return change(part, { scope, occurrence, newId: 'third', edited: { ...occurrenceDraft(part, occurrence),
+      frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7], startTime: '10:00', endTime: '11:00', ...fields } }).updates;
+  };
+  const days = (entries: Entry[]) => projection(entries).map(([start, title]) => `${start} ${title}`);
+  const [rotina, nova] = [['02', '03', '04', '05'], ['06', '07', '08']];
+  expect(days([first!, ...weekly(second!, '2027-01-07', 'all')])).toEqual([...rotina.map(day => `${day} 09:00 Rotina`), ...nova.map(day => `${day} 10:00 Nova`)]);
+  expect(days([...weekly(first!, '2027-01-03', 'all'), second!])).toEqual([...rotina.map(day => `${day} 10:00 Rotina`), ...nova.map(day => `${day} 09:00 Nova`)]);
+  expect(days([...weekly(first!, '2027-01-04', 'following'), second!]))
+    .toEqual(['02 09:00 Rotina', '03 09:00 Rotina', '04 10:00 Rotina', '05 10:00 Rotina', ...nova.map(day => `${day} 09:00 Nova`)]);
+  expect(weekly(first!, '2027-01-03', 'all', { until: '2027-01-07' })[0]).toMatchObject({ startDay: '2027-01-02', until: '2027-01-07', recurrenceRange: undefined });
+});
+
 it('troca a repetição mensal para o dia da semana da ocorrência aberta, e não para o do início da série', () => {
   // 12/01/2027 é terça; 12/02/2027, a ocorrência aberta, é a 2ª sexta do mês.
   const series = diary({ frequency: 'monthly', startDay: '2027-01-12', endDay: '2027-01-12', until: '' });

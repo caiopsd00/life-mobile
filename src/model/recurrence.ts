@@ -15,6 +15,13 @@ export function drawnPoint(series: Entry, point: RecurrencePoint): RecurrencePoi
   return series.allDay ? dayKey(start) : +start;
 }
 
+/** The first and the last day of a part of a divided series of the Life; none where it goes as far as its own repetition. */
+export function partDays(series: Entry): { first?: string; last?: string } {
+  const { from, before } = series.recurrenceRange ?? {};
+  const day = (point: RecurrencePoint) => recurrenceInstant(drawnPoint(series, point), series.zone);
+  return { first: from === undefined ? undefined : dayKey(day(from)), last: before === undefined ? undefined : dayKey(day(before).minus({ days: 1 })) };
+}
+
 /** The most occurrences a repetition can end after. */
 export const maxRepeatCount = 730;
 
