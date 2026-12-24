@@ -76,6 +76,10 @@ export function occurrenceDraft(entry: Entry, occurrence?: Occurrence, parent?: 
     startTime: entry.allDay ? entry.startTime : timeText(start), endTime: entry.allDay ? entry.endTime : timeText(visibleEnd) };
 }
 
+/** Whether the change leaves each occurrence on its day. Otherwise a ring at the same time is of another occurrence, moved there. */
+export const keepsDays = ({ series, original, occurrence, edited }: RecurringAction) =>
+  !edited || edited.startDay === occurrenceDraft(original, occurrence, series.id !== original.id ? series : undefined).startDay;
+
 const recurrenceFields = (entry: Entry) => ({ frequency: entry.frequency, interval: entry.interval, weekdays: entry.weekdays, until: entry.until,
   count: entry.count, monthlyWeek: entry.monthlyWeek });
 const noRecurrence = { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } as const satisfies Partial<Entry>;

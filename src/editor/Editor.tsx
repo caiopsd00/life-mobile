@@ -28,7 +28,7 @@ import {
   alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
   type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, alarmToSave, standaloneWeekdays,
-  timelineTitleOptions, validateEntry, withCountedUntil,
+  type RecurrencePoint, timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
 import type { ReviewField } from '../review/review';
@@ -40,13 +40,14 @@ import {
 } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
-import { type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, switchAllDay } from './decisions';
+import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, switchAllDay } from './decisions';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
 import { repeatSummary, scheduleRepeat } from './repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
+import type { MovedEvent } from '../workspace/recordActions';
 
 const noGuests: ContactSuggestion[] = [];
 const kinds = ['event', 'away'] as const;
@@ -63,7 +64,7 @@ type EntryEditorActions = {
   publish: (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) => Promise<void>;
   cancelPublish: (id: string) => Promise<void>; remove: (id: string, notify?: boolean, decoration?: RemovedDecoration) => Promise<void>;
   /** Moves a Google event, or a whole series, to another agenda of the same account. */
-  moveCalendar: (id: string, calendarId: string, notify?: boolean) => Promise<void>;
+  moveCalendar: (id: string, calendarId: string, notify?: boolean, point?: RecurrencePoint) => Promise<MovedEvent>;
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
@@ -348,10 +349,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }
     setBusy(true); setError(undefined);
     try {
-      // A new agenda first: the other changes then go to the event where it now is.
+      // A new agenda first: the other changes then go to the event where it now is. A series goes with the days moved or deleted in it.
       if (moving && adjusted.calendarId) await moveCalendar?.(original.id, adjusted.calendarId, !!adjusted.googleNotify);
       await (send ? publish?.(adjusted, canPublishMeet && addMeet, !!invite?.sender || !!invite?.quiet, invite?.sender, invite?.quiet,
-        scoped ? { series, original, occurrence: selected, scope: 'all', edited: adjusted, keepImportedRepeat } : undefined) : save?.(adjusted));
+        scoped || strandedInGoogle && !parent && repeats(original) ? { series, original, occurrence: selected, scope: 'all', edited: adjusted, keepImportedRepeat } : undefined) : save?.(adjusted));
       close();
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
@@ -386,14 +387,13 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }
     setBusy(true);
     try {
-      const destination = movingSeries ? calendars.find(c => c.id === entry.calendarId)?.googleSource : undefined;
-      if (movingSeries && managed && entry.calendarId) await moveCalendar?.(series.id, entry.calendarId, !!notify);
-      // After the move the series lives in the new agenda, as the Life now stores it. One of the Life moves with the change itself.
-      const moved = (item: Entry) => movingSeries && managed ? { ...item, calendarId: entry.calendarId, googleSource: destination } : item;
-      await changeRecurring?.({ series: moved(series), original: moved(original), occurrence: selected, scope, keepImportedRepeat,
+      const change: RecurringAction = { series, original, occurrence: selected, scope, keepImportedRepeat,
         edited: entry && notify !== undefined ? { ...entry, googleNotify: notify } : entry,
         newId: entry && scope !== 'all' ? randomUUID() : undefined, ...(action === 'delete' && notify ? { notify } : {}),
-        ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) });
+        ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) };
+      // A series of the Life moves with the change itself; one of Google moves first, and the change goes to where it now is.
+      const moved = movingSeries && managed && entry.calendarId ? await moveCalendar?.(series.id, entry.calendarId, !!notify, original.recurrenceId) : undefined;
+      await changeRecurring?.(moved ? afterMove(change, moved) : change);
       close();
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };

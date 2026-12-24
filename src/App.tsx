@@ -42,6 +42,7 @@ import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
 import { ScreenBoundary } from './workspace/ScreenBoundary';
 import { recordActions } from './workspace/recordActions';
+import { shiftEntry } from './model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
 import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
@@ -301,19 +302,26 @@ function Workspace({ account, accountChanged, leave }: {
   const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
   useEffect(() => { if (eventAlarmGone) setEditor(undefined); }, [eventAlarmGone]);
 
+  const queueChanged = () => setAlarmQueueRevision(value => value + 1);
   const write = async (job: () => Promise<unknown>) => {
     await job();
-    // The plan is sent in the background; a failure appears in the alarm banner.
-    void plan.send(await readLocal());
+    // The plan is sent in the background; a failure appears in the alarm banner. It may pass a snooze on to another record.
+    const sent = plan.send(await readLocal());
+    if (page === 'alarms') void sent?.then(queueChanged);
   };
   const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued });
   /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
   const moveWithUndo: MoveEvent = async (item, shift, scope, notify) => {
-    await records.moveTime(item, shift, scope, notify);
-    notifyAlarm({ text: 'Compromisso movido', undo: scope ? undefined : () => records.moveTime(item, -shift, undefined, notify) });
+    if (scope) { await records.moveTime(item, shift, scope, notify); notifyAlarm({ text: 'Compromisso movido' }); return; }
+    const calendar = calendars?.find(({ id }) => id === item.entry.calendarId);
+    const bringRingsBack = await alarmListActions.editingRings(item.entry, shiftEntry(item.entry, shift), calendar, () => records.moveTime(item, shift, undefined, notify));
+    notifyAlarm({ text: 'Compromisso movido', undo: async () => {
+      await records.moveTime(item, -shift, undefined, notify);
+      await bringRingsBack();
+    } });
   };
-  const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged: () => setAlarmQueueRevision(value => value + 1),
+  const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged,
     rearm: () => void readLocal().then(plan.send).catch(refresh) });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
@@ -409,18 +417,22 @@ function Workspace({ account, accountChanged, leave }: {
       rings={alarmListActions}
       changeRecurring={async action => {
         await records.changeSeries(action);
+        // The "Desfazer" of the change before would bring back only the series, not the part that now goes on from it.
+        notifyAlarm(undefined);
         leftTimeline(current, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
         const before = context.value?.entry;
-        await write(async () => {
+        const bringRingsBack = await alarmListActions.editingRings(current, e, data.calendars.find(item => item.id === e.calendarId), () => write(async () => {
           await records.save(e, current);
           if (e.kind === 'alarm' && !onlyGroupChanged(current, e)) await restoreSavedAlarm(e.id);
-        });
+        }));
         leftTimeline(current, e, editor.occurrenceStatus);
         // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: () => before.kind !== 'alarm'
-          ? records.undoEdit(before, e) : write(async () => { await records.save(before, e); await restoreSavedAlarm(before.id); }) });
+        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: async () => {
+          await (before.kind !== 'alarm' ? records.undoEdit(before, e) : write(async () => { await records.save(before, e); await restoreSavedAlarm(before.id); }));
+          await bringRingsBack();
+        } });
       }}
       remove={async (_id, notify, decoration) => {
         await records.remove(current, notify, decoration);

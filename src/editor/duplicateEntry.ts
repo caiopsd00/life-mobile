@@ -1,3 +1,4 @@
+import { googleGuestPermissions, optionalGuestEmails } from '../googleCalendar/update';
 import { drawnPoint, type Entry, type RecurrencePoint } from '../model';
 import { scheduleRepeat } from './repeatSummary';
 
@@ -19,11 +20,17 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
   const now = (point?: RecurrencePoint) => point === undefined ? undefined : drawnPoint(entry, point);
   return {
     ...entry, id, guests, color: entry.googleColorChoice === null ? '' : entry.googleColorChoice || entry.color || google?.color || '',
+    // What Google keeps of the guests and the e-mail reminders, for the new event to be created with it.
+    ...(google ? {
+      optionalGuests: entry.optionalGuests ?? optionalGuestEmails(google.attendees),
+      guestPermissions: entry.guestPermissions ?? googleGuestPermissions(google),
+      emailReminders: entry.emailReminders ?? google.reminders.flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []),
+    } : {}),
     ...(imported ?? {}),
     ...(single ? { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } : {}),
     recurrenceRange: range && { from: now(range.from), before: now(range.before), excluded: range.excluded?.map(point => drawnPoint(entry, point)) },
     // What was already done or dismissed in the original says nothing about the copy.
-    completed: [], occurrenceStatuses: undefined, skipDay: '', alarmSkipDay: '', alarms: entry.alarms?.map(alarm => ({ ...alarm, alarmSkipDay: '' })),
+    status: undefined, completed: [], occurrenceStatuses: undefined, skipDay: '', alarmSkipDay: '', alarms: entry.alarms?.map(alarm => ({ ...alarm, alarmSkipDay: '' })),
     icalSchedule: undefined, icalSeries: undefined, icalParentId: undefined, recurrenceShift: undefined, recurrenceId: undefined,
     googleSource: undefined, googleEventId: undefined, googleDetails: undefined, googlePush: undefined, googlePending: undefined,
     googleCreated: undefined, googleMeetStatus: undefined, googleLocalDetails: undefined, googleAlertOverride: undefined,

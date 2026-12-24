@@ -76,13 +76,16 @@ internal object AlarmQueue {
 
     @Synchronized fun replace(c: Context, incoming: JSONArray, signatures: JSONObject, pauses: JSONObject, generatedAt: Long, renewAt: Long, verdicts: JSONObject) {
         val state = state(c)
+        // An occurrence now apart from its series brings its texts with the ring it takes over: the plan has only what is to come.
+        val apart = verdicts.keys().asSequence().toList().mapNotNull(verdicts::optJSONObject)
         val jobs = objects(incoming)
         state.replace(jobs.map(AlarmPresentation::strip), signatures, pauses, generatedAt, renewAt, verdicts)
         cached = null
         // Preserve labels for active/snoozed items whose occurrence is already in the past.
-        val keys = jobs.map(AlarmPresentation::keyOf).toHashSet()
+        val named = apart + jobs
+        val keys = named.map(AlarmPresentation::keyOf).toHashSet()
         val kept = (state.jobs + state.undoable()).filter { AlarmPresentation.keyOf(it) !in keys }
-        AlarmPresentation.save(c, titled(c, kept) + jobs)
+        AlarmPresentation.save(c, titled(c, kept) + named)
         val shown = state.enterGroups(System.currentTimeMillis())
         persist(c, state)
         cached = state

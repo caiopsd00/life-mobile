@@ -4,8 +4,8 @@ import { type Calendar, freshEntry } from '../src/model';
 import { builtInDefaults } from '../src/settings/creationDefaults';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
-  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, restoreDispensed: mocks.restore,
+  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), dispensed: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
 vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
@@ -58,6 +58,38 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   mocks.held.mockReturnValue([]);
 });
 
+it('a ocorrência que se separa da série leva a soneca, o toque deslocado e a dispensa dela, enquanto toca na mesma hora', async () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string, time: string) => DateTime.fromISO(`${day}T${time}`, { zone }).toMillis();
+  vi.useFakeTimers({ now: at('2027-01-07', '07:05'), toFake: ['Date'] });
+  const aula = { ...freshEntry('aula', null, '2027-01-04'), zone, startTime: '07:30', endTime: '08:30', mode: 'alarm' as const, alarmOffset: 30 };
+  const [today, tomorrow] = [at('2027-01-07', '07:00'), at('2027-01-08', '07:00')];
+  const starts = [today, tomorrow].map(ring => ring + 30 * 60_000);
+  const series = { ...aula, frequency: 'daily' as const, recurrenceRange: { excluded: starts } };
+  const apart = { ...aula, id: 'sala-2', title: 'Aula na sala 2', startDay: '2027-01-07', endDay: '2027-01-07', icalParentId: 'aula', recurrenceId: starts[0]! };
+  const next = { ...apart, id: 'amanha', startDay: '2027-01-08', endDay: '2027-01-08', recurrenceId: starts[1]! };
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
+  mocks.dispensed.mockReturnValue([{ source: 'aula', at: tomorrow }]);
+  mocks.display.mockResolvedValue(undefined);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const verdicts = async (...entries: unknown[]) => {
+    mocks.entries.mockResolvedValue(entries);
+    await configureAlerts();
+    const [jobs, , , , , held] = mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value);
+    return { jobs, held };
+  };
+  const { jobs, held } = await verdicts(series, apart, next);
+  expect(held).toMatchObject({ [`aula@${today}`]: { source: 'sala-2', title: 'Aula na sala 2', at: today }, [`aula@${tomorrow}`]: { source: 'amanha', at: tomorrow } });
+  // Android knows the dismissed one by the very identity the plan gives it.
+  expect(jobs.find((job: { source: string }) => job.source === 'amanha').id).toBe(held[`aula@${tomorrow}`].id);
+  // Moved, without the alarm, with it off, or another day of the series brought to that time: it is no longer that ring.
+  for (const change of [{ startTime: '09:30', endTime: '10:30' }, { mode: 'notification' as const }, { alarmEnabled: false, notifyWithAlarm: true }, { recurrenceId: starts[1]! }]) {
+    expect((await verdicts(series, { ...apart, ...change })).held).toEqual({ [`aula@${today}`]: false });
+  }
+  mocks.held.mockReturnValue([]);
+  mocks.dispensed.mockReturnValue([]);
+});
+
 it('manda ao Android a identidade do despertador desligado que toca mais uma vez hoje, e ela muda com ele', async () => {
   const off = { ...freshEntry('off', null, '2027-01-07', 'alarm'), startTime: '07:00', enabled: false };
   mocks.entries.mockResolvedValue([off, { ...off, id: 'outro' }]);
@@ -73,6 +105,25 @@ it('manda ao Android a identidade do despertador desligado que toca mais uma vez
     expect((await signatures()).off).not.toBe(first.off);
   }
   mocks.reactivated.mockReturnValue([]);
+});
+
+it('o toque de Reativar hoje cai quando o compromisso fica só com a notificação', async () => {
+  const at = DateTime.fromISO('2027-01-07T07:00', { zone: 'America/Sao_Paulo' }).toMillis();
+  vi.useFakeTimers({ now: at + 3_600_000, toFake: ['Date'] });
+  const entry = { ...freshEntry('aula', null, '2027-01-07'), startTime: '07:30', endTime: '08:30', alarmOffset: 30, alarmEnabled: false, mode: 'alarm' as const };
+  mocks.reactivated.mockReturnValue(['aula']);
+  mocks.held.mockReturnValue([{ source: 'aula', at: at + 7_200_000, original: at, postponedFrom: at, again: true }]);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const verdict = async (value: unknown) => {
+    mocks.entries.mockResolvedValue([value]);
+    await configureAlerts();
+    return [Object.keys(JSON.parse(mocks.replacePlan.mock.lastCall![1])), Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5]))];
+  };
+  expect(await verdict(entry)).toEqual([['aula'], [true]]);
+  // The notification has the same identity in Android: the ring has to be refused by name.
+  expect(await verdict({ ...entry, mode: 'notification' as const })).toEqual([['aula'], [false]]);
+  mocks.reactivated.mockReturnValue([]);
+  mocks.held.mockReturnValue([]);
 });
 
 it('salva o despertador criado na notificação do evento antes do plano e só então o Android descarta o dele', async () => {

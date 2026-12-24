@@ -33,19 +33,19 @@ it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da e
   const bookings: PanelBookings = {
     reservations: [
       { code: 'HMTESTE003', checkIn: '2027-01-12', checkOut: '2027-01-13', name: 'Hóspede Exemplo', phone: '+55 16 99999-1234', paidCents: 42300, payoutCents: 34596 },
-      { code: 'HMJA', checkIn: '2026-12-21', checkOut: '2026-12-26', name: 'Fulana De Teste', phone: '+55 11 98888-0000', paidCents: 123456, payoutCents: 100000 },
+      { code: 'HMJA', checkIn: '2027-05-03', checkOut: '2027-05-08', name: 'Fulana De Teste', phone: '+55 11 98888-0000', paidCents: 123456, payoutCents: 100000 },
       { code: 'HMBR', checkIn: '2027-01-24', checkOut: '2027-01-25', name: 'Bruno', phone: '+55 11 97777-0000', paidCents: 1000, payoutCents: 800 },
     ],
-    blocks: [{ uid: 'b1', checkIn: '2026-12-18', checkOut: '2026-12-19', note: 'Beltrana Fictícia' }, { uid: 'b2', checkIn: '2027-01-13', checkOut: '2027-01-14', note: '' }],
+    blocks: [{ uid: 'b1', checkIn: '2027-01-05', checkOut: '2027-01-06', note: 'Beltrana Fictícia' }, { uid: 'b2', checkIn: '2027-01-13', checkOut: '2027-01-14', note: '' }],
     problems: [],
   };
-  const agenda = [existing({ id: 'fulana', startDay: '2026-12-21', endDay: '2026-12-26', title: 'Fulana' }), existing({ id: 'bruno', startDay: '2027-02-01', endDay: '2027-02-02', description: 'Código Airbnb: HMBR' }),
-    existing({ id: 'outra', calendarId: 'outra', startDay: '2026-12-18', endDay: '2026-12-19' })];
+  const agenda = [existing({ id: 'fulana', startDay: '2027-05-03', endDay: '2027-05-08', title: 'Fulana' }), existing({ id: 'bruno', startDay: '2027-02-01', endDay: '2027-02-02', description: 'Código Airbnb: HMBR' }),
+    existing({ id: 'outra', calendarId: 'outra', startDay: '2027-01-05', endDay: '2027-01-06' })];
   let id = 0;
   const plan = planChanges(bookingsAsChanges(bookings), domo, builtInDefaults, agenda, () => `n${++id}`);
-  expect(plan.present.map(item => item.label)).toEqual(['Fulana De Teste (Airbnb) · 21/12 a 26/12', 'Bruno (Airbnb) · 24/01 a 25/01']);
+  expect(plan.present.map(item => item.label)).toEqual(['Fulana De Teste (Airbnb) · 03/05 a 08/05', 'Bruno (Airbnb) · 24/01 a 25/01']);
   expect(plan.create.map(({ entry }) => [entry.title, entry.calendarId, entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.includeInTimeline, entry.attendance])).toEqual([
-    ['Beltrana Fictícia (Bloqueio)', 'domo', '2026-12-18', '14:00', '2026-12-19', '11:00', true, 'inPerson'],
+    ['Beltrana Fictícia (Bloqueio)', 'domo', '2027-01-05', '14:00', '2027-01-06', '11:00', true, 'inPerson'],
     ['Hóspede Exemplo (Airbnb)', 'domo', '2027-01-12', '14:00', '2027-01-13', '11:00', true, 'inPerson'],
     ['Bloqueio', 'domo', '2027-01-13', '14:00', '2027-01-14', '11:00', true, 'inPerson'],
   ]);
@@ -63,21 +63,21 @@ it('ajusta a alterada, marca a cancelada com o valor que ficou e a tira do Crono
   const guest = { name: 'Ana Lima', phone: '+55 11 97777-5678', paidCents: 0, payoutCents: 0 };
   const changes: PanelChange[] = [
     { action: 'changed', kind: 'reservation', key: 'HMANA', checkIn: '2027-03-22', checkOut: '2027-03-24', title: 'Ana Lima (Airbnb)', before: { checkIn: '2027-03-21', checkOut: '2027-03-22', title: 'Ana Lima (Airbnb)' }, guest },
-    { action: 'cancelled', kind: 'reservation', key: 'HMMARIA', checkIn: '2026-12-18', checkOut: '2026-12-20', title: 'Maria (Airbnb) (Cancelada) (Reembolsada)', before: { checkIn: '2026-12-18', checkOut: '2026-12-20', title: 'Maria (Airbnb)' }, guest },
-    { action: 'changed', kind: 'block', key: 'b1', checkIn: '2026-12-24', checkOut: '2026-12-26', title: 'Beltrana Fictícia (Bloqueio)', before: { checkIn: '2026-12-24', checkOut: '2026-12-26', title: 'Bloqueio' } },
+    { action: 'cancelled', kind: 'reservation', key: 'HMMARIA', checkIn: '2027-01-05', checkOut: '2027-01-07', title: 'Maria (Airbnb) (Cancelada) (Reembolsada)', before: { checkIn: '2027-01-05', checkOut: '2027-01-07', title: 'Maria (Airbnb)' }, guest },
+    { action: 'changed', kind: 'block', key: 'b1', checkIn: '2027-05-06', checkOut: '2027-05-08', title: 'Beltrana Fictícia (Bloqueio)', before: { checkIn: '2027-05-06', checkOut: '2027-05-08', title: 'Bloqueio' } },
     { action: 'cancelled', kind: 'reservation', key: 'HMSUMIU', checkIn: '2027-01-02', checkOut: '2027-01-03', title: 'Sumiu (Airbnb) (Cancelada)', before: { checkIn: '2027-01-02', checkOut: '2027-01-03', title: 'Sumiu (Airbnb)' } },
   ];
   const agenda = [
     existing({ id: 'ana', startDay: '2027-03-21', endDay: '2027-03-22', title: 'Ana Lima (Airbnb)', description: 'Código Airbnb: HMANA' }),
-    existing({ id: 'maria', startDay: '2026-12-18', endDay: '2026-12-20', title: 'Maria (Airbnb)', description: 'Telefone: x\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMMARIA\nChega tarde' }),
-    existing({ id: 'beltrana', startDay: '2026-12-24', endDay: '2026-12-26', title: 'Beltrana Fictícia (Airbnb)' }),
+    existing({ id: 'maria', startDay: '2027-01-05', endDay: '2027-01-07', title: 'Maria (Airbnb)', description: 'Telefone: x\nO hóspede pagou: R$ 423,00\nVocê recebe: R$ 345,96\nCódigo Airbnb: HMMARIA\nChega tarde' }),
+    existing({ id: 'beltrana', startDay: '2027-05-06', endDay: '2027-05-08', title: 'Beltrana Fictícia (Airbnb)' }),
   ].map(entry => ({ ...entry, includeInTimeline: true }));
   const plan = planChanges(changes, domo, builtInDefaults, agenda, () => 'novo');
   expect(plan.create).toEqual([]);
   expect(plan.update.map(({ original, entry }) => [original.id, entry.title, entry.startDay, entry.startTime, entry.endDay, entry.endTime, entry.includeInTimeline])).toEqual([
     ['ana', 'Ana Lima (Airbnb)', '2027-03-22', '14:00', '2027-03-24', '11:00', true],
-    ['maria', 'Maria (Airbnb) (Cancelada) (Reembolsada)', '2026-12-18', '14:00', '2026-12-20', '11:00', false],
-    ['beltrana', 'Beltrana Fictícia (Bloqueio)', '2026-12-24', '14:00', '2026-12-26', '11:00', true],
+    ['maria', 'Maria (Airbnb) (Cancelada) (Reembolsada)', '2027-01-05', '14:00', '2027-01-07', '11:00', false],
+    ['beltrana', 'Beltrana Fictícia (Bloqueio)', '2027-05-06', '14:00', '2027-05-08', '11:00', true],
   ]);
   expect(plan.update[1]!.entry.description).toBe('Telefone: x\nO hóspede pagou: R$ 0,00\nVocê recebe: R$ 0,00\nCódigo Airbnb: HMMARIA\nChega tarde');
   expect(plan.update[0]!.label).toBe('Ana Lima (Airbnb) · 22/03 a 24/03 (antes 21/03 a 22/03)');
@@ -132,16 +132,45 @@ it('os mesmos dias não são a mesma reserva: a nova entra mesmo onde outra foi 
 });
 
 it('a reserva escrita à mão é achada quando muda ou é cancelada, e o que já entrou não fica por aplicar', () => {
-  const change = (action: 'changed' | 'cancelled', key: string, checkIn: string, checkOut: string, before: [string, string]): PanelChange =>
-    ({ action, kind: 'reservation', key, checkIn, checkOut, title: `${key} (Airbnb)${action === 'cancelled' ? ' (Cancelada)' : ''}`, before: { checkIn: before[0], checkOut: before[1], title: `${key} (Airbnb)` }, refunded: action === 'cancelled' });
+  const change = (action: 'changed' | 'cancelled', key: string, name: string, checkIn: string, checkOut: string, before: [string, string]): PanelChange =>
+    ({ action, kind: 'reservation', key, checkIn, checkOut, title: `${name} (Airbnb)${action === 'cancelled' ? ' (Cancelada)' : ''}`, before: { checkIn: before[0], checkOut: before[1], title: `${name} (Airbnb)` }, refunded: action === 'cancelled' });
   const agenda = [existing({ id: 'fulana', startDay: '2027-01-12', endDay: '2027-01-14', title: 'Fulana', description: 'Chega tarde' }), existing({ id: 'mila', startDay: '2027-02-12', endDay: '2027-02-14', title: 'Mila' })];
-  const plan = planChanges([change('changed', 'HMJULI', '2027-01-13', '2027-01-15', ['2027-01-12', '2027-01-14']), change('cancelled', 'HMMILA', '2027-02-12', '2027-02-14', ['2027-02-12', '2027-02-14'])], domo, builtInDefaults, agenda, () => 'novo');
+  const plan = planChanges([change('changed', 'HMFULANA', 'Fulana De Teste', '2027-01-13', '2027-01-15', ['2027-01-12', '2027-01-14']), change('cancelled', 'HMMILA', 'Míla Souza', '2027-02-12', '2027-02-14', ['2027-02-12', '2027-02-14'])], domo, builtInDefaults, agenda, () => 'novo');
   expect(plan.create).toEqual([]);
-  expect(plan.update.map(({ original, entry }) => [original.id, entry.startDay, entry.description])).toEqual([['fulana', '2027-01-13', 'Chega tarde\nCódigo Airbnb: HMJULI']]);
-  expect(plan.remove.map(({ entry, label }) => [entry.id, label])).toEqual([['mila', 'HMMILA (Airbnb) (Cancelada) · 12/02 a 14/02, na agenda como "Mila"']]);
+  expect(plan.update.map(({ original, entry }) => [original.id, entry.startDay, entry.description])).toEqual([['fulana', '2027-01-13', 'Chega tarde\nCódigo Airbnb: HMFULANA']]);
+  expect(plan.remove.map(({ entry, label }) => [entry.id, label])).toEqual([['mila', 'Míla Souza (Airbnb) (Cancelada) · 12/02 a 14/02, na agenda como "Mila"']]);
   // Without the panel at the end, everything already applied is told to it in the next try.
-  const left = planLeft(plan, new Set(['HMJULI']));
-  expect([left.update, left.remove.map(item => item.key), left.present.map(item => item.key)]).toEqual([[], ['HMMILA'], ['HMJULI']]);
+  const left = planLeft(plan, new Set(['HMFULANA']));
+  expect([left.update, left.remove.map(item => item.key), left.present.map(item => item.key)]).toEqual([[], ['HMMILA'], ['HMFULANA']]);
+});
+
+it('a reserva que mudou ou foi cancelada não mexe no compromisso de outra pessoa nos mesmos dias', () => {
+  const days = { checkIn: '2027-01-12', checkOut: '2027-01-14' };
+  const on = (id: string, title: string) => existing({ id, startDay: days.checkIn, endDay: days.checkOut, title });
+  const guest = { name: 'Ana Souza', phone: '', paidCents: 0, payoutCents: 0 };
+  const cancelled: PanelChange = { action: 'cancelled', kind: 'reservation', key: 'HMANA', ...days, title: 'Ana Souza (Airbnb) (Cancelada)', before: { ...days, title: 'Ana Souza (Airbnb)' }, guest };
+  const plan = (change: PanelChange, ...agenda: Entry[]) => planChanges([change], domo, builtInDefaults, agenda, () => 'novo');
+  const others = [on('pedro', 'Pedro (Fora)'), on('mariana', 'Mariana'), on('direto', 'Ana (Fora)'), on('dalva', 'Ana Dalva')];
+  for (const change of [{ ...cancelled, refunded: true }, cancelled]) {
+    expect(plan(change, ...others)).toMatchObject({ create: [], update: [], remove: [], present: [{ label: 'Ana Souza (Airbnb) (Cancelada) · 12/01 a 14/01 (não estava na agenda)' }] });
+  }
+  const moved = plan({ ...cancelled, action: 'changed', checkIn: '2027-01-20', checkOut: '2027-01-22', title: 'Ana Souza (Airbnb)' }, ...others);
+  expect([moved.update, moved.create.map(({ entry }) => entry.startDay)]).toEqual([[], ['2027-01-20']]);
+  expect(plan({ ...cancelled, refunded: true }, ...others, on('ana', 'ANA')).remove.map(({ entry }) => entry.id)).toEqual(['ana']);
+  // Of two with the first name, the one that has the surname too; without a surname from the panel, the first name is enough.
+  for (const title of ['Ana Souza', 'Estadia da Ana S.', 'Ana Airbnb', 'Ana Reserva', 'Reserva Ana Chalé', 'Ana Dalva Souza']) expect(plan({ ...cancelled, refunded: true }, ...others, on('ela', title)).remove.map(({ entry }) => entry.id), title).toEqual(['ela']);
+  expect(plan({ ...cancelled, refunded: true }, on('ana', 'Ana'), on('ela', 'Ana Souza')).remove.map(({ entry }) => entry.id)).toEqual(['ela']);
+  expect(plan({ ...cancelled, refunded: true, title: 'Ana (Airbnb) (Cancelada)', before: { ...days, title: 'Ana (Airbnb)' }, guest: { ...guest, name: 'Ana' } }, on('dalva', 'Ana Dalva')).remove.map(({ entry }) => entry.id)).toEqual(['dalva']);
+  expect(plan({ ...cancelled, refunded: true }, on('outra', 'Ana Reserva Dalva')).remove).toEqual([]);
+  // Of two equally alike, the one that says nothing else.
+  expect(plan({ ...cancelled, refunded: true, title: 'Ana (Airbnb) (Cancelada)', before: { ...days, title: 'Ana (Airbnb)' }, guest: { ...guest, name: 'Ana' } }, on('souza', 'Ana Souza'), on('ana', 'Ana Domo')).remove.map(({ entry }) => entry.id)).toEqual(['ana']);
+  const block: PanelChange = { action: 'cancelled', kind: 'block', key: 'b1', ...days, title: 'Bloqueio (Cancelado)', before: { ...days, title: 'Bloqueio' } };
+  expect(plan(block, ...others).update).toEqual([]);
+  expect(plan(block, ...others, on('meu', 'Bloqueio da obra')).update.map(({ original }) => original.id)).toEqual(['meu']);
+  // With his name in the note, the block goes and the stay he closed directly remains; new days of the block are his too.
+  const noted: PanelChange = { ...block, title: 'Pedro (Bloqueio) (Cancelado)', before: { ...days, title: 'Pedro (Bloqueio)' } };
+  expect(plan(noted, ...others)).toMatchObject({ update: [], present: [{ key: 'b1' }] });
+  expect(plan({ ...noted, action: 'changed', checkOut: '2027-01-15', title: 'Pedro (Bloqueio)' }, ...others).update.map(({ original }) => original.id)).toEqual(['pedro']);
 });
 
 it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', () => {

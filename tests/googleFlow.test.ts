@@ -10,10 +10,12 @@ import { at, FakeGoogle, zone } from './support/fakeGoogle';
 /** From what is done on a screen of the Life to what Google Agenda shows, and back, with the real storage and sync. */
 
 const me = 'eu@exemplo.com';
+/** Android's alarms, only where a case speaks of them. */
+const phone = vi.hoisted(() => ({ alarms: null as object | null }));
 vi.mock('expo', () => {
   const ask = async (email: string) => ({ email, accessToken: `teste:${email}` });
   return { requireOptionalNativeModule: (name: string) => name === 'LifeGoogleCalendar'
-    ? { connect: async () => null, authorize: ask, authorizeProfile: ask, authorizeCreate: ask, authorizePeople: ask } : null };
+    ? { connect: async () => null, authorize: ask, authorizeProfile: ask, authorizeCreate: ask, authorizePeople: ask } : name === 'LifeAlarms' ? phone.alarms : null };
 });
 vi.mock('expo-crypto', () => import('node:crypto'));
 vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
@@ -22,7 +24,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsy
 
 // Each case opens the app again on a database of its own.
 const folders: string[] = [];
-afterEach(() => { vi.unstubAllGlobals(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+afterEach(() => { phone.alarms = null; vi.useRealTimers(); vi.unstubAllGlobals(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
 
 async function life(google: FakeGoogle, accounts = [me]) {
   vi.resetModules();
@@ -396,6 +398,31 @@ it('muda a série de agenda com o despertador de cada ocorrência, mesmo se a re
   }
 });
 
+it('muda juntos a agenda e o título de uma série que não mudou desde a primeira leitura, aberta nela ou numa ocorrência à parte', async () => {
+  const other = 'outra@exemplo.com';
+  const { afterMove } = await import('../src/editor/decisions');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  for (const opened of ['Treino', 'Praia']) {
+    const google = new FakeGoogle({ id: me }, { id: other });
+    google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'));
+    google.put(me, { ...single('2035-03-12', 'Praia'), id: 'treino_20350312T130000Z', recurringEventId: 'treino', originalStartTime: at('2035-03-12', '10:00') });
+    const app = await life(google);
+    const agenda = app.calendars.find(item => item.googleSource === other)!.id;
+    const [before, original] = [await app.find('Treino'), await app.find(opened)];
+    const occurrence = opened === 'Treino' ? recurringOccurrence(original, '2035-03-19') : undefined;
+    const edited = { ...occurrenceDraft(original, occurrence, occurrence ? undefined : before), calendarId: agenda, title: 'Natação' };
+    const moved = await app.screen.moveCalendar(before.id, agenda, false, original.recurrenceId);
+    await app.screen.changeSeries(afterMove({ series: before, original, occurrence, scope: 'all', keepImportedRepeat: true, edited }, moved));
+    await app.settled();
+    google.expireCursors();
+    await app.sync.syncGoogleCalendars();
+    expect(google.event(other, 'treino')!.summary, opened).toBe('Natação');
+    // Its notifications keep following Google, as before the move.
+    expect(await app.find('Natação')).toMatchObject({ calendarId: agenda, googleAlertOverride: false });
+    expect((await app.entries()).filter(entry => entry.googlePush)).toEqual([]);
+  }
+});
+
 it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem internet', async () => {
   const other = 'outra@exemplo.com';
   const boss = { email: 'chefe@exemplo.com', organizer: true };
@@ -489,6 +516,57 @@ it('leva inteira ao Google a série que só existia no Life, com os mesmos dias,
   google.expireCursors();
   await app.sync.syncGoogleCalendars();
   expect(await seen()).toEqual(before);
+});
+
+it('exclui a ocorrência à parte de uma série com uma mudança que ainda não foi enviada', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=WEEKLY;COUNT=3;BYDAY=MO'));
+  google.put(me, { ...single('2035-03-12', 'Praia'), id: 'treino_20350312T130000Z', recurringEventId: 'treino', originalStartTime: at('2035-03-12', '10:00') });
+  const app = await life(google);
+  const online = google.fail('offline');
+  await app.change(await app.find('Treino'), '2035-03-05', 'all', { title: 'Natação' });
+  await app.settled();
+  online();
+  await app.screen.changeSeries({ series: await app.find('Natação'), original: await app.find('Praia'), scope: 'this', notify: false });
+  await app.settled();
+  for (let round = 0; round < 2; round++) await app.sync.syncGoogleCalendars();
+  expect(google.shows(me, '2035-03-01', '2035-05-01')).toEqual(['2035-03-05 10:00 Natação', '2035-03-19 10:00 Natação']);
+});
+
+it('salva a série com o envio interrompido, uma ou duas vezes, sem trazer de volta o dia movido ou excluído, com ou sem outra mudança', async () => {
+  for (const [edit, again] of [[{}], [{ title: 'Ioga', startTime: '11:00', endTime: '12:00' }], [{}, true], [{ title: 'Ioga', startTime: '11:00', endTime: '12:00' }, true]] as [Partial<Entry>, boolean?][]) {
+    const google = new FakeGoogle({ id: me });
+    const app = await life(google);
+    const agenda = app.calendars.find(item => item.googleSource === me)!.id;
+    const online = google.fail('offline');
+    await app.screen.publish({ ...app.model.freshEntry('yoga', agenda, '2035-03-05'), title: 'Yoga', startTime: '10:00', endTime: '11:00', zone, frequency: 'weekly', weekdays: [1], mode: 'silent' }, false);
+    await app.settled();
+    await app.screen.cancelPublish('yoga');
+    online();
+    await app.drag(await app.find('Yoga'), '2035-03-12', 1, 'this');
+    const kept = async () => (await app.entries()).find(entry => entry.id === 'yoga')!;
+    await app.change(await kept(), '2035-03-19', 'this');
+    // Opened as its editor opens it, on the first day and with no occurrence chosen.
+    const publish = async (edit: Partial<Entry>) => {
+      const entry = await kept();
+      await app.screen.publish({ ...entry, ...edit }, false, false, undefined, false, { series: entry, original: entry, scope: 'all', edited: { ...entry, ...edit } });
+    };
+    if (again) {
+      const back = google.fail('offline');
+      await publish({});
+      await app.settled();
+      await app.screen.cancelPublish('yoga');
+      back();
+    }
+    await publish(edit);
+    const [title, time] = edit.title ? [edit.title, edit.startTime] : ['Yoga', '10:00'];
+    // The day moved on its own already left the series in the first try.
+    const days = ['2035-03-05', '2035-03-13', '2035-03-26'].map(day => again && day === '2035-03-13' ? `${day} 10:00 Yoga` : `${day} ${time} ${title}`);
+    await app.settled();
+    for (let round = 0; round < 3; round++) await app.sync.syncGoogleCalendars();
+    expect(google.shows(me, '2035-03-01', '2035-04-01')).toEqual(days);
+    expect(await app.shows('2035-03-01', '2035-04-01')).toEqual(days);
+  }
 });
 
 /** The Life and Google end with the same days, and nothing is left waiting. */
@@ -685,4 +763,116 @@ it('salva o que mudou no compromisso aberto sem desfazer o que mudou no Google',
   await app.screen.save({ ...opened, title: 'Consulta médica' }, opened);
   await endsWith(app, google, ['2035-03-06 15:00 Consulta médica']);
   expect((await app.find('Consulta médica')).location).toBe('Sala 2');
+});
+
+/** Android at 9:35 of a day: the 9:30 ring of `id` snoozed until 9:41 and the one of the next day already dismissed. */
+function androidAt(day: string, id: string) {
+  const ring = DateTime.fromISO(`${day}T09:30`, { zone });
+  vi.useFakeTimers({ now: +ring.plus({ minutes: 5 }), toFake: ['Date'] });
+  const snoozed = { source: id, original: +ring, at: +ring.plus({ minutes: 11 }) };
+  const dismissed = { id: '', source: id, at: +ring.plus({ days: 1 }) };
+  let waits = [snoozed];
+  let next: string | undefined;
+  type Alarm = { id: string; source: string; at: number; mode: string };
+  const replacePlan = async (plan: string, signatures: string, _pauses: string, _now: number, _renew: number, verdicts: string) => {
+    const said = JSON.parse(verdicts) as Record<string, boolean | Alarm>;
+    waits = waits.flatMap(item => {
+      const verdict = said[`${item.source}@${item.original}`];
+      return verdict && (typeof verdict === 'object' ? verdict : item).source in JSON.parse(signatures) ? [{ ...item, ...(typeof verdict === 'object' ? { source: verdict.source } : {}) }] : [];
+    });
+    const jobs = (JSON.parse(plan) as Alarm[]).filter(job => job.mode === 'alarm');
+    // It knows the dismissed ring by the identity the first plan gave it.
+    dismissed.id ||= jobs.find(job => job.source === id && job.at === dismissed.at)!.id;
+    const verdict = said[`${dismissed.source}@${dismissed.at}`];
+    if (typeof verdict === 'object') Object.assign(dismissed, { id: verdict.id, source: verdict.source });
+    next = DateTime.fromMillis(jobs.find(job => job.id !== dismissed.id || job.at !== dismissed.at)!.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
+  };
+  Object.assign(phone.alarms!, { replacePlan, heldRings: () => waits, dispensed: () => [dismissed], dismissals: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [] });
+  return () => ({ snoozed: waits.map(item => item.source), dismissed: dismissed.source, next });
+}
+
+it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life e no Google, e elas voltam se a divisão é desfeita', async () => {
+  const alarm = { mode: 'alarm' as const, alarmOffset: 30 };
+  for (const [place, day] of [['life', '2035-03-07'], ['life', '2035-03-05'], ['google', '2035-03-07'], ['google', '2035-03-05'], ['offline', '2035-03-07']] as const) {
+    phone.alarms = {};
+    const google = new FakeGoogle({ id: me });
+    if (place !== 'life') google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
+    const app = await life(google);
+    if (place === 'life') {
+      await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+      await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', startTime: '10:00', endTime: '11:00', zone, frequency: 'daily', ...alarm });
+    } else await app.screen.save({ ...await app.find('Treino'), ...alarm }, await app.find('Treino'));
+    const { id } = await app.find('Treino');
+    const android = androidAt(day, id);
+    const { configureAlerts } = await import('../src/alarms/alarms');
+    const after = DateTime.fromISO(day).plus({ days: 2 }).toISODate()!;
+    await configureAlerts();
+    expect(android(), place).toEqual({ snoozed: [id], dismissed: id, next: `${after} 09:30` });
+    const online = place === 'offline' ? google.fail('offline') : undefined;
+    await app.change(await app.find('Treino'), day, 'following', { title: 'Natação' });
+    const swimming = (await app.find('Natação')).id;
+    for (const sent of [false, true]) {
+      if (sent) { await app.settled(); await app.sync.syncGoogleCalendars(); }
+      await configureAlerts();
+      expect(android(), `${place} ${day} ${sent}`).toEqual({ snoozed: [swimming], dismissed: swimming, next: `${after} 09:30` });
+    }
+    if (online) {
+      await app.screen.cancelPublish(swimming);
+      online();
+      await configureAlerts();
+      expect(android()).toEqual({ snoozed: [id], dismissed: id, next: `${after} 09:30` });
+      // One occurrence apart, taken back before it went, does the same.
+      const again = google.fail('offline');
+      await app.change(await app.find('Treino'), day, 'this', { title: 'Praia' });
+      const beach = (await app.find('Praia')).id;
+      await configureAlerts();
+      expect(android()).toEqual({ snoozed: [beach], dismissed: id, next: `${after} 09:30` });
+      await app.settled();
+      await app.screen.cancelPublish(beach);
+      again();
+      await configureAlerts();
+      expect(android().snoozed).toEqual([id]);
+    }
+    // At another time it is no longer that ring.
+    const last = (await app.entries()).find(entry => entry.id === android().dismissed)!;
+    await app.change(last, day, 'following', { startTime: '15:00', endTime: '16:00' });
+    await configureAlerts();
+    expect(android(), `${place} ${day}`).toMatchObject({ snoozed: [], next: `${day} 14:30` });
+    await app.settled();
+    vi.useRealTimers();
+  }
+});
+
+it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando é dividida de novo antes do plano', async () => {
+  for (const place of ['life', 'google']) for (const change of ['moved', 'split twice']) {
+    phone.alarms = {};
+    const google = new FakeGoogle({ id: me });
+    if (place === 'google') google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
+    const app = await life(google);
+    const alarm = { mode: 'alarm' as const, alarmOffset: 30 };
+    if (place === 'life') {
+      await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+      await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', startTime: '10:00', endTime: '11:00', zone, frequency: 'daily', ...alarm });
+    } else await app.screen.save({ ...await app.find('Treino'), ...alarm }, await app.find('Treino'));
+    const { id } = await app.find('Treino');
+    const android = androidAt('2035-03-07', id);
+    const { configureAlerts } = await import('../src/alarms/alarms');
+    await configureAlerts();
+    if (change === 'moved') {
+      // Today's goes to tomorrow, where only the one that was there had been dismissed.
+      await app.change(await app.find('Treino'), '2035-03-07', 'following', { startDay: '2035-03-08', endDay: '2035-03-08' });
+      await configureAlerts();
+      expect(android(), place).toEqual({ snoozed: [], dismissed: id, next: '2035-03-08 09:30' });
+    } else {
+      await app.change(await app.find('Treino'), '2035-03-07', 'following', { title: 'Natação' });
+      await app.settled();
+      await app.sync.syncGoogleCalendars();
+      await app.change(await app.find('Natação'), '2035-03-07', 'following', { title: 'Ioga' });
+      await configureAlerts();
+      const yoga = (await app.find('Ioga')).id;
+      expect(android(), place).toEqual({ snoozed: [yoga], dismissed: yoga, next: '2035-03-09 09:30' });
+    }
+    await app.settled();
+    vi.useRealTimers();
+  }
 });

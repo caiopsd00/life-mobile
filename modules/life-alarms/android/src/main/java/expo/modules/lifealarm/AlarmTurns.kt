@@ -164,16 +164,27 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     /**
      * The app's new plan. [verdicts] says, for each ring of [held], by [heldKey], whether its alarm still has it: skipping,
      * completing or editing another day changes the alarm's signature, but not the ring that waits. A ring it does not speak
-     * of follows the signature, or, if it began to ring meanwhile, goes on as it is.
+     * of follows the signature, or, if it began to ring meanwhile, goes on as it is. An alarm in place of the verdict is the
+     * same ring, now of an occurrence apart from its series: what waits or was dismissed becomes of that alarm.
      */
     fun replace(
         incoming: List<JSONObject>, newSignatures: JSONObject, newPauses: JSONObject, generatedAt: Long, renewAt: Long, verdicts: JSONObject = JSONObject(),
     ) {
+        val apart = verdicts.keys().asSequence().toList().mapNotNull { key -> verdicts.optJSONObject(key)?.let { key to it } }.toMap()
+        // One in the queue or ringing keeps its name until it snoozes: the buttons on the screen speak of it.
+        for (job in jobs) if (idleAlarm(job) && job.optBoolean("snoozed")) apart[heldKey(job)]?.let { ring ->
+            val source = ring.getString("source")
+            job.put("id", ring.getString("id") + ":snooze:" + job.getString("id").substringAfter(":snooze:")).put("source", source)
+                .put("signature", newSignatures.optString(source))
+        }
+        for (entry in handled) if (entry.optBoolean("dispensed")) apart["${entry.optString("source")}@${entry.getLong("at")}"]?.let { ring ->
+            entry.put("id", ring.getString("id")).put("source", ring.getString("source"))
+        }
         fun stays(job: JSONObject): Boolean {
             val source = job.getString("source")
             val signature = job.optString("signature", signatures.optString(source))
             return newSignatures.has(source) && (verdicts.opt(heldKey(job)) as? Boolean
-                ?: (job.has(RING_UNTIL) || signature.isEmpty() || signature == newSignatures.optString(source)))
+                ?: (heldKey(job) in apart || job.has(RING_UNTIL) || signature.isEmpty() || signature == newSignatures.optString(source)))
         }
         handled = handled.filter {
             it.getLong("handledAt") >= generatedAt - 7 * 24 * 60 * 60_000L ||
@@ -194,7 +205,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         // Its next snooze is judged by the alarm of now, not by the one from before the change that did not touch this ring.
         for (job in preserve) if (stays(job)) job.put("signature", newSignatures.optString(job.getString("source")))
         // What does not ring yet rings as its alarm is now, not as it was when it snoozed or was postponed.
-        val alarms = incoming.filter { it.optString("mode") == ALARM }.associateBy { it.getString("source") }
+        val alarms = (apart.values + incoming).filter { it.optString("mode") == ALARM }.associateBy { it.getString("source") }
         for (job in preserve) if (job.optString("mode") == ALARM && !job.has(RING_UNTIL)) alarms[job.getString("source")]?.let { alarm ->
             for (setting in settings) if (alarm.has(setting)) job.put(setting, alarm.get(setting)) else job.remove(setting)
         }

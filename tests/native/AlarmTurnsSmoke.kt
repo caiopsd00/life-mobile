@@ -267,6 +267,31 @@ fun main() {
     // The day of the moved ring was dismissed: only it goes. The signature alone, as when the time changed, takes both.
     check(changed(verdicts(7 * hour to true, 31 * hour to false)).snoozes(7 * hour).map { it.getLong("at") } == listOf(7 * hour + 10 * minute))
     check(changed(JSONObject()).snoozes(7 * hour).isEmpty() && changed(JSONObject(), "v1").snoozes(7 * hour).size == 2)
+    // Two of its days are now apart from the series: the snooze, the moved ring and the dismissed one go on, each under its new alarm.
+    fun apart(day: Int) = alarm("day$day:0", (7 + 24L * day) * hour).put("source", "day$day").put("sound", "silent")
+    fun apartNow(turns: AlarmTurns, now: Long, vararg days: Int) = turns.replace(days.map(::apart).filter { it.getLong("at") > now },
+        JSONObject().put("pill", "v2").apply { for (day in days) put("day$day", "d1") }, JSONObject(), now, 0L,
+        JSONObject().apply { for (day in days) put("pill@${(7 + 24L * day) * hour}", apart(day)) })
+    val separated = AlarmTurns(JSONObject(otherDay.encode().toString()))
+    apartNow(separated, 7 * hour + minute, 0, 1)
+    check(separated.snoozes(7 * hour).map { Triple(it.getString("source"), it.getLong("at"), it.optString("sound")) } ==
+        listOf(Triple("day0", 7 * hour + 10 * minute, "silent"), Triple("day1", 33 * hour, "silent")))
+    check(separated.jobs.size == 2 && separated.cancelSnooze("day1", 8 * hour) && separated.jobs.single { it.getString("source") == "day1" }.getLong("at") == 31 * hour)
+    fun fresh() = listOf(alarm("pill", 7 * hour), alarm("pill-2", 31 * hour).put("source", "pill"))
+    val off = AlarmTurns()
+    off.replace(fresh(), laterSources, JSONObject(), 0L, 0L)
+    check(off.dismissPending("pill", 7 * hour, snoozed = false, now = 6 * hour))
+    apartNow(off, 6 * hour + minute, 0)
+    check(off.jobs.none { it.getString("source") == "day0" } && off.restoreDispensed("day0", 6 * hour + minute))
+    // The one that rings keeps the name its screen knows, also through its snooze, until the next plan.
+    val ringingApart = AlarmTurns()
+    ringingApart.replace(fresh(), laterSources, JSONObject(), 0L, 0L)
+    ringingApart.collect(ALARM, 7 * hour)
+    val onScreen = checkNotNull(ringingApart.selectAlarm(7 * hour))
+    apartNow(ringingApart, 7 * hour + minute, 0)
+    check(ringingApart.finish(onScreen, 7 * hour + 2 * minute, snooze = true)?.snoozed?.getString("source") == "pill")
+    apartNow(ringingApart, 7 * hour + 3 * minute, 0)
+    check(ringingApart.snoozes(7 * hour).single().let { it.getString("source") == "day0" && it.getLong("at") == 7 * hour + 12 * minute })
     // Another sound or length keeps the signature: a ring that waits follows its alarm at once, and one that rings goes on as it began.
     val tuned = AlarmTurns()
     fun pills(sound: String, minutes: Int) = listOf(7 * hour, 31 * hour, 55 * hour).map { alarm("pill:$it", it).put("source", "pill").put("sound", sound).put("ringMinutes", minutes) }

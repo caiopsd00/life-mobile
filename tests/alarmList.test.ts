@@ -193,8 +193,10 @@ it('lista os desativados do mais recente ao mais antigo, com o horário da desat
     { source: 'Acordar', at: at('2027-01-07T07:00'), dismissedAt: at('2027-01-07T07:03'), how: 'ring' },
     { source: 'apagado', at: at('2027-01-07T22:30'), dismissedAt: at('2027-01-06T21:00'), how: 'upcoming' },
     { source: 'Acordar', at: at('2027-01-07T07:10'), dismissedAt: at('2027-01-07T07:12'), how: 'snooze' },
+    { source: 'Acordar', at: at('2027-01-07T07:40'), dismissedAt: at('2027-01-07T07:13'), how: 'snooze' },
   ], now);
   expect(cards.map(({ title, when, detail }) => [title, when, detail])).toEqual([
+    ['Acordar', '07:13', 'Soneca desativada · tocaria às 07:40'],
     ['Acordar', '07:12', 'Soneca desativada · tocou às 07:10'],
     ['Acordar', '07:03', 'Desativado tocando · tocou às 07:00'],
     ['Despertador excluído', 'Ontem, 21:00', 'Dispensado antes de tocar · tocaria às 22:30'],

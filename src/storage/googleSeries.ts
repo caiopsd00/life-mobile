@@ -11,7 +11,8 @@ import {
   optionalGuestEmails, permissionFields, stageGoogleEdit, withGuestChange, withSeriesPreferences,
 } from '../googleCalendar/update';
 import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
-import { maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
+import { keepsDays, maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
+import { takeOver } from '../shared/takenOver';
 import { deleteEntryRow, readSeries, sameRecord, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { queueCreation } from './googleCreations';
@@ -145,7 +146,9 @@ async function splitSeries(open: OpenSeries, cut: RecurrencePoint) {
   await updateEntryBody(db, { ...ended, googlePush: { ...pending, ...(edited.googleNotify ?? notify ? { notify: true } : {}),
     fields: { ...pending.fields, recurrence: endedBefore(recurrence, drawnPoint(series, cut), start) }, after: [...(pending.after ?? []), action.newId] } });
   // Its exceptions after the cut end with it.
-  for (const { id, recurrenceId } of children) if (recurrenceId !== undefined && pointMs(recurrenceId) >= pointMs(cut)) await deleteEntryRow(db, id);
+  const over = children.flatMap(({ id, recurrenceId }) => recurrenceId !== undefined && pointMs(recurrenceId) >= pointMs(cut) ? [id] : []);
+  for (const id of over) await deleteEntryRow(db, id);
+  if (keepsDays(action)) takeOver(next.id, [series.id, ...over]);
   await queueContinuation(open, next, cut);
   return true;
 }

@@ -5,7 +5,7 @@ import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } f
 import { dayKey, type Entry, legacyEntry, type RecurrencePoint } from '../model';
 import { uiSlice } from '../shared/uiSlice';
 import {
-  alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
+  alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entryParentOnE, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
 } from './entryQueries';
 import type { Overview } from './calendars';
 import { database } from './connection';
@@ -128,7 +128,7 @@ export async function loadEntryContext(id: string): Promise<EntryContext> {
 /** The occurrence kept apart from a series that started at this original point. */
 export async function findOccurrence(seriesId: string, point: RecurrencePoint | undefined): Promise<Entry | undefined> {
   if (point === undefined) return;
-  return (await queryEntries(`${entrySelect} WHERE ${entryParent} = ?`, seriesId)).find(item => item.recurrenceId === point);
+  return (await queryEntries(`${entrySelect} WHERE ${entryParentOnE} = ?`, seriesId)).find(item => item.recurrenceId === point);
 }
 
 export async function hasUnassignedEntries(alarmsOnly: boolean) {

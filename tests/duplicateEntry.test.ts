@@ -15,6 +15,16 @@ it('duplica um evento do Google como um novo, com a mesma repetição e os convi
   expect([copy.googleSource, copy.googleEventId, copy.googleDetails, copy.icalSchedule, copy.icalSeries]).toEqual([undefined, undefined, undefined, undefined, undefined]);
 });
 
+it('a cópia de um evento já finalizado do Google nasce por fazer e com as mesmas opções dos convidados, também as mudadas no editor', () => {
+  const original = event({ status: 'done', googleSource: 'google:abc', googleEventId: 'abc', googleDetails: {
+    attendees: [{ email: 'ana@exemplo.com' }, { email: 'bia@exemplo.com', optional: true }], guestsCanModify: true, guestsCanSeeOtherGuests: false,
+    reminders: [{ method: 'popup', minutes: 10 }, { method: 'email', minutes: 60 }], usesDefaultReminders: false } });
+  expect(duplicateEntry(original, 'copia')).toMatchObject({ status: undefined, guests: 'ana@exemplo.com, bia@exemplo.com', optionalGuests: ['bia@exemplo.com'],
+    guestPermissions: { modify: true, invite: true, seeList: false }, emailReminders: [60] });
+  const edited = { optionalGuests: [], guestPermissions: { modify: false, invite: false, seeList: true }, emailReminders: [30] };
+  expect(duplicateEntry({ ...original, ...edited }, 'copia')).toMatchObject(edited);
+});
+
 it('duplica uma ocorrência separada da série como um compromisso único na data dela', () => {
   const copy = duplicateEntry(event({ icalParentId: 'serie', startDay: '2027-01-15', endDay: '2027-01-15', frequency: 'weekly', weekdays: [5] }), 'copia');
   expect(copy).toMatchObject({ startDay: '2027-01-15', frequency: 'none', weekdays: [], icalParentId: undefined });

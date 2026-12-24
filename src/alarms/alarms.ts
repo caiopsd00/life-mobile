@@ -3,11 +3,12 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
-  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, keepsRing,
-  notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type AlarmPauseWindow, type QuickAlarm,
+  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, heldRing, keepsRing, ringKeptApart,
+  notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type EventAlarm, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
 import { keepAlarmEntries, loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
+import { tookOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';
 import { snoozesBySource, type Snooze } from './alarmList';
@@ -239,20 +240,42 @@ export function configureAlerts() {
           () => [timing, alarm.alarmTime, alarm.alarmOffset, alarm.alarmSkipDay, alarm.alarmNoticeOffset, previous]);
       }
     }
+    // The commitment may have lost its alarm, or kept only its notification: then nothing of it rings anymore.
+    const withAlarm = entries.filter(entry => entryAlerts(entry, calendarById.get(entry.calendarId ?? '')).alarm);
+    const offSignature = (entry: Entry, alarm: EventAlarm) => fingerprint(['off', timingFingerprint(entry), alarm.alarmTime, alarm.alarmOffset]);
     // An alarm that is off but rings once more today is not in the plan, and still has to be known by Android.
     const again = new Set(native.reactivated());
-    for (const entry of again.size ? entries : []) for (const alarm of eventAlarms(entry)) {
+    for (const entry of again.size ? withAlarm : []) for (const alarm of eventAlarms(entry)) {
       const id = alarmSource(entry, alarm);
-      if (again.has(id)) signatures[id] ??= fingerprint(['off', timingFingerprint(entry), alarm.alarmTime, alarm.alarmOffset]);
+      if (again.has(id)) signatures[id] ??= offSignature(entry, alarm);
     }
-    // A snooze or a moved ring stays while its alarm still has that very ring, whatever changed in the other days.
-    const held: Record<string, boolean> = Object.create(null);
-    const byId = new Map(entries.map(entry => [entry.id, entry]));
-    for (const { source, original, again: asked } of native.heldRings()) {
+    // A snooze or a moved ring stays while its alarm still has that very ring, whatever changed in the other days. With its
+    // occurrence now apart from the series, or in the series that goes on from it, it is the ring of that one, and so is a dismissal.
+    const held: Record<string, boolean | AlertJob> = Object.create(null);
+    const ids = new Set(entries.map(entry => entry.id));
+    const ringNow = (source: string, at: number, asked = false): boolean | AlertJob => {
       const { entryId, alarmId } = alarmOfSource(source);
-      const entry = byId.get(entryId);
-      const alarm = entry && eventAlarms(entry).find(item => item.id === alarmId);
-      if (entry && alarm) held[`${source}@${original}`] = keepsRing(entry, alarm, original, asked);
+      const alarmOn = (entry: Entry) => eventAlarms(entry).find(item => item.id === alarmId && (asked || entry.enabled && item.alarmEnabled !== false));
+      const entry = withAlarm.find(item => item.id === entryId);
+      const own = entry && alarmOn(entry);
+      if (entry && own && keepsRing(entry, own, at, asked)) return true;
+      for (const item of withAlarm) {
+        const alarm = tookOver(item.id, entryId) || item.icalParentId === entryId ? alarmOn(item) : undefined;
+        const ring = alarm && (item.icalParentId !== entryId ? heldRing(item, alarm, at, asked) : entry && ringKeptApart(entry, item, alarm, at, asked));
+        if (!ring) continue;
+        signatures[ring.source] ??= offSignature(item, alarm);
+        return { ...ring, groupSnooze };
+      }
+      return false;
+    };
+    for (const { source, original, again: asked } of native.heldRings()) {
+      const ring = ringNow(source, original, asked);
+      // Of a record that is gone only the ring another one took over is known.
+      if (typeof ring === 'object' || ids.has(alarmOfSource(source).entryId)) held[`${source}@${original}`] = ring;
+    }
+    for (const { source, at } of native.dispensed()) {
+      const ring = ringNow(source, at);
+      if (typeof ring === 'object') held[`${source}@${at}`] = ring;
     }
     jobs.sort((a, b) => a.at - b.at);
     const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0, JSON.stringify(held));

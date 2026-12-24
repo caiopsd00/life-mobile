@@ -25,7 +25,7 @@ export function dismissedCards(entries: Entry[], records: Dismissal[], now: Date
       ...record, ...found, key: `${record.source}:${record.at}:${record.dismissedAt}`,
       title: found ? alarmTitle(found.entry, found.alarm) : record.source.startsWith('quick:') ? 'Despertador de um evento' : 'Despertador excluído',
       when: clockLabel(DateTime.fromMillis(record.dismissedAt).setZone(now.zone), now),
-      detail: `${dismissalHow[record.how] ?? 'Desativado'} · ${record.how === 'upcoming' ? 'tocaria' : 'tocou'} ${clockLabel(due, now, true)}`,
+      detail: `${dismissalHow[record.how] ?? 'Desativado'} · ${record.how === 'upcoming' || record.at > record.dismissedAt ? 'tocaria' : 'tocou'} ${clockLabel(due, now, true)}`,
     };
   });
 }

@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type Entry, alarmSource, eventAlarms, freshEntry, newEventAlarm } from '../src/model';
 
-type Ring = { source: string; at: number };
+type Ring = { source: string; at: number; original?: number };
 // In Android: the snoozes and moved rings that wait, and what rings now. The other rings are further ahead than what it has.
 const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[], waits: [] as Ring[], ringing: [] as Ring[] }));
 vi.mock('../src/alarms/alarms', () => ({ alarms: {
@@ -15,7 +15,7 @@ vi.mock('../src/alarms/alarms', () => ({ alarms: {
   restoreDispensed: async () => undefined,
   moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
   cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
-}, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
+}, configureAlerts: async () => { mocks.calls.push('plano'); }, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
 vi.mock('../src/storage', () => ({
   changeEntry: async (id: string, change: (entry: Entry) => Entry) => {
     const entry = mocks.entries.get(id);
@@ -45,6 +45,7 @@ const cards = (snoozedUntil?: number) => alarmCards([...mocks.entries.values()],
   snoozedUntil ? new Map([['once', { source: 'once', at: snoozedUntil, original: +now.plus({ hours: 1 }) }]]) : undefined);
 
 beforeEach(() => { Object.assign(mocks, { entries: new Map([[once.id, once], [meeting.id, meeting]]), calls: [], waits: [], ringing: [] }); notice = undefined; });
+afterEach(() => { vi.useRealTimers(); });
 
 it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', async () => {
   const chosen = cards();
@@ -72,7 +73,9 @@ it('desativa e devolve também a soneca que esperava; sem pedir, não mostra avi
   await notice!.undo!();
   expect(mocks.entries.get('once')!.enabled).toBe(true);
   expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
-  notice = undefined;
+  // Também não deixa na tela o Desfazer da mudança anterior, que religaria o despertador.
+  await actions.dismiss([card]);
+  expect(notice!.undo).toBeDefined();
   await actions.setActive([card], false, 'none');
   expect(notice).toBeUndefined();
   // Uma soneca encerrada não muda a agenda: só o Android a devolve.
@@ -159,6 +162,25 @@ it('ao desativar ou excluir, dispensa todos os toques que esperavam do despertad
     await expect(act()).rejects.toThrow();
     expect(mocks.calls.splice(0)).toEqual([...out, ...back]);
   }
+});
+
+it('mudar o horário e desfazer devolve a soneca e o toque deslocado que a mudança tirou, e não mexe nos que ficam', async () => {
+  const daily: Entry = { ...once, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  const own = DateTime.fromISO(`${day}T11:00`, { zone: once.zone });
+  // Hoje já tocou e está em soneca; o de amanhã foi deslocado.
+  vi.useFakeTimers({ now: +own.plus({ minutes: 1 }), toFake: ['Date'] });
+  const [today, tomorrow] = [+own, +own.plus({ days: 1 })];
+  const [snooze, moved] = [today + 660_000, tomorrow + 3_600_000];
+  mocks.waits = [{ source: 'once', at: snooze, original: today }, { source: 'once', at: moved, original: tomorrow }, { source: 'outro', at: snooze, original: today }];
+  const edit = async () => { mocks.calls.push('muda'); };
+  const undo = await actions.editingRings(daily, { ...daily, startTime: '12:00', endTime: '12:00', alarmTime: '12:00' }, undefined, edit);
+  expect(mocks.calls.splice(0)).toEqual([`dispensa once ${snooze}`, 'muda']);
+  await undo();
+  expect(mocks.calls.splice(0)).toEqual(['plano', `desloca once ${tomorrow} ${moved}`, `desfaz once ${snooze}`]);
+  await (await actions.editingRings(daily, { ...daily, title: 'Outro nome' }, undefined, edit))();
+  expect(mocks.calls.splice(0)).toEqual(['muda']);
+  await expect(actions.editingRings(daily, { ...daily, startTime: '12:00' }, undefined, async () => { throw new Error('Sem espaço.'); })).rejects.toThrow('Sem espaço.');
+  expect(mocks.calls).toEqual([`dispensa once ${snooze}`, `desfaz once ${snooze}`]);
 });
 
 it('muda o registro como ele está agora, e não a cópia que a lista ainda mostra', async () => {

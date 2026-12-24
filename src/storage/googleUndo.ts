@@ -2,6 +2,7 @@ import type * as SQLite from 'expo-sqlite';
 import { applyGoogleReminders, googleEventDetails, keepLocalGooglePreferences } from '../googleCalendar/projection';
 import { googleColorPalette } from '../googleCalendar/update';
 import type { Entry } from '../model';
+import { takeOver } from '../shared/takenOver';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, updateEntryBody } from './entryRows';
 import { adoptGoogleEntry } from './googleCreations';
@@ -40,6 +41,7 @@ async function discardGooglePush(db: SQLite.SQLiteDatabase, entryId: string) {
     return true;
   }
   for (const part of googlePush?.after ?? []) await dropNewPart(db, part);
+  takeOver(entryId, googlePush?.after ?? []);
   const entry = { ...saved, color: '', googleAlertOverride: false };
   const defaults = parseReminders(row.defaults);
   const { own, others } = await projectStoredGoogleFamily(db, entry, defaults);
@@ -61,6 +63,7 @@ async function discardGooglePush(db: SQLite.SQLiteDatabase, entryId: string) {
 /** An occurrence Google never kept apart goes back to its series. */
 async function returnOccurrence(db: SQLite.SQLiteDatabase, { id, icalParentId, recurrenceId }: Entry) {
   await deleteEntryRow(db, id);
+  takeOver(icalParentId!, [id]);
   const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', icalParentId!);
   if (!row) return;
   const series = JSON.parse(row.body) as Entry;

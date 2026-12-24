@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon';
-import { googleAllDayOffsets } from '../googleCalendar/update';
+import { googleAllDayOffsets, mergedGoogleEdit } from '../googleCalendar/update';
 import { type Calendar, defaultAlarmTitle, type Entry, type Occurrence } from '../model';
-import { occurrenceDraft, type RecurringScope } from '../model/recurringEvents';
+import { occurrenceDraft, type RecurringAction, type RecurringScope } from '../model/recurringEvents';
+import type { MovedEvent } from '../workspace/recordActions';
 
 /** What the editor decides, apart from the screen. */
 
@@ -9,6 +10,14 @@ import { occurrenceDraft, type RecurringScope } from '../model/recurringEvents';
 export function openedDraft(original: Entry, selected?: Occurrence, parent?: Entry): Entry {
   const entry = occurrenceDraft(original, selected, parent);
   return entry.kind === 'alarm' && entry.title === defaultAlarmTitle ? { ...entry, title: '' } : entry;
+}
+
+/** A change to a Google series whose agenda just changed, made over its records as the move left them. */
+export function afterMove(action: RecurringAction, { event, apart }: MovedEvent): RecurringAction {
+  const shown = (original: Entry, series: Entry) => openedDraft(original, action.occurrence, original.id === series.id ? undefined : series);
+  const original = action.original.id === action.series.id ? event : apart ?? action.original;
+  return { ...action, series: event, original,
+    edited: action.edited && mergedGoogleEdit(shown(original, event), shown(action.original, action.series), action.edited) };
 }
 
 /** When a commitment that cannot change here happens, in one line. */

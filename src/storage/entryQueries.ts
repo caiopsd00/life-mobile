@@ -45,5 +45,6 @@ const alertIds = (modes: string) => `SELECT id FROM entries WHERE ${entryKind} =
 export const alarmIds = alertIds("'alarm'");
 export const alarmAndReminderIds = alertIds("'alarm', 'notification'");
 const onEntry = (sql: string) => sql.replaceAll('json_extract(body,', 'json_extract(e.body,');
+export const entryParentOnE = onEntry(entryParent);
 export const entrySeriesOnE = onEntry(entrySeries);
 export const entryEndOnE = onEntry(entryEnd);

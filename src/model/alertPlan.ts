@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { findImportedOccurrences } from './icalSchedule';
 import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm, skipsDay } from './alarmSettings';
-import { civil, dayKey, zoned } from './dates';
+import { civil, dayKey, recurrenceInstant, zoned } from './dates';
 import { effectiveMode, notificationClock, notifiesPhone } from './entries';
-import { entryOccurrences, localOccurrences } from './recurrence';
+import { drawnPoint, entryOccurrences, localOccurrences } from './recurrence';
 import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence } from './types';
 
 export function standaloneWeekdays(entry: Entry) {
@@ -142,15 +142,34 @@ function asOfDay(entry: Entry, here: DateTime): Entry {
 /** The same, switched on and with nothing dismissed: off or dismissed, a clock alarm has no ring. */
 const asIfOn = (entry: Entry, here: DateTime): Entry => entry.kind !== 'alarm' ? entry : { ...asOfDay(entry, here), enabled: true, skipDay: '' };
 
+/** The alarm's own ring at this time, if it still has one as it is now. */
+function ringAt(entry: Entry, alarm: EventAlarm, at: number, again: boolean) {
+  const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), DateTime.fromMillis(at - 1), alarm.alarmTime,
+    alarm.alarmOffset ?? 0, 1, undefined, 0, again ? undefined : alarm.alarmSkipDay);
+  return ring?.at === at ? ring : undefined;
+}
+
 /**
  * Whether the alarm, as it is now, still has its own ring at this time, which Android holds in a snooze, moved or ringing.
  * Other days of it do not matter, nor does a pause: that one is judged by the time the ring now has. `again`: the user asked
  * for it once more, so it counts even with the alarm off or that day dismissed.
  */
-export function keepsRing(entry: Entry, alarm: EventAlarm, at: number, again = false) {
-  const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), DateTime.fromMillis(at - 1), alarm.alarmTime,
-    alarm.alarmOffset ?? 0, 1, undefined, 0, again ? undefined : alarm.alarmSkipDay);
-  return ring?.at === at;
+export const keepsRing = (entry: Entry, alarm: EventAlarm, at: number, again = false) => !!ringAt(entry, alarm, at, again);
+
+/** The ring `keepsRing` speaks of, as the plan gives it to Android. */
+export function heldRing(entry: Entry, alarm: EventAlarm, at: number, again = false): AlertJob | undefined {
+  const ring = ringAt(entry, alarm, at, again);
+  return ring && alarmJob(entry, alarm, ring);
+}
+
+/**
+ * The ring the series had at this time, now of the occurrence `apart` keeps separate from it. Only the same occurrence has it:
+ * another day of the series brought to this time is another ring.
+ */
+export function ringKeptApart(series: Entry, apart: Entry, alarm: EventAlarm, at: number, again = false): AlertJob | undefined {
+  const ring = apart.recurrenceId === undefined ? undefined : ringAt(apart, alarm, at, again);
+  if (!ring || dayKey(recurrenceInstant(drawnPoint(series, apart.recurrenceId!), apart.zone)) !== ring.item.day) return;
+  return alarmJob(apart, alarm, ring);
 }
 
 /** The last ring of this alarm whose time passed today, even if the alarm is off or that ring was dismissed. */

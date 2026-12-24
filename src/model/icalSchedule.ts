@@ -262,6 +262,10 @@ function scheduleProperty(name: string, dateOnly: boolean, zone: string) {
   return property;
 }
 
+/** The lines of the repetition in a schedule: its rules and the days besides or out of them. */
+export const recurrenceLines = (schedule: string) => new ICAL.Component(ICAL.parse(schedule)).getFirstSubcomponent('vevent')!
+  .getAllProperties().filter(({ name }) => ['rrule', 'rdate', 'exdate'].includes(name)).map(property => property.toICALString());
+
 // Rebuild the editable time fields without replacing the original RFC recurrence.
 export function editImportedTiming(original: Entry, edited: Entry): Entry {
   if (!original.icalSchedule || !importedTimingChanged(original, edited)) return edited;

@@ -7,9 +7,11 @@ import { withSeriesInGoogle } from '../googleCalendar/seriesFirst';
 import { stopGoogleCreation } from '../googleCalendar/sync';
 import { withoutEdit } from '../googleCalendar/update';
 import { editImportedTiming } from '../model/icalSchedule';
-import type { Calendar, Entry } from '../model';
+import type { Calendar, Entry, RecurrencePoint } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
 import * as db from '../storage';
+
+export type MovedEvent = { event: Entry; apart?: Entry };
 
 /** What the editor, the review and the Agenda's drag do to a commitment: in the Life, or in Google first when Google owns it. */
 export function recordActions({ write, refresh, reload, calendars, sendOutbox, syncNow, seriesContinued }: {
@@ -36,10 +38,20 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     else if (await db.changeRecurringEvent(action)) sendOutbox();
     await done?.();
   });
-  /** Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where it is if Google did not answer. */
-  const moveCalendar = async (id: string, calendarId: string, notify?: boolean) => {
-    try { await write(() => moveGoogleEventToAgenda(id, calendarId, notify)); }
-    finally { syncNow(); }
+  /**
+   * Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where
+   * it is if Google did not answer. Gives the event as the move left it, with its occurrence kept apart that started at `point`.
+   */
+  const moveCalendar = async (id: string, calendarId: string, notify?: boolean, point?: RecurrencePoint): Promise<MovedEvent> => {
+    let moved: Partial<MovedEvent> = {};
+    try {
+      await write(async () => {
+        await moveGoogleEventToAgenda(id, calendarId, notify);
+        moved = { event: (await db.loadEntryContext(id)).entry, apart: await db.findOccurrence(id, point) };
+      });
+    } finally { syncNow(); }
+    if (!moved.event) throw new Error('O evento mudou na sincronização. Volte à agenda e abra o evento de novo.');
+    return { ...moved, event: moved.event };
   };
   return {
     save,

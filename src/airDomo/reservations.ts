@@ -66,17 +66,46 @@ const decorationLine = (code: string) => `Decoração do ${codeLine(code)}`;
 /** The reservation a decoration's commitment is of; none for any other commitment. */
 export const decorationCode = ({ description }: Pick<Entry, 'description'>) => /Decoração do Código Airbnb: (\w+)/.exec(description)?.[1];
 
+const words = (text: string): string[] => searchKey(text).match(/[\p{L}\p{N}]+/gu) ?? [];
+/** What he may write beside a guest's name, never taken for a surname. */
+const stayWords = new Set(['airbnb', 'reserva', 'domo', 'chale', 'casal']);
+/**
+ * How many words of this item's name a commitment written by hand has, or 1 for a block that says it is one, and how many of
+ * others: the same days alone may be anybody's. None without the first name, or with another surname after it.
+ */
+function namedAfter(change: PanelChange, entry: Entry) {
+  if (change.kind === 'block' && isBlock(entry)) return { alike: 1, others: 0 };
+  const title = words(entry.title);
+  // Who left Airbnb, or took the block out of there, may have closed the same days directly.
+  if (title.includes('fora') && (change.kind === 'reservation' || change.action === 'cancelled')) return;
+  const names = [change.guest?.name, change.before?.title, change.title].map(name => words((name ?? '').replace(/\(.*/, '')));
+  const known = new Set(names.flat());
+  const surname = names.some(name => name.length > 1);
+  const found = names.some(name => name.length > 1 && name.every(word => title.includes(word)))
+    || names.some(([first]) => first !== undefined && title.includes(first) && !(surname && otherSurname(entry.title, first, known)));
+  return found ? { alike: title.filter(word => known.has(word)).length, others: title.filter(word => !known.has(word) && !stayWords.has(word)).length } : undefined;
+}
+/** Whether the title goes on from this first name with a surname, or its initial, that the guest does not have. */
+function otherSurname(title: string, first: string, known: Set<string>) {
+  const named = title.replace(/ +[\p{L}\p{M}]+/gu, word => stayWords.has(searchKey(word)) ? '' : word);
+  const found = [...named.matchAll(/([\p{L}\p{N}\p{M}]+)(?= +(\p{Lu}[\p{L}\p{M}]*)|)/gu)].find(([, word]) => searchKey(word!) === first);
+  const next = found?.[2] && searchKey(found[2]);
+  return !!next && ![...known].some(word => word.startsWith(next));
+}
+
 /**
  * The commitment each item is in the agenda: by its code or, without one, by how the agenda has it, as the user wrote it by
  * hand. The same days are not the same stay: one that is another reservation's, already cancelled, or that another item of
- * this list changes stands for nobody else.
+ * this list changes stands for nobody else, and only one named after the item, the most alike, is changed or deleted with it.
  */
 function commitmentsOf(changes: PanelChange[], mine: Entry[]) {
   const found = new Map<PanelChange, Entry>();
   const taken = new Set<string>();
   const onDays = (change: PanelChange) => {
     const { checkIn, checkOut, title } = change.action === 'new' ? change : change.before ?? change;
-    const free = mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut && !taken.has(entry.id) && !entry.description.includes(codeLabel));
+    const there = mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut && !taken.has(entry.id) && !entry.description.includes(codeLabel));
+    const free = change.action === 'new' ? there : there.flatMap(entry => { const name = namedAfter(change, entry); return name ? [{ entry, ...name }] : []; })
+      .sort((a, b) => b.alike - a.alike || a.others - b.others).map(({ entry }) => entry);
     if (change.kind === 'reservation') return free.find(entry => !isCancelled(entry) && !isBlock(entry));
     // A block that comes back is found as it was left, cancelled.
     return free.find(entry => entry.title === title && (change.action !== 'new' || !isCancelled(entry))) ?? free.find(entry => !isCancelled(entry));
