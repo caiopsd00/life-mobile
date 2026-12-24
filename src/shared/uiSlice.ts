@@ -14,10 +14,18 @@ export function onceUnwatched(job: () => void) {
   return () => { leaving.delete(go); };
 }
 
+/** Calls `job` once the interface has nothing else to do. The server, which has none, only lets the others go first. */
+function afterInterface(job: () => void) {
+  if (typeof requestIdleCallback !== 'function') { const timer = setTimeout(job, 0); return () => clearTimeout(timer); }
+  const idle = requestIdleCallback(job);
+  return () => cancelIdleCallback(idle);
+}
+
 /**
  * Long loops on the JS thread hand it back to the interface about every 8 ms (half a frame), so scrolling
  * and taps stay smooth while thousands of records are read. Check `due()` on every item, which costs no
- * promise, and await `pause()` only when it says so.
+ * promise, and await `pause()` only when it says so. What the interface has to do goes first, and with nothing
+ * waiting the loop goes on at once: a timer comes back only on the next frame, and the reading would take twice as long.
  */
 export function uiSlice(budgetMs = 8) {
   let start = performance.now();
@@ -25,8 +33,8 @@ export function uiSlice(budgetMs = 8) {
     due: () => performance.now() - start >= budgetMs,
     async pause() {
       if (watched) await new Promise<void>(resolve => {
-        const timer = setTimeout(() => { forget(); resolve(); }, 0);
-        const forget = onceUnwatched(() => { clearTimeout(timer); resolve(); });
+        const forget = onceUnwatched(() => { cancel(); resolve(); });
+        const cancel = afterInterface(() => { forget(); resolve(); });
       });
       start = performance.now();
     },
