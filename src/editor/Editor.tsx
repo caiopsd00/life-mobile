@@ -27,7 +27,7 @@ import { editImportedTiming } from '../model/icalSchedule';
 import {
   alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
-  type GuestPermissions, labels, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, repeats, alarmToSave, standaloneWeekdays,
+  type GuestPermissions, labels, lastDay, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, partDays, repeats, alarmToSave, standaloneWeekdays,
   type RecurrencePoint, timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
@@ -45,7 +45,7 @@ import { copyToSave } from './duplicateEntry';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
-import { repeatSummary, scheduleRepeat } from './repeatSummary';
+import { repeatSummary, seriesRepeat } from './repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
 import type { MovedEvent } from '../workspace/recordActions';
@@ -85,8 +85,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const managed = !!(original.googleSource || original.googlePending);
   const series = proposal?.series ?? parent ?? original;
   // A series read from Google keeps its rule in the RRULE; the Life says it in words when it can.
-  const seriesRule = scheduleRepeat(series.icalSchedule);
-  const seriesRepeatText = seriesRule ? repeatSummary(seriesRule, series.startDay) : series.icalSeries ? 'Série recorrente da agenda' : repeatSummary(series, series.startDay);
+  const seriesRule = seriesRepeat(series);
+  const seriesRepeatText = seriesRule ? repeatSummary(seriesRule, series.startDay) : series.icalSeries ? 'Série recorrente da agenda'
+    : repeatSummary({ ...series, until: lastDay(series) }, series.startDay);
   // A commitment kept only in the Life inside a Google agenda (saved before sending was possible) goes to Google whole.
   const strandedInGoogle = !proposal && existing && leavesLife(original, calendars.find(c => c.id === original.calendarId));
   // A Google series asks the same question Google Agenda asks: this event, this and following, or all events.
@@ -509,7 +510,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <View style={s.screen}><Txt muted>{draft.icalParentId ? `Ocorrência de uma série · ${seriesRepeatText}` : draft.icalSeries ? seriesRepeatText
           : repeatSummary(draft, draft.startDay)}</Txt></View>
       </View> :
-        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, rule: seriesRule } : false} change={values => {
+        <RepeatField entry={draft} partEnd={partDays(series).last} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, rule: seriesRule } : false} change={values => {
           setKeepImportedRepeat(values === 'imported');
           set(d => ({ ...d, ...(values === 'imported' ? { frequency: series.frequency, interval: series.interval, weekdays: series.weekdays, until: series.until,
             count: series.count, monthlyWeek: series.monthlyWeek } : values) }));

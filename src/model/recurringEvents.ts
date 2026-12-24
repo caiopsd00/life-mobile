@@ -2,8 +2,8 @@ import { DateTime } from 'luxon';
 import { dayDiff, laterWeekdays } from './dates';
 import { editImportedTiming } from './icalSchedule';
 import {
-  countedUntil, dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
-  repeats, shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
+  countedUntil, dayKey, eventStatus, firstRepeat, lastDay, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
+  repeats, sameDays, shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
 } from './index';
 
 export const recurringScopes = [
@@ -66,8 +66,10 @@ export function shiftEntry(entry: Entry, shift: number): Entry {
   return { ...entry, startDay: dayKey(start), startTime: timeText(start), endDay: dayKey(end), endTime: timeText(end) };
 }
 
+/** An occurrence as its editor opens it. A series cut short or divided says there where it ends. */
 export function occurrenceDraft(entry: Entry, occurrence?: Occurrence, parent?: Entry): Entry {
-  const draft = parent ? { ...entry, ...recurrenceFields(parent) } : entry;
+  const until = lastDay(parent ?? entry);
+  const draft = parent || until !== entry.until ? { ...entry, ...(parent && recurrenceFields(parent)), until } : entry;
   if (!occurrence) return draft;
   const start = entry.allDay ? occurrence.start : occurrence.start.setZone(entry.zone);
   const end = entry.allDay ? occurrence.end.minus({ days: 1 }) : occurrence.end.setZone(entry.zone);
@@ -75,6 +77,10 @@ export function occurrenceDraft(entry: Entry, occurrence?: Occurrence, parent?: 
   return { ...draft, startDay: dayKey(start), endDay: dayKey(visibleEnd),
     startTime: entry.allDay ? entry.startTime : timeText(start), endTime: entry.allDay ? entry.endTime : timeText(visibleEnd) };
 }
+
+/** The occurrence a part of a divided series begins on, instead of the day the whole of it did; none for a series that begins on its own. */
+export const partStart = (series: Entry) => series.recurrenceRange?.from === undefined ? undefined
+  : nextOccurrence(series, DateTime.fromISO('0001-01-01', { zone: series.zone }));
 
 /** Whether the change leaves each occurrence on its day. Otherwise a ring at the same time is of another occurrence, moved there. */
 export const keepsDays = ({ series, original, occurrence, edited }: RecurringAction) =>
@@ -85,14 +91,13 @@ const recurrenceFields = (entry: Entry) => ({ frequency: entry.frequency, interv
 const noRecurrence = { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } as const satisfies Partial<Entry>;
 
 /**
- * Whether the repetition draws other days. A count alone does not: `until` already keeps the date of its last occurrence.
- * With the same count, `until` says nothing either: it was counted from the opened occurrence, not from the series' start.
+ * What changed in the repetition: its days, which start over, or only where it ends, and then the days out of the series and the
+ * ones changed on their own stay as they are. With the same count, `until` says nothing: it was counted from the opened occurrence.
  */
-function changedRule(original: Entry, edited: Entry, keepImportedRepeat: boolean) {
-  if (original.icalSeries) return !keepImportedRepeat;
-  const counted = !!original.count && original.count === edited.count;
-  const days = (entry: Entry) => JSON.stringify({ ...recurrenceFields(entry), count: undefined, ...(counted ? { until: '' } : {}) });
-  return days(original) !== days(edited);
+function changedRepeat(series: Entry, edited: Entry, moved: number, keepImportedRepeat: boolean) {
+  const newRule = series.icalSeries ? !keepImportedRepeat : !sameDays(series, edited, moved);
+  const newEnd = !newRule && !series.icalSeries && (edited.count !== series.count || !edited.count && edited.until !== lastDay(series));
+  return { newRule, newEnd };
 }
 
 function singleEvent(edited: Entry, series: Entry, id: string, point: RecurrencePoint, key?: string): Entry {
@@ -115,23 +120,23 @@ function moveStatusKeys(entry: Entry, startDelta: number, allDay: boolean, zone:
 function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImportedRepeat: boolean, following: boolean) {
   // Turned into all day, the series counts whole days from its own clock: the opened occurrence can have another one, changed on
   // its own or bent by daylight saving.
-  const firstDay = midnight(series.startDay).plus({ days: dayDiff(midnight(edited.startDay), midnight(reference.startDay)) });
+  const opened = dayDiff(midnight(edited.startDay), midnight(reference.startDay));
+  const firstDay = midnight(series.startDay).plus({ days: opened });
   const wholeDays = edited.allDay && !reference.allDay
     ? [firstDay, firstDay.plus({ days: dayDiff(midnight(edited.endDay), midnight(edited.startDay)) + 1 })] : undefined;
   const startDelta = wholeDays ? +wholeDays[0] - +wallStart(series) : +wallStart(edited) - +wallStart(reference);
   const endDelta = wholeDays ? +wholeDays[1] - +wallEnd(series) : +wallEnd(edited) - +wallEnd(reference);
-  const newRule = changedRule(series, edited, keepImportedRepeat);
+  const { newRule, newEnd } = changedRepeat(series, edited, opened, keepImportedRepeat);
   const allDay = edited.allDay === reference.allDay ? series.allDay : edited.allDay;
   const zone = edited.zone === reference.zone ? series.zone : edited.zone;
-  // A new repetition in one part of a divided series begins and ends where that part does, or it would draw over the other one.
-  const part = newRule && edited.frequency !== 'none' ? partDays(series) : {};
-  const ahead = part.first ? dayDiff(midnight(part.first), midnight(series.startDay)) : 0;
-  const moved = wallStart(series).plus({ milliseconds: startDelta, days: ahead });
-  // "Every 2nd Friday", chosen on an occurrence of a series that began on a Tuesday, begins on the first such Friday.
-  const aligned = newRule && edited.frequency === 'monthly' && edited.monthlyWeek
-    ? midnight(firstMonthlyWeekday(edited, dayKey(moved))).diff(midnight(dayKey(moved)), 'days').days : 0;
-  const start = moved.plus({ days: aligned });
-  const end = wallEnd(series).plus({ milliseconds: endDelta, days: ahead + aligned + (allDay ? -1 : 0) });
+  const moved = wallStart(series).plus({ milliseconds: startDelta });
+  const days = dayDiff(midnight(dayKey(moved)), midnight(series.startDay));
+  const { first = series.startDay, last } = partDays(series);
+  // A new repetition in one part of a divided series begins where that part does, or it would draw over the other one, and on the
+  // first of its days: "every Wednesday", chosen on an occurrence of a daily series that began on a Monday, begins on Wednesday.
+  const ahead = newRule && edited.frequency !== 'none' ? dayDiff(midnight(firstRepeat(edited, calendarDate(first, days))), midnight(dayKey(moved))) : 0;
+  const start = moved.plus({ days: ahead });
+  const end = wallEnd(series).plus({ milliseconds: endDelta, days: ahead + (allDay ? -1 : 0) });
   const changedTiming = startDelta !== 0 || endDelta !== 0 || reference.allDay !== edited.allDay || reference.zone !== edited.zone;
   const basis = series.recurrenceShift;
   const recurrenceShift = !changedTiming ? basis : {
@@ -147,15 +152,25 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
     recurrenceShift: newRule ? undefined : recurrenceShift,
   };
   next.occurrenceStatuses = moveStatusKeys({ ...series, occurrenceStatuses: edited.occurrenceStatuses }, startDelta, next.allDay, next.zone);
-  // Its editor does not show that end: only one chosen now goes past it.
-  if (newRule) next.until = countedUntil(next) ?? (part.last && (!edited.until || edited.until === series.until) ? part.last : next.until);
-  else {
-    const days = dayDiff(midnight(next.startDay), midnight(series.startDay));
-    if (days) next.weekdays = laterWeekdays(series.weekdays, days);
-    if (series.until) next.until = calendarDate(series.until, days);
+  const begins = newRule ? next.startDay : following ? edited.startDay : calendarDate(first, days);
+  if (!newRule) next.weekdays = days ? laterWeekdays(series.weekdays, days) : series.weekdays;
+  // Where a part of the series ends is said in its range, not in the repetition.
+  if (newRule || newEnd) next.until = countedUntil({ ...next, startDay: begins }) ?? edited.until;
+  else next.until = series.until && calendarDate(series.until, days);
+  if (newEnd) {
+    // Counted in a part of the series, the times are not those of the whole of it.
+    if (begins !== next.startDay) next.count = undefined;
+    // Beyond where its part ended, the series goes on from there.
+    if (last && (!next.until || next.until > calendarDate(last, days))) {
+      const { before: _before, ...range } = next.recurrenceRange ?? {};
+      next.recurrenceRange = range.from !== undefined || range.excluded?.length ? range : undefined;
+    }
+    if (next.recurrenceShift) next.recurrenceShift = { ...next.recurrenceShift,
+      until: next.until && calendarDate(next.until, dayDiff(midnight(next.recurrenceShift.dates.startDay), midnight(next.startDay))) };
   }
-  if (newRule && next.until && next.until < next.startDay) throw new Error('O fim da repetição ficou antes do início da série.');
-  return { next, newRule, changedTiming };
+  if ((newRule || newEnd) && next.until && next.until < begins) throw new Error('O fim da repetição ficou antes do início da série.');
+  // The exceptions go by what the occurrences moved, not to where a new repetition begins.
+  return { next, newRule, changedTiming, shifted: { ...next, startDay: dayKey(moved), startTime: timeText(moved) } };
 }
 
 export function planRecurringChange(action: RecurringAction, children: Entry[]) {
@@ -219,13 +234,13 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   if (!edited) return { updates, deletes: selectedChildren.map(entry => entry.id) };
 
   // When opened from an exception, apply only fields the user actually changed.
-  const draft = child ? { ...series, ...dates(reference), ...changes } as Entry : edited;
+  const draft = child ? { ...series, ...dates(reference), until: reference.until, ...changes } as Entry : edited;
   const id = following ? newId! : series.id;
   const range = following ? {
     ...series.recurrenceRange, from: cut, excluded: series.recurrenceRange?.excluded?.filter(afterCut),
   } : series.recurrenceRange;
   const moved = moveSeries(series, { ...draft, id, recurrenceRange: range }, reference, keepImportedRepeat, following);
-  const { newRule, changedTiming } = moved;
+  const { newRule, changedTiming, shifted } = moved;
   const next = following && moved.next.count === series.count ? { ...moved.next, count: undefined } : moved.next;
   updates.push(next);
   const settings = Object.fromEntries(Object.entries(changes).filter(([key]) => !occurrenceFields.has(key)));
@@ -236,7 +251,7 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
     }
     const parent = repeats(next) && !newRule ? id : undefined;
     const moved = changedTiming || item.calendarId !== next.calendarId
-      ? moveException(item, series, next) : item;
+      ? moveException(item, series, shifted) : item;
     updates.push({ ...moved, ...settings, icalParentId: parent, recurrenceId: parent ? item.recurrenceId : undefined,
       includeInTimeline: moved.includeInTimeline ?? next.includeInTimeline });
   }

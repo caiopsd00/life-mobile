@@ -19,8 +19,10 @@ const units: { id: Exclude<Frequency, 'none'>; one: string; many: string }[] = [
  * The repetition, as Google Agenda offers it: the field says the whole rule in words; a tap lists the usual choices for
  * the start date, the current one marked, and "Personalizar…" opens every option on one screen.
  */
-export function RepeatField({ entry, imported, change }: {
+export function RepeatField({ entry, partEnd = '', imported, change }: {
   entry: Entry;
+  /** Where a series cut short or divided ends: a ready repetition keeps that end, in sight, and "Personalizar…" changes it. */
+  partEnd?: string;
   /** The rule read from an imported series, kept while chosen, with its words and its values when the Life can say them. */
   imported: { selected: boolean; text: string; rule?: RepeatValues } | false;
   change: (values: RepeatValues | 'imported') => void;
@@ -32,12 +34,12 @@ export function RepeatField({ entry, imported, change }: {
   const weeks = monthlyWeekOptions(entry.startDay);
   const presets: { id: string; values: RepeatValues }[] = [
     { id: 'none', values: simpleRepeat('none') },
-    { id: 'daily', values: simpleRepeat('daily') },
-    { id: 'weekly', values: simpleRepeat('weekly') },
-    { id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5] }) },
-    { id: 'monthly', values: simpleRepeat('monthly') },
-    ...weeks.slice(0, 1).map(week => ({ id: 'monthlyWeek', values: simpleRepeat('monthly', { monthlyWeek: week }) })),
-    { id: 'yearly', values: simpleRepeat('yearly') },
+    { id: 'daily', values: simpleRepeat('daily', { until: partEnd }) },
+    { id: 'weekly', values: simpleRepeat('weekly', { until: partEnd }) },
+    { id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5], until: partEnd }) },
+    { id: 'monthly', values: simpleRepeat('monthly', { until: partEnd }) },
+    ...weeks.slice(0, 1).map(week => ({ id: 'monthlyWeek', values: simpleRepeat('monthly', { monthlyWeek: week, until: partEnd }) })),
+    { id: 'yearly', values: simpleRepeat('yearly', { until: partEnd }) },
   ];
   const current: RepeatValues = { frequency: entry.frequency, interval: entry.interval, weekdays: entry.weekdays, until: entry.until, count: entry.count, monthlyWeek: entry.monthlyWeek };
   const matched = !imported || !imported.selected ? presets.find(preset => sameRepeat(preset.values, current)) : undefined;

@@ -10,3 +10,14 @@ export function takeOver(id: string, from: string[]) {
 }
 
 export const tookOver = (id: string, from: string) => !!before.get(id)?.has(from);
+
+/** The series whose occurrences an edit took to other days: at the time of a ring of theirs there can now be the ring of another one. */
+const onOtherDays = new Set<string>();
+export const moveDays = (id: string) => { onOtherDays.add(id); };
+
+/** Those series, told once, for the plan that takes them to Android to let go of what waited or was dismissed. */
+export function takeMovedSeries() {
+  const ids = new Set(onOtherDays);
+  onOtherDays.clear();
+  return ids;
+}

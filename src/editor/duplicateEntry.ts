@@ -1,7 +1,7 @@
 import { googleGuestPermissions, optionalGuestEmails } from '../googleCalendar/update';
-import { dayKey, drawnPoint, type Entry, partDays, recurrenceInstant, type RecurrencePoint } from '../model';
+import { dayKey, drawnPoint, type Entry, partDays, recurrenceInstant, type RecurrencePoint, sameDays } from '../model';
 import { civil, dayDiff, zoned } from '../model/dates';
-import { scheduleRepeat } from './repeatSummary';
+import { seriesRepeat } from './repeatSummary';
 
 /**
  * A new commitment or alarm equal to `entry`, not saved yet, as Google Agenda's "Duplicar": same agenda, title, times,
@@ -14,13 +14,12 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
   const guests = entry.googleGuests ?? (entry.guests || (google?.attendees ?? []).filter(person => person.email && !person.self && !person.organizer && !person.resource)
     .map(person => person.email).join(', '));
   // A Google series keeps its rule in the RRULE; the copy takes it in the Life's fields when the Life can say it.
-  const imported = entry.icalSchedule ? scheduleRepeat(entry.icalSchedule) : undefined;
+  const imported = seriesRepeat(entry);
   const single = entry.icalParentId || (entry.icalSchedule && !imported);
-  // The copy has the days the series has now. Where a series cut short or divided begins and ends is said in the copy's own dates,
-  // which its editor shows and changes; the days out of it go along, from where they were before the series moved.
-  const { first, last } = single ? {} : partDays(entry);
+  // The copy has the days the series has now. Where a divided series begins is said in the copy's own dates, as its editor already
+  // said where it ends; the days out of it go along, from where they were before the series moved.
+  const { first } = single ? {} : partDays(entry);
   const later = (day: string) => first && first > entry.startDay ? dayKey(civil(day).plus({ days: dayDiff(civil(first), civil(entry.startDay)) })) : day;
-  const { until } = imported ?? entry;
   const excluded = entry.icalSchedule || single ? undefined : entry.recurrenceRange?.excluded?.map(point => drawnPoint(entry, point));
   return {
     ...entry, id, guests, color: entry.googleColorChoice === null ? '' : entry.googleColorChoice || entry.color || google?.color || '',
@@ -32,7 +31,6 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
     } : {}),
     startDay: later(entry.startDay), endDay: later(entry.endDay),
     ...(imported ?? {}),
-    ...(last ? { count: undefined, until: until && until < last ? until : last } : {}),
     ...(single ? { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } : {}),
     recurrenceRange: excluded && { excluded },
     // What was already done or dismissed in the original says nothing about the copy.
@@ -48,8 +46,7 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
 export function copyToSave(copy: Entry, edited: Entry): Entry {
   const excluded = copy.recurrenceRange?.excluded;
   if (!excluded) return edited;
-  const rule = ({ frequency, interval, weekdays, monthlyWeek }: Entry) => JSON.stringify([frequency, interval, weekdays, monthlyWeek]);
-  if (rule(copy) !== rule(edited)) return { ...edited, recurrenceRange: undefined };
+  if (!sameDays(copy, edited)) return { ...edited, recurrenceRange: undefined };
   const moved = (point: RecurrencePoint) => {
     const day = dayKey(recurrenceInstant(point, copy.zone));
     return edited.allDay ? day : +zoned(day, edited.startTime, edited.zone);

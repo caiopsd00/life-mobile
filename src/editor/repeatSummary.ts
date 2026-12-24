@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import type { Entry, Frequency } from '../model';
+import { type Entry, type Frequency, partDays } from '../model';
 
 /** What a repetition says: as the Life keeps it in a commitment, also the one read from a Google series. */
 export type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until' | 'count' | 'monthlyWeek'>;
@@ -91,4 +91,11 @@ export function scheduleRepeat(schedule: string | undefined): RepeatValues | und
   } else if (byDay.length) return;
   if ((parts.get('BYMONTHDAY') ?? '').includes(',') || !Number.isInteger(interval) || interval < 1) return;
   return { frequency, interval, weekdays, until, count, monthlyWeek };
+}
+
+/** The repetition of an imported or Google series, up to where this part of it goes: a divided one ends there before Google says so. */
+export function seriesRepeat(series: Entry): RepeatValues | undefined {
+  const rule = scheduleRepeat(series.icalSchedule);
+  const { last } = partDays(series);
+  return rule && last && (!rule.until || last < rule.until) ? { ...rule, count: undefined, until: last } : rule;
 }

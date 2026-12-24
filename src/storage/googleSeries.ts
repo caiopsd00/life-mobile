@@ -12,7 +12,7 @@ import {
 } from '../googleCalendar/update';
 import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
 import { keepsDays, maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
-import { takeOver } from '../shared/takenOver';
+import { moveDays, takeOver } from '../shared/takenOver';
 import { deleteEntryRow, readSeries, sameRecord, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { queueCreation } from './googleCreations';
@@ -91,6 +91,7 @@ async function changeWholeSeries(open: OpenSeries) {
   const unchanged = Object.entries(edited).every(([key, value]) => JSON.stringify(value) === JSON.stringify(opened[key as keyof Entry]));
   const shown = unchanged ? undefined : opened;
   for (const child of children) await updateEntryBody(db, withSeriesPreferences(child, edited, shown));
+  if (!keepsDays(action)) moveDays(series.id);
   return writeGoogleEntry(db, withSeriesPreferences(next ?? series, edited, shown));
 }
 

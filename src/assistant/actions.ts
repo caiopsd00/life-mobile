@@ -312,7 +312,11 @@ export function targetOccurrences(entry: Entry, selector: Selector): { day: stri
 export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | undefined, approval: Approval, now: DateTime, calendar?: Calendar) {
   const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(target, approval.occurrenceDay, approval.occurrenceKey) : undefined;
   const base = action.kind === 'event' && (occurrence || parent) ? occurrenceDraft(target, occurrence || undefined, parent) : target;
-  return action.kind === 'alarm' ? patchAlarm(base, action.changes ?? {}, now) : patchEvent(base, action.changes ?? {}, now, calendar);
+  const changes = action.changes ?? {};
+  if (action.kind === 'alarm') return patchAlarm(base, changes, now);
+  // Where the series ends does not limit where one of its occurrences goes.
+  const next = patchEvent(base === target ? base : { ...base, until: '' }, changes, now, calendar);
+  return next.until || changes.until != null || next.frequency === 'none' ? next : { ...next, until: base.until };
 }
 
 export function preferredCalendar(calendars: Calendar[], hint?: string | null) {

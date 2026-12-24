@@ -23,14 +23,14 @@ export { seriesGoesFirst } from './seriesPoints';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
 export { changeRecurringEvent } from './recurringWrites';
-export { queueGoogleSeries } from './localSeries';
+export { queueGoogleCreation, queueGoogleSeries } from './localSeries';
 export {
   listGoogleAccounts, connectGoogleAccount, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
   readGoogleEventFamilies, readGoogleEvents, saveGoogleSource, retireGoogleSource, advanceGoogleSource, setGoogleWritePermission,
   setGoogleWriteDestination, type GoogleConnection, type GoogleSource,
 } from './googleSources';
 export {
-  queueGoogleCreation, saveGoogleConference, listGoogleCreationLinks, listGoogleCreateJobs, startGoogleCreation, noteGoogleCreationProblem,
+  saveGoogleConference, listGoogleCreationLinks, listGoogleCreateJobs, startGoogleCreation, noteGoogleCreationProblem,
   completeGoogleCreation,
 } from './googleCreations';
 export { cancelGoogleCreation } from './googleUndo';

@@ -16,11 +16,6 @@ import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
 import { writableGoogleCalendar } from './googleAccess';
 import { changedInSync, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
 
-/** `quiet` adds the guests to the Google event without e-mailing them, as "Don't send" in Google Agenda. */
-export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string, quiet = false) {
-  await writeTransaction(transaction => queueCreation(transaction, entry, { addMeet, sendInvites, inviteEmail, ...(quiet ? { schedule: { quietGuests: true } } : {}) }));
-}
-
 export async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, { addMeet = false, sendInvites = false, inviteEmail, schedule }: {
   addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string;
   /** What replaces the request made from the entry: the rule and times of a continued series, or guests added quietly. */

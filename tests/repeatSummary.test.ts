@@ -1,6 +1,7 @@
 import { Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { customStart, repeatSummary, scheduleRepeat, type RepeatValues } from '../src/editor/repeatSummary';
+import { customStart, repeatSummary, scheduleRepeat, seriesRepeat, type RepeatValues } from '../src/editor/repeatSummary';
+import { freshEntry } from '../src/model';
 
 let previousZone: typeof Settings.defaultZone;
 beforeAll(() => { previousZone = Settings.defaultZone; Settings.defaultZone = 'America/Sao_Paulo'; });
@@ -42,4 +43,8 @@ it('personalizar uma série do Google começa com todos os dias dela, não só c
   expect([...customStart(flossing, 7).weekdays].sort()).toEqual([3, 7]);
   expect(customStart(rule({ until: '2027-01-31' }), 5)).toMatchObject({ weekdays: [5], ends: 'date' });
   expect(customStart(undefined, 7)).toMatchObject({ weekdays: [7], ends: 'never' });
+  // Divided before Google knows, this part of it ends on the day before the other one.
+  const daily = { ...freshEntry('serie', 'agenda', '2027-01-04'), zone: 'America/Sao_Paulo', icalSeries: true, recurrenceRange: { before: Date.UTC(2027, 0, 10, 12) },
+    icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nRRULE:FREQ=DAILY;COUNT=20\nEND:VEVENT\nEND:VCALENDAR' };
+  expect(seriesRepeat(daily)).toMatchObject({ frequency: 'daily', count: undefined, until: '2027-01-09' });
 });

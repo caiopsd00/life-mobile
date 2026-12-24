@@ -1,3 +1,4 @@
+import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { googleTiming } from '../googleCalendar/projection';
 import { continuedFrom, endedBefore, excludedLines, movedRule, startAt } from '../googleCalendar/recurring';
@@ -14,12 +15,26 @@ import { changedInSync } from './googleEventRows';
 import { drawnPoint, pointMs } from './seriesPoints';
 
 /**
+ * Sends a new commitment to its Google agenda; a copied series, without the days out of the one it came from. `quiet` adds the
+ * guests to the Google event without e-mailing them, as "Don't send" in Google Agenda.
+ */
+export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInvites = false, inviteEmail?: string, quiet = false) {
+  await writeTransaction(transaction => queueSeries(transaction, entry, drawnTiming(entry, undefined, []), { addMeet, sendInvites, inviteEmail, quiet }));
+}
+
+type Sending = { addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string; quiet?: boolean };
+
+/** Puts a commitment on its way to Google, which draws by `timing`, if there is one, the days the Life draws. */
+const queueSeries = (transaction: SQLite.SQLiteDatabase, series: Entry, timing: ReturnType<typeof drawnTiming>, { quiet, ...sending }: Sending) =>
+  queueCreation(transaction, !timing ? series
+    : withInstantStatuses({ ...series, ...googleTiming(timing, series.zone), recurrenceRange: undefined, recurrenceShift: undefined }, series),
+  { ...sending, schedule: { ...timing, ...(quiet ? { quietGuests: true } : {}) } });
+
+/**
  * Sends to its Google agenda a series that exists only in the Life, with the change made to it. Google then draws the days the
  * Life draws. It does not know the occurrences changed on their own yet, so those go as events of their own.
  */
-export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvites, inviteEmail, quiet }: {
-  addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string; quiet?: boolean;
-} = {}) {
+export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvites, inviteEmail, quiet }: Sending = {}) {
   return writeTransaction(async transaction => {
     const { entries, master, children } = await readSeries(transaction, action.series.id, null);
     if (!sameRecord(master, action.series) || !sameRecord(entries.find(entry => entry.id === action.original.id), action.original)) throw changedInSync();
@@ -30,17 +45,14 @@ export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvite
     // Saved without a change, it goes whole all the same.
     const apart = children.map(child => updates.find(entry => entry.id === child.id) ?? child);
     const timing = drawnTiming(series, rule, apart.flatMap(entry => entry.icalParentId && entry.recurrenceId !== undefined ? [entry.recurrenceId] : []));
-    const quietly = quiet ? { quietGuests: true as const } : {};
     // Only who was named in the question about the invitations receives one.
     const asked = new Set(guestEmails(series.guests));
     for (const entry of apart) {
       const guests = guestEmails(entry.guests);
       await queueCreation(transaction, { ...entry, icalParentId: undefined, recurrenceId: undefined },
-        { sendInvites: sendInvites && guests.length > 0 && guests.every(email => asked.has(email)), inviteEmail, schedule: quietly });
+        { sendInvites: sendInvites && guests.length > 0 && guests.every(email => asked.has(email)), inviteEmail, schedule: quiet ? { quietGuests: true } : {} });
     }
-    await queueCreation(transaction, !timing ? series
-      : withInstantStatuses({ ...series, ...googleTiming(timing, series.zone), recurrenceRange: undefined, recurrenceShift: undefined }, series),
-    { addMeet, sendInvites, inviteEmail, schedule: { ...timing, ...quietly } });
+    await queueSeries(transaction, series, timing, { addMeet, sendInvites, inviteEmail, quiet });
   });
 }
 

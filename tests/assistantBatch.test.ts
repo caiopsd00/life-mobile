@@ -226,6 +226,9 @@ describe('propostas em lote', () => {
     const moved = prepareBatch('update_events', { items: [{ id: 'google', title: 'Outro nome', startTime: '15:00' }] }, context({ google: synced }));
     expect(moved[0]).toMatchObject({ google: true, entry: { title: 'Outro nome', startTime: '15:00', endTime: '16:00' } });
     const series = { ...synced, icalSeries: true };
+    // Of a divided series, only the start Google knows: another one would go there as a change of date.
+    const part = { ...series, icalSchedule: 'BEGIN:VEVENT\nDTSTART:20270302T100000\nRRULE:FREQ=DAILY\nEND:VEVENT', recurrenceRange: { from: +DateTime.fromISO('2027-03-08T10:00', { zone }) } };
+    expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'Outro nome' }] }, context({ google: part }))[0].entry).toMatchObject({ startDay: '2027-03-02' });
     expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: series }))[0].problem).toMatch(/editor/);
     const readOnly = { ...synced, calendarId: 'feriados' };
     expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'X' }] }, context({ google: readOnly }))[0].problem).toMatch(/não recebe alterações/);

@@ -8,7 +8,7 @@ import {
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
 import { keepAlarmEntries, loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
-import { tookOver } from '../shared/takenOver';
+import { takeMovedSeries, tookOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';
 import { snoozesBySource, type Snooze } from './alarmList';
@@ -249,6 +249,10 @@ export function configureAlerts() {
       const id = alarmSource(entry, alarm);
       if (again.has(id)) signatures[id] ??= offSignature(entry, alarm);
     }
+    // In a series that went to other days, the ring now at that time is of another occurrence: it rings.
+    const moved = takeMovedSeries();
+    const wentAway = (source: string) => moved.has(alarmOfSource(source).entryId);
+    for (const source of new Set(native.dispensed().map(item => item.source))) if (wentAway(source)) await native.restoreDispensed(source);
     // A snooze or a moved ring stays while its alarm still has that very ring, whatever changed in the other days. With its
     // occurrence now apart from the series, or in the series that goes on from it, it is the ring of that one, and so is a dismissal.
     const held: Record<string, AlertJob | false> = Object.create(null);
@@ -271,7 +275,7 @@ export function configureAlerts() {
       return false;
     };
     for (const { source, original, again: asked } of native.heldRings()) {
-      const ring = ringNow(source, original, asked);
+      const ring = !wentAway(source) && ringNow(source, original, asked);
       // Of a record that is gone only the ring another one took over is known.
       if (typeof ring === 'object' || ids.has(alarmOfSource(source).entryId)) held[`${source}@${original}`] = ring;
     }

@@ -6,6 +6,7 @@ import type { ChatScope } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { type Entry, repeats } from '../model';
 import { editImportedTiming } from '../model/icalSchedule';
+import { partStart } from '../model/recurringEvents';
 import { errorMessage } from '../shared/text';
 import { readChatMessage, saveResolvedMessage } from './assistantChat';
 import { assistantRow, calendarExists, createApproved } from './assistantRows';
@@ -91,7 +92,7 @@ async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
     if (!target.googleSource && !target.googlePending) {
       // The whole series, as "todos os eventos": days left out stay out and the ones moved on their own go along.
       const keepImportedRepeat = (['frequency', 'interval', 'weekdays', 'until'] as const).every(key => JSON.stringify(entry[key]) === JSON.stringify(target[key]));
-      await applyRecurringMutation(db, { series: target, original: target, scope: 'all', edited: item.entry!, keepImportedRepeat });
+      await applyRecurringMutation(db, { series: target, original: target, occurrence: partStart(target), scope: 'all', edited: item.entry!, keepImportedRepeat });
       return 'Atualizado no Life.';
     }
     const { children } = await readSeries(db, target.id, target.googleSource ?? null);

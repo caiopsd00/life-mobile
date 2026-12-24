@@ -1,6 +1,6 @@
 import type * as SQLite from 'expo-sqlite';
 import { keepsDays, planRecurringChange, type RecurringAction } from '../model/recurringEvents';
-import { takeOver } from '../shared/takenOver';
+import { moveDays, takeOver } from '../shared/takenOver';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, readSeries, sameRecord } from './entryRows';
 import { writeEntry } from './entryWrites';
@@ -27,6 +27,7 @@ export async function applyRecurringMutation(transaction: SQLite.SQLiteDatabase,
   }
   const { updates, deletes } = planRecurringChange(action, children);
   if (action.edited && action.scope === 'following' && action.newId && keepsDays(action)) takeOver(action.newId, [action.series.id, ...deletes]);
+  if (action.scope === 'all' && !keepsDays(action)) moveDays(action.series.id);
   for (const id of deletes) await deleteEntryRow(transaction, id);
   for (const entry of updates) await writeEntry(transaction, entry);
 }

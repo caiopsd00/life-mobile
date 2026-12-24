@@ -8,6 +8,7 @@ import {
   attendanceFor, canCreateIn, changeEntryAlert, entryAlerts, onClock, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type CreationDefaults,
   type Entry, type EventAlarm,
 } from '../model';
+import { occurrenceDraft, partStart } from '../model/recurringEvents';
 import { errorMessage, searchKey } from '../shared/text';
 import {
   ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, validateActionEntry,
@@ -219,10 +220,11 @@ const takenAlarms = (fields: Record<string, unknown>) => (fields.alarms as Event
 
 function updateEvent(fields: Record<string, unknown>, context: BatchContext): BatchItem {
   const record = target(context.records.get(String(fields.id)), 'event', String(fields.id));
-  const before = record.entry;
+  const google = !!record.entry.googleSource || !!record.entry.googlePending;
+  // A part of a divided series is seen from where it begins, as the approval takes it. One of Google keeps the dates Google knows.
+  const before = google ? record.entry : occurrenceDraft(record.entry, partStart(record.entry));
   const calendar = context.calendars.find(item => item.id === before.calendarId);
   const { id: _id, calendar: hint, alarms, ...rest } = fields;
-  const google = !!before.googleSource || !!before.googlePending;
   const writable = !!before.googlePending || !!before.googleSource && sendsToGoogle(calendar);
   // Marking the series marks every day of it, also those to come.
   if (has(rest.status) && repeats(before)) throw new Error('Numa série, o status é de cada dia. Marque o dia na Agenda do Life.');

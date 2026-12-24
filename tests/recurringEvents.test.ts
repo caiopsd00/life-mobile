@@ -2,7 +2,7 @@ import { strToU8 } from 'fflate';
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { duplicateEntry } from '../src/editor/duplicateEntry';
-import { repeatSummary } from '../src/editor/repeatSummary';
+import { repeatSummary, simpleRepeat } from '../src/editor/repeatSummary';
 import { parseCalendarFile } from '../src/model/calendarImport';
 import { freshEntry, legacyEntry, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
 import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/model/recurringEvents';
@@ -223,4 +223,43 @@ it('troca a repetição mensal para o dia da semana da ocorrência aberta, e nã
   expect(days(change(series, { scope: 'following', occurrence, edited, newId: 'next' }).updates))
     .toEqual(['2027-01-12', '2027-02-12', '2027-03-12', '2027-04-09']);
   expect(days(change(series, { scope: 'all', occurrence, edited }).updates)).toEqual(['2027-02-12', '2027-03-12', '2027-04-09']);
+});
+
+it('a repetição escolhida num dia da série começa na primeira vez em que ela cai nele, e o dia mudado à parte só acompanha a hora', () => {
+  // Todo dia desde sábado, 02/01/2027, aberta na quarta, 13/01.
+  const series = diary({ until: '' });
+  const draft = (entry: Entry, day: string) => ({ occurrence: recurringOccurrence(entry, day)!, edited: occurrenceDraft(entry, recurringOccurrence(entry, day)) });
+  const cut = draft(series, '2027-01-08');
+  const [, second] = change(series, { ...cut, scope: 'following', newId: 'second', edited: { ...cut.edited, title: 'Nova' } }).updates;
+  const day = draft(series, '2027-01-15');
+  const [master, apart] = change(series, { ...day, scope: 'this', newId: 'apart', edited: { ...day.edited, title: 'À parte', startTime: '15:00', endTime: '16:00' } }).updates;
+  const chosen = (entry: Entry, rule: Partial<Entry>, scope: 'all' | 'following' = 'all', children: Entry[] = []) => {
+    const opened = draft(entry, '2027-01-13');
+    return projection(change(entry, { ...opened, scope, newId: 'next', edited: { ...opened.edited, ...rule } }, children).updates, '2027-01-01', '2027-02-01');
+  };
+  const days = (shown: string[][]) => shown.map(([start]) => start!.slice(0, 2)).join(' ');
+  expect([series, second!].map(entry => days(chosen(entry, simpleRepeat('weekly'))))).toEqual(['06 13 20 27', '13 20 27']);
+  expect((['monthly', 'yearly'] as const).map(frequency => days(chosen(series, simpleRepeat(frequency))))).toEqual(['13', '13']);
+  for (const scope of ['all', 'following'] as const) {
+    expect(chosen(master!, { ...simpleRepeat('weekly'), startTime: '10:00', endTime: '11:00' }, scope, [apart!]), scope).toContainEqual(['15 16:00', 'À parte']);
+  }
+});
+
+it('mudar só o fim da série deixa fora o que saiu dela, e o editor diz onde termina a que foi encurtada', () => {
+  const series = diary({ until: '', recurrenceRange: { excluded: [+at('2027-01-04T09:00'), +at('2027-01-05T09:00')] } });
+  const apart: Entry = { ...diary({ frequency: 'none', until: '' }), id: 'apart', icalParentId: 'series', recurrenceId: +at('2027-01-05T09:00'), startDay: '2027-01-05', endDay: '2027-01-05',
+    startTime: '15:00', endTime: '16:00' };
+  const ends = (entry: Entry, fields: Partial<Entry>, scope: 'all' | 'following' = 'all') => {
+    const occurrence = recurringOccurrence(entry, '2027-01-03')!;
+    const { updates } = change(entry, { scope, occurrence, newId: 'next', edited: withCountedUntil({ ...occurrenceDraft(entry, occurrence), ...fields }) }, [apart]);
+    return projection([...updates, ...updates.some(item => item.id === 'apart') ? [] : [apart]]).map(([start]) => start.replace(' 09:00', '')).join(' ');
+  };
+  for (const scope of ['all', 'following'] as const) expect(ends(series, { until: '2027-01-06' }, scope), scope).toBe('02 03 05 15:00 06');
+  // Counted from the start of the series, or from the occurrence this part starts on.
+  expect([ends(series, { count: 6 }), ends(series, { count: 4 }, 'following')]).toEqual(['02 03 05 15:00 06 07', '02 03 05 15:00 06']);
+  expect(ends(series, { startDay: '2027-01-04', endDay: '2027-01-04', until: '2027-01-07' })).toBe('03 04 06 15:00 07');
+  expect(() => ends(series, { until: '2027-01-01' })).toThrow('O fim da repetição ficou antes do início da série.');
+  const [short] = change(series, { scope: 'following', occurrence: recurringOccurrence(series, '2027-01-07')! }).updates;
+  expect(occurrenceDraft(short!, recurringOccurrence(short!, '2027-01-03')).until).toBe('2027-01-06');
+  expect([ends(short!, { title: 'Outra' }), ends(short!, { until: '' }), ends(short!, { until: '2027-01-03' })]).toEqual(['02 03 05 15:00 06', '02 03 05 15:00 06 07 08', '02 03 05 15:00']);
 });

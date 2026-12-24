@@ -518,6 +518,24 @@ it('leva inteira ao Google a série que só existia no Life, com os mesmos dias,
   expect(await seen()).toEqual(before);
 });
 
+it('leva ao Google a cópia de uma série sem o dia que saiu dela', async () => {
+  const google = new FakeGoogle({ id: me });
+  const app = await life(google);
+  const { copyToSave, duplicateEntry } = await import('../src/editor/duplicateEntry');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#60a5fa', mode: 'silent', visible: true });
+  await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', zone, startTime: '10:00', endTime: '11:00', frequency: 'daily', until: '2035-03-09' });
+  await app.change(await app.find('Treino'), '2035-03-07', 'this');
+  const treino = await app.find('Treino');
+  const copy = duplicateEntry(occurrenceDraft(treino, recurringOccurrence(treino, '2035-03-06')), 'copia');
+  await app.screen.publish(copyToSave(copy, { ...copy, title: 'Cópia', calendarId: app.calendars[0].id, startTime: '15:00', endTime: '16:00' }), false);
+  await app.settled();
+  await app.sync.syncGoogleCalendars();
+  const days = ['06', '08', '09'].map(day => `2035-03-${day} 15:00 Cópia`);
+  expect(google.shows(me, '2035-03-01', '2035-04-01')).toEqual(days);
+  expect((await app.shows('2035-03-01', '2035-04-01')).filter(line => line.endsWith('Cópia'))).toEqual(days);
+});
+
 it('exclui a ocorrência à parte de uma série com uma mudança que ainda não foi enviada', async () => {
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-05', 'FREQ=WEEKLY;COUNT=3;BYDAY=MO'));
@@ -771,6 +789,7 @@ function androidAt(day: string, id: string, tomorrow = id) {
   vi.useFakeTimers({ now: +ring.plus({ minutes: 5 }), toFake: ['Date'] });
   const snoozed = { source: id, original: +ring, at: +ring.plus({ minutes: 11 }) };
   const dismissed = { id: '', source: tomorrow, at: +ring.plus({ days: 1 }) };
+  let quiet = [dismissed];
   let waits = [snoozed];
   let next: string | undefined;
   type Alarm = { id: string; source: string; at: number; mode: string };
@@ -785,10 +804,11 @@ function androidAt(day: string, id: string, tomorrow = id) {
     dismissed.id ||= jobs.find(job => job.source === tomorrow && job.at === dismissed.at)!.id;
     const verdict = said[`${dismissed.source}@${dismissed.at}`];
     if (typeof verdict === 'object') Object.assign(dismissed, { id: verdict.id, source: verdict.source });
-    next = DateTime.fromMillis(jobs.find(job => job.id !== dismissed.id || job.at !== dismissed.at)!.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
+    next = DateTime.fromMillis(jobs.find(job => !quiet.some(item => job.id === item.id && job.at === item.at))!.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
   };
-  Object.assign(phone.alarms!, { replacePlan, heldRings: () => waits, dispensed: () => [dismissed], dismissals: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [] });
-  return () => ({ snoozed: waits.map(item => item.source), dismissed: dismissed.source, next });
+  const restoreDispensed = async (source: string) => { quiet = quiet.filter(item => item.source !== source); };
+  Object.assign(phone.alarms!, { replacePlan, restoreDispensed, heldRings: () => waits, dispensed: () => quiet, dismissals: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [] });
+  return () => ({ snoozed: waits.map(item => item.source), dismissed: quiet[0]?.source, next });
 }
 
 it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life e no Google, e elas voltam se a divisão é desfeita', async () => {
@@ -877,8 +897,8 @@ it('o dia mudado à parte leva a soneca e a dispensa quando a série troca de ag
   }
 });
 
-it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando é dividida de novo antes do plano', async () => {
-  for (const place of ['life', 'google']) for (const change of ['moved', 'split twice']) {
+it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando é dividida de novo antes do plano, e a série que muda de dia não leva nenhuma', async () => {
+  for (const place of ['life', 'google']) for (const change of ['moved', 'all moved', 'split twice']) {
     phone.alarms = {};
     const google = new FakeGoogle({ id: me });
     if (place === 'google') google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
@@ -897,6 +917,11 @@ it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando
       await app.change(await app.find('Treino'), '2035-03-07', 'following', { startDay: '2035-03-08', endDay: '2035-03-08' });
       await configureAlerts();
       expect(android(), place).toEqual({ snoozed: [], dismissed: id, next: '2035-03-08 09:30' });
+    } else if (change === 'all moved') {
+      // Tomorrow now rings today's, which nobody dismissed.
+      await app.change(await app.find('Treino'), '2035-03-07', 'all', { startDay: '2035-03-08', endDay: '2035-03-08' });
+      await configureAlerts();
+      expect(android(), place).toEqual({ snoozed: [], dismissed: undefined, next: '2035-03-08 09:30' });
     } else {
       await app.change(await app.find('Treino'), '2035-03-07', 'following', { title: 'Natação' });
       await app.settled();
