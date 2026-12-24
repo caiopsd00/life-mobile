@@ -7,7 +7,7 @@ import {
 import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
 import { agendaSteps, agendaViewSettings } from '../src/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
-import { type AgendaListDays, agendaListReader, agendaListSections } from '../src/agenda/agendaSchedule';
+import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
 import { agendaMonthCounts, createAgendaDayCache, dayOnReturn, projectAgenda } from '../src/agenda/agendaView';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
 import { dayKey, freshEntry, type Calendar } from '../src/model';
@@ -240,6 +240,13 @@ it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada o
     ['2026-12-28', ['Férias', 'Plantão']],
     ['2026-12-29', ['Plantão']],
   ]);
+});
+
+it('desenha na lista só os dias perto do que está no topo e diz quanto há para cada lado', () => {
+  const heights = [500, 500, 100, 900, 300, 300, 300];
+  expect(agendaListWindow(heights, 3, 500)).toEqual({ first: 1, last: 5, above: 1100, below: 900 });
+  // Ao abrir, com o dia no começo da lista, não há passado acima dele.
+  expect(agendaListWindow(heights, 0, 500)).toEqual({ first: 0, last: 1, above: 0, below: 2400 });
 });
 
 it('relê a lista toda quando algo muda no meio de uma página, sem perder dias, e tenta de novo o lado que falhou', async () => {

@@ -94,3 +94,11 @@ export function agendaListSections(items: Iterable<ShownOccurrence>, from: DateT
   return [...byDay].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([day, rows]) => ({ day, data: [...rows.values()].sort((a, b) => order(a) - order(b) || a.item.entry.title.localeCompare(b.item.entry.title)) }));
 }
+
+/** The days to draw around the one at the top of the screen, `reach` to each side, and how much list there is above it and below it. */
+export function agendaListWindow(heights: number[], top: number, reach: number) {
+  let first = top; let last = top; let above = 0; let below = 0;
+  for (let index = top - 1; index >= 0; index--) { if (above < reach) first = index; above += heights[index]!; }
+  for (let index = top + 1; index < heights.length; index++) { if (below < reach) last = index; below += heights[index]!; }
+  return { first, last, above, below };
+}
