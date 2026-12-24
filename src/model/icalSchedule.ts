@@ -1,7 +1,7 @@
 import ICAL from 'ical.js';
 import { DateTime, IANAZone } from 'luxon';
 import { skipsDay } from './alarmSettings';
-import type { Entry, Occurrence } from './index';
+import type { Entry, Occurrence, RecurrencePoint } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
 // Checking a zone builds a date formatter each time, and drawing a series asks for the same few zones thousands of times.
@@ -123,6 +123,15 @@ function prepareSchedule(source: string, zone: string) {
   const last = rules.length && rules.every(rule => rule.until) ?
     rules.map(rule => rule.until!).reduce((latest, until) => latest.compare(until) < 0 ? until : latest) : undefined;
   return { event, explicit, exclusions, excludedDays, start, end, last };
+}
+
+/** The occurrences a schedule leaves out, as the points of its series. */
+export function leftOut(entry: Entry): RecurrencePoint[] {
+  if (!entry.icalSchedule) return [];
+  try {
+    const { excludedDays, exclusions } = prepareSchedule(entry.icalSchedule, entry.zone);
+    return [...excludedDays, ...[...exclusions].map(seconds => seconds * 1000)];
+  } catch { return []; }
 }
 
 type RuleCursor = { iterator: ICAL.RecurExpansion; from: number; recent: { key: number; time: ICAL.Time }[]; steps: number; done: boolean };

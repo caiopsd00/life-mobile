@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { dayDiff, laterWeekdays } from './dates';
-import { editImportedTiming } from './icalSchedule';
+import { editImportedTiming, leftOut } from './icalSchedule';
 import {
   countedUntil, dayKey, eventStatus, firstRepeat, lastDay, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
   repeats, sameDays, shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
@@ -142,17 +142,21 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
   const recurrenceShift = !changedTiming ? basis : {
     dates: basis?.dates ?? dates(series), until: basis?.until ?? series.until, start: (basis?.start ?? 0) + startDelta, end: (basis?.end ?? 0) + endDelta,
   };
+  // With only another repetition or end, Google keeps the days left out of a series, and the ones changed on their own.
+  const kept = newRule && series.googleSource && !following && !changedTiming && !ahead ? [...(series.recurrenceRange?.excluded ?? []), ...leftOut(series)] : [];
   const next: Entry = {
     ...edited,
     ...(newRule && (following || edited.frequency === 'none') ? dates(edited) : {
       startDay: dayKey(start), endDay: dayKey(end), startTime: timeText(start), endTime: timeText(end), allDay, zone,
     }),
     icalSchedule: newRule ? undefined : series.icalSchedule, icalSeries: newRule ? undefined : series.icalSeries,
-    recurrenceRange: newRule ? undefined : edited.recurrenceRange,
+    recurrenceRange: !newRule ? edited.recurrenceRange : kept.length ? { excluded: kept } : undefined,
     recurrenceShift: newRule ? undefined : recurrenceShift,
   };
   next.occurrenceStatuses = moveStatusKeys({ ...series, occurrenceStatuses: edited.occurrenceStatuses }, startDelta, next.allDay, next.zone);
-  const begins = newRule ? next.startDay : following ? edited.startDay : calendarDate(first, days);
+  // Where the part begins, and not the day the opened occurrence was moved to on its own.
+  const part = following ? partDays({ ...series, recurrenceRange: edited.recurrenceRange }).first ?? reference.startDay : first;
+  const begins = newRule ? next.startDay : calendarDate(part, days);
   if (!newRule) next.weekdays = days ? laterWeekdays(series.weekdays, days) : series.weekdays;
   // Where a part of the series ends is said in its range, not in the repetition.
   if (newRule || newEnd) next.until = countedUntil({ ...next, startDay: begins }) ?? edited.until;

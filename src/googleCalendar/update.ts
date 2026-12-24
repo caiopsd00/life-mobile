@@ -320,9 +320,14 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
   const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) }, next.googleSingle);
   if (fields && target.blocked) throw new Error(target.blocked);
   if (fields) {
-    // A new repetition has its own end; the occurrences kept apart stay out of it.
-    const { before: _end, from: _start, ...range } = fields.recurrence ? entry.recurrenceRange ?? {} : {};
-    if (fields.recurrence && entry.recurrenceRange) entry = { ...entry, recurrenceRange: range.excluded ? range : undefined };
+    // A new repetition has its own end; the occurrences kept apart, or left out, stay out of it.
+    if (fields.recurrence) {
+      const excluded = [...new Set([prior, next].flatMap(({ recurrenceRange }) => recurrenceRange?.excluded ?? []))];
+      entry = { ...entry, recurrenceRange: excluded.length ? { excluded } : undefined };
+      // Those written in the rule itself go with the new one: Google only remembers the ones taken out later.
+      const rule = next.recurrenceRange?.excluded?.length && fields.recurrence.length ? pending.fields?.recurrence ?? target.remote?.recurrence ?? [] : [];
+      fields.recurrence = [...fields.recurrence, ...rule.filter(line => /^EXDATE/i.test(line))];
+    }
     // A series that goes to another day or time takes its rule along: Google would keep the old days of the week, end and exclusions.
     if (fields.start && !fields.recurrence && !prior.icalParentId) {
       const rule = pending.fields?.recurrence ?? target.remote?.recurrence;

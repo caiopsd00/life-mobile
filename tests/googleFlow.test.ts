@@ -597,6 +597,26 @@ async function endsWith(app: Awaited<ReturnType<typeof life>>, google: FakeGoogl
 }
 const writing = ({ method }: { method: string }) => method !== 'GET';
 
+it('ao mudar só o fim ou a repetição da série, os dias excluídos ou mudados à parte seguem fora dela, antes mesmo de sincronizar', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, { ...series('2035-03-05', 'FREQ=DAILY;COUNT=8'), recurrence: ['RRULE:FREQ=DAILY;COUNT=8', 'EXDATE;TZID=America/Sao_Paulo:20350306T100000'] });
+  const app = await life(google);
+  await app.change(await app.find('Treino'), '2035-03-07', 'this');
+  await app.change(await app.find('Treino'), '2035-03-08', 'this', { title: 'Corrida' });
+  await app.settled();
+  await app.sync.syncGoogleCalendars();
+  const days = (...list: string[]) => ['2035-03-05 10:00 Treino', '2035-03-08 10:00 Corrida', ...list.map(day => `2035-03-${day} 10:00 Treino`)];
+  for (const [edit, left] of [[{}, days('09', '10', '11', '12', '13', '14')],
+    [{ frequency: 'weekly', weekdays: [1, 2, 3, 4, 5] }, days('09', '12', '13', '14')]] as [Partial<Entry>, string[]][]) {
+    const online = google.fail('offline');
+    await app.change(await app.find('Treino'), '2035-03-09', 'all', { frequency: 'daily', until: '2035-03-14', ...edit });
+    await app.settled();
+    expect(await app.shows('2035-03-01', '2035-05-01')).toEqual(left);
+    online();
+    await endsWith(app, google, left);
+  }
+});
+
 it('muda ou exclui só dali em diante a série que mudou de dia e ainda não foi enviada', async () => {
   for (const edit of [undefined, { title: 'Corrida' }]) {
     const google = new FakeGoogle({ id: me });

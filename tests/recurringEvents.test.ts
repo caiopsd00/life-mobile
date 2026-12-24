@@ -258,6 +258,10 @@ it('mudar só o fim da série deixa fora o que saiu dela, e o editor diz onde te
   // Counted from the start of the series, or from the occurrence this part starts on.
   expect([ends(series, { count: 6 }), ends(series, { count: 4 }, 'following')]).toEqual(['02 03 05 15:00 06 07', '02 03 05 15:00 06']);
   expect(ends(series, { startDay: '2027-01-04', endDay: '2027-01-04', until: '2027-01-07' })).toBe('03 04 06 15:00 07');
+  // Opened on a day moved on its own, from where the series has that day, and not from where it was taken to.
+  const taken = { ...apart, startDay: '2027-01-07', endDay: '2027-01-07' };
+  const counted = planRecurringChange({ series, original: taken, scope: 'following', newId: 'next', edited: withCountedUntil({ ...occurrenceDraft(taken, undefined, series), count: 4 }) }, [taken]);
+  expect(projection(counted.updates, '2027-01-01', '2027-01-20').map(([start]) => start.slice(0, 2)).join(' ')).toBe('02 03 06 07 07 08');
   expect(() => ends(series, { until: '2027-01-01' })).toThrow('O fim da repetição ficou antes do início da série.');
   const [short] = change(series, { scope: 'following', occurrence: recurringOccurrence(series, '2027-01-07')! }).updates;
   expect(occurrenceDraft(short!, recurringOccurrence(short!, '2027-01-03')).until).toBe('2027-01-06');
