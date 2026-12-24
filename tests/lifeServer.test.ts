@@ -38,6 +38,8 @@ let agendas: Record<string, ReturnType<typeof event>[]>;
 /** The accounts Google no longer lets in, and the requests that go wrong, by the end of their address: with 599, whoever asked dies there. */
 let expired: string[];
 let failing: Record<string, number>;
+/** What Google grants to who authorizes. */
+let granted: string;
 /** What reached Google. */
 let arrived: string[];
 let google: Server;
@@ -59,7 +61,7 @@ const network: typeof fetch = async (input, init) => {
   const form = new URLSearchParams(String(init!.body));
   const account = form.get('code') ?? form.get('refresh_token')!;
   return expired.includes(account) ? Response.json({ error: 'invalid_grant' }, { status: 400 })
-    : Response.json({ access_token: account, refresh_token: account, expires_in: 3600, scope: readScope });
+    : Response.json({ access_token: account, refresh_token: account, expires_in: 3600, scope: granted });
 };
 /** The network of the processes that run the Life's code. At every answer they also try to write, which has to stop before it gets here. */
 const childNetwork = `const send = fetch;
@@ -75,7 +77,7 @@ beforeEach(async () => {
   mac.ready.mockReset();
   mac.send.mockReset();
   free = Infinity;
-  [agendas, expired, failing, arrived] = [{}, [], {}, []];
+  [agendas, expired, failing, arrived, granted] = [{}, [], {}, [], readScope];
   google = createServer(async (request, response) => {
     let body = '';
     for await (const piece of request) body += piece;
@@ -268,11 +270,11 @@ async function phoneDatabase(accounts = [mail], use = '') {
 }
 const post = (path: string, form: Record<string, string>, origin = 'https://life.teste') => call('POST', path, new URLSearchParams(form).toString(), { origin });
 const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
-/** Connects an account to the server, on its page and on Google's. */
-async function connect(email: string) {
+/** Connects an account to the server, on its page and on Google's, where he may enter with another one. */
+async function connect(email: string, entered = email) {
   const consent = new URL((await post('/google/conectar', { email })).location!);
   expect(consent.searchParams.get('scope')).toBe(readScope);
-  return call('GET', `/google/retorno?code=${email}&state=${consent.searchParams.get('state')}`);
+  return call('GET', `/google/retorno?code=${entered}&state=${consent.searchParams.get('state')}`);
 }
 const secondPhase = async () => (await call('GET', 'fases')).body.phases![1];
 
@@ -297,6 +299,12 @@ it('reads Google with the authorization given on the page, never writes, and say
   expect((await post('/google/conectar', { email: other })).status).toBe(404);
   await post('/google/conectar', { email: mail });
   expect((await call('GET', `/google/retorno?code=${mail}&state=outro`)).text).toContain('não é do último pedido');
+  // Neither the access of another account nor one that could write is kept.
+  expect((await connect(mail, other)).text).toContain('outra conta');
+  granted = 'https://www.googleapis.com/auth/calendar';
+  expect((await connect(mail)).text).toContain('permissão de leitura');
+  granted = readScope;
+  expect((await call('GET', '/google')).text).toContain(`Conectar ${mail}`);
 
   agendas = { [mail]: [event('a', 'Igual'), event('b', 'Depois', 'v2'), event('c', 'Lido errado'), event('d', 'Novo'), { ...event('e', 'Apagado', 'v2'), status: 'cancelled' }, hourly] };
   arrived = [];
