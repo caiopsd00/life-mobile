@@ -4,6 +4,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 
 internal const val DISMISS = "life.alarm.DISMISS"
 internal const val SNOOZE = "life.alarm.SNOOZE"
@@ -36,14 +39,14 @@ internal object RingScreen {
     /** Set just before the queue empties after the user's own action, for the screen's closing message. */
     var closing: Pair<String, String>? = null
     /**
-     * What happened to each alarm of the queue. Once several snooze together the list waits for the user's OK, even if
-     * other alarms ring first; otherwise it goes away with the queue.
+     * What happened to each alarm of the queue. Once two or more were handled on the screen the list waits for the user's
+     * OK, even if other alarms ring first; otherwise it goes away with the queue.
      */
     val outcomes = mutableListOf<TurnOutcome>()
     var mustConfirm = false
     /** Whether the alarm screen is open on the display. */
     var visible = false
-    /** The queue emptied after the whole queue snoozed: the list of [outcomes] waits for the OK. */
+    /** The queue emptied: the list of [outcomes] waits for the OK. */
     var summary = false
     fun confirmed() {
         outcomes.clear()
@@ -59,6 +62,14 @@ internal object RingScreen {
         }
     /** Another alarm joined or left the queue: the screen updates how many wait. */
     fun refresh() = listeners.toList().forEach { it(alarm) }
+    /** How many alarms the notification of the ring counts in the queue, the ringing one included. */
+    var counted = 0
+    /** Changed outside the service, as when the app turns off an alarm of the queue: the notification and the screen count it again. */
+    fun followQueue(context: Context) = Handler(Looper.getMainLooper()).post {
+        val ringing = alarm ?: return@post
+        runCatching { if (AlarmQueue.queued(context) != counted) context.startService(ringAction(context, REFRESH, ringing)) }
+            .onFailure { Log.w(LOG_TAG, "Não foi possível atualizar o toque com a fila de agora.", it) }
+    }
 }
 
 internal fun ringAction(context: Context, action: String, alarm: RingingAlarm, minutes: Int? = null): Intent =

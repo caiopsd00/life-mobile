@@ -392,10 +392,11 @@ internal object AlarmQueue {
         if (rings.isEmpty()) AlarmNotices.cancelQueueNotice(c) else AlarmNotices.showQueueNotice(c, at, titled(c, rings), update = true)
     }
 
-    /** The notices on screen speak only of the alarms still to come. */
+    /** The notices on screen speak only of the alarms still to come, and the one that rings, of those behind it now. */
     private fun reconcile(c: Context, state: AlarmTurns) {
         followQueueNotice(c, state)
         AlarmNotices.reconcile(c, state)
+        RingScreen.followQueue(c)
     }
 
     /** The list after the whole queue snoozed: these alarms return later, by [minutes] or their own snooze. */

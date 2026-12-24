@@ -33,8 +33,6 @@ class RingService : Service() {
     // After the user snoozes or dismisses one alarm, the rest of the queue only vibrates until it empties.
     private var quietQueue = false
     private var ringNotificationId = 0
-    /** How many alarms the notification on screen counts in the queue, the ringing one included. */
-    private var notifiedQueue = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,8 +45,8 @@ class RingService : Service() {
     private fun queued() = runCatching { AlarmQueue.queued(this) }.getOrDefault(1).coerceAtLeast(1)
 
     private fun notification(alarm: RingingAlarm): Notification {
-        notifiedQueue = queued()
-        return ringNotification(this, alarm, notifiedQueue)
+        RingScreen.counted = queued()
+        return ringNotification(this, alarm, RingScreen.counted)
     }
 
     private fun promote(id: Int, notification: Notification) {
@@ -280,7 +278,7 @@ class RingService : Service() {
                     else if (intent?.action == RESUME_RINGING) {
                         AlarmQueue.collect(this, ALARM)
                         // Another alarm joined the one that rings: its notification counts it and offers to snooze them all.
-                        if (queued() != notifiedQueue) refresh(alarm)
+                        if (queued() != RingScreen.counted) refresh(alarm)
                     }
                 }
             }

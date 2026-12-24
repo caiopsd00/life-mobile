@@ -114,12 +114,12 @@ internal object AirDomoWatch {
         }
     }
 
-    /** Nothing of this [kind] waits anymore: its alarm leaves the queue. It stops if it rings; behind another one, the count follows. */
+    /** Nothing of this [kind] waits anymore: its alarm leaves the queue, and stops if it rings. */
     private fun end(context: Context, kind: String) {
         if (!AlarmQueue.endDomo(context, kind)) return
         Handler(Looper.getMainLooper()).post {
-            val ringing = RingScreen.alarm ?: return@post
-            runCatching { context.startService(ringAction(context, if (ringing.job.optString(DOMO) == kind) SOLVED else REFRESH, ringing)) }
+            val ringing = RingScreen.alarm?.takeIf { it.job.optString(DOMO) == kind } ?: return@post
+            runCatching { context.startService(ringAction(context, SOLVED, ringing)) }
                 .onFailure { Log.w(LOG_TAG, "Não foi possível atualizar o toque com o caso resolvido.", it) }
         }
     }
