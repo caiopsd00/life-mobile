@@ -65,8 +65,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
   }
 
-  async function answer(request: IncomingMessage): Promise<{ status?: number; body: unknown }> {
-    const url = new URL(request.url ?? '/', 'http://life');
+  async function answer(request: IncomingMessage, url: URL): Promise<{ status?: number; body: unknown }> {
     const [, root, what, id, action] = url.pathname.split('/');
     if (root !== 'api') return { status: 404, body: { error: 'Endereço desconhecido.' } };
     if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`) } };
@@ -103,7 +102,8 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       send(403, { error: 'Este aparelho não tem acesso ao Life.' });
       return;
     }
-    const url = new URL(request.url ?? '/', 'http://life');
+    const url = URL.parse(request.url ?? '/', 'http://life');
+    if (!url) { send(404, { error: 'Endereço desconhecido.' }); return; }
     if (url.pathname.startsWith('/google')) {
       page(request, url).then(({ status = 200, html, location }) => location
         ? response.writeHead(303, { Location: location, 'Cache-Control': 'no-store' }).end()
@@ -114,7 +114,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       });
       return;
     }
-    answer(request).then(({ status = 200, body }) => send(status, body), error => {
+    answer(request, url).then(({ status = 200, body }) => send(status, body), error => {
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
       send(500, { error: 'O servidor do Life falhou. Nada foi mudado no celular.' });

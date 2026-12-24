@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { type CopyFile, type CopyManifest, copyDatabase, countedTables, validCopyFile } from '../src/lifeServer/copyFormat.ts';
@@ -25,6 +25,8 @@ const hash = (path: string) => createHash('sha256').update(readFileSync(path)).d
 const total = (files: CopyFile[]) => files.reduce((sum, file) => sum + file.bytes, 0);
 const freeBytes = (folder: string) => { const { bavail, bsize } = statfsSync(folder); return bavail * bsize; };
 const run = promisify(execFile);
+/** Waits until a file or folder is on the disk, so a power cut right after does not leave it empty. */
+const settle = (path: string) => { const file = openSync(path, 'r'); try { fsyncSync(file); } finally { closeSync(file); } };
 
 export function readManifest(value: unknown): CopyManifest {
   const given = value as Partial<CopyManifest> | null;
@@ -64,11 +66,16 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
   dropArriving();
   const summary = (name: string) => join(folder, name, 'copia.json');
   const read = (name: string) => JSON.parse(readFileSync(summary(name), 'utf8')) as SavedCopy;
+  const sameAsPhone = (path: string, files: CopyFile[]) => files.every(file => statSync(join(path, file.name)).size === file.bytes && hash(join(path, file.name)) === file.sha256);
   const save = (copy: SavedCopy) => {
     writeFileSync(`${summary(copy.name)}.novo`, JSON.stringify(copy, null, 1), { mode: 0o600 });
+    settle(`${summary(copy.name)}.novo`);
     renameSync(`${summary(copy.name)}.novo`, summary(copy.name));
   };
-  const list = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().map(read);
+  /** A copy whose note no longer opens stays in its folder, without taking the others down. */
+  const list = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().flatMap(name => {
+    try { return [read(name)]; } catch (error) { console.error(`A cópia ${name} não abre.`, error); return []; }
+  });
 
   let sending: Promise<void> | undefined;
   async function deliver(name: string) {
@@ -76,6 +83,7 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
     try {
       // A Mac that is off all night would have the copy packed again at every try, for nothing.
       await mac.ready();
+      if (!sameAsPhone(join(folder, name), (JSON.parse(readFileSync(join(folder, name, 'conteudo.json'), 'utf8')) as CopyManifest).files)) throw new CopyError('A cópia do servidor mudou depois de conferida.');
       work = mkdtempSync(join(tmpdir(), 'life-copia-'));
       const file = join(work, 'copia.tar.gz');
       await run('tar', ['-czf', file, '-C', folder, name]);
@@ -119,17 +127,17 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
       if (!copy) throw new CopyError('Essa cópia não está mais sendo recebida. Comece de novo.');
       arriving.delete(id);
       try {
-        for (const file of copy.manifest.files) {
-          const path = join(copy.path, file.name);
-          if (statSync(path).size !== file.bytes || hash(path) !== file.sha256) throw new CopyError('Um arquivo chegou diferente do que saiu do celular. Comece de novo.');
-        }
+        if (!sameAsPhone(copy.path, copy.manifest.files)) throw new CopyError('Um arquivo chegou diferente do que saiu do celular. Comece de novo.');
         const version = checkDatabase(join(copy.path, copyDatabase), copy.manifest.counts);
         const at = now();
         const name = `life-${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z').replaceAll(':', '')}-${id.slice(0, 4)}`;
         writeFileSync(join(copy.path, 'conteudo.json'), JSON.stringify(copy.manifest, null, 1), { mode: 0o600 });
         const saved: SavedCopy = { name, at, bytes: total(copy.manifest.files), counts: copy.manifest.counts, version, mac: null };
         writeFileSync(join(copy.path, 'copia.json'), JSON.stringify(saved, null, 1), { mode: 0o600 });
+        const written = [...copy.manifest.files.map(file => file.name), 'conteudo.json', 'copia.json'].map(file => join(copy.path, file));
+        for (const path of new Set([...written, ...written.map(dirname)])) settle(path);
         renameSync(copy.path, join(folder, name));
+        settle(folder);
         return saved;
       } catch (error) {
         rmSync(copy.path, { recursive: true, force: true });

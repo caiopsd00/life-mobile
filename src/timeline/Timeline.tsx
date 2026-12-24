@@ -112,6 +112,12 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   }), [boundaries, scale]);
   // Where the sideways scroll goes after the Timeline moves: kept by a pinch, or by going past an end.
   const pendingScroll = useRef(0);
+  // Back to the first open commitment, or to what was found, that scroll no longer means anything.
+  const placedBy = useRef(position);
+  if (placedBy.current !== position) {
+    placedBy.current = position;
+    if (position === undefined) pendingScroll.current = 0;
+  }
   const scrollKey = `${zoom}:${+start}:${scrollVersion}`;
   const appliedScroll = useRef('');
   const showPeriod = useRef<(label: string) => void>(undefined);

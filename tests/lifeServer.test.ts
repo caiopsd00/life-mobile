@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { createServer, request, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -176,6 +176,21 @@ it('keeps a copy only after checking it, and takes it to the Mac', async () => {
   expect(logged).toHaveBeenCalled();
 });
 
+it('leaves out a copy damaged on the disk, and does not take it to the Mac', async () => {
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  mac.ready.mockRejectedValue(new Error('Mac dormindo'));
+  await send(phoneCopy());
+  await send(phoneCopy());
+  await copies.deliverPending();
+  const [unread, emptied] = copies.list();
+  writeFileSync(join(copies.path(unread.name), 'copia.json'), '');
+  writeFileSync(join(copies.path(emptied.name), 'life.db'), '');
+  mac.ready.mockResolvedValue(undefined);
+  await copies.deliverPending();
+  expect(copies.list()).toMatchObject([{ name: emptied.name, mac: { error: expect.stringContaining('mudou depois de conferida') } }]);
+  expect(mac.send).not.toHaveBeenCalled();
+});
+
 it('refuses a copy that differs from the phone, without touching the one already kept', async () => {
   await send(phoneCopy());
   const before = kept();
@@ -209,6 +224,7 @@ it('answers only the listed devices, by its own address', async () => {
   expect((await call('GET', 'fases', undefined, { 'x-forwarded-for': `${phone}, 100.64.0.9` })).status).toBe(403);
   expect((await call('GET', 'fases', undefined, { host: 'outro.site' })).status).toBe(403);
   expect((await call('POST', 'copia', '{}', { 'x-life': '' })).status).toBe(403);
+  expect((await call('GET', '//')).status).toBe(404);
   expect((await call('GET', 'fases')).status).toBe(200);
   // By IPv6, only a device the private network says is a listed one.
   vi.spyOn(console, 'error').mockReturnValue(undefined);
