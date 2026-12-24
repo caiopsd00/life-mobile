@@ -61,6 +61,9 @@ function* upcomingOccurrences(entry: Entry, from: DateTime, to: DateTime | undef
   }
 }
 
+/** Where the days and times of an entry's alerts count. A whole day is the same date everywhere: they follow the phone, as in Google Agenda. */
+export const alertZone = (entry: Entry, now: DateTime) => entry.allDay ? now.zoneName ?? entry.zone : entry.zone;
+
 function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: number,
   limit: number, pause?: AlarmPauseWindow, extraLead = 0, skipDay?: string) {
   const advance = (offset + extraLead) * 60_000;
@@ -70,9 +73,10 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   // recurrence search itself so it never scans a series indefinitely.
   const before = pause && pause.endBefore === undefined ? (pause.startAt ?? -Infinity) - lead : Infinity;
   if (after >= before) return;
-  const from = DateTime.fromMillis(after + advance, { zone: entry.zone });
-  const until = Number.isFinite(before) ? DateTime.fromMillis(before + advance, { zone: entry.zone }) : undefined;
-  const timeOf = (item: Occurrence) => +(entry.allDay ? zoned(item.day, clock, entry.zone) : item.start) - advance;
+  const zone = alertZone(entry, now);
+  const from = DateTime.fromMillis(after + advance, { zone });
+  const until = Number.isFinite(before) ? DateTime.fromMillis(before + advance, { zone }) : undefined;
+  const timeOf = (item: Occurrence) => +(entry.allDay ? zoned(item.day, clock, zone) : item.start) - advance;
   const accept = (item: Occurrence) => {
     const at = timeOf(item);
     return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
@@ -85,7 +89,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
 }
 
 function alarmFirings(entry: Entry, alarm: EventAlarm, now: DateTime, offset: number, limit: number, lead = 0) {
-  return upcomingFirings(entry, now, alarm.alarmTime, offset, limit, alarmPauseWindow(alarm, entry.zone), lead, alarm.alarmSkipDay);
+  return upcomingFirings(entry, now, alarm.alarmTime, offset, limit, alarmPauseWindow(alarm, alertZone(entry, now)), lead, alarm.alarmSkipDay);
 }
 
 export function nextAlarmTime(entry: Entry, now: DateTime, minutes?: number, alarm = eventAlarms(entry)[0]) {
@@ -144,9 +148,8 @@ const asIfOn = (entry: Entry, here: DateTime): Entry => entry.kind !== 'alarm' ?
  * for it once more, so it counts even with the alarm off or that day dismissed.
  */
 export function keepsRing(entry: Entry, alarm: EventAlarm, at: number, again = false) {
-  const before = DateTime.fromMillis(at - 1, { zone: entry.zone });
-  const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), before, alarm.alarmTime, alarm.alarmOffset ?? 0, 1,
-    undefined, 0, again ? undefined : alarm.alarmSkipDay);
+  const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), DateTime.fromMillis(at - 1), alarm.alarmTime,
+    alarm.alarmOffset ?? 0, 1, undefined, 0, again ? undefined : alarm.alarmSkipDay);
   return ring?.at === at;
 }
 
@@ -155,7 +158,7 @@ export function passedAlarmJob(entry: Entry, alarm: EventAlarm, now: DateTime): 
   const on = asIfOn(entry, now.setZone(entry.zone));
   let passed: AlertJob | undefined;
   for (const firing of upcomingFirings(on, now.startOf('day').minus(1), alarm.alarmTime, alarm.alarmOffset ?? 0, alertReserve,
-    alarmPauseWindow(alarm, entry.zone))) {
+    alarmPauseWindow(alarm, alertZone(entry, now)))) {
     if (firing.at > +now) break;
     passed = alarmJob(entry, alarm, firing);
   }

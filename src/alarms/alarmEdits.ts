@@ -1,6 +1,5 @@
 import { DateTime } from 'luxon';
 import { type AlarmPause, type Calendar, dayKey, type Entry, entryAlerts, type EventAlarm, eventAlarms, scheduleStandaloneAlarm, skipAlsoDay } from '../model';
-import type { AlarmCardState } from './alarmList';
 
 /** The entry as switching this alarm on or off saves it. Switching on always leaves a next ring when one exists. */
 export function setAlarmActive(entry: Entry, alarm: EventAlarm, active: boolean, now: DateTime = DateTime.local()): Entry {
@@ -67,16 +66,6 @@ export function withoutEventAlarm(entry: Entry, alarmId: string, calendar?: Cale
     notifyWithAlarm: false,
     alarms,
   };
-}
-
-/**
- * A change to several alarms at once. Alarms of the same commitment change together in one record, so a second
- * alarm of it starts from the first one's result and none of the changes is lost.
- */
-export function changedAlarmEntries(cards: Pick<AlarmCardState, 'entry' | 'alarm'>[], change: (entry: Entry, alarm: EventAlarm) => Entry): Entry[] {
-  const changed = new Map<string, Entry>();
-  for (const { entry, alarm } of cards) changed.set(entry.id, change(changed.get(entry.id) ?? entry, alarm));
-  return [...changed.values()];
 }
 
 /** What a bulk edit can change: everything but the name and the time of each alarm. */

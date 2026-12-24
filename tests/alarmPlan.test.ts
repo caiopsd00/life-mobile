@@ -1,13 +1,14 @@
-import { DateTime } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type Calendar, freshEntry } from '../src/model';
+import { builtInDefaults } from '../src/settings/creationDefaults';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
-  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held,
+  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, restoreDispensed: mocks.restore,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
 vi.mock('../src/storage', () => ({
-  loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, loadDisplaySettings: mocks.display,
+  loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
   loadEntryContext: mocks.context, saveEntry: mocks.save,
 }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.calendars = []; });
@@ -121,23 +122,81 @@ it('acha o despertador da notificação tocada: avulso, de compromisso, criado n
   expect(await loadAlarm('excluido')).toBeUndefined();
 });
 
-it('tira da barra só a notificação de evento excluído, concluído ou movido; renomear ou mexer em outro dia da série não tira', async () => {
+it('tira da barra só a notificação de evento excluído, concluído, finalizado ou movido; renomear ou mexer em outro dia da série não tira', async () => {
   const at = (day: number, hour: number) => DateTime.fromObject({ year: 2027, month: 1, day, hour }, { zone: 'America/Sao_Paulo' });
   vi.useFakeTimers({ now: +at(7, 6), toFake: ['Date'] });
   const event = (id: string, hour: string) => ({ ...freshEntry(id, null, '2027-01-08'), zone: 'America/Sao_Paulo', startTime: `${hour}:00`, endTime: `${hour}:30` });
-  const daily = { ...event('serie', '09'), startDay: '2027-01-01', endDay: '2027-01-01', frequency: 'daily' as const, completed: ['2027-01-07'] };
-  const saved = new Map([{ ...event('renomeado', '09'), title: 'Outro nome' }, event('movido', '11'), daily].map(entry => [entry.id, entry]));
+  const daily = { ...event('serie', '09'), startDay: '2027-01-01', endDay: '2027-01-01', frequency: 'daily' as const, completed: ['2027-01-07'],
+    occurrenceStatuses: { '2027-01-09': 'done' as const, '2027-01-10': 'inProgress' as const } };
+  const saved = new Map([{ ...event('renomeado', '09'), title: 'Outro nome' }, event('movido', '11'), { ...event('finalizado', '09'), status: 'done' as const }, daily]
+    .map(entry => [entry.id, entry]));
   const aniversario = { ...freshEntry('aniversario', null, '2027-01-12'), zone: 'America/Sao_Paulo', allDay: true };
   saved.set('aniversario', aniversario);
   const notice = (source: string, start: DateTime, tag = source) => ({ tag, source, start: +start });
   mocks.notices.mockResolvedValue([notice('renomeado', at(8, 9)), notice('movido', at(8, 9)), notice('excluido', at(8, 9)),
-    notice('serie', at(7, 9), 'concluido'), notice('serie', at(8, 9), 'amanha'), notice('aniversario', at(12, 0))]);
+    notice('serie', at(7, 9), 'concluido'), notice('serie', at(8, 9), 'amanha'), notice('aniversario', at(12, 0)),
+    notice('finalizado', at(8, 9)), notice('serie', at(9, 9), 'dia finalizado'), notice('serie', at(10, 9), 'em andamento')]);
   mocks.context.mockImplementation(async (id: string) => ({ entry: saved.get(id) }));
   mocks.quick.mockReturnValue([]);
   mocks.entries.mockResolvedValue([]);
   const { configureAlerts } = await import('../src/alarms/alarms');
   await configureAlerts();
-  expect(mocks.removeNotices.mock.calls).toEqual([[['movido', 'excluido', 'concluido']]]);
+  expect(mocks.removeNotices.mock.calls).toEqual([[['movido', 'excluido', 'concluido', 'finalizado', 'dia finalizado']]]);
+});
+
+it('avisa do dia inteiro pelo relógio do aparelho, mesmo numa agenda de outro fuso, e só tira o aviso da barra quando o dia muda', async () => {
+  const [zone, previous] = ['America/Sao_Paulo', Settings.defaultZone];
+  Settings.defaultZone = zone;
+  try {
+    const at = (text: string) => +DateTime.fromISO(`2027-01-${text}`, { zone });
+    vi.useFakeTimers({ now: at('10T08:00'), toFake: ['Date'] });
+    const holiday = { ...freshEntry('feriado', null, '2027-01-12'), zone: 'UTC', allDay: true, mode: 'alarm' as const, notifyWithAlarm: true, offsets: [1440],
+      notificationTime: '09:00', alarmTime: '22:00', alarmOffset: 0, alarmNoticeOffset: null };
+    mocks.entries.mockResolvedValue([holiday]);
+    mocks.context.mockResolvedValue({ entry: holiday });
+    mocks.held.mockReturnValue([{ source: 'feriado', at: at('12T22:10'), original: at('12T22:00') }]);
+    // O segundo foi planejado antes de uma viagem, à meia-noite de outro fuso; o último é do dia em que o evento estava antes.
+    mocks.notices.mockResolvedValue([['certo', at('12T00:00')], ['viagem', Date.UTC(2027, 0, 12)], ['movido', at('11T00:00')]].map(([tag, start]) => ({ tag, source: 'feriado', start })));
+    const { configureAlerts } = await import('../src/alarms/alarms');
+    const plan = async () => { await configureAlerts(); return mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value); };
+    const [jobs, , , , , held] = await plan();
+    expect(jobs.map((job: { mode: string; at: number }) => [job.mode, job.at])).toEqual([['notification', at('11T09:00')], ['alarm', at('12T22:00')]]);
+    expect(jobs[0].reminder).toMatchObject({ start: at('12T00:00'), allDay: { first: '2027-01-12', last: '2027-01-12' } });
+    expect(Object.values(held)).toEqual([true]);
+    expect(mocks.removeNotices.mock.calls).toEqual([[['movido']]]);
+    // Pausado naquele dia, também pelo relógio do aparelho.
+    mocks.entries.mockResolvedValue([{ ...holiday, alarmPause: { startDay: '2027-01-12', endDay: '2027-01-12' } }]);
+    const [paused, , pauses] = await plan();
+    expect(paused.map((job: { mode: string }) => job.mode)).toEqual(['notification']);
+    expect(pauses).toEqual({ feriado: { startAt: at('12T00:00'), endBefore: at('13T00:00') } });
+  } finally {
+    Settings.defaultZone = previous;
+    mocks.held.mockReturnValue([]);
+  }
+});
+
+it('salvar o despertador devolve o toque dispensado, menos o horário próprio de um que só foi deslocado', async () => {
+  const [now, hour] = [Date.now(), 3_600_000];
+  const snoozed = { source: 'acordar', at: now + 600_000, original: now - 300_000 };
+  const moved = { source: 'acordar', at: now + 26 * hour, original: now + 24 * hour, postponedFrom: now + 24 * hour };
+  const { restoreSavedAlarm } = await import('../src/alarms/alarms');
+  const restores = async (...held: unknown[]) => {
+    mocks.held.mockReturnValue(held); mocks.restore.mockClear();
+    await restoreSavedAlarm('acordar');
+    return mocks.restore.mock.calls.length;
+  };
+  // Em soneca hoje e com o de amanhã deslocado: devolver o original de amanhã faria tocar duas vezes.
+  expect([await restores(snoozed), await restores(snoozed, moved), await restores(moved), await restores({ ...moved, source: 'outro' })]).toEqual([1, 0, 0, 1]);
+  mocks.held.mockReturnValue([]);
+});
+
+it('pede um plano novo quando muda no despertador padrão o que os botões dos avisos e a soneca em grupo usam', async () => {
+  const { samePlannedAlarm } = await import('../src/alarms/alarms');
+  const { alarm } = builtInDefaults;
+  const changes: Partial<typeof alarm>[] = [{ sound: 'silent' }, { sound: 'custom', alarmTone: { uri: 'content://toque', title: 'Sino' } }, { vibrate: false }, { snooze: 5 },
+    { ringMinutes: 2 }, { rampSeconds: 0 }];
+  expect(changes.filter(change => samePlannedAlarm(alarm, { ...alarm, ...change }))).toEqual([]);
+  expect(samePlannedAlarm(alarm, { ...alarm, alarmNoticeOffset: 60 })).toBe(true);
 });
 
 it('agenda sem notificações cala só os avisos dela, tira da barra os que já estavam e mantém os despertadores e a soneca', async () => {

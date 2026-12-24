@@ -1,7 +1,7 @@
 import { DateTime, IANAZone } from 'luxon';
 import { defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, eventAlarms, validateAlarmSettings } from './alarmSettings';
 import { calendarNotifies } from './calendars';
-import { dayKey, isDay, isTime, today, zoned } from './dates';
+import { civil, dayDiff, dayKey, isDay, isTime, laterWeekdays, today, zoned } from './dates';
 import { maxRepeatCount, monthlyWeekOptions, nextOccurrence, repeats } from './recurrence';
 import type { Attendance, Calendar, Entry, EventStatus, GuestPermissions, Kind, Mode, Occurrence } from './types';
 
@@ -59,6 +59,10 @@ export function attendanceFor(entry: Entry): Attendance {
 }
 
 export function legacyEntry(entry: Entry): Entry {
+  const { recurrenceShift: shift, weekdays } = entry;
+  // A series moved to another day still said the days of the week it had before.
+  if (shift && !shift.dates.weekdays) entry = { ...entry, weekdays: laterWeekdays(weekdays, dayDiff(civil(entry.startDay), civil(shift.dates.startDay))),
+    recurrenceShift: { ...shift, dates: { ...shift.dates, weekdays } } };
   return entry.kind === 'task' || entry.kind === 'birthday' ? { ...entry, kind: 'event' } : entry;
 }
 

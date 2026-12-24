@@ -1,4 +1,4 @@
-import type { Entry } from '../model';
+import { drawnPoint, type Entry, type RecurrencePoint } from '../model';
 import { scheduleRepeat } from './repeatSummary';
 
 /**
@@ -14,12 +14,16 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
   // A Google series keeps its rule in the RRULE; the copy takes it in the Life's fields when the Life can say it.
   const imported = entry.icalSchedule ? scheduleRepeat(entry.icalSchedule) : undefined;
   const single = entry.icalParentId || (entry.icalSchedule && !imported);
+  const range = entry.icalSchedule || entry.icalParentId ? undefined : entry.recurrenceRange;
+  // The copy starts on the days the series has now: what is out of it goes along, from where it was before the series moved.
+  const now = (point?: RecurrencePoint) => point === undefined ? undefined : drawnPoint(entry, point);
   return {
     ...entry, id, guests, color: entry.googleColorChoice === null ? '' : entry.googleColorChoice || entry.color || google?.color || '',
     ...(imported ?? {}),
     ...(single ? { frequency: 'none', interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined } : {}),
-    recurrenceRange: entry.icalSchedule || entry.icalParentId ? undefined : entry.recurrenceRange,
-    completed: [], occurrenceStatuses: undefined, skipDay: '',
+    recurrenceRange: range && { from: now(range.from), before: now(range.before), excluded: range.excluded?.map(point => drawnPoint(entry, point)) },
+    // What was already done or dismissed in the original says nothing about the copy.
+    completed: [], occurrenceStatuses: undefined, skipDay: '', alarmSkipDay: '', alarms: entry.alarms?.map(alarm => ({ ...alarm, alarmSkipDay: '' })),
     icalSchedule: undefined, icalSeries: undefined, icalParentId: undefined, recurrenceShift: undefined, recurrenceId: undefined,
     googleSource: undefined, googleEventId: undefined, googleDetails: undefined, googlePush: undefined, googlePending: undefined,
     googleCreated: undefined, googleMeetStatus: undefined, googleLocalDetails: undefined, googleAlertOverride: undefined,

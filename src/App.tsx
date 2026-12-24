@@ -23,7 +23,7 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { alarms, loadAlarm, restoreSavedAlarm } from './alarms/alarms';
+import { alarms, loadAlarm, restoreSavedAlarm, samePlannedAlarm } from './alarms/alarms';
 import * as auth from './account/auth';
 import {
   alarmSource, colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
@@ -322,8 +322,8 @@ function Workspace({ account, accountChanged, leave }: {
   const applySettings = async (next: DisplaySettings) => {
     await db.saveDisplaySettings(next);
     displayChanged.current = true;
-    // The native queue keeps the default snooze used by snoozed groups.
-    if (creationDefaults(next.defaults).alarm.snooze !== defaults.alarm.snooze) plan.resend();
+    // The plan in Android carries the default alarm.
+    if (!samePlannedAlarm(creationDefaults(next.defaults).alarm, defaults.alarm)) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.
     if (calendars?.some(calendar => !calendar.visible)) await readLocal();
     if (next.timeline !== timelineFilters || next.screens.timeline !== screens.timeline) setTimelinePosition(undefined);

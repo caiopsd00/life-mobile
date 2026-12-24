@@ -3,11 +3,11 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
-  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, calendarNotifies, dayKey, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, keepsRing, notifiesPhone, occurrences, planEntryAlerts,
-  quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type AlarmPauseWindow, type QuickAlarm,
+  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, keepsRing,
+  notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
-import { loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
+import { keepAlarmEntries, loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
 import { uiSlice } from '../shared/uiSlice';
 import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';
 import { snoozesBySource, type Snooze } from './alarmList';
@@ -71,6 +71,11 @@ export const alarms = requireOptionalNativeModule<{
   takeOpenedAlarm: () => string | null;
 }>('LifeAlarms');
 
+// The rings that wait, and the dismissed ones, which "Desativados" still names and "Desfazer" brings back.
+keepAlarmEntries(() => {
+  try { return [...new Set([...alarms?.heldRings() ?? [], ...alarms?.dismissals() ?? []].map(({ source }) => alarmOfSource(source).entryId))]; } catch { return []; }
+});
+
 /** The snooze or postponed ring an alarm waits for. */
 export function pendingSnooze(source: string) {
   try { return snoozesBySource((alarms?.snoozes() ?? []).filter(item => item.at > Date.now())).get(source); } catch { return undefined; }
@@ -81,9 +86,12 @@ export function wasDispensed(source: string, at: number) {
   try { return !!alarms?.dispensed().some(item => item.source === source && item.at === at); } catch { return false; }
 }
 
-/** Saving an alarm switches it on: a ring dismissed before counts again, unless it was only postponed and still waits. */
+/**
+ * Saving an alarm switches it on: a ring dismissed before counts again. Android brings them all back at once, so none returns
+ * while one of them only went to another time: it would ring at both.
+ */
 export async function restoreSavedAlarm(source: string) {
-  if (pendingSnooze(source)?.postponedFrom === undefined) await alarms?.restoreDispensed(source);
+  if (!alarms?.heldRings().some(ring => ring.source === source && ring.original > Date.now())) await alarms?.restoreDispensed(source);
 }
 
 /** Rings an alarm once more today, with the app's default snooze, as every alarm of the plan carries. */
@@ -91,6 +99,14 @@ export async function ringAgainToday(job: AlertJob, at: number) {
   const groupSnooze = creationDefaults((await loadDisplaySettings())?.defaults).alarm.snooze;
   return !!await alarms?.ringAgain(JSON.stringify({ ...job, groupSnooze }), at);
 }
+
+/**
+ * What the plan carries of the alarm new ones start as: the one the buttons of an event notification create, and the snooze of
+ * alarms snoozed together when theirs differ.
+ */
+const plannedAlarm = (defaults: AlarmDefaults): QuickAlarm => ({ sound: defaults.sound === 'gentle' ? 'default' : defaults.sound, toneUri: defaults.alarmTone?.uri,
+  vibrate: defaults.vibrate, snooze: defaults.snooze, ringMinutes: defaults.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(defaults), groupSnooze: defaults.snooze });
+export const samePlannedAlarm = (a: AlarmDefaults, b: AlarmDefaults) => JSON.stringify(plannedAlarm(a)) === JSON.stringify(plannedAlarm(b));
 
 const fingerprint = (value: unknown) => bytesToHex(sha256(utf8ToBytes(JSON.stringify(value))));
 
@@ -150,9 +166,12 @@ async function saveQuickAlarms(defaults: AlarmDefaults, now: DateTime) {
 
 /** Whether the event still has an open occurrence that starts at this moment. */
 function startsAt(entry: Entry | undefined, start: number) {
-  const moment = DateTime.fromMillis(start);
-  return !!entry?.enabled && occurrences(entry, moment.minus({ minutes: 1 }), moment.plus({ minutes: 1 }))
-    .some(item => +item.start === start && !entry.completed.includes(item.day));
+  if (!entry?.enabled) return false;
+  // A whole day is a date: before a trip, the plan took its midnight in another zone, nearer to this day than to the next.
+  const apart = entry.allDay ? 12 * 3_600_000 : 0;
+  const near = (sign: number) => DateTime.fromMillis(start + sign * (apart + 60_000));
+  return occurrences(entry, near(-1), near(1)).some(item => Math.abs(+item.start - start) <= apart
+    && !entry.completed.includes(item.day) && eventStatus(entry, occurrenceStatusKey(item)) !== 'done');
 }
 
 /** Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without notifications. */
@@ -174,12 +193,10 @@ export function configureAlerts() {
     const defaults = creationDefaults((await loadDisplaySettings())?.defaults).alarm;
     const fromNotifications = await saveQuickAlarms(defaults, now);
     const overview = await loadOverview();
-    const entries = await loadAlarmEntries(overview, dayKey(now.minus({ days: 2 })));
+    const entries = await loadAlarmEntries(overview, true, now);
     const { calendars } = overview;
-    // Alarms snoozed together share one snooze; when their snoozes differ, the app's default decides.
-    const groupSnooze = defaults.snooze;
-    const quickAlarm: QuickAlarm = { sound: defaults.sound === 'gentle' ? 'default' : defaults.sound, toneUri: defaults.alarmTone?.uri,
-      vibrate: defaults.vibrate, snooze: defaults.snooze, ringMinutes: defaults.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(defaults), groupSnooze };
+    const quickAlarm = plannedAlarm(defaults);
+    const { groupSnooze } = quickAlarm;
     const calendarById = new Map(calendars.map(calendar => [calendar.id, calendar]));
     const pauses: Record<string, AlarmPauseWindow> = Object.create(null);
     const signatures: Record<string, string> = Object.create(null);
@@ -214,7 +231,7 @@ export function configureAlerts() {
       for (const alarm of eventAlarms(entry)) {
         if (alarm.alarmEnabled === false) continue;
         const id = alarmSource(entry, alarm);
-        const pause = alarmPauseWindow(alarm, entry.zone);
+        const pause = alarmPauseWindow(alarm, alertZone(entry, now));
         if (pause) pauses[id] = pause;
         const previous = signatures[id];
         // The alarm signature folds in the notification signature when both share an id.

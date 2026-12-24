@@ -3,6 +3,7 @@ import { importedTimingChanged } from '../model/icalSchedule';
 import type { Entry } from '../model';
 import { moveException } from '../model/recurringEvents';
 import { write, writeTransaction } from './connection';
+import { readEntry } from './entries';
 import { deleteLocalEntry, saveLocalEntry } from './entryRows';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync } from './googleEventRows';
@@ -25,6 +26,13 @@ export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
   }
   return write(db => writeEntry(db, e));
 }
+
+/** Changes a record as it is now, whatever a screen still shows of it. Gives it as it was before; nothing when it no longer exists. */
+export const changeEntry = (id: string, change: (entry: Entry) => Entry) => writeTransaction(async db => {
+  const entry = await readEntry(db, id);
+  if (entry) await writeEntry(db, change(entry));
+  return entry;
+});
 
 export async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {
   if (e.googleSource || e.googlePending) return writeGoogleEntry(db, e);

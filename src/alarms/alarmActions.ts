@@ -3,12 +3,13 @@ import { alarmSource, passedAlarmJob, type Entry, type EventAlarm } from '../mod
 import * as db from '../storage';
 import { alarms, ringAgainToday } from './alarms';
 import { activationNotice, relativeDay } from './alarmLabels';
-import { changedAlarmEntries, dismissNextRing, restoreRing, setAlarmActive } from './alarmEdits';
+import { dismissNextRing, restoreRing, setAlarmActive } from './alarmEdits';
 import type { AlarmCardState } from './alarmList';
 import type { RingMove } from './move';
 
 export type AlarmNotice = { text: string; undo?: () => Promise<void> };
 type AlarmRef = Pick<AlarmCardState, 'entry' | 'alarm'>;
+type Ring = { source: string; at: number };
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 /** "07:00" today, or "07:00 de amanhã" and "07:00 de sexta-feira" further ahead. */
@@ -16,7 +17,13 @@ const ringTime = (at: number, now = DateTime.local()) => {
   const day = relativeDay(DateTime.fromMillis(at), now);
   return `${DateTime.fromMillis(at).toFormat('HH:mm')}${day === 'Hoje' ? '' : ` de ${day.toLowerCase()}`}`;
 };
-const ring = ({ source, snoozedUntil, nextAt }: AlarmCardState) => ({ source, at: (snoozedUntil ?? nextAt)! });
+const ring = ({ source, snoozedUntil, nextAt }: AlarmCardState): Ring => ({ source, at: (snoozedUntil ?? nextAt)! });
+const sameRing = (a: Ring) => (b: Ring) => a.source === b.source && a.at === b.at;
+/** Every snooze and moved ring of these alarms that waits in Android, not only the next one the list shows. */
+const waiting = (cards: AlarmRef[]): Ring[] => {
+  const sources = new Set(cards.map(({ entry, alarm }) => alarmSource(entry, alarm)));
+  return (alarms?.snoozes() ?? []).filter(({ source }) => sources.has(source));
+};
 
 /** What the alarm list does: each action saves the agenda, tells Android and shows a notice, with the way back when there is one. */
 export function alarmActions({ write, rearm, notify, queueChanged }: {
@@ -28,21 +35,41 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
   /** Android's queue changed without a change in the agenda: the list reads it again. */
   queueChanged: () => void;
 }) {
-  const save = async (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry) => {
-    for (const entry of changedAlarmEntries(cards, change)) await db.saveEntry(entry);
+  /**
+   * Changes the records of these alarms as they are now: the list can be behind Google, or behind a tap just before. Alarms of one
+   * commitment change together. Gives the cards back with the record each one had; one that no longer exists is not created again.
+   */
+  const save = async <Card extends AlarmRef>(cards: Card[], change: (entry: Entry, card: Card) => Entry): Promise<Card[]> => {
+    const changed: Card[] = [];
+    for (const id of new Set(cards.map(card => card.entry.id))) {
+      const own = cards.filter(card => card.entry.id === id);
+      const before = await db.changeEntry(id, entry => own.reduce(change, entry));
+      if (before) changed.push(...own.map(card => ({ ...card, entry: before })));
+    }
+    if (!changed.length) throw new Error('O despertador não existe mais.');
+    return changed;
   };
-  const dismissRings = async (cards: AlarmCardState[]) => {
-    for (const { source, at } of cards.map(ring)) await alarms?.dismissAlarm(source, at);
+  const bringBack = async (rings: Ring[]) => { for (const { source, at } of rings) await alarms?.undoDismissal(source, at); };
+  /**
+   * Turns these rings off in Android, which keeps them for "Desfazer", and then makes the change that goes along: made first, its
+   * plan could drop them for good. The change receives the ones now silent, without any that already rings; if it fails, they wait again.
+   */
+  const silence = async <T>(rings: Ring[], change: (silent: Ring[]) => Promise<T>): Promise<T> => {
+    const silent: Ring[] = [];
+    try {
+      // One further ahead than what Android has is not found there either, but does not ring: the agenda alone skips it.
+      for (const item of rings) if (await alarms?.dismissAlarm(item.source, item.at) || !alarms?.heldRings().some(sameRing(item))) silent.push(item);
+      return await change(silent);
+    } catch (error) {
+      await bringBack(silent);
+      throw error;
+    }
   };
-  /** Puts back the switch and the skipped day of `changed`, and in Android the rings of `dismissed`. */
-  const undo = (changed: AlarmCardState[], dismissed: AlarmCardState[]) => async () => {
+  /** Puts back the switch and the skipped day of `changed`, as `save` gave them, and in Android the rings turned off. */
+  const undo = (changed: AlarmRef[], silent: Ring[]) => async () => {
     await write(async () => {
-      for (const id of new Set(changed.map(card => card.entry.id))) {
-        const { entry } = await db.loadEntryContext(id);
-        if (!entry) throw new Error('O despertador não existe mais.');
-        await db.saveEntry(changed.filter(card => card.entry.id === id).reduce((current, card) => restoreRing(current, card.entry, card.alarm.id), entry));
-      }
-      for (const { source, at } of dismissed.map(ring)) await alarms?.undoDismissal(source, at);
+      if (changed.length) await save(changed, (entry, { entry: before, alarm }) => restoreRing(entry, before, alarm.id));
+      await bringBack(silent);
     });
     queueChanged();
   };
@@ -61,22 +88,26 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
   return {
     /** Skips the next ring of each alarm, postponed or snoozed ones included. `left`: the chosen ones that were off. */
     async dismiss(cards: AlarmCardState[], left = 0) {
-      const upcoming = cards.filter(card => card.snoozedUntil === undefined);
-      const job = async () => {
+      let silent: Ring[] = [];
+      let changed: AlarmRef[] = [];
+      const job = () => silence(cards.map(ring), async rings => {
+        silent = rings;
+        // One that already rings keeps its day: without it, its snooze would end.
+        const upcoming = cards.filter(card => card.snoozedUntil === undefined && rings.some(sameRing(ring(card))));
         // Each card skips its own day: in "Só próximos" two rings of one alarm can be chosen together.
-        const changed = new Map<string, Entry>();
-        for (const card of upcoming) changed.set(card.entry.id, dismissNextRing(changed.get(card.entry.id) ?? card.entry, card.alarm, card.nextDay!));
-        for (const entry of changed.values()) await db.saveEntry(entry);
-        await dismissRings(cards);
-      };
-      await (upcoming.length ? write(job) : job());
-      const text = cards.length === 1 && !left ? `Toque das ${ringTime(ring(cards[0]).at)} dispensado`
-        : plural(cards.length, 'despertador dispensado', 'despertadores dispensados');
-      notify({ text: left ? `${text} · ${plural(left, 'já estava desligado', 'já estavam desligados')}` : text, undo: undo(upcoming, cards) });
+        if (upcoming.length) changed = await save(upcoming, (entry, { alarm, nextDay }) => dismissNextRing(entry, alarm, nextDay!));
+      });
+      await (cards.some(card => card.snoozedUntil === undefined) ? write(job) : job());
+      const ringing = cards.length - silent.length;
+      if (!silent.length) { notify({ text: ringing === 1 ? 'Já está tocando' : 'Já estão tocando' }); return; }
+      const text = cards.length === 1 && !left ? `Toque das ${ringTime(silent[0].at)} dispensado`
+        : plural(silent.length, 'despertador dispensado', 'despertadores dispensados');
+      notify({ text: [text, ringing && plural(ringing, 'já está tocando', 'já estão tocando'), left && plural(left, 'já estava desligado', 'já estavam desligados')]
+        .filter(Boolean).join(' · '), undo: undo(changed, silent) });
     },
     async stopSnooze(card: AlarmCardState) {
-      await dismissRings([card]);
-      notify({ text: 'Soneca desativada', undo: undo([], [card]) });
+      const silent = await silence([ring(card)], async rings => rings);
+      notify(silent.length ? { text: 'Soneca desativada', undo: undo([], silent) } : { text: 'Já está tocando' });
     },
     /** Takes the rings to another time, earlier or later, all to the same one. */
     async move(moves: RingMove[]) {
@@ -109,41 +140,41 @@ export function alarmActions({ write, rearm, notify, queueChanged }: {
         return undone;
       });
     },
-    /** `waits`: every snoozed or moved ring waiting in Android; switching off dismisses all of these alarms', not only the first. */
-    async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo', waits: readonly { source: string; at: number }[] = []) {
-      const pending = new Map(cards.filter(card => card.snoozedUntil !== undefined).map(card => [`${card.source}:${card.snoozedUntil}`, card]));
-      for (const wait of waits) {
-        const card = cards.find(item => item.source === wait.source);
-        if (card) pending.set(`${wait.source}:${wait.at}`, { ...card, snoozedUntil: wait.at });
-      }
-      const snoozed = active ? [] : [...pending.values()];
-      await write(async () => {
-        await save(cards, (entry, alarm) => setAlarmActive(entry, alarm, active));
-        if (active) for (const card of cards) await alarms?.restoreDispensed(card.source);
-        // Kept by Android, a snooze or postponed ring comes back if the user undoes it.
-        await dismissRings(snoozed);
-      });
+    async setActive(cards: AlarmCardState[], active: boolean, notice: 'none' | 'text' | 'undo') {
+      let silent: Ring[] = [];
+      let changed: AlarmCardState[] = [];
+      await write(() => silence(active ? [] : waiting(cards), async rings => {
+        silent = rings;
+        changed = await save(cards, (entry, { alarm }) => setAlarmActive(entry, alarm, active));
+        if (active) for (const { source } of changed) await alarms?.restoreDispensed(source);
+      }));
       if (notice === 'none') return;
-      const [{ entry, alarm, time }] = cards;
-      const text = cards.length > 1 ? `${cards.length} despertadores ${active ? 'ativados' : 'desativados'}`
+      const [{ entry, alarm, time }] = changed;
+      const text = changed.length > 1 ? `${changed.length} despertadores ${active ? 'ativados' : 'desativados'}`
         : active ? activationNotice(setAlarmActive(entry, alarm, true), alarm.id) : `Despertador das ${time} desativado`;
-      notify({ text, undo: notice === 'undo' ? undo(cards, snoozed) : undefined });
+      notify({ text, undo: notice === 'undo' ? undo(changed, silent) : undefined });
     },
     /** Takes one moved ring, waiting at `at`, back to the alarm's own time `own`; other waiting rings of the alarm stay. */
     async undoMove(source: string, at: number, own: number) {
       if (!await alarms?.moveAlarm(source, at, own)) throw new Error('O horário normal já passou.');
       queueChanged();
     },
-    edit: (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry) => write(() => save(cards, change)),
+    edit: (cards: AlarmCardState[], change: (entry: Entry, alarm: EventAlarm) => Entry) => write(() => save(cards, (entry, { alarm }) => change(entry, alarm))),
     /** The alarms go one by one; undoing puts them back in the opposite order, so those of one commitment return as they were. */
     async remove(cards: AlarmRef[]) {
-      const removed: Awaited<ReturnType<typeof db.removeAlarmCard>>[] = [];
+      const removed: { item: Awaited<ReturnType<typeof db.removeAlarmCard>>; silent: Ring[] }[] = [];
       try {
-        for (const { entry, alarm } of cards) removed.push(await db.removeAlarmCard(entry.id, alarm.id));
+        for (const card of cards) {
+          removed.push(await silence(waiting([card]), async silent => ({ item: await db.removeAlarmCard(card.entry.id, card.alarm.id), silent })));
+        }
       } finally {
         if (removed.length) notify({ text: removed.length === 1 ? 'Alarme excluído' : `${removed.length} alarmes excluídos`, undo: async () => {
-          for (const item of [...removed].reverse()) await db.restoreAlarmCard(item);
-          rearm();
+          try {
+            for (const { item, silent } of [...removed].reverse()) {
+              await db.restoreAlarmCard(item);
+              await bringBack(silent);
+            }
+          } finally { rearm(); }
         } });
         rearm();
       }

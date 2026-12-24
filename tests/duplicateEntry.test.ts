@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { duplicateEntry } from '../src/editor/duplicateEntry';
-import { freshEntry, type Entry } from '../src/model';
+import { eventAlarms, freshEntry, newEventAlarm, type Entry } from '../src/model';
 
 const event = (data: Partial<Entry>): Entry => ({ ...freshEntry('original', 'agenda', '2027-01-08'), title: 'Reunião', startTime: '10:00', endTime: '11:00', ...data });
 
@@ -18,4 +18,13 @@ it('duplica um evento do Google como um novo, com a mesma repetição e os convi
 it('duplica uma ocorrência separada da série como um compromisso único na data dela', () => {
   const copy = duplicateEntry(event({ icalParentId: 'serie', startDay: '2027-01-15', endDay: '2027-01-15', frequency: 'weekly', weekdays: [5] }), 'copia');
   expect(copy).toMatchObject({ startDay: '2027-01-15', frequency: 'none', weekdays: [], icalParentId: undefined });
+});
+
+it('duplica os despertadores sem o dia dispensado no original', () => {
+  const skipped = { alarmSkipDay: '2027-01-08' };
+  const alarms = [newEventAlarm('primeiro', { ...skipped, alarmOffset: 60 }), newEventAlarm('segundo', { alarmOffset: 30 })];
+  const copy = duplicateEntry(event({ mode: 'alarm', alarms }), 'copia');
+  expect(copy.alarms).toEqual(alarms.map(alarm => ({ ...alarm, alarmSkipDay: '' })));
+  // Um compromisso antigo guarda o despertador no próprio registro.
+  expect(eventAlarms(duplicateEntry(event({ mode: 'alarm', ...skipped }), 'copia'))[0].alarmSkipDay).toBe('');
 });

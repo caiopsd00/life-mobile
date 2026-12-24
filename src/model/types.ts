@@ -65,6 +65,8 @@ export type EventAlarm = AlarmSettings & { id: string; text?: string };
 export type RecurrencePoint = number | string;
 export type RecurrenceDates = {
   startDay: string; endDay: string; startTime: string; endTime: string; allDay: boolean; zone: string;
+  /** Absent in a series moved before this was kept (see `legacyEntry`). */
+  weekdays?: number[];
 };
 export type GoogleResponse = 'accepted' | 'declined' | 'tentative';
 export type GuestPermissions = { modify: boolean; invite: boolean; seeList: boolean };

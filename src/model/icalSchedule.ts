@@ -135,14 +135,20 @@ const parsedSchedules = new Map<string, ParsedSchedule>();
 const keptSchedules = 400;
 
 const civilKey = (date: { year: number; month: number; day: number }) => date.year * 10_000 + date.month * 100 + date.day;
+/**
+ * The days before a search that the cursor still remembers: the alarms of a commitment ring up to a week apart, and the rings
+ * already past today are searched from its first hour. Before that, the series is read again from its first date.
+ */
+const rememberedDays = 9;
 
-function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number, filtered: boolean) {
+function* ruleStarts(schedule: ParsedSchedule, from: number, remembered: number, filtered: boolean) {
   const cursorKey = filtered ? 'searchCursor' : 'cursor';
   let cursor = schedule[cursorKey];
   if (!cursor || from < cursor.from) {
-    cursor = { iterator: schedule.event.iterator(), from, recent: [], steps: 0, done: false };
+    cursor = { iterator: schedule.event.iterator(), from: remembered, recent: [], steps: 0, done: false };
     schedule[cursorKey] = cursor;
   }
+  const earliestDay = schedule.start.isDate ? remembered : civilKey(DateTime.fromMillis(remembered - 172_800_000, { zone: 'UTC' }));
   for (const match of cursor.recent) {
     if (match.key >= from) yield match;
   }
@@ -154,15 +160,15 @@ function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number
     const day = civilKey(time);
     // Historical starts well before the window don't need a time-zone conversion.
     const key = time.isDate ? day : day < earliestDay ? -Infinity : time.toUnixTime() * 1000;
-    if (key < from) {
+    if (key < remembered) {
       cursor.recent.length = 0;
-      cursor.from = from;
+      cursor.from = remembered;
       continue;
     }
     const match = { key, time };
     cursor.recent.push(match);
     if (cursor.recent.length > 512) cursor.from = cursor.recent.shift()!.key + 1;
-    yield match;
+    if (key >= from) yield match;
   }
 }
 
@@ -222,10 +228,10 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
     for (const { start, end } of explicit) add(start, end);
     const ended = last && (last.isDate ? civilKey(last) < firstDay : +icalDate(last, dateZone) < firstInstant);
     if (!ended && event.isRecurring() && (!stop || +originalStart < +stop)) {
-      const earliestDay = start.isDate ? firstDay : civilKey(DateTime.fromMillis(firstInstant - 172_800_000, { zone: 'UTC' }));
+      const remembered = start.isDate ? civilKey(from.minus({ days: allDaySpan + rememberedDays })) : firstInstant - rememberedDays * 86_400_000;
       // A search from the start of a series should leave the agenda's active cursor intact.
       let remaining = limit;
-      for (const { key, time } of ruleStarts(schedule, start.isDate ? firstDay : firstInstant, earliestDay, !!accept)) {
+      for (const { key, time } of ruleStarts(schedule, start.isDate ? firstDay : firstInstant, remembered, !!accept)) {
         if (time.isDate ? key > lastDay : stop && key >= +stop) break;
         if (add(time) && --remaining === 0) break;
       }

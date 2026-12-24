@@ -1,10 +1,11 @@
 import type * as SQLite from 'expo-sqlite';
+import { DateTime } from 'luxon';
 import { alarmGroupNames } from '../alarms/alarmGroups';
 import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
-import { type Entry, legacyEntry } from '../model';
+import { dayKey, type Entry, legacyEntry } from '../model';
 import { uiSlice } from '../shared/uiSlice';
 import {
-  alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, reminderIds, timelineIds,
+  alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
 } from './entryQueries';
 import type { Overview } from './calendars';
 import { database } from './connection';
@@ -34,6 +35,12 @@ export function decodeEntry(row: EntryRow) {
   decoded.set(row.id, cached);
   if (decoded.size > decodedLimit) decoded.delete(decoded.keys().next().value!);
   return cached.entry;
+}
+
+/** A record as it is now, read through the connection that is about to change it. */
+export async function readEntry(db: SQLite.SQLiteDatabase, id: string) {
+  const row = await db.getFirstAsync<EntryRow>(`${entrySelect} WHERE e.id = ?`, id);
+  return row ? decodeEntry(row) : undefined;
 }
 
 async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
@@ -77,19 +84,22 @@ export function loadTimelineCandidates(latest: string) {
     AND (${entrySeriesOnE} OR json_extract(e.body, '$.startDay') <= ?) ORDER BY e.rowid`, latest);
 }
 
+/** Which commitments Android still holds a ring of, told by `alarms.ts`: their alarm can wait for a day after the commitment itself. */
+let heldIds: () => string[] = () => [];
+export const keepAlarmEntries = (ids: () => string[]) => { heldIds = ids; };
+
 const alarmLists = new Map<boolean, { key: string; request: Promise<Entry[]> }>();
-export function loadAlarmEntries(overview: Overview, earliestReminder?: string) {
-  const listOnly = earliestReminder === undefined;
-  const key = JSON.stringify([overview.revision, earliestReminder, overview.calendars.map(c => [c.id, c.mode])]);
-  const cached = alarmLists.get(listOnly);
+/** What can still ring, for the list of alarms. The plan asks for the `reminders` too. */
+export function loadAlarmEntries(overview: Overview, reminders = false, now: DateTime = DateTime.local()) {
+  // Nothing alerts after the day a single commitment ends, and that day is over everywhere two days later.
+  const earliest = dayKey(now.minus({ days: 2 }));
+  const kept = JSON.stringify(heldIds());
+  const key = JSON.stringify([overview.revision, earliest, kept, overview.calendars.map(c => [c.id, c.mode])]);
+  const cached = alarmLists.get(reminders);
   if (cached?.key === key) return cached.request;
-  // Keep old alarm sources available for snoozes. One-off reminders more than
-  // two days in the past have no valid future dispatch.
-  const request = listOnly
-    ? queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds}) ORDER BY e.rowid`)
-    : queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds} UNION ALL ${reminderIds}) ORDER BY e.rowid`, earliestReminder);
-  alarmLists.set(listOnly, { key, request });
-  void request.catch(() => { if (alarmLists.get(listOnly)?.request === request) alarmLists.delete(listOnly); });
+  const request = queryEntries(`${entrySelect} WHERE e.id IN (${reminders ? alarmAndReminderIds : alarmIds}) ORDER BY e.rowid`, earliest, kept);
+  alarmLists.set(reminders, { key, request });
+  void request.catch(() => { if (alarmLists.get(reminders)?.request === request) alarmLists.delete(reminders); });
   return request;
 }
 

@@ -1,8 +1,10 @@
 import { strToU8 } from 'fflate';
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
+import { duplicateEntry } from '../src/editor/duplicateEntry';
+import { repeatSummary } from '../src/editor/repeatSummary';
 import { parseCalendarFile } from '../src/model/calendarImport';
-import { freshEntry, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
+import { freshEntry, legacyEntry, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
 import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/model/recurringEvents';
 import { alertJobs } from './support/alerts';
 
@@ -163,6 +165,24 @@ it('move um compromisso arrastado mantendo a duração, inclusive para outro dia
   const visit: Entry = { ...freshEntry('visit', 'local', '2035-03-01'), zone: 'America/Sao_Paulo', endDay: '2035-03-01', startTime: '22:30', endTime: '23:30' };
   expect(shiftEntry(visit, 45 * 60_000)).toMatchObject({ startDay: '2035-03-01', startTime: '23:15', endDay: '2035-03-02', endTime: '00:15' });
   expect(shiftEntry(visit, -2 * 86_400_000)).toMatchObject({ startDay: '2035-02-27', startTime: '22:30', endDay: '2035-02-27', endTime: '23:30' });
+});
+
+it('uma série semanal movida de dia diz os novos dias no texto e na cópia, e o que saiu dela continua fora', () => {
+  const days = (entry: Entry) => occurrences(entry, at('2027-01-01'), at('2027-02-01')).map(item => item.day.slice(-2)).join(' ');
+  const shown = (entry: Entry) => [days(entry), days(duplicateEntry(entry, 'copia')), repeatSummary(entry, entry.startDay)];
+  const move = (series: Entry, from: string, to: string, scope: 'all' | 'following' = 'all') => {
+    const occurrence = recurringOccurrence(series, from)!;
+    return change(series, { scope, occurrence, newId: 'next', edited: { ...occurrenceDraft(series, occurrence), startDay: to, endDay: to } }).updates.at(-1)!;
+  };
+  const series = diary({ frequency: 'weekly', weekdays: [3, 1], startDay: '2027-01-04', endDay: '2027-01-04', until: '2027-01-20',
+    recurrenceRange: { excluded: [+at('2027-01-11T09:00')] } });
+  const later = move(series, '2027-01-06', '2027-01-07');
+  expect(shown(later)).toEqual(['05 07 14 19 21', '05 07 14 19 21', 'Toda semana: terça e quinta, até 21/01/2027']);
+  expect(shown(move(later, '2027-01-07', '2027-01-03'))).toEqual(['01 03 10 15 17', '01 03 10 15 17', 'Toda semana: sexta e domingo, até 17/01/2027']);
+  expect(shown(move(later, '2027-01-14', '2027-01-13', 'following'))).toEqual(['13 18 20', '13 18 20', 'Toda semana: segunda e quarta, até 20/01/2027']);
+  // Movida antes de o Life guardar os dias de origem, ela dizia os antigos.
+  const { weekdays: _own, ...dates } = later.recurrenceShift!.dates;
+  expect(legacyEntry({ ...later, weekdays: [3, 1], recurrenceShift: { ...later.recurrenceShift!, dates } })).toEqual(later);
 });
 
 it('troca a repetição mensal para o dia da semana da ocorrência aberta, e não para o do início da série', () => {

@@ -6,12 +6,12 @@ export { prepareDatabase } from './connection';
 export { withDatabaseSnapshot } from './snapshot';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
-  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, hasUnassignedEntries,
+  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, keepAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, hasUnassignedEntries,
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
 export { loadDisplaySettings, saveDisplaySettings } from './displaySettings';
-export { saveEntry, deleteEntry } from './entryWrites';
+export { saveEntry, changeEntry, deleteEntry } from './entryWrites';
 export { removeAlarmCard, restoreAlarmCard } from './alarmCards';
 export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {

@@ -229,8 +229,12 @@ it('separa previsão de alarmes, lembretes, cronograma, revisão e dados do edit
   await storage.saveEntry({ ...base, id: 'hidden-override', icalParentId: 'master', includeInTimeline: false });
 
   const overview = await storage.loadOverview();
-  expect((await storage.loadAlarmEntries(overview)).map(e => e.id)).toEqual(['old-alarm']);
-  expect((await storage.loadAlarmEntries(overview, '2026-12-30')).map(e => e.id)).toEqual(['old-alarm', 'notification']);
+  const now = DateTime.fromISO('2027-01-01T08:00');
+  // Um compromisso único que já acabou só vem enquanto o Android fala do despertador dele; avulsos e séries sempre vêm.
+  expect(await storage.loadAlarmEntries(overview, false, now)).toEqual([]);
+  storage.keepAlarmEntries(() => ['old-alarm', 'old-reminder']);
+  expect((await storage.loadAlarmEntries(overview, false, now)).map(e => e.id)).toEqual(['old-alarm']);
+  expect((await storage.loadAlarmEntries(overview, true, now)).map(e => e.id)).toEqual(['old-alarm', 'notification']);
   expect((await storage.loadTimelineCandidates('2027-01-01')).map(e => e.id)).toEqual(['master', 'moved']);
   expect((await storage.loadEntriesBetween('2027-01-01', '2027-01-01', overview.revision, true)).map(e => e.id)).toEqual(['master', 'moved']);
   await expect(storage.loadEntryContext('moved')).resolves.toMatchObject({ entry: { id: 'moved' }, parent: { id: 'master' } });
@@ -942,6 +946,42 @@ it('deletes just the linked alarm, preserves notifications and restores without 
   expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({
     title: 'Edited while the alarm was absent', mode: 'alarm', notifyWithAlarm: true, alarms: [first, second],
   });
+});
+
+it('muda e exclui um despertador no registro como ele está agora, sem levar ao Google o que a tela ainda mostrava', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const pull = async (summary: string, hour: number) => {
+    const event: GoogleEvent = { id: 'meeting', iCalUID: 'meeting-uid', summary, start: { dateTime: `2035-03-01T${hour}:00:00-03:00`, timeZone: 'America/Sao_Paulo' },
+      end: { dateTime: `2035-03-01T${hour + 1}:00:00-03:00`, timeZone: 'America/Sao_Paulo' }, reminders: { useDefault: false } };
+    const projection = projectGoogleCalendar(google, [event]);
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar, { events: [event], entries: projection.entries });
+    return (await storage.loadEntryContext(projection.entries[0].id)).entry!;
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const synced = await pull('Reunião', 10);
+  await storage.setGoogleWriteDestination(google.id, email);
+  const alarms = [newEventAlarm('first'), newEventAlarm('second')];
+  await storage.saveEntry({ ...synced, mode: 'alarm', alarms });
+  const shown = await pull('Reunião movida', 14);
+  const before = await storage.changeEntry(synced.id, entry => ({ ...entry, alarms: [{ ...entry.alarms![0], alarmEnabled: false }, entry.alarms![1]] }));
+  expect(before).toEqual(shown);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ title: 'Reunião movida', startTime: '14:00', alarms: [{ alarmEnabled: false }, alarms[1]] });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+
+  // Um que ainda está indo para o Google também perde um despertador, e o recebe de volta.
+  await storage.queueGoogleCreation({ ...freshEntry('novo', synced.calendarId, '2035-03-02'), title: 'Novo', mode: 'alarm', alarms });
+  const removed = await storage.removeAlarmCard('novo', 'first');
+  expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual([alarms[1]]);
+  await storage.restoreAlarmCard(removed);
+  expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual(alarms);
+
+  // O que já saiu da agenda não volta a existir.
+  await expect(storage.changeEntry('excluído', entry => entry)).resolves.toBeUndefined();
+  expect((await storage.loadEntryContext('excluído')).entry).toBeUndefined();
 });
 
 it('lists saved group names from standalone and linked alarms without applying view or active filters', async () => {

@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { dayDiff, laterWeekdays } from './dates';
 import { editImportedTiming } from './icalSchedule';
 import {
   countedUntil, dayKey, eventStatus, firstMonthlyWeekday, nextOccurrence, occurrences, occurrenceStatusKey, recurrenceInstant, recurrencePointFor, repeats,
@@ -33,7 +34,7 @@ export type RecurringAction = {
 
 const dates = (entry: Entry): RecurrenceDates => ({
   startDay: entry.startDay, endDay: entry.endDay, startTime: entry.startTime, endTime: entry.endTime,
-  allDay: entry.allDay, zone: entry.zone,
+  allDay: entry.allDay, zone: entry.zone, weekdays: entry.weekdays,
 });
 
 const midnight = (day: string) => DateTime.fromISO(day, { zone: 'UTC' });
@@ -135,7 +136,11 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
   };
   next.occurrenceStatuses = moveStatusKeys({ ...series, occurrenceStatuses: edited.occurrenceStatuses }, startDelta, next.allDay, next.zone);
   if (newRule) next.until = countedUntil(next) ?? next.until;
-  else if (series.until) next.until = calendarDate(series.until, Math.round(midnight(next.startDay).diff(midnight(series.startDay), 'days').days));
+  else {
+    const days = dayDiff(midnight(next.startDay), midnight(series.startDay));
+    if (days) next.weekdays = laterWeekdays(series.weekdays, days);
+    if (series.until) next.until = calendarDate(series.until, days);
+  }
   if (newRule && next.until && next.until < next.startDay) throw new Error('O fim da repetição ficou antes do início da série.');
   return { next, newRule, changedTiming };
 }

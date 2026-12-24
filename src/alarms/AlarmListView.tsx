@@ -111,7 +111,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const toggleAlarm = (card: AlarmCardState, active: boolean) => {
     if (operation.current) return;
     setOptimistic(current => ({ ...current, [card.source]: active }));
-    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm || snoozes.has(card.source) ? 'undo' : 'none', waits).catch(error => {
+    void run(card.source, () => actions.setActive([card], active, active ? 'text' : everyAlarm || snoozes.has(card.source) ? 'undo' : 'none').catch(error => {
       setOptimistic(current => { const { [card.source]: _, ...rest } = current; return rest; });
       throw error;
     }), 'Não foi possível alterar o despertador.');
@@ -185,7 +185,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     try { await job(); clearSelection(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); tick(); }
   };
   const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.length - soon.length), 'Não foi possível dispensar os despertadores.');
-  const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn, anyOn && (everyAlarm || chosenAlarms.some(card => snoozes.has(card.source))) ? 'undo' : 'text', waits), 'Não foi possível alterar os despertadores.');
+  const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn, anyOn && (everyAlarm || chosenAlarms.some(card => snoozes.has(card.source))) ? 'undo' : 'text'), 'Não foi possível alterar os despertadores.');
   // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
   const current = useRef<AlarmCardActions>(undefined);
   current.current = {

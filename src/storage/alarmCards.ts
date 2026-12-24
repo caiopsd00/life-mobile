@@ -1,16 +1,16 @@
 import { eventAlarmState, withoutEventAlarm } from '../alarms/alarmEdits';
 import type { Calendar, Entry } from '../model';
 import { writeTransaction } from './connection';
-import { deleteEntryRow, parseEntry } from './entryRows';
+import { readEntry } from './entries';
+import { deleteEntryRow } from './entryRows';
 import { writeEntry } from './entryWrites';
 
 type RemovedAlarm = { entry: Entry; remaining?: NonNullable<ReturnType<typeof withoutEventAlarm>> };
 
 export function removeAlarmCard(id: string, alarmId: string): Promise<RemovedAlarm> {
   return writeTransaction(async db => {
-    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
-    if (!row) throw new Error('O despertador já foi removido.');
-    const entry = parseEntry(row.body);
+    const entry = await readEntry(db, id);
+    if (!entry) throw new Error('O despertador já foi removido.');
     if (entry.kind === 'alarm') {
       await deleteEntryRow(db, id);
       return { entry };
@@ -26,14 +26,13 @@ export function removeAlarmCard(id: string, alarmId: string): Promise<RemovedAla
 
 export function restoreAlarmCard({ entry, remaining }: RemovedAlarm) {
   return writeTransaction(async db => {
-    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', entry.id);
+    const current = await readEntry(db, entry.id);
     if (!remaining) {
-      if (row) throw new Error('O despertador já existe.');
+      if (current) throw new Error('O despertador já existe.');
       await writeEntry(db, entry);
       return;
     }
-    if (!row) throw new Error('O compromisso já foi removido.');
-    const current = parseEntry(row.body);
+    if (!current) throw new Error('O compromisso já foi removido.');
     const comparable = { ...eventAlarmState(current), alarms: current.alarms ?? eventAlarmState(current).alarms };
     if (JSON.stringify(comparable) !== JSON.stringify(remaining)) throw new Error('Os alertas do compromisso foram alterados.');
     await writeEntry(db, { ...current, ...eventAlarmState(entry) });

@@ -1,15 +1,16 @@
+import ICAL from 'ical.js';
 import { DateTime, Settings } from 'luxon';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { activationNotice } from '../src/alarms/alarmLabels';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, upcomingRingCards, waitingRing,
 } from '../src/alarms/alarmList';
 import { againToday, moveTarget, ringLabel, ringMoves } from '../src/alarms/move';
-import { changedAlarmEntries, dismissNextRing, editAlarmInBulk, onlyGroupChanged, saveEventAlarm, setAlarmActive } from '../src/alarms/alarmEdits';
+import { dismissNextRing, editAlarmInBulk, onlyGroupChanged, saveEventAlarm, setAlarmActive } from '../src/alarms/alarmEdits';
 import { dismissedCards } from '../src/alarms/dismissals';
 import { quickAlarm, quickAlarmTime } from '../src/alarms/quickAlarm';
 import { builtInDefaults } from '../src/settings/creationDefaults';
-import { alarmSource, eventAlarms, freshEntry, nextAlarmFiring, passedAlarmJob, type Entry } from '../src/model';
+import { alarmSource, eventAlarms, freshEntry, newEventAlarm, nextAlarmFiring, passedAlarmJob, type Entry } from '../src/model';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-07T23:05', { zone }); // quinta-feira
@@ -222,17 +223,6 @@ it('reconhece quando só o grupo do despertador mudou', () => {
   expect(onlyGroupChanged(clock, { ...clock })).toBe(false);
 });
 
-it('muda em massa dois despertadores do mesmo compromisso sem perder nenhuma mudança', () => {
-  const event: Entry = { ...freshEntry('aula', 'agenda', '2027-01-08'), zone, title: 'Aula', mode: 'alarm', startTime: '10:00', endTime: '11:00' };
-  const [first] = eventAlarms(event);
-  const entry = { ...event, alarms: [first, { ...first, id: 'segundo', alarmOffset: 60 }] };
-  const clock = alarm('cedo', { startTime: '06:00' });
-  const cards = [{ entry, alarm: entry.alarms[0] }, { entry, alarm: entry.alarms[1] }, { entry: clock, alarm: eventAlarms(clock)[0] }];
-  const [lesson, morning] = changedAlarmEntries(cards, (item, chosen) => setAlarmActive(item, chosen, false, now));
-  expect(eventAlarms(lesson).map(item => item.alarmEnabled)).toEqual([false, false]);
-  expect(morning.enabled).toBe(false);
-});
-
 it('edita em massa só os ajustes marcados e mantém o horário de cada despertador', () => {
   const event: Entry = { ...freshEntry('aula', 'agenda', '2027-01-08'), zone, title: 'Aula', mode: 'alarm', startTime: '10:00', endTime: '11:00' };
   const [first] = eventAlarms(event);
@@ -292,8 +282,9 @@ it('em Todos mostra um card por despertador de uma série, mesmo com ocorrência
 
 it('em Só próximos mostra cada toque de um despertador repetido, em ordem, só até onde a lista chegou', () => {
   const daily = { frequency: 'weekly' as const, weekdays: [1, 2, 3, 4, 5, 6, 7] };
-  const cards = alarmCards([alarm('manha', { startTime: '07:00', ...daily }), alarm('noite', { startTime: '23:00', ...daily }),
-    alarm('unico', { startDay: '2027-01-08', endDay: '2027-01-08', startTime: '08:00' })], now);
+  const entries = [alarm('manha', { startTime: '07:00', ...daily, alarmPause: { startDay: '2027-02-01' } }), alarm('noite', { startTime: '23:00', ...daily }),
+    alarm('unico', { startDay: '2027-01-08', endDay: '2027-01-08', startTime: '08:00' })];
+  const cards = alarmCards(entries, now);
   // Saturday night's ring was dismissed in Android: it leaves the list, and the next ones stay.
   const skipped = new Set([alarmDispatchKey('noite', +DateTime.fromISO('2027-01-09T23:00', { zone }))]);
   const rings = upcomingRingCards(cards, 6, now, undefined, skipped);
@@ -303,6 +294,11 @@ it('em Só próximos mostra cada toque de um despertador repetido, em ordem, só
   ]);
   expect(new Set(rings.map(card => card.key)).size).toBe(6);
   expect(upcomingRingCards(cards, 2, now).map(card => card.title)).toEqual(['manha', 'unico']);
+  // Uma pausa marcada para depois não esconde o dia de cada toque.
+  expect([cards[0].pauseLabel, ...rings.map(card => card.pauseLabel)]).toEqual(['Pausa a partir de 01/02', ...rings.map(() => undefined)]);
+  // Quando um toque passa, o escolhido na seleção continua sendo ele, e não o do dia seguinte.
+  const shown = (time: string) => upcomingRingCards(alarmCards(entries, DateTime.fromISO(time, { zone })), 6, now).filter(card => card.source === 'manha').map(card => card.key);
+  expect(shown('2027-01-08T07:00').slice(0, 2)).toEqual(shown('2027-01-08T06:59').slice(1, 3));
 });
 
 it('em Só próximos lista os toques de uma série do Google sem fim, sem travar', () => {
@@ -312,15 +308,26 @@ it('em Só próximos lista os toques de uma série do Google sem fim, sem travar
   expect(rings.map(card => [card.dayLabel, card.time])).toEqual([['Segunda-feira', '18:30'], ['Quarta-feira', '18:30'], ['seg., 18/01', '18:30']]);
 });
 
+it('acha o toque que já passou hoje numa série antiga do Google sem ler de novo a série desde o começo', () => {
+  const series = { ...freshEntry('antiga', 'agenda', '2021-01-04'), zone, title: 'Antiga', startTime: '10:00', endTime: '11:00', mode: 'alarm' as const, icalSeries: true,
+    alarms: [{ ...newEventAlarm('semana'), alarmOffset: 7 * 1440 }, { ...newEventAlarm('hora'), alarmOffset: 0 }],
+    icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=America/Sao_Paulo:20210104T100000\nDTEND;TZID=America/Sao_Paulo:20210104T110000\nRRULE:FREQ=DAILY\nEND:VEVENT\nEND:VCALENDAR' };
+  const read = vi.spyOn(ICAL.Event.prototype, 'iterator');
+  expect(alarmCards([series], now).map(card => card.nextDay)).toEqual(['2027-01-08', '2027-01-15']);
+  expect(series.alarms.map(item => passedAlarmJob(series, item, now)?.at)).toEqual(Array(2).fill(+DateTime.fromISO('2027-01-07T10:00', { zone })));
+  expect(read).toHaveBeenCalledTimes(1);
+  read.mockRestore();
+});
+
 it('em Só próximos o toque deslocado ou a soneca é um card próprio, na hora em que vai tocar, sem grudar nos outros toques', () => {
   const ring = (text: string) => +DateTime.fromISO(text, { zone });
-  const acordar = alarm('acordar', { startTime: '07:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const acordar = alarm('acordar', { startTime: '07:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7], alarmPause: { startDay: '2027-02-01' } });
   const show = (waits: { at: string; from: string }[]) => {
     const snoozes = waits.map(wait => ({ source: 'acordar', at: ring(wait.at), original: ring(wait.from), postponedFrom: ring(wait.from) }));
     const dispensed = new Set(waits.map(wait => alarmDispatchKey('acordar', ring(wait.from))));
     const cards = alarmCards([acordar], now, snoozesBySource(snoozes), dispensed);
     return upcomingRingCards(cards, 4, now, undefined, dispensed, snoozes)
-      .map(card => [card.dayLabel, card.time, card.snoozedUntil === undefined ? '' : DateTime.fromMillis(card.snoozedUntil).toFormat('ccc HH:mm', { locale: 'pt-BR' })]);
+      .map(card => [card.pauseLabel ?? card.dayLabel, card.time, card.snoozedUntil === undefined ? '' : DateTime.fromMillis(card.snoozedUntil).toFormat('ccc HH:mm', { locale: 'pt-BR' })]);
   };
   // Friday's ring goes past Saturday's: it waits on Saturday at 08:00, after Saturday's own ring at 07:00.
   expect(show([{ at: '2027-01-09T08:00', from: '2027-01-08T07:00' }])).toEqual([

@@ -7,6 +7,14 @@ import type { Entry, Occurrence, RecurrencePoint } from './types';
 export const recurrencePointFor = (item: Occurrence): RecurrencePoint =>
   item.recurrencePoint ?? (item.entry.allDay ? item.day : +item.start);
 
+/** Where a series now has the occurrence that started at this point: one moved in the Life keeps its original points, until Google has it moved if it is there. */
+export function drawnPoint(series: Entry, point: RecurrencePoint): RecurrencePoint {
+  const { recurrenceShift: shift } = series;
+  if (!shift) return point;
+  const start = shiftWallTime(recurrenceInstant(point, shift.dates.zone), shift.start, series.zone);
+  return series.allDay ? dayKey(start) : +start;
+}
+
 /** The most occurrences a repetition can end after. */
 export const maxRepeatCount = 730;
 
