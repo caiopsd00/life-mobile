@@ -131,7 +131,8 @@ export function AgendaList({ start, revision, calendars, selection, query, color
     onScroll={onScroll} scrollEventThrottle={16} onScrollBeginDrag={() => { touched.current = true; }}
     onContentSizeChange={(_width, size) => {
       contentHeight.current = size;
-      if (!ahead.length && !touched.current) list.current?.scrollToEnd({ animated: false });
+      // Before the first page there is nothing ahead either, and the list would open at the end of it.
+      if (ready && !ahead.length && !touched.current) list.current?.scrollToEnd({ animated: false });
     }}>
     {past && <View key="past" collapsable={false} style={{ height: 28, justifyContent: 'center' }}>{loading === 'past' ? <ActivityIndicator color={t.accent} size="small" />
       : ends.past && sections.length ? <Txt muted size={12}>{query ? 'Nada mais encontrado antes.' : 'Nenhum compromisso antes.'}</Txt> : null}</View>}
