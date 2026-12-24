@@ -140,14 +140,19 @@ internal object AlarmNotices {
             val clock = DateFormat.getTimeFormat(context).format(Date(at))
             val names = jobs.map(::title).distinct()
             val sources = jobs.map { it.getString("source") }.toTypedArray()
+            val title = if (jobs.size == 1) "1 despertador em soneca" else "${jobs.size} despertadores em soneca"
             val text = "${if (jobs.size == 1) "Volta" else "Voltam"} às $clock · ${names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty()}${names.last()}"
+            // Each save in the app comes by here: only one that says something else is shown again.
+            if (update && queueOnScreen(context)?.let {
+                    it.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title && it.getCharSequence(Notification.EXTRA_TEXT)?.toString() == text &&
+                        it.getStringArray(QUEUE_SOURCES).orEmpty().toSet() == sources.toSet()
+                } == true) return
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM)).setTimeoutAfter(remaining)
                 else Notification.Builder(context)
             val notice = builder.setSmallIcon(R.drawable.life_notification)
                 .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
-                .setContentTitle(if (jobs.size == 1) "1 despertador em soneca" else "${jobs.size} despertadores em soneca")
-                .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+                .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(update).setAutoCancel(true).setContentIntent(AlarmSystem.launch(context))
                 .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at); putStringArray(QUEUE_SOURCES, sources) })
@@ -159,11 +164,12 @@ internal object AlarmNotices {
         }
     }
 
+    private fun queueOnScreen(context: Context) =
+        AlarmSystem.notify(context).activeNotifications.firstOrNull { it.tag == QUEUE_TAG }?.notification?.extras
+
     /** The notice of the queue on screen: when its alarms return and which ones they are. */
     fun queueNotice(context: Context): Pair<Long, Set<String>>? = runCatching {
-        AlarmSystem.notify(context).activeNotifications.firstOrNull { it.tag == QUEUE_TAG }?.notification?.extras?.let {
-            it.getLong(QUEUE_AT) to it.getStringArray(QUEUE_SOURCES).orEmpty().toSet()
-        }
+        queueOnScreen(context)?.let { it.getLong(QUEUE_AT) to it.getStringArray(QUEUE_SOURCES).orEmpty().toSet() }
     }.getOrNull()
 
     fun cancelQueueNotice(context: Context) = AlarmSystem.notify(context).cancel(QUEUE_TAG, ID)
@@ -178,8 +184,6 @@ internal object AlarmNotices {
     fun reconcile(context: Context, state: AlarmTurns) {
         val now = System.currentTimeMillis()
         try {
-            // The queue's notice leaves once its snoozes ring, end or move.
-            queueNotice(context)?.let { (at, sources) -> if (state.queueSnoozes(sources, at, now).isEmpty()) cancelQueueNotice(context) }
             val posted = NoticeGroups.posted(context).mapNotNull { it.tag }.filter { it.startsWith(PREFIX) }
             val valid = state.ahead(now).map { tag(it.getString("id"), it.getLong("at"), it.optBoolean("snoozed")) }.toHashSet()
             NoticeGroups.cancel(context, posted.filter { it !in valid }, ID)
