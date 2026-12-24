@@ -3,7 +3,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
-  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, heldRing, keepsRing, ringKeptApart,
+  alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, heldRing, ringKeptApart,
   notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type EventAlarm, type AlarmPauseWindow, type QuickAlarm,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
@@ -251,14 +251,16 @@ export function configureAlerts() {
     }
     // A snooze or a moved ring stays while its alarm still has that very ring, whatever changed in the other days. With its
     // occurrence now apart from the series, or in the series that goes on from it, it is the ring of that one, and so is a dismissal.
-    const held: Record<string, boolean | AlertJob> = Object.create(null);
+    const held: Record<string, AlertJob | false> = Object.create(null);
     const ids = new Set(entries.map(entry => entry.id));
-    const ringNow = (source: string, at: number, asked = false): boolean | AlertJob => {
+    // Told as it is now: a new repetition or agenda can give the same ring another identity, and an edit another name.
+    const ringNow = (source: string, at: number, asked = false): AlertJob | false => {
       const { entryId, alarmId } = alarmOfSource(source);
       const alarmOn = (entry: Entry) => eventAlarms(entry).find(item => item.id === alarmId && (asked || entry.enabled && item.alarmEnabled !== false));
       const entry = withAlarm.find(item => item.id === entryId);
       const own = entry && alarmOn(entry);
-      if (entry && own && keepsRing(entry, own, at, asked)) return true;
+      const kept = entry && own && heldRing(entry, own, at, asked);
+      if (kept) return { ...kept, groupSnooze };
       for (const item of withAlarm) {
         const alarm = tookOver(item.id, entryId) || item.icalParentId === entryId ? alarmOn(item) : undefined;
         const ring = alarm && (item.icalParentId !== entryId ? heldRing(item, alarm, at, asked) : entry && ringKeptApart(entry, item, alarm, at, asked));

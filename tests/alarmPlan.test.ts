@@ -1,6 +1,7 @@
 import { DateTime, Settings } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type Calendar, freshEntry } from '../src/model';
+import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../src/model/recurringEvents';
 import { builtInDefaults } from '../src/settings/creationDefaults';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
@@ -36,7 +37,7 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   mocks.held.mockReturnValue([{ source: 'acordar', at: today + 660_000, original: today }, { source: 'acordar', at: saturday + 3_600_000, original: saturday, postponedFrom: saturday }]);
   mocks.display.mockResolvedValue(undefined);
   const { configureAlerts } = await import('../src/alarms/alarms');
-  const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])); };
+  const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])).map(Boolean); };
   expect(await verdicts(daily)).toEqual([true, true]);
   expect(await verdicts({ ...daily, skipDay: '2027-01-08 2027-01-10', alarmNoticeOffset: 30, title: 'Outro nome' })).toEqual([true, true]);
   // Saved again after today's time, it only starts tomorrow; paused from Friday on, the moved ring is judged by its new time.
@@ -56,6 +57,32 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   const off = { ...daily, enabled: false, skipDay: '2027-01-07' };
   expect([await verdicts(off), await verdicts({ ...off, enabled: true }), await verdicts({ ...off, startTime: '08:00' })]).toEqual([[true], [true], [false]]);
   mocks.held.mockReturnValue([]);
+});
+
+it('a soneca e a dispensa seguem o próprio toque quando a edição da série muda o nome e a identidade dele', async () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string, time = '07:00') => DateTime.fromISO(`${day}T${time}`, { zone }).toMillis();
+  vi.useFakeTimers({ now: at('2027-01-07', '07:05'), toFake: ['Date'] });
+  const series = { ...freshEntry('aula', null, '2027-01-04'), title: 'Aula', zone, startTime: '07:30', endTime: '08:30', mode: 'alarm' as const, alarmOffset: 30, frequency: 'daily' as const };
+  const occurrence = recurringOccurrence(series, '2027-01-08')!;
+  const [longer] = planRecurringChange({ series, original: series, occurrence, scope: 'all', edited: { ...occurrenceDraft(series, occurrence), title: 'Aula longa', endTime: '09:00' } }, []).updates;
+  const [today, tomorrow] = [at('2027-01-07'), at('2027-01-08')];
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
+  mocks.dispensed.mockReturnValue([{ source: 'aula', at: tomorrow }]);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const planned = async (entry: unknown) => {
+    mocks.entries.mockResolvedValue([entry]);
+    await configureAlerts();
+    const [jobs, , , , , held] = mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value);
+    expect(held).toMatchObject({ [`aula@${today}`]: { title: (entry as { title: string }).title, at: today }, [`aula@${tomorrow}`]: { at: tomorrow } });
+    // Android drops the dismissed ring from the plan by this identity.
+    const { id } = jobs.find((job: { mode: string; at: number }) => job.mode === 'alarm' && job.at === tomorrow);
+    expect(held[`aula@${tomorrow}`].id).toBe(id);
+    return id;
+  };
+  expect(await planned(series)).not.toBe(await planned(longer));
+  mocks.held.mockReturnValue([]);
+  mocks.dispensed.mockReturnValue([]);
 });
 
 it('a ocorrência que se separa da série leva a soneca, o toque deslocado e a dispensa dela, enquanto toca na mesma hora', async () => {
@@ -117,7 +144,7 @@ it('o toque de Reativar hoje cai quando o compromisso fica só com a notificaç�
   const verdict = async (value: unknown) => {
     mocks.entries.mockResolvedValue([value]);
     await configureAlerts();
-    return [Object.keys(JSON.parse(mocks.replacePlan.mock.lastCall![1])), Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5]))];
+    return [Object.keys(JSON.parse(mocks.replacePlan.mock.lastCall![1])), Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])).map(Boolean)];
   };
   expect(await verdict(entry)).toEqual([['aula'], [true]]);
   // The notification has the same identity in Android: the ring has to be refused by name.
@@ -213,7 +240,7 @@ it('avisa do dia inteiro pelo relógio do aparelho, mesmo numa agenda de outro f
     const [jobs, , , , , held] = await plan();
     expect(jobs.map((job: { mode: string; at: number }) => [job.mode, job.at])).toEqual([['notification', at('11T09:00')], ['alarm', at('12T22:00')]]);
     expect(jobs[0].reminder).toMatchObject({ start: at('12T00:00'), allDay: { first: '2027-01-12', last: '2027-01-12' } });
-    expect(Object.values(held)).toEqual([true]);
+    expect(Object.values(held)).toMatchObject([{ source: 'feriado' }]);
     expect(mocks.removeNotices.mock.calls).toEqual([[['movido']]]);
     // Pausado naquele dia, também pelo relógio do aparelho.
     mocks.entries.mockResolvedValue([{ ...holiday, alarmPause: { startDay: '2027-01-12', endDay: '2027-01-12' } }]);

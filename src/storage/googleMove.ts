@@ -1,6 +1,7 @@
 import type { GooglePush } from '../googleCalendar/types';
 import { googleOccurrenceEntryId } from '../googleCalendar/recurring';
 import type { Calendar, Entry } from '../model';
+import { takeOver } from '../shared/takenOver';
 import { database, writeTransaction } from './connection';
 import { deleteEntryRow, insertEntry, parseEntry, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
@@ -71,8 +72,9 @@ export async function finishGoogleMove(move: GoogleMove) {
         googlePush: entry.googlePush && settled(entry.googlePush) };
       await deleteEntryRow(transaction, row.id);
       // A sync names an occurrence kept apart after its agenda: with the old name, it would come again without the user's settings.
-      await insertEntry(transaction, event && entry.icalParentId && entry.recurrenceId !== undefined
-        ? { ...moved, id: googleOccurrenceEntryId(calendar.id, event, entry.recurrenceId) } : moved);
+      const id = event && entry.icalParentId && entry.recurrenceId !== undefined ? googleOccurrenceEntryId(calendar.id, event, entry.recurrenceId) : row.id;
+      if (id !== row.id) takeOver(id, [row.id]);
+      await insertEntry(transaction, { ...moved, id });
     }
     const family = `(event_id = ? OR json_extract(body, '$.recurringEventId') = ?)`;
     await transaction.runAsync(`DELETE FROM google_events WHERE source_id = ? AND ${family}`, move.destination, move.eventId, move.eventId);

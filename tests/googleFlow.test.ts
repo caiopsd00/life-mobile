@@ -65,7 +65,7 @@ async function life(google: FakeGoogle, accounts = [me]) {
     /** Changes a series from the occurrence of a day, as its editor does; without an edit, deletes that part of it. */
     async change(entry: Entry, day: string, scope: RecurringScope, edit?: Partial<Entry>) {
       const occurrence = recurring.recurringOccurrence(entry, day);
-      await screen.changeSeries({ series: entry, original: entry, occurrence, scope, ...(edit ? {
+      await screen.changeSeries({ series: entry, original: entry, occurrence, scope, keepImportedRepeat: !edit?.frequency, ...(edit ? {
         edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit }, ...(scope !== 'all' ? { newId: `${entry.id}-${day}` } : {}) } : { notify: true }) });
     },
     /** Saves a series that is only in the Life in a Google agenda, as its editor does. */
@@ -765,12 +765,12 @@ it('salva o que mudou no compromisso aberto sem desfazer o que mudou no Google',
   expect((await app.find('Consulta médica')).location).toBe('Sala 2');
 });
 
-/** Android at 9:35 of a day: the 9:30 ring of `id` snoozed until 9:41 and the one of the next day already dismissed. */
-function androidAt(day: string, id: string) {
+/** Android at 9:35 of a day: the 9:30 ring of `id` snoozed until 9:41 and the one of the next day, of `tomorrow`, already dismissed. */
+function androidAt(day: string, id: string, tomorrow = id) {
   const ring = DateTime.fromISO(`${day}T09:30`, { zone });
   vi.useFakeTimers({ now: +ring.plus({ minutes: 5 }), toFake: ['Date'] });
   const snoozed = { source: id, original: +ring, at: +ring.plus({ minutes: 11 }) };
-  const dismissed = { id: '', source: id, at: +ring.plus({ days: 1 }) };
+  const dismissed = { id: '', source: tomorrow, at: +ring.plus({ days: 1 }) };
   let waits = [snoozed];
   let next: string | undefined;
   type Alarm = { id: string; source: string; at: number; mode: string };
@@ -782,7 +782,7 @@ function androidAt(day: string, id: string) {
     });
     const jobs = (JSON.parse(plan) as Alarm[]).filter(job => job.mode === 'alarm');
     // It knows the dismissed ring by the identity the first plan gave it.
-    dismissed.id ||= jobs.find(job => job.source === id && job.at === dismissed.at)!.id;
+    dismissed.id ||= jobs.find(job => job.source === tomorrow && job.at === dismissed.at)!.id;
     const verdict = said[`${dismissed.source}@${dismissed.at}`];
     if (typeof verdict === 'object') Object.assign(dismissed, { id: verdict.id, source: verdict.source });
     next = DateTime.fromMillis(jobs.find(job => job.id !== dismissed.id || job.at !== dismissed.at)!.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
@@ -793,7 +793,10 @@ function androidAt(day: string, id: string) {
 
 it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life e no Google, e elas voltam se a divisão é desfeita', async () => {
   const alarm = { mode: 'alarm' as const, alarmOffset: 30 };
-  for (const [place, day] of [['life', '2035-03-07'], ['life', '2035-03-05'], ['google', '2035-03-07'], ['google', '2035-03-05'], ['offline', '2035-03-07']] as const) {
+  const cases: [string, string, Partial<Entry>?][] = [['life', '2035-03-07'], ['life', '2035-03-05'], ['google', '2035-03-07'], ['google', '2035-03-05'], ['offline', '2035-03-07'],
+    // The same days under a new repetition.
+    ['google', '2035-03-07', { frequency: 'weekly', interval: 1, weekdays: [1, 2, 3, 4, 5, 6, 7] }]];
+  for (const [place, day, rule] of cases) {
     phone.alarms = {};
     const google = new FakeGoogle({ id: me });
     if (place !== 'life') google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
@@ -809,7 +812,7 @@ it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life 
     await configureAlerts();
     expect(android(), place).toEqual({ snoozed: [id], dismissed: id, next: `${after} 09:30` });
     const online = place === 'offline' ? google.fail('offline') : undefined;
-    await app.change(await app.find('Treino'), day, 'following', { title: 'Natação' });
+    await app.change(await app.find('Treino'), day, 'following', { title: 'Natação', ...rule });
     const swimming = (await app.find('Natação')).id;
     for (const sent of [false, true]) {
       if (sent) { await app.settled(); await app.sync.syncGoogleCalendars(); }
@@ -838,6 +841,37 @@ it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life 
     await app.change(last, day, 'following', { startTime: '15:00', endTime: '16:00' });
     await configureAlerts();
     expect(android(), `${place} ${day}`).toMatchObject({ snoozed: [], next: `${day} 14:30` });
+    await app.settled();
+    vi.useRealTimers();
+  }
+});
+
+it('o dia mudado à parte leva a soneca e a dispensa quando a série troca de agenda ou muda de hora antes de ele chegar ao Google', async () => {
+  const other = 'outra@exemplo.com';
+  for (const change of ['agenda', 'time']) {
+    phone.alarms = {};
+    const google = new FakeGoogle({ id: me }, { id: other });
+    google.put(me, series('2035-03-05', 'FREQ=DAILY'));
+    const app = await life(google);
+    await app.screen.save({ ...await app.find('Treino'), mode: 'alarm', alarmOffset: 30 }, await app.find('Treino'));
+    const online = change === 'time' ? google.fail('offline') : () => undefined;
+    await app.change(await app.find('Treino'), '2035-03-07', 'this', { title: 'Praia' });
+    await app.change(await app.find('Treino'), '2035-03-08', 'this', { title: 'Rio' });
+    await app.settled();
+    const ids = async () => [(await app.find('Praia')).id, (await app.find('Rio')).id];
+    const [beach, river] = await ids();
+    const android = androidAt('2035-03-07', beach!, river);
+    const { configureAlerts } = await import('../src/alarms/alarms');
+    await configureAlerts();
+    if (change === 'agenda') await app.screen.moveCalendar((await app.find('Treino')).id, app.calendars.find(item => item.googleSource === other)!.id);
+    else await app.change(await app.find('Treino'), '2035-03-09', 'all', { startTime: '10:10', endTime: '11:10' });
+    online();
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    const [beachNow, riverNow] = await ids();
+    expect([beachNow, riverNow], change).not.toEqual([beach, river]);
+    await configureAlerts();
+    expect(android(), change).toEqual({ snoozed: [beachNow], dismissed: riverNow, next: `2035-03-09 09:${change === 'time' ? 40 : 30}` });
     await app.settled();
     vi.useRealTimers();
   }

@@ -7,6 +7,7 @@ import { googleEditBlock } from '../googleCalendar/rights';
 import { googleSchedule } from '../googleCalendar/schedule';
 import { editableGoogleFields, googleColorPalette, googleWhen, pushBody, pushChange, stageGoogleEdit, withCurrentSyncFields } from '../googleCalendar/update';
 import { type Entry, validateEntry } from '../model';
+import { takeOver } from '../shared/takenOver';
 import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow, insertEntry, updateEntryBody } from './entryRows';
 import { writeAccountJoin } from './googleAccess';
@@ -170,7 +171,7 @@ async function forgetDaysApart(db: SQLite.SQLiteDatabase, sourceId: string, seri
 
 /** The occurrences that waited for their series to move are now, in Google, the ones it draws at the new time. */
 async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: string, series: Entry, event: GoogleEvent) {
-  const moved: Entry[] = [];
+  const moved: { former: string; entry: Entry }[] = [];
   for (const { id, point } of await waitingOccurrences(db, sourceId, series.id)) {
     const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
     const child = JSON.parse(row!.body) as Entry & { googlePush: GooglePush };
@@ -181,13 +182,14 @@ async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: strin
     const googlePush = fields?.start || googleStartMs(start) === pointMs(recurrenceId) ? child.googlePush
       : { ...child.googlePush, fields: { ...fields, start: googleWhen(start), end: googleWhen(end) } };
     await deleteEntryRow(db, id);
-    moved.push({ ...child, googlePush, id: googleOccurrenceEntryId(series.calendarId!, event, recurrenceId), recurrenceId,
-      googleEventId: googleInstanceId(event.id, recurrenceId) });
+    moved.push({ former: id, entry: { ...child, googlePush, id: googleOccurrenceEntryId(series.calendarId!, event, recurrenceId), recurrenceId,
+      googleEventId: googleInstanceId(event.id, recurrenceId) } });
   }
   // Only now: in a daily series, the new place of one is the former place of the next, or of a day that Google has just started over.
-  for (const entry of moved) {
+  for (const { former, entry } of moved) {
     await deleteEntryRow(db, entry.id);
     await insertEntry(db, entry);
+    if (entry.id !== former) takeOver(entry.id, [former]);
   }
 }
 
