@@ -1,13 +1,13 @@
 import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import {
-  type ActionSpec, type Approval, type AssistantAction, matchesTarget, previewEdit, reviewedProposal, type Target, targetOccurrences,
+  type ActionSpec, type Approval, type AssistantAction, matchesTarget, previewEdit, proposedOccurrence, reviewedProposal, type Target, targetOccurrences,
   validateActionEntry,
 } from '../assistant/actions';
 import { type ChatScope, pendingAssistantAction } from '../assistant/history';
 import { type Calendar, dayKey, repeats } from '../model';
 import { editImportedTiming } from '../model/icalSchedule';
-import { recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
+import type { RecurringScope } from '../model/recurringEvents';
 import { uiSlice } from '../shared/uiSlice';
 import { entrySeries, ordinaryWindow } from './entryQueries';
 import { readChatMessage, saveResolvedMessage } from './assistantChat';
@@ -152,7 +152,7 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
     throw new Error('Numa série, o status é de cada dia. Escolha “Este evento”.');
   }
   if (seriesAction) {
-    const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(series, approval.occurrenceDay, approval.occurrenceKey) : undefined;
+    const occurrence = parent ? undefined : proposedOccurrence(series, approval);
     if (approval.scope !== 'all' && !occurrence && !parent) throw new Error('A ocorrência escolhida não está mais disponível.');
     await applyRecurringMutation(db, {
       series, original: target, occurrence, scope: approval.scope!, edited, newId,

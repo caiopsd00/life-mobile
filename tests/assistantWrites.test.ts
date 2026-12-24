@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { makeAction, previewEdit } from '../src/assistant/actions';
 import { emptyUsage } from '../src/assistant/history';
 import { prepareBatch, type BatchItem, type BatchTool } from '../src/assistant/batch';
 import type { GoogleEvent } from '../src/googleCalendar/types';
@@ -80,15 +81,28 @@ it('muda o horário da série inteira sem trazer de volta o dia tirado nem solta
   expect((await records('mudada')).get('mudada')!.entry).toMatchObject({ icalParentId: 'academia', offsets: [45] });
 });
 
-it('muda a parte nova de uma série dividida a partir do dia em que ela começa', async () => {
+it.each(['no lote', 'na proposta de um compromisso'])('muda a parte nova de uma série dividida a partir do dia em que ela começa, %s', async way => {
   const { storage, prepare, agenda } = await life();
   const series = event('natação', '2027-03-01', '07:00', '08:00', { frequency: 'daily' });
   const occurrence = recurringOccurrence(series, '2027-03-08')!;
   await storage.saveEntry(series);
   await storage.changeRecurringEvent({ series, original: series, occurrence, scope: 'following', newId: 'nova', edited: { ...occurrenceDraft(series, occurrence), title: 'Nova' } });
-  const { items, approve } = await prepare(['update_events', { items: [{ id: 'nova', startDay: '2027-03-15', frequency: 'weekly', weekdays: [1, 3] }] }]);
-  expect(items[0]!.changes).toContain('Início: 2027-03-08 → 2027-03-15');
-  expect(await approve()).toMatchObject([{ state: 'applied' }]);
+  const changes = { startDay: '2027-03-15', frequency: 'weekly', weekdays: [1, 3] } as const;
+  if (way === 'no lote') {
+    const { items, approve } = await prepare(['update_events', { items: [{ id: 'nova', ...changes }] }]);
+    expect(items[0]!.changes).toContain('Início: 2027-03-08 → 2027-03-15');
+    expect(await approve()).toMatchObject([{ state: 'applied' }]);
+  } else {
+    const now = DateTime.local({ zone });
+    const action = makeAction('event', 'edit', { targetTitle: 'Nova', recurrenceScope: 'all', ...changes }, 'sem uso', now);
+    const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta', action: { ...action, state: 'pending' } });
+    const [{ entry, revision }] = (await storage.loadAssistantTargets(action)).items;
+    const approval = { targetId: entry.id, targetRevision: revision, scope: 'all' as const };
+    const next = previewEdit(action, entry, undefined, approval, now, local);
+    expect(next.startDay).toBe('2027-03-15');
+    await storage.resolveAssistantAction(scope, pending.id, { ...approval, editSnapshot: JSON.stringify(next) }, 'sem uso');
+  }
   expect((await agenda()).slice(6)).toEqual(['07/03 07:00', '15/03 07:00', '17/03 07:00', '22/03 07:00']);
 });
 

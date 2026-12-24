@@ -7,7 +7,7 @@ import {
 } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { guestEmails, isGuestEmail } from '../model/guests';
-import { occurrenceDraft, recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
+import { occurrenceDraft, partStart, recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
 import { searchKey } from '../shared/text';
 import { day, optional } from './fields';
 
@@ -309,8 +309,12 @@ export function targetOccurrences(entry: Entry, selector: Selector): { day: stri
   });
 }
 
+/** The occurrence a proposal opens; for a whole series, the one its part begins on, where it is a part of a divided one. */
+export const proposedOccurrence = (series: Entry, { occurrenceDay, occurrenceKey }: Approval) =>
+  occurrenceDay ? recurringOccurrence(series, occurrenceDay, occurrenceKey) : partStart(series);
+
 export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | undefined, approval: Approval, now: DateTime, calendar?: Calendar) {
-  const occurrence = approval.occurrenceDay && !parent ? recurringOccurrence(target, approval.occurrenceDay, approval.occurrenceKey) : undefined;
+  const occurrence = parent ? undefined : proposedOccurrence(target, approval);
   const base = action.kind === 'event' && (occurrence || parent) ? occurrenceDraft(target, occurrence || undefined, parent) : target;
   const changes = action.changes ?? {};
   if (action.kind === 'alarm') return patchAlarm(base, changes, now);
