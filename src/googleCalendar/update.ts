@@ -59,7 +59,7 @@ function guestsToSend(confirmed: GoogleAttendee[] | undefined, emails: string[],
   const [wanted, marked] = [emails, optional].map(list => new Set(list.map(emailKey)));
   const named = [...new Set([waiting, change].flatMap(({ add = [], remove = [] }) => [...add, ...remove]))];
   const [add, remove] = [true, false].map(comes => named.filter(email => wanted.has(email) === comes));
-  const flags = Object.keys({ ...waiting.optional, ...change.optional });
+  const flags = [...new Set([...Object.keys({ ...waiting.optional, ...change.optional }), ...add.filter(email => marked.has(email))])];
   return { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}),
     ...(flags.length ? { optional: Object.fromEntries(flags.map(email => [email, marked.has(email)])) } : {}) };
 }
@@ -433,7 +433,11 @@ function mergedEmails(current: string[], shown: string[], edited: string[]) {
 export function mergedGoogleEdit(current: Entry, shown: Entry, edited: Entry): Entry {
   const merged = keepUntouched(current, shown, edited);
   const guests = (entry: Entry) => entry.googleGuests === undefined ? googleGuestEmails(entry.googleDetails?.attendees) : guestEmails(entry.googleGuests);
-  const optional = (entry: Entry) => entry.optionalGuests ?? optionalGuestEmails(entry.googleDetails?.attendees);
+  // Whoever is not a guest is not an optional one either: back in the list, they come back as they were.
+  const optional = (entry: Entry) => {
+    const invited = new Set(guests(entry).map(emailKey));
+    return (entry.optionalGuests ?? optionalGuestEmails(entry.googleDetails?.attendees)).filter(email => invited.has(emailKey(email)));
+  };
   const [listed, marked] = (['googleGuests', 'optionalGuests'] as const).map(key => [shown, edited].some(entry => entry[key] !== undefined));
   return !listed && !marked ? merged : { ...merged,
     ...(listed ? { googleGuests: mergedEmails(guests(current), guests(shown), guests(edited)).join(', ') } : {}),
@@ -454,7 +458,7 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
     ...(edited.emailReminders ? { emailReminders: before.emailReminders ?? emailMinutes(details?.reminders) } : {}),
     ...(edited.guestPermissions ? { guestPermissions: googleGuestPermissions(details) } : {}),
     ...(edited.googleGuests !== undefined ? { googleGuests: googleGuestEmails(details?.attendees).join(', ') } : {}),
-    ...(edited.optionalGuests ? { optionalGuests: optionalGuestEmails(details?.attendees) } : {}),
+    ...(edited.googleGuests !== undefined || edited.optionalGuests ? { optionalGuests: optionalGuestEmails(details?.attendees) } : {}),
     ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;

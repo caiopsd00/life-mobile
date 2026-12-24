@@ -109,8 +109,13 @@ function moveStatusKeys(entry: Entry, startDelta: number, allDay: boolean, zone:
 }
 
 function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImportedRepeat: boolean, following: boolean) {
-  const startDelta = +wallStart(edited) - +wallStart(reference);
-  const endDelta = +wallEnd(edited) - +wallEnd(reference);
+  // Turned into all day, the series counts whole days from its own clock: the opened occurrence can have another one, changed on
+  // its own or bent by daylight saving.
+  const firstDay = midnight(series.startDay).plus({ days: dayDiff(midnight(edited.startDay), midnight(reference.startDay)) });
+  const wholeDays = edited.allDay && !reference.allDay
+    ? [firstDay, firstDay.plus({ days: dayDiff(midnight(edited.endDay), midnight(edited.startDay)) + 1 })] : undefined;
+  const startDelta = wholeDays ? +wholeDays[0] - +wallStart(series) : +wallStart(edited) - +wallStart(reference);
+  const endDelta = wholeDays ? +wholeDays[1] - +wallEnd(series) : +wallEnd(edited) - +wallEnd(reference);
   const newRule = changedRule(series, edited, keepImportedRepeat);
   const allDay = edited.allDay === reference.allDay ? series.allDay : edited.allDay;
   const zone = edited.zone === reference.zone ? series.zone : edited.zone;

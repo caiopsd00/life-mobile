@@ -185,6 +185,16 @@ it('uma série semanal movida de dia diz os novos dias no texto e na cópia, e o
   expect(legacyEntry({ ...later, weekdays: [3, 1], recurrenceShift: { ...later.recurrenceShift!, dates } })).toEqual(later);
 });
 
+it('passa a série para o dia inteiro nos mesmos dias, mesmo a partir de uma ocorrência com outro horário', () => {
+  // On March 14 New York skips from 2:00 to 3:00: that day the class ends an hour later on the clock.
+  const series = diary({ zone: 'America/New_York', startDay: '2027-03-13', endDay: '2027-03-13', startTime: '00:30', endTime: '02:30', until: '2027-03-16' });
+  const skipped = recurringOccurrence(series, '2027-03-14')!;
+  const apart = { ...occurrenceDraft(series, skipped), id: 'apart', icalParentId: 'series', recurrenceId: '2027-03-14', startTime: '15:00', endTime: '16:00' };
+  const whole = (original: Entry, occurrence?: typeof skipped) => planRecurringChange({ series, original, occurrence, scope: 'all',
+    edited: { ...occurrenceDraft(original, occurrence, occurrence ? undefined : series), allDay: true } }, []).updates[0];
+  for (const next of [whole(series, skipped), whole(apart)]) expect(next).toMatchObject({ allDay: true, startDay: '2027-03-13', endDay: '2027-03-13' });
+});
+
 it('troca a repetição mensal para o dia da semana da ocorrência aberta, e não para o do início da série', () => {
   // 12/01/2027 é terça; 12/02/2027, a ocorrência aberta, é a 2ª sexta do mês.
   const series = diary({ frequency: 'monthly', startDay: '2027-01-12', endDay: '2027-01-12', until: '' });

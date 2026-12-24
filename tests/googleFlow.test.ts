@@ -404,6 +404,7 @@ it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem inter
       guestPermissions: { modify: true, invite: true, seeList: true }, emailReminders: [60], includeInTimeline: false, googleNotify: true }),
     Convite: () => ({ googleResponse: { status: 'declined', email: me } }),
     Aula: () => ({ frequency: 'weekly', weekdays: [4] }),
+    Almoço: () => ({ googleGuests: 'colega@exemplo.com' }),
     Viagem: (_entry, agenda) => ({ calendarId: agenda, location: 'Aeroporto' }),
   };
   for (const undone of ['sent', 'flying', 'offline'] as const) {
@@ -411,6 +412,7 @@ it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem inter
     google.put(me, { ...single('2035-03-06', 'Reunião'), colorId: '7', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }, attendees: guests });
     google.put(me, { ...single('2035-03-07', 'Convite'), organizer: boss, attendees: [boss, { email: me, self: true, responseStatus: 'needsAction' }] });
     google.put(me, single('2035-03-08', 'Aula'));
+    google.put(me, { ...single('2035-03-10', 'Almoço'), attendees: [...guests, { email: 'bia@exemplo.com', optional: true }] });
     google.put(me, single('2035-03-09', 'Viagem'));
     const app = await life(google);
     const agenda = app.calendars.find(item => item.googleSource === other)!.id;
@@ -531,6 +533,115 @@ it('leva a ocorrência depois da mudança da série que ainda esperava, mesmo qu
     const time = repeats ? '07:00' : '10:00';
     await endsWith(app, google, [`2035-03-05 ${time} Treino`, ...removed ? [] : ['2035-03-12 18:00 Treino'], `2035-03-19 ${time} Treino`, `2035-03-26 ${time} Treino`]);
   }
+});
+
+it('leva os dias seguidos mudados depois de a série diária mudar de dia, também quando o Google já tem o dia seguinte à parte', async () => {
+  for (const movedDays of ['startOver', 'goAlong'] as const) for (const kept of ['no', 'deleted', 'changed'] as const) {
+    const google = new FakeGoogle({ id: me });
+    google.movedDays = movedDays;
+    google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=6'));
+    const app = await life(google);
+    if (kept !== 'no') await app.change(await app.find('Treino'), '2035-03-08', 'this', kept === 'changed' ? { title: 'Prova', startTime: '12:00', endTime: '13:00' } : undefined);
+    await app.settled();
+    const online = google.fail('offline', writing);
+    await app.drag(await app.find('Treino'), '2035-03-05', 1, 'all');
+    await app.change(await app.find('Treino'), '2035-03-07', 'this', { title: 'Corrida' });
+    await app.change(await app.find('Treino'), '2035-03-08', 'this', { title: 'Natação', mode: 'alarm', alarmEnabled: true, alarmOffset: 30 });
+    const drawn = await app.shows('2035-03-01', '2035-05-01');
+    expect(drawn).toEqual(['06 10:00 Treino', '07 10:00 Corrida', '08 10:00 Natação', ...kept === 'changed' ? ['08 12:00 Prova'] : [],
+      ...kept === 'no' ? ['09 10:00 Treino'] : [], '10 10:00 Treino', '11 10:00 Treino'].map(line => `2035-03-${line}`));
+    await app.settled();
+    online();
+    // The series arrives, and one of them only the next time.
+    google.fail({ status: 429, reason: 'rateLimitExceeded' }, item => writing(item) && item.path.includes('_'), 1);
+    // Google starts over the day it kept apart, which the series draws again.
+    await endsWith(app, google, movedDays === 'goAlong' ? drawn : ['06 10:00 Treino', '07 10:00 Corrida', '08 10:00 Natação',
+      '09 10:00 Treino', '10 10:00 Treino', '11 10:00 Treino'].map(line => `2035-03-${line}`));
+    expect(await app.alarms('2035-03-01T00:00')).toEqual(['2035-03-08 09:30']);
+  }
+});
+
+it('não perde o que mudou no dia que o Google já tinha à parte quando a série também muda de dia', async () => {
+  for (const movedDays of ['startOver', 'goAlong'] as const) {
+    const google = new FakeGoogle({ id: me });
+    google.movedDays = movedDays;
+    google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO;COUNT=4'));
+    const app = await life(google);
+    await app.change(await app.find('Treino'), '2035-03-12', 'this', { title: 'Prova' });
+    await app.change(await app.find('Treino'), '2035-03-19', 'this', { title: 'Simulado' });
+    await app.settled();
+    const online = google.fail('offline', writing);
+    const apart = await app.find('Prova');
+    await app.screen.save({ ...apart, title: 'Prova final' }, apart);
+    await app.drag(await app.find('Treino'), '2035-03-05', 1, 'all');
+    await app.settled();
+    online();
+    google.fail({ status: 500, reason: 'backendError' }, writing, 1);
+    // Only what had not reached Google yet goes over the days it starts over.
+    await endsWith(app, google, ['2035-03-06 10:00 Treino', '2035-03-12 10:00 Prova final',
+      movedDays === 'goAlong' ? '2035-03-19 10:00 Simulado' : '2035-03-20 10:00 Treino', '2035-03-27 10:00 Treino']);
+  }
+});
+
+it('mostra a série inteira que andou como o Google a deixou assim que ela chega lá', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=5'));
+  const app = await life(google);
+  await app.change(await app.find('Treino'), '2035-03-06', 'this', { title: 'Prova' });
+  await app.change(await app.find('Treino'), '2035-03-08', 'this');
+  await app.settled();
+  await app.drag(await app.find('Treino'), '2035-03-05', 1, 'all');
+  await app.settled();
+  const drawn = ['06', '07', '08', '09', '10'].map(day => `2035-03-${day} 10:00 Treino`);
+  expect(google.shows(me, '2035-03-01', '2035-05-01')).toEqual(drawn);
+  expect(await app.shows('2035-03-01', '2035-05-01')).toEqual(drawn);
+});
+
+it('mostra os dias certos da série que já mudou no Google, mas cuja resposta se perdeu', async () => {
+  for (const edit of [undefined, { title: 'Corrida' }]) {
+    const google = new FakeGoogle({ id: me });
+    google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=6'));
+    const app = await life(google);
+    await app.change(await app.find('Treino'), '2035-03-08', 'this');
+    google.fail('lost', writing, 1);
+    const online = google.fail('offline', writing);
+    await app.drag(await app.find('Treino'), '2035-03-05', 1, 'all');
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    if (edit) await app.change(await app.find('Treino'), '2035-03-07', 'following', edit);
+    const expected = ['06', '07', '08', '10', '11'].map(day => `2035-03-${day} 10:00 ${edit && day > '06' ? edit.title : 'Treino'}`);
+    expect(await app.shows('2035-03-01', '2035-05-01')).toEqual(expected);
+    await app.settled();
+    online();
+    // Google brings back the day deleted in a series that moves; the new part goes without it.
+    await endsWith(app, google, edit ? expected : [...expected.slice(0, 3), '2035-03-09 10:00 Treino', ...expected.slice(3)]);
+  }
+});
+
+it('leva o dia mudado antes da repetição nova que não tem esse dia', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'));
+  const app = await life(google);
+  const online = google.fail('offline', writing);
+  await app.change(await app.find('Treino'), '2035-03-12', 'this', { title: 'Só hoje' });
+  const training = await app.find('Treino');
+  await app.screen.save({ ...training, icalSchedule: undefined, icalSeries: undefined, frequency: 'monthly', weekdays: [] }, training);
+  await app.settled();
+  online();
+  await endsWith(app, google, ['2035-03-05 10:00 Treino', '2035-03-12 10:00 Só hoje', '2035-04-05 10:00 Treino']);
+});
+
+it('convida para o dia mudado à parte quem entrou na série que ainda esperava', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO;COUNT=3'), attendees: guests });
+  const app = await life(google);
+  const online = google.fail('offline', writing);
+  await app.change(await app.find('Treino'), '2035-03-05', 'all', { googleGuests: 'colega@exemplo.com, nova@exemplo.com' });
+  await app.change(await app.find('Treino'), '2035-03-12', 'this', { title: 'Prova' });
+  await app.settled();
+  online();
+  await endsWith(app, google, ['2035-03-05 10:00 Treino', '2035-03-12 10:00 Prova', '2035-03-19 10:00 Treino']);
+  for (const title of ['Treino', 'Prova']) expect((await app.find(title)).googleDetails?.attendees?.map(guest => guest.email)).toContain('nova@exemplo.com');
 });
 
 it('mantém as semanas da série de 15 em 15 dias que muda de dia', async () => {

@@ -1,7 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import type { GoogleEvent } from '../googleCalendar/types';
-import { afterSeriesEnd, daysMoved, endedBefore, googleInstanceId } from '../googleCalendar/recurring';
+import { afterSeriesEnd, endedBefore, googleInstanceId } from '../googleCalendar/recurring';
 import { assertOrganizes } from '../googleCalendar/rights';
 import { type RecurrencePoint, recurrencePointFor } from '../model';
 import { maxRangeOccurrences, type RecurringAction, recurringRange } from '../model/recurringEvents';
@@ -74,10 +74,10 @@ export async function strandedGoogleExceptions(sourceId: string, series: GoogleE
   const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
     AND json_extract(body, '$.recurringEventId') = ? AND coalesce(json_extract(body, '$.status'), '') <> 'cancelled'`, sourceId, series.id);
   if (!rows.length) return [];
-  // The stored exceptions still have the dates from before the series moved.
+  // With a new time too, Google has already started them over, and their former names can be of other days now.
   const before = (await readGoogleEvent(db, sourceId, series.id))?.start;
-  const moved = before && series.start ? daysMoved(before, series.start) : 0;
-  return rows.map(row => JSON.parse(row.body) as GoogleEvent).filter(event => afterSeriesEnd(series, event.originalStartTime, moved)).map(event => event.id);
+  if (before && googleStartMs(before) !== googleStartMs(series.start)) return [];
+  return rows.map(row => JSON.parse(row.body) as GoogleEvent).filter(event => afterSeriesEnd(series, event.originalStartTime)).map(event => event.id);
 }
 
 /** Records occurrences just deleted in Google as cancelled, so the series does not show them again. */

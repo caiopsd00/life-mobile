@@ -83,7 +83,7 @@ type SyncRun = {
   problems: Map<string, string>;
   unsent: Map<string, string>;
   changed: boolean;
-  /** The agendas where a whole series has just moved in Google. */
+  /** The agendas where a whole series with days changed or deleted on their own has just moved in Google. */
   moved: Set<string>;
   /** Google's event colors, read once and only if an event uses them. */
   colors: (credential: Credential) => ReturnType<typeof listGoogleEventColors>;
@@ -274,7 +274,7 @@ async function sendChanges(run: SyncRun, calendarId: string, credential: Credent
     if (!jobs.length) break;
     reachable = await sendEach(jobs.map(job => () => send(job)));
   }
-  // Google takes the occurrences kept apart, or deleted, along with their series: until they are read, the Life would draw them twice.
+  // Google has started over the days that were changed or deleted on their own: until they are read, the Life would draw them twice.
   const reader = run.readers.get(calendarId);
   if (!run.moved.delete(calendarId) || !reader) return;
   const source = (await db.listGoogleSources()).find(item => item.id === calendarId);
@@ -354,8 +354,7 @@ async function sendChange(run: SyncRun, calendarId: string, { email, accessToken
     arrived = true;
     // The change only ends after this cleaning: if it stops halfway, the next sync sends the change again and finishes it.
     if (job.body.recurrence) await dropStrandedOccurrences(accessToken, calendarId, event);
-    await db.completeGooglePush(calendarId, job, event);
-    if (job.body.start && event.recurrence?.length) run.moved.add(calendarId);
+    if (await db.completeGooglePush(calendarId, job, event)) run.moved.add(calendarId);
     run.changed = true;
   } catch (error) {
     const { problem, blocked } = pushError(error);

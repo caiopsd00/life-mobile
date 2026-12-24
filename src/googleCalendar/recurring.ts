@@ -167,14 +167,14 @@ function movedDates(line: string, from: GoogleWhen, to: GoogleWhen) {
 
 /**
  * Whether an occurrence kept apart from a series (an exception) falls after the end of the series. Google keeps such
- * exceptions when a series is shortened, so they would show up as stray copies. `moved` is how many days the series went ahead.
+ * exceptions when a series is shortened, so they would show up as stray copies.
  */
-export function afterSeriesEnd({ recurrence, start }: Pick<GoogleEvent, 'recurrence' | 'start'>, originalStart?: GoogleWhen, moved = 0) {
+export function afterSeriesEnd({ recurrence, start }: Pick<GoogleEvent, 'recurrence' | 'start'>, originalStart?: GoogleWhen) {
   const rule = recurrence?.find(isRule);
   const until = rule && rulePart(rule, 'UNTIL');
   if (!until || !start || !originalStart) return false;
-  return +wall(originalStart, zoneOf(start)).startOf('day').plus({ days: moved }) > +lastDay(until, start);
+  return +wall(originalStart, zoneOf(start)).startOf('day') > +lastDay(until, start);
 }
 
 /** How many days ahead of its former start a series now starts. */
-export const daysMoved = (from: GoogleWhen, to: GoogleWhen) => Math.round(wall(to).startOf('day').diff(wall(from).startOf('day'), 'days').days);
+const daysMoved = (from: GoogleWhen, to: GoogleWhen) => Math.round(wall(to).startOf('day').diff(wall(from).startOf('day'), 'days').days);

@@ -5,7 +5,7 @@ import type { GoogleCalendar, GoogleDate, GoogleEvent } from '../../src/googleCa
 type Sent = { method: string; path: string; query: Record<string, string>; body?: Record<string, unknown>; account?: string };
 /** What happens to a request instead of the usual: no network, the answer lost on the way back, or Google's refusal. */
 type Outcome = 'offline' | 'lost' | { status: number; reason: string } | ((request: Sent) => unknown);
-type Stored = { info: GoogleCalendar & { accounts?: string[] }; events: Map<string, { event: GoogleEvent; seq: number }> };
+type Stored = { info: GoogleCalendar & { accounts?: string[] }; events: Map<string, { event: GoogleEvent; seq: number; gone?: boolean }> };
 
 export const zone = 'America/Sao_Paulo';
 export const at = (day: string, time: string, timeZone = zone): GoogleDate =>
@@ -22,6 +22,12 @@ export class FakeGoogle {
   private seq = 1;
   private oldest = 0;
   private readonly calendars: Map<string, Stored>;
+  /**
+   * What a new time of a series does to its days changed, or deleted, on their own. Google starts them over: whoever reads only what
+   * changed gets the former ones as cancelled, and a whole reading no longer has them. The other two are for caution: they go along,
+   * with the name of their new time, or stay as they were.
+   */
+  movedDays: 'startOver' | 'goAlong' | 'stay' = 'startOver';
   readonly requests: Sent[] = [];
   readonly emails: string[] = [];
   private readonly rules: { match: (request: Sent) => boolean; outcome: Outcome; times: number }[] = [];
@@ -43,7 +49,11 @@ export class FakeGoogle {
   expireCursors() { this.oldest = ++this.seq; }
   writes() { return this.requests.filter(item => item.method !== 'GET'); }
   calendar(id: string) { return this.calendars.get(id)!.info; }
-  event(calendarId: string, id: string) { return this.calendars.get(calendarId)!.events.get(id)?.event; }
+  event(calendarId: string, id: string) { return this.kept(calendarId, id); }
+  private kept(calendarId: string, id: string) {
+    const item = this.calendars.get(calendarId)!.events.get(id);
+    return item?.gone ? undefined : item?.event;
+  }
 
   private occurrences(series: GoogleEvent, from: DateTime, to: DateTime) {
     const start = instant(series.start!).setZone(series.start!.timeZone ?? zone);
@@ -68,7 +78,7 @@ export class FakeGoogle {
   }
   /** What Google Agenda draws between two days: "day time title". */
   shows(calendarId: string, from: string, to: string) {
-    const events = [...this.calendars.get(calendarId)!.events.values()].map(item => item.event);
+    const events = [...this.calendars.get(calendarId)!.events.values()].filter(item => !item.gone).map(item => item.event);
     const [begin, end] = [from, to].map(day => DateTime.fromISO(day, { zone }));
     return events.filter(event => event.status !== 'cancelled').flatMap(event => {
       if (event.recurringEventId) return [{ start: instant(event.start!), title: event.summary }];
@@ -119,7 +129,8 @@ export class FakeGoogle {
     if (!eventId && method === 'GET') {
       const since = query.syncToken ? Number(query.syncToken) : 0;
       if (query.syncToken && since < this.oldest) return refusal(410, 'fullSyncRequired');
-      const items = [...calendar.events.values()].filter(item => item.seq > since && (query.syncToken || item.event.status !== 'cancelled' || item.event.recurringEventId));
+      const items = [...calendar.events.values()].filter(item => item.seq > since
+        && (query.syncToken || !item.gone && (item.event.status !== 'cancelled' || item.event.recurringEventId)));
       return Response.json({ items: items.map(item => item.event), nextSyncToken: String(this.seq) });
     }
     if (!eventId) {
@@ -129,12 +140,12 @@ export class FakeGoogle {
       if (query.sendUpdates === 'all') this.email(calendarId, event, 'convite');
       return Response.json(event);
     }
-    const stored = calendar.events.get(eventId)?.event;
+    const stored = this.kept(calendarId, eventId);
     if (extra === 'instances') return Response.json({ items: [] });
     if (extra === 'move') {
       if (!stored || stored.status === 'cancelled') return refusal(404, 'notFound');
       const target = this.calendars.get(query.destination)!;
-      for (const [id, item] of [...calendar.events]) if (id === eventId || item.event.recurringEventId === eventId) {
+      for (const [id, item] of [...calendar.events]) if (!item.gone && (id === eventId || item.event.recurringEventId === eventId)) {
         calendar.events.set(id, { event: { id, status: 'cancelled' }, seq: ++this.seq });
         target.events.set(id, { event: { ...item.event, organizer: { email: query.destination, self: true } as GoogleEvent['organizer'] }, seq: ++this.seq });
       }
@@ -164,6 +175,19 @@ export class FakeGoogle {
       } else next[key] = value;
     }
     const saved = this.put(calendarId, next as GoogleEvent);
+    const allDay = !!saved.start!.date;
+    const ahead = +instant(saved.start!) - +instant(current.start!);
+    if (current.recurrence && this.movedDays !== 'stay' && (ahead || allDay !== !!current.start!.date)) {
+      const apart = [...calendar.events.values()].filter(item => !item.gone && item.event.recurringEventId === eventId).map(item => item.event);
+      for (const { id, recurringEventId, originalStartTime } of apart) {
+        calendar.events.set(id, { event: { id, status: 'cancelled', recurringEventId, originalStartTime }, seq: ++this.seq, gone: true });
+      }
+      if (this.movedDays === 'goAlong' && allDay === !!current.start!.date) for (const event of apart) {
+        const original = instant(event.originalStartTime!).plus(ahead);
+        this.put(calendarId, { ...event, id: `${eventId}_${stamp(original, allDay)}`, originalStartTime: allDay ? { date: original.toISODate()! }
+          : { ...event.originalStartTime, dateTime: original.toISO({ suppressMilliseconds: true })! } });
+      }
+    }
     if (query.sendUpdates === 'all') this.email(calendarId, saved, 'alteração');
     return Response.json(saved);
   }

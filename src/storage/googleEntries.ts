@@ -12,7 +12,7 @@ import { deleteEntryRow, insertEntry, updateEntryBody } from './entryRows';
 import { writeAccountJoin } from './googleAccess';
 import { changedInSync, parseReminders, readGoogleEvent, saveGoogleEvent, storedGoogleEvent } from './googleEventRows';
 import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
-import { drawnPoint, googleStartMs, pointMs, seriesGoesFirst } from './seriesPoints';
+import { drawnPoint, googleStartMs, newRuleLeavesOut, pointMs, seriesGoesFirst } from './seriesPoints';
 
 /** Google's copy of the event behind an entry, and of its series; an occurrence Google does not keep apart yet has only the series'. */
 export async function confirmedGoogleEvent(db: SQLite.SQLiteDatabase, entry: Entry): ReturnType<typeof storedGoogleEvent> {
@@ -97,13 +97,28 @@ export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJo
   const entries = rows.map(row => JSON.parse(row.body) as Entry & { googlePush: GooglePush });
   const drawn = new Set<string>();
   const later = new Set<string>();
-  for (const { id, seriesId } of await waitingOccurrences(db, sourceId)) {
+  const masters = new Map<string, Entry | undefined>();
+  const seriesOf = async (id: string) => {
+    if (!masters.has(id)) {
+      const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
+      masters.set(id, row ? JSON.parse(row.body) as Entry : undefined);
+    }
+    return masters.get(id);
+  };
+  for (const { id, seriesId, point } of await waitingOccurrences(db, sourceId)) {
+    const series = await seriesOf(seriesId);
+    // After a repetition that does not have it, Google would not find it; before, it stays apart.
+    if (series && newRuleLeavesOut(series, point)) continue;
     drawn.add(id);
-    const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', seriesId);
-    if (row && seriesGoesFirst(JSON.parse(row.body) as Entry)) later.add(id);
+    if (series && seriesGoesFirst(series)) later.add(id);
   }
-  // What failed before goes last. An occurrence Google keeps apart goes before its series; one it still draws waits for the series.
-  const kept = (series: Entry) => entries.filter(entry => entry.icalParentId === series.id && !drawn.has(entry.id));
+  // Google starts over the ones it keeps apart when their series moves: what changed in them goes after it, over the new ones.
+  for (const { id, icalParentId } of entries) if (icalParentId && !drawn.has(id)) {
+    const series = await seriesOf(icalParentId);
+    if (series?.recurrenceShift && series.googlePush?.fields?.start && !series.googlePush.blocked) later.add(id);
+  }
+  // What failed before goes last. Otherwise an occurrence Google keeps apart goes before its series, and one it still draws waits for it.
+  const kept = (series: Entry) => entries.filter(entry => entry.icalParentId === series.id && !drawn.has(entry.id) && !later.has(entry.id));
   const ids = new Set(entries.map(entry => entry.id));
   const ordered = entries.filter(entry => drawn.has(entry.id) || !ids.has(entry.icalParentId ?? '')).flatMap(entry => [...kept(entry), entry]);
   const jobs: GooglePushJob[] = [];
@@ -118,11 +133,16 @@ export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJo
   return jobs;
 }
 
-/** Records the event Google returned and ends the pending change, unless the user changed it again meanwhile. */
+/**
+ * Records the event Google returned and ends the pending change, unless the user changed it again meanwhile. Returns whether the
+ * agenda has to be read again.
+ */
 export async function completeGooglePush(sourceId: string, job: GooglePushJob, event: GoogleEvent) {
+  let startedOver = false;
   await writeTransaction(async transaction => {
     // An occurrence changed on its own is new to the stored copy: Google returns it as an exception of the series.
     await saveGoogleEvent(transaction, sourceId, event);
+    startedOver = !!job.body.start && !!event.recurrence?.length && await forgetDaysApart(transaction, sourceId, event.id);
     const row = await transaction.getFirstAsync<{ body: string }>(`SELECT body FROM entries WHERE id = ?
       AND json_extract(body, '$.googleSource') = ? AND json_extract(body, '$.googleEventId') = ?`, job.entryId, sourceId, job.eventId);
     if (!row) return;
@@ -134,10 +154,23 @@ export async function completeGooglePush(sourceId: string, job: GooglePushJob, e
     const { own } = await projectStoredGoogleFamily(transaction, entry, await sourceDefaults(transaction, sourceId));
     await updateEntryBody(transaction, own ? keepLocalGooglePreferences(own, entry) : entry);
   });
+  return startedOver;
+}
+
+/**
+ * A new time of a series makes Google start over the days of it changed, or deleted, on their own. Which ones are left, only the
+ * whole agenda tells: reading what changed brings the former ones as deleted, even where the series now draws another day.
+ */
+async function forgetDaysApart(db: SQLite.SQLiteDatabase, sourceId: string, seriesEventId: string) {
+  const { changes } = await db.runAsync(`DELETE FROM google_events WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`,
+    sourceId, seriesEventId);
+  if (changes) await db.runAsync('UPDATE google_sources SET sync_token = NULL WHERE id = ?', sourceId);
+  return changes > 0;
 }
 
 /** The occurrences that waited for their series to move are now, in Google, the ones it draws at the new time. */
 async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: string, series: Entry, event: GoogleEvent) {
+  const moved: Entry[] = [];
   for (const { id, point } of await waitingOccurrences(db, sourceId, series.id)) {
     const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
     const child = JSON.parse(row!.body) as Entry & { googlePush: GooglePush };
@@ -148,8 +181,13 @@ async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: strin
     const googlePush = fields?.start || googleStartMs(start) === pointMs(recurrenceId) ? child.googlePush
       : { ...child.googlePush, fields: { ...fields, start: googleWhen(start), end: googleWhen(end) } };
     await deleteEntryRow(db, id);
-    await insertEntry(db, { ...child, googlePush, id: googleOccurrenceEntryId(series.calendarId!, event, recurrenceId), recurrenceId,
+    moved.push({ ...child, googlePush, id: googleOccurrenceEntryId(series.calendarId!, event, recurrenceId), recurrenceId,
       googleEventId: googleInstanceId(event.id, recurrenceId) });
+  }
+  // Only now: in a daily series, the new place of one is the former place of the next, or of a day that Google has just started over.
+  for (const entry of moved) {
+    await deleteEntryRow(db, entry.id);
+    await insertEntry(db, entry);
   }
 }
 
