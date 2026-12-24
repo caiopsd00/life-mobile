@@ -11,7 +11,7 @@ import {
 import { occurrenceDraft, partStart } from '../model/recurringEvents';
 import { errorMessage, searchKey } from '../shared/text';
 import {
-  ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, validateActionEntry,
+  ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, patchOpened, validateActionEntry,
   withEventAlarms, type EventAlarmInput, type Fields,
 } from './actions';
 import { day, optional, weekdayNames } from './fields';
@@ -242,7 +242,9 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
           : 'Eventos do Google não mudam de agenda pelo Life, nem participantes ou videoconferência.');
     }
   }
-  let after = patchEvent(before, onlyFields(rest, Object.keys(eventFields)), context.now, calendar);
+  const asked = onlyFields(rest, Object.keys(eventFields));
+  // A series that came from a file keeps its own repetition, end and all, unless a new one is asked for.
+  let after = before.icalSeries ? patchEvent(before, asked, context.now, calendar) : patchOpened(record.entry, before, asked, context.now, calendar);
   if (writable && (!before.allDay || has(rest.notificationOffsets))) after = withGoogleDayNotices(after, calendar);
   if (has(alarms)) {
     if (has(rest.wake) || has(rest.alarmOffset)) throw new Error('Use alarms ou wake e alarmOffset, apenas uma opção.');

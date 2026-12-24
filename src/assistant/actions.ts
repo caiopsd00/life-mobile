@@ -6,6 +6,7 @@ import {
   type Calendar, type Entry, type EventAlarm,
 } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
+import { civil, dayDiff } from '../model/dates';
 import { guestEmails, isGuestEmail } from '../model/guests';
 import { occurrenceDraft, partStart, recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
 import { searchKey } from '../shared/text';
@@ -152,7 +153,10 @@ export function validateActionEntry(entry: Entry) {
   return entry;
 }
 
-/** The proposal as the user left it in the editor. `occurrenceOnly`: where the series ends does not limit where one of its occurrences goes. */
+/** One occurrence alone goes to any day: where its series ends, or the week of the month it repeats on, does not limit it. */
+export const withoutLimits = (entry: Entry): Entry => ({ ...entry, until: '', monthlyWeek: undefined });
+
+/** The proposal as the user left it in the editor. */
 export function reviewedProposal(base: Entry, edited?: ProposalEdit, occurrenceOnly = false) {
   if (!edited) return base;
   const { entry } = edited;
@@ -163,7 +167,7 @@ export function reviewedProposal(base: Entry, edited?: ProposalEdit, occurrenceO
     invalid('Informe e-mails válidos para os participantes.');
   }
   const next = { ...entry, includeInTimeline: attendanceFor(entry) === 'online' ? false : entry.includeInTimeline };
-  validateActionEntry(occurrenceOnly ? { ...next, until: '' } : next);
+  validateActionEntry(occurrenceOnly ? withoutLimits(next) : next);
   return next;
 }
 
@@ -314,13 +318,23 @@ export const proposedOccurrence = (series: Entry, { occurrenceDay, occurrenceKey
   occurrenceDay ? recurringOccurrence(series, occurrenceDay, occurrenceKey) : partStart(series);
 
 export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | undefined, approval: Approval, now: DateTime, calendar?: Calendar) {
-  const occurrence = parent ? undefined : proposedOccurrence(target, approval);
-  const base = action.kind === 'event' && (occurrence || parent) ? occurrenceDraft(target, occurrence || undefined, parent) : target;
   const changes = action.changes ?? {};
-  if (action.kind === 'alarm') return patchAlarm(base, changes, now);
-  // Where the series ends does not limit where one of its occurrences goes.
-  const next = patchEvent(base === target ? base : { ...base, until: '' }, changes, now, calendar);
-  return next.until || changes.until != null || next.frequency === 'none' ? next : { ...next, until: base.until };
+  if (action.kind === 'alarm') return patchAlarm(target, changes, now);
+  const occurrence = parent ? undefined : proposedOccurrence(target, approval);
+  return patchOpened(target, occurrenceDraft(target, occurrence, parent), changes, now, calendar, approval.scope === 'this');
+}
+
+/**
+ * The changes asked for, over an event as its editor opens it. A series that moves takes its end along, unless another one is
+ * asked for: it does not limit where the series goes. One occurrence `alone` leaves it where it is.
+ */
+export function patchOpened(stored: Entry, opened: Entry, changes: Fields, now: DateTime, calendar?: Calendar, alone = false): Entry {
+  if (opened === stored) return patchEvent(stored, changes, now, calendar);
+  const next = patchEvent(alone ? withoutLimits(opened) : { ...opened, until: '' }, changes, now, calendar);
+  if (next.frequency === 'none') return next;
+  const moved = alone ? 0 : dayDiff(civil(next.startDay), civil(opened.startDay));
+  return { ...next, ...(alone && { monthlyWeek: opened.monthlyWeek }),
+    until: next.until || changes.until != null || !opened.until ? next.until : dayKey(civil(opened.until).plus({ days: moved })) };
 }
 
 export function preferredCalendar(calendars: Calendar[], hint?: string | null) {

@@ -73,7 +73,7 @@ const approveProposal = async (storage: Awaited<ReturnType<typeof life>>['storag
   const approval = { targetId: entry.id, targetRevision: revision, scope: reach, occurrenceDay, occurrenceKey };
   const next = previewEdit(action, entry, undefined, approval, now, local);
   await storage.resolveAssistantAction(scope, pending.id, { ...approval, editSnapshot: JSON.stringify(next),
-    ...(edit && { edited: { entry: { ...next, ...edit }, keepImportedRepeat: true } }) }, 'mudado');
+    ...(edit && { edited: { entry: { ...next, ...edit }, keepImportedRepeat: true } }) }, `mudado-${pending.id}`);
   return next;
 };
 
@@ -110,11 +110,26 @@ it.each(['no lote', 'na proposta de um compromisso'])('muda a parte nova de uma 
   expect((await agenda()).slice(6)).toEqual(['07/03 07:00', '15/03 07:00', '17/03 07:00', '22/03 07:00']);
 });
 
-it('salva a proposta editada de um dia da série levado para depois do fim dela', async () => {
+it('salva a proposta editada de um dia da série levado para depois do fim dela, ou para outra semana do mês', async () => {
   const { storage, agenda } = await life();
   await storage.saveEntry(event('aula', '2027-03-01', '10:00', '11:00', { frequency: 'weekly', weekdays: [1], until: '2027-03-15' }));
+  await storage.saveEntry(event('reunião', '2027-03-09', '15:00', '16:00', { frequency: 'monthly', monthlyWeek: 2 }));
   await approveProposal(storage, 'this', { targetTitle: 'aula', targetDay: '2027-03-15', startDay: '2027-03-17' }, { startTime: '09:00' });
-  expect(await agenda()).toEqual(['01/03 10:00', '08/03 10:00', '17/03 09:00']);
+  await approveProposal(storage, 'this', { targetTitle: 'reunião', targetDay: '2027-03-09', startDay: '2027-03-18' }, { startTime: '14:00' });
+  expect(await agenda()).toEqual(['01/03 10:00', '08/03 10:00', '17/03 09:00', '18/03 14:00']);
+});
+
+it.each(['no lote', 'na proposta de um compromisso', 'na proposta editada'])('muda a série encurtada sem ela passar de onde termina, e o fim anda junto quando ela muda de dia, %s', async way => {
+  const { storage, prepare, agenda } = await life();
+  const series = event('curso', '2027-03-01', '07:00', '08:00', { frequency: 'daily' });
+  await storage.saveEntry(series);
+  await storage.changeRecurringEvent({ series, original: series, occurrence: recurringOccurrence(series, '2027-03-05')!, scope: 'following' });
+  const ask = async (changes: Record<string, unknown>) => way === 'no lote' ? (await prepare(['update_events', { items: [{ id: 'curso', ...changes }] }])).approve()
+    : approveProposal(storage, 'all', { targetTitle: 'curso', ...changes }, way === 'na proposta editada' ? { location: 'Sala 2' } : undefined);
+  await ask({ startTime: '09:00' });
+  expect(await agenda()).toEqual(['01/03 09:00', '02/03 09:00', '03/03 09:00', '04/03 09:00']);
+  await ask({ startDay: '2027-03-08' });
+  expect(await agenda()).toEqual(['08/03 09:00', '09/03 09:00', '10/03 09:00', '11/03 09:00']);
 });
 
 it('não salva um despertador que já passou nem apaga o avulso que ia para um compromisso que não mudou', async () => {

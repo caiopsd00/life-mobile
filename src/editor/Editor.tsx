@@ -14,7 +14,7 @@ import { nextRingLabel, repeatLabel } from '../alarms/alarmLabels';
 import { alarmGroupName } from '../alarms/alarmGroups';
 import { onlyGroupChanged, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
 import { pendingSnooze } from '../alarms/alarms';
-import { type ProposalEdit, reviewedProposal } from '../assistant/actions';
+import { type ProposalEdit, reviewedProposal, withoutLimits } from '../assistant/actions';
 import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { applyGoogleReminders } from '../googleCalendar/projection';
 import { editingRights, outOfOfficeBlock } from '../googleCalendar/rights';
@@ -310,7 +310,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal || review ? {} : { enabled: true }) } : {}) };
     const normalized = withCountedUntil(!proposal && isAlarm && !groupOnly ? alarmToSave(timed, original, !existing)
       : existing || proposal ? timed : copyToSave(original, timed));
-    const invalid = validateEntry(scoped || proposal?.occurrenceOnly ? { ...normalized, until: '' } : normalized);
+    // Which of the series it is for is asked only later: one occurrence alone goes to any day.
+    const invalid = validateEntry(proposal?.occurrenceOnly || scoped && !changesRepeat() ? withoutLimits(normalized) : scoped ? { ...normalized, until: '' } : normalized);
     const unassigned = existing && original.calendarId === null && normalized.calendarId === null;
     if (invalid || (!isAlarm && !calendar && !unassigned)) { setError(invalid || 'Selecione uma agenda.'); return; }
     if (awayBlocked) { setError(awayBlocked); return; }
