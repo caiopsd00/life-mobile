@@ -79,7 +79,6 @@ internal object AlarmQueue {
         // An occurrence now apart from its series brings its texts with the ring it takes over: the plan has only what is to come.
         val apart = verdicts.keys().asSequence().toList().mapNotNull(verdicts::optJSONObject)
         val jobs = objects(incoming)
-        val queued = queueNotice(c, state)
         state.replace(jobs.map(AlarmPresentation::strip), signatures, pauses, generatedAt, renewAt, verdicts)
         cached = null
         // Preserve labels for active/snoozed items whose occurrence is already in the past.
@@ -93,8 +92,7 @@ internal object AlarmQueue {
         // Schedule the renewal first: a refused alarm must not leave the plan without its next refresh.
         AlarmRenewal.update(c, state.needsRenewal, state.renewalTime)
         arm(c, state, strict = true)
-        // The rings are the same ones, with the alarm they have now: an occurrence apart from its series stays in the queue's notice.
-        reconcile(c, state, queued?.let { (at, rings) -> at to rings.filter { ring -> state.jobs.any { it === ring } } })
+        reconcile(c, state)
         AlarmNotices.show(c, titled(c, shown))
         AlarmNotices.rename(c, titled(c, state.ahead(System.currentTimeMillis())))
     }
@@ -150,7 +148,7 @@ internal object AlarmQueue {
         if (state.dismissPending(id, at, snoozed, System.currentTimeMillis())) {
             persist(c, state)
             arm(c, state)
-            followQueueNotice(c, queueNotice(c, state))
+            followQueueNotice(c, state)
         }
         AlarmNotices.cancel(c, id, at, snoozed)
     }
@@ -376,29 +374,27 @@ internal object AlarmQueue {
         settle(c, state)
     }
 
-    /** The queue's notice asked its alarms, the [sources] that return at [at], to return [minutes] later; the notice follows. */
-    @Synchronized fun extendSnoozes(c: Context, sources: Set<String>, at: Long, minutes: Int) {
+    /** The queue's notice asked its alarms, which return at [at], to return [minutes] later; the notice follows. */
+    @Synchronized fun extendSnoozes(c: Context, at: Long, minutes: Int) {
         val state = state(c)
-        if (!state.extendSnoozes(sources, at, minutes, System.currentTimeMillis())) return
+        if (!state.extendSnoozes(at, minutes, System.currentTimeMillis())) return
         // Updated before the reconciliation, which would take it for a notice whose snoozes are gone.
-        val back = at + minutes * 60_000L
-        if (AlarmNotices.queueNotice(c)?.first == at) followQueueNotice(c, back to state.queueSnoozes(sources, back, System.currentTimeMillis()))
+        if (AlarmNotices.queueReturn(c) == at) followQueueNotice(c, state, at + minutes * 60_000L)
         settle(c, state)
     }
 
-    /** The queue's notice, if it is on screen: when its alarms return and the ones that still do. */
-    private fun queueNotice(c: Context, state: AlarmTurns): Pair<Long, List<JSONObject>>? =
-        AlarmNotices.queueNotice(c)?.let { (at, sources) -> at to state.queueSnoozes(sources, at, System.currentTimeMillis()) }
-
-    /** An alarm that rang, moved or ended alone leaves the queue's notice, which goes on speaking of the others by the names they have now. */
-    private fun followQueueNotice(c: Context, notice: Pair<Long, List<JSONObject>>?) {
-        val (at, rings) = notice ?: return
+    /**
+     * The queue's notice, if it is on screen, speaks of the alarms that still return at [at], by the names they have now: one
+     * that rang, moved or ended alone leaves it.
+     */
+    private fun followQueueNotice(c: Context, state: AlarmTurns, at: Long? = AlarmNotices.queueReturn(c)) {
+        val rings = state.queueSnoozes(at ?: return, System.currentTimeMillis())
         if (rings.isEmpty()) AlarmNotices.cancelQueueNotice(c) else AlarmNotices.showQueueNotice(c, at, titled(c, rings), update = true)
     }
 
     /** The notices on screen speak only of the alarms still to come. */
-    private fun reconcile(c: Context, state: AlarmTurns, queued: Pair<Long, List<JSONObject>>? = queueNotice(c, state)) {
-        followQueueNotice(c, queued)
+    private fun reconcile(c: Context, state: AlarmTurns) {
+        followQueueNotice(c, state)
         AlarmNotices.reconcile(c, state)
     }
 

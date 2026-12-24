@@ -25,7 +25,6 @@ internal object AlarmNotices {
     /** The notice left by the ringing notification's "Soneca All": the whole queue's return, with longer snoozes. */
     private const val QUEUE_TAG = "life-alarm-queue"
     private const val QUEUE_AT = "life.queueAt"
-    private const val QUEUE_SOURCES = "life.queueSources"
 
     private fun tag(id: String, at: Long, snoozed: Boolean) = "$PREFIX$snoozed:$id:$at"
 
@@ -39,12 +38,11 @@ internal object AlarmNotices {
     }
 
     /** "+30 min" and "+60 min" on the notice of the queue: the alarms it names, which return at [at], return later together. */
-    private fun extendAction(context: Context, minutes: Int, at: Long, sources: Array<String>): PendingIntent {
+    private fun extendAction(context: Context, minutes: Int, at: Long): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).setAction(EXTEND_SNOOZE)
             .setData(Uri.Builder().scheme("life-alarm").authority("extend").appendPath(at.toString()).appendPath(minutes.toString()).build())
-            .putExtra("minutes", minutes).putExtra("at", at).putExtra("sources", sources)
-        // The same button may now speak of fewer alarms.
-        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            .putExtra("minutes", minutes).putExtra("at", at)
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** "+30 min" and "+60 min" on the notification of one alarm, snoozed or not: only it rings later, counted from the time it shows. */
@@ -139,13 +137,11 @@ internal object AlarmNotices {
         try {
             val clock = DateFormat.getTimeFormat(context).format(Date(at))
             val names = jobs.map(::title).distinct()
-            val sources = jobs.map { it.getString("source") }.toTypedArray()
             val title = if (jobs.size == 1) "1 despertador em soneca" else "${jobs.size} despertadores em soneca"
             val text = "${if (jobs.size == 1) "Volta" else "Voltam"} às $clock · ${names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty()}${names.last()}"
             // Each save in the app comes by here: only one that says something else is shown again.
             if (update && queueOnScreen(context)?.let {
-                    it.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title && it.getCharSequence(Notification.EXTRA_TEXT)?.toString() == text &&
-                        it.getStringArray(QUEUE_SOURCES).orEmpty().toSet() == sources.toSet()
+                    it.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title && it.getCharSequence(Notification.EXTRA_TEXT)?.toString() == text
                 } == true) return
             @Suppress("DEPRECATION")
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM)).setTimeoutAfter(remaining)
@@ -155,8 +151,8 @@ internal object AlarmNotices {
                 .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(update).setAutoCancel(true).setContentIntent(AlarmSystem.launch(context))
-                .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at); putStringArray(QUEUE_SOURCES, sources) })
-                .apply { for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at, sources)).build()) }
+                .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at) })
+                .apply { for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at)).build()) }
                 .build()
             manager.notify(QUEUE_TAG, ID, notice)
         } catch (error: RuntimeException) {
@@ -167,10 +163,8 @@ internal object AlarmNotices {
     private fun queueOnScreen(context: Context) =
         AlarmSystem.notify(context).activeNotifications.firstOrNull { it.tag == QUEUE_TAG }?.notification?.extras
 
-    /** The notice of the queue on screen: when its alarms return and which ones they are. */
-    fun queueNotice(context: Context): Pair<Long, Set<String>>? = runCatching {
-        queueOnScreen(context)?.let { it.getLong(QUEUE_AT) to it.getStringArray(QUEUE_SOURCES).orEmpty().toSet() }
-    }.getOrNull()
+    /** When the alarms of the notice of the queue on screen return. */
+    fun queueReturn(context: Context): Long? = runCatching { queueOnScreen(context)?.getLong(QUEUE_AT) }.getOrNull()
 
     fun cancelQueueNotice(context: Context) = AlarmSystem.notify(context).cancel(QUEUE_TAG, ID)
 

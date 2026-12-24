@@ -37,6 +37,11 @@ internal const val POSTPONED = "postponedFrom"
 internal const val AGAIN = "again"
 /** The original time of a common snooze, for the order among those that return together. */
 private const val ORIGINAL = "originalAt"
+/**
+ * When the ones that snoozed at once, as the whole queue, return: at that time, they are in the notice of the queue. One
+ * that ends or goes to another time leaves it, and is there again if "Desfazer" brings it back.
+ */
+private const val TOGETHER = "togetherAt"
 /** Minutes before the ring from which an alarm is in the notifications; absent when its notice is off. */
 private const val NOTICE_LEAD = "noticeLead"
 /** What the user sets in an alarm, the same in all its rings. */
@@ -310,7 +315,10 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         fun included(job: JSONObject) = everyTone || !needsAction(job)
         if (!included(current)) return emptyList()
         val others = waiting(ALARM).filter { !sameOccurrence(it, current) && included(it) }
-        return listOfNotNull(finish(current, now, snooze = true, chosen)) + others.mapNotNull { finish(it, now, snooze = true, chosen) }
+        val finished = listOfNotNull(finish(current, now, snooze = true, chosen)) + others.mapNotNull { finish(it, now, snooze = true, chosen) }
+        // Only now: each one that snoozes can still change when the ones before it return.
+        for (turn in finished) turn.snoozed?.let { it.put(TOGETHER, it.getLong("at")) }
+        return finished
     }
 
     /**
@@ -407,18 +415,19 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         return true
     }
 
-    /** The snoozes of [sources] that return at [at]: the ones the notice of the queue speaks of. */
-    fun queueSnoozes(sources: Set<String>, at: Long, now: Long) =
-        pendingSnoozes().filter { at > now && it.getLong("at") == at && it.getString("source") in sources && !domoAlarm(it) }
+    /** The ones the notice of the queue speaks of: they snoozed together and return at [at]. */
+    fun queueSnoozes(at: Long, now: Long) =
+        pendingSnoozes().filter { at > now && it.getLong("at") == at && it.optLong(TOGETHER) == at && !domoAlarm(it) }
 
     /**
      * "+30 min" on the notice of the whole queue in snooze: the alarms it names return later, still together, and no other
      * one moves. One that lands in its alarm's pause ends.
      */
-    fun extendSnoozes(sources: Set<String>, at: Long, minutes: Int, now: Long): Boolean {
-        val group = queueSnoozes(sources, at, now)
-        for (job in group) job.put("at", job.getLong("at") + minutes * 60_000L)
-        jobs = jobs.filterNot { job -> group.any { it === job } && inPause(job.getLong("at"), pauses.optJSONObject(job.getString("source"))) }
+    fun extendSnoozes(at: Long, minutes: Int, now: Long): Boolean {
+        val group = queueSnoozes(at, now)
+        val back = at + minutes * 60_000L
+        for (job in group) job.put("at", back).put(TOGETHER, back)
+        jobs = jobs.filterNot { job -> group.any { it === job } && inPause(back, pauses.optJSONObject(job.getString("source"))) }
         return group.isNotEmpty()
     }
 

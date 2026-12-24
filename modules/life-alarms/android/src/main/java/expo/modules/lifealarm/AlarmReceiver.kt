@@ -46,8 +46,7 @@ class AlarmReceiver : BroadcastReceiver() {
             EXTEND_SNOOZE -> {
                 val minutes = intent.getIntExtra("minutes", 0)
                 val at = intent.getLongExtra("at", 0L)
-                val sources = intent.getStringArrayExtra("sources")?.toSet() ?: return
-                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, sources, at, minutes) }
+                if (minutes > 0) inBackground { AlarmQueue.extendSnoozes(context, at, minutes) }
             }
             POSTPONE_ALARM -> {
                 val source = intent.getStringExtra("source") ?: return

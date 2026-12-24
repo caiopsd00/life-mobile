@@ -114,11 +114,17 @@ fun main() {
     check(group.snoozes(4 * minute).map { it.getLong("at") } == listOf(11 * minute, 30 * minute))
     group.collect(ALARM, 5 * minute)
     check(group.waiting(ALARM).map { it.getString("source") } == listOf("third", "near"))
-    // The whole queue snoozes together; "+30 min" on its notice moves only the alarms it names.
+    // The whole queue snoozes together; "+30 min" on its notice moves only the alarms it names, not one taken to that same time.
     check(group.snoozeAll(checkNotNull(group.selectAlarm(5 * minute)), 5 * minute, everyTone = true).all { it.snoozed?.getLong("at") == 15 * minute })
     val both = setOf("near", "third")
-    check(AlarmTurns(JSONObject(group.encode().toString())).run { extendSnoozes(setOf("near"), 15 * minute, 30, 6 * minute) &&
-        queueSnoozes(both, 15 * minute, 6 * minute).single().getString("source") == "third" })
+    fun AlarmTurns.named(at: Long) = queueSnoozes(at, 6 * minute).map { it.getString("source") }.toSet()
+    check(AlarmTurns(JSONObject(group.encode().toString())).run { move("long", 30 * minute, 15 * minute, 6 * minute) && named(15 * minute) == both &&
+        extendSnoozes(15 * minute, 30, 6 * minute) && named(45 * minute) == both && snoozes(6 * minute).first().getString("source") == "long" })
+    // Turned off or moved alone, one leaves the notice; "Desfazer" puts it there again.
+    check(AlarmTurns(JSONObject(group.encode().toString())).run { dismissWaiting("near", 15 * minute, 6 * minute) && named(15 * minute) == setOf("third") &&
+        AlarmTurns(JSONObject(encode().toString())).run { undoDismissal("near", 15 * minute, 6 * minute) != null && named(15 * minute) == both } &&
+        move("third", 15 * minute, 75 * minute, 6 * minute) && named(15 * minute).isEmpty() &&
+        move("third", 75 * minute, 15 * minute, 6 * minute) && named(15 * minute) == setOf("third") })
     // On the notification of one alarm, it moves alone, even with another returning at the same time.
     check(AlarmTurns(JSONObject(group.encode().toString())).run { move("near", 15 * minute, 75 * minute, 6 * minute) &&
         snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
@@ -126,7 +132,7 @@ fun main() {
     // "Desfazer" takes it back to the time it had, unless that time passed.
     check(AlarmTurns(JSONObject(group.encode().toString())).run { move("near", 15 * minute, 75 * minute, 6 * minute) &&
         !move("near", 75 * minute, 15 * minute, 16 * minute) && move("near", 75 * minute, 15 * minute, 7 * minute) })
-    check(group.extendSnoozes(both, 15 * minute, 30, 6 * minute))
+    check(group.extendSnoozes(15 * minute, 30, 6 * minute))
     check(group.snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
         setOf("long" to 30 * minute, "near" to 45 * minute, "third" to 45 * minute))
     // From the list the queue left: each one's own snooze, or a longer one, always added to the time it already returns.
@@ -513,8 +519,8 @@ fun main() {
     paused.replace(listOf(alarm("pausado", day)), JSONObject().put("pausado", "v1"),
         JSONObject().put("pausado", JSONObject().put("startAt", day + 15 * minute).put("endBefore", day + hour)), 0L, 0L)
     paused.collect(ALARM, day)
-    check(paused.finish(checkNotNull(paused.selectAlarm(day)), day, snooze = true)?.snoozed != null)
-    check(paused.extendSnoozes(setOf("pausado"), paused.snoozes(day).single().getLong("at"), 10, day) && paused.snoozes(day).isEmpty())
+    check(paused.snoozeAll(checkNotNull(paused.selectAlarm(day)), day).single().snoozed != null)
+    check(paused.extendSnoozes(paused.snoozes(day).single().getLong("at"), 10, day) && paused.snoozes(day).isEmpty())
     check(agenda.acknowledgeQuick(setOf("meeting:$day:60:0")) && agenda.jobs.isEmpty() && agenda.quickRequests().isEmpty())
     // Turned off or moved on its notice before the app saves it: the app saves nothing, or only the new time, and it rings once.
     fun requested() = AlarmTurns().apply { replace(emptyList(), JSONObject(), JSONObject(), 0L, 0L); checkNotNull(addQuick(notice, day, 60, template, 0L)) }
@@ -577,7 +583,11 @@ fun main() {
     // Nothing on the phone ends it: turned off, it snoozes, and "+30 min" does not reach it.
     val insiste = checkNotNull(domo.finish(domo.waiting(ALARM).single(), volta.getLong("at"), snooze = false)?.snoozed)
     check(insiste.getLong("at") == volta.getLong("at") + 5 * 60_000L && domo.dismissals().isEmpty())
-    check(!domo.extendSnoozes(setOf(insiste.getString("source")), insiste.getLong("at"), 30, volta.getLong("at")))
+    check(AlarmTurns(JSONObject(domo.encode().toString())).run {
+        collect(ALARM, insiste.getLong("at"))
+        val all = snoozeAll(waiting(ALARM).first(::domoAlarm), insiste.getLong("at"), everyTone = true).mapNotNull { it.snoozed }
+        all.isNotEmpty() && all.none { domoAlarm(it) && extendSnoozes(it.getLong("at"), 30, insiste.getLong("at")) }
+    })
     // Something else arrived during the snooze: it rings now. Solved or archived on the panel, it ends, also while it rings.
     check(domo.ringDomo(DOMO_APPROVE, 400_000L).getLong("at") == 400_000L && domo.jobs.count(::domoAlarm) == 1)
     domo.collect(ALARM, 400_000L)
