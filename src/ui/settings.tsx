@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Txt } from './basics';
 import { ModalCard } from './modals';
 import { s } from './styles';
@@ -36,9 +36,11 @@ export function SettingRow({ icon, label, value, hint, onPress, right, accessibi
   accessibilityLabel?: string; valueColor?: string;
 }) {
   const t = useTheme();
+  // Room for the longest word of the label: a long value would split it in the middle.
+  const word = Math.max(...label.split(' ').map(part => part.length)) * 8 * useWindowDimensions().fontScale;
   const body = <>
     {icon && <Icon name={icon} size={22} color={t.accent} />}
-    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+    <View style={{ flex: 1, minWidth: value === undefined ? 0 : word, gap: 2 }}>
       <Txt bold>{label}</Txt>
       {hint && <Txt size={12} muted>{hint}</Txt>}
     </View>

@@ -226,7 +226,7 @@ export function DurationField({ label, value, change, min = 0, max, preview, wit
     <Pressable accessibilityRole="button" accessibilityLabel={`${label}. ${display}`}
       onPress={openEditor}
       style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
-      <Txt bold size={17}>{display}</Txt><Icon name="time-outline" size={17} />
+      <View style={{ flexShrink: 1 }}><Txt bold size={17}>{display}</Txt></View><Icon name="time-outline" size={17} />
     </Pressable></>}
     {editing && <ModalCard title={label} icon="timer-outline" close={() => setEditing(undefined)}>
       {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}

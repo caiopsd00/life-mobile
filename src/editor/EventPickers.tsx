@@ -112,7 +112,7 @@ function CustomRepeat({ entry, initial, weeks, close, save }: {
           const on = custom.weekdays.includes(day);
           return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={name} accessibilityState={{ checked: on }}
             onPress={() => set({ weekdays: on ? custom.weekdays.filter(item => item !== day) : [...custom.weekdays, day] })}
-            style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
+            style={{ flex: 1, maxWidth: 40, aspectRatio: 1, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
               borderColor: on ? t.primary : t.border, backgroundColor: on ? t.primary : 'transparent' }}>
             <Txt bold color={on ? t.onPrimary : t.text}>{letter}</Txt>
           </Pressable>;
