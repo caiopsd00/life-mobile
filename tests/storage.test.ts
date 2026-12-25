@@ -109,6 +109,64 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   expect(opened.connections[1].prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 
+it('oferece, depois de o Android fechar o app, o que ficou no editor, só enquanto não foi salvo nem descartado', async () => {
+  await setup();
+  const reopened = async () => {
+    vi.resetModules();
+    return { storage: await import('../src/storage'), drafts: await import('../src/editor/editorDraft') };
+  };
+  const value = freshEntry('consulta', calendar.id, '2027-01-01');
+  const draft = (title: string, existing = false) => ({ existing, type: 'entry' as const, value, changes: { initial: value, edited: { ...value, title }, placed: false,
+    guestQuery: '', keepImportedRepeat: false, addMeet: false, notificationsTouched: false, switchedOff: false } });
+  let { storage, drafts } = await reopened();
+  await storage.saveCalendar(calendar);
+  // An editor that changed nothing leaves nothing.
+  await drafts.keepEditorDraft('eu');
+  expect(await drafts.openEditorDraft('eu')).toEqual({});
+  void drafts.keepEditorDraft('eu', draft('Con'));
+  void drafts.keepEditorDraft('eu', draft('Consul'));
+  await drafts.keepEditorDraft('eu', draft('Consulta'));
+
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('outra')).toEqual({});
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Consulta') });
+  expect(drafts.draftText(draft('Consulta'))).toBe('Você estava criando “Consulta” quando o Life fechou. Nada foi salvo ainda.');
+  // The app closed right after saving: it is no longer a draft.
+  await storage.saveEntry({ ...value, title: 'Consulta' });
+  expect(await drafts.openEditorDraft('eu')).toEqual({ lost: false });
+
+  await drafts.keepEditorDraft('eu', draft('Consulta médica', true));
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Consulta médica', true) });
+  await storage.deleteEntry(value.id);
+  expect(await drafts.openEditorDraft('eu')).toEqual({ lost: true });
+  expect(await storage.readEditorDraft('eu')).toBeUndefined();
+
+  // Closed between the save or the deletion and the closing of the editor.
+  const close = async (change: () => Promise<unknown>) => {
+    await storage.saveEntry(value);
+    await drafts.keepEditorDraft('eu', draft('Retorno', true));
+    const closing = drafts.leavingDraft('eu', async () => { await change(); void drafts.keepEditorDraft('eu', draft('Retorno', true)); });
+    await closing.catch(() => undefined);
+    ({ storage, drafts } = await reopened());
+    return drafts.openEditorDraft('eu');
+  };
+  expect(await close(() => storage.saveEntry({ ...value, title: 'Retorno' }))).toEqual({ lost: false });
+  expect(await close(() => storage.deleteEntry(value.id))).toEqual({ lost: false });
+  // One that did not go through, or a change that was not the editor's, leaves the draft.
+  expect(await close(async () => { throw new Error('sem espaço'); })).toEqual({ draft: draft('Retorno', true) });
+  expect(await close(() => storage.saveEntry(freshEntry('outro', calendar.id, '2027-01-01')))).toEqual({ draft: draft('Retorno', true) });
+  await storage.saveEntry({ ...value, location: 'Sala 2' });
+  await drafts.keepEditorDraft('eu', draft('Retorno', true));
+  await storage.saveEntry({ ...value, location: 'Sala 3' });
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Retorno', true) });
+
+  await drafts.keepEditorDraft('eu', draft('Dentista'));
+  await drafts.keepEditorDraft('eu');
+  expect(await storage.readEditorDraft('eu')).toBeUndefined();
+});
+
 it.each([false, true])('copies a legacy database once (directory already a URI: %s)', async (useFileUri) => {
   let storage = await setup(useFileUri);
   const legacy = new DatabaseSync(join(opened.folder, 'vida.db'));

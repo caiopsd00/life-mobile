@@ -28,6 +28,8 @@ export function goesOnIn(series: Entry, part: Entry) {
 const onOtherDays = new Set<string>();
 export const moveDays = (id: string) => { onOtherDays.add(id); };
 
+export const wentToOtherDays = (id: string) => onOtherDays.has(id);
+
 /** Those series, told once, for the plan that takes them to Android to let go of what waited or was dismissed. */
 export function takeMovedSeries() {
   const ids = new Set(onOtherDays);

@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { useUnsavedChanges } from '../editor/editorBack';
 import { alarmSource, alarmTitle, eventAlarms, nextAlarmFiring, repeats, validateAlarmSettings, type Calendar, type Entry, type EventAlarm } from '../model';
@@ -14,15 +14,17 @@ import { MoveButton } from './MoveAlarm';
 import { RingAgainButton } from './RingAgain';
 
 /** One alarm of a commitment, edited like a clock alarm; the commitment itself opens from its link. */
-export function EventAlarmEditor({ entry, parent, alarm: saved, calendar, actions, openEvent, close }: {
+export function EventAlarmEditor({ entry, parent, alarm: saved, calendar, actions, openEvent, resumed, keep, close }: {
   entry: Entry;
   /** The series, when the commitment is a day kept apart from it. */
   parent?: Entry;
   alarm: EventAlarm; calendar?: Calendar; actions: AlarmActions; openEvent: (day?: string) => void; close: () => void;
+  /** What was left unsaved when Android closed the app, to go on from it; `keep` is told what there is to go on from. */
+  resumed?: EventAlarm; keep?: (edited?: EventAlarm) => void;
 }) {
   const t = useTheme();
   // Until the first change, the screen follows the saved alarm, which the commitment may have just changed.
-  const [edited, setEdited] = useState<EventAlarm>();
+  const [edited, setEdited] = useState<EventAlarm | undefined>(resumed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmRemoval, setConfirmRemoval] = useState(false);
@@ -30,6 +32,10 @@ export function EventAlarmEditor({ entry, parent, alarm: saved, calendar, action
   const inSeries = !!parent || repeats(entry);
   const changes = alarmChanges(saved, alarm);
   const changed = () => Object.keys(changes).length > 0;
+  const keeper = useRef(keep);
+  keeper.current = keep;
+  useEffect(() => { keeper.current?.(edited && changed() ? edited : undefined); }, [edited]);
+  useEffect(() => () => keeper.current?.(), []);
   const draft = changed() ? editAlarm(entry, saved, changes) : entry;
   const { leave, ask, dialog } = useUnsavedChanges({ saving: busy, close, what: 'despertador', changed });
   const now = DateTime.local();

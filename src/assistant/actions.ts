@@ -14,7 +14,7 @@ import { searchKey } from '../shared/text';
 import { dayText } from './entryText';
 import { day, optional } from './fields';
 import { sendsToGoogle, withGoogleDayNotices } from './googleRules';
-import type { RecordChange } from './undo';
+import type { RecordChange } from '../storage';
 
 const clock = z.string().refine(isTime, 'Informe um horário válido em HH:mm.');
 const title = z.string().trim().min(1).max(140);

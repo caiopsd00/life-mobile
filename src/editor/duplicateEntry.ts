@@ -1,20 +1,22 @@
 import { DateTime } from 'luxon';
 import { googleGuestPermissions, optionalGuestEmails } from '../googleCalendar/update';
-import { dayKey, drawnPoint, type Entry, occurrences, partDays, recurrenceInstant, type RecurrencePoint, sameDays } from '../model';
+import { dayKey, drawnPoint, type Entry, occurrences, partDays, recurrenceInstant, type RecurrencePoint, repeats, sameDays } from '../model';
 import { civil, dayDiff, zoned } from '../model/dates';
 import { leftOut } from '../model/icalSchedule';
+import { childPoint, occurrenceDraft, recurringOccurrence } from '../model/recurringEvents';
 import { seriesRepeat } from './repeatSummary';
 
 /**
  * A new commitment or alarm equal to `entry`, not saved yet, as Google Agenda's "Duplicar": same agenda, title, times,
  * repetition, alerts and details. It is the Life's own until saved: on a Google agenda, saving creates a new event there.
- * A series duplicates whole; an occurrence kept apart from its series becomes a single commitment on its own date.
+ * A series duplicates whole; an occurrence kept apart from its series becomes a single commitment on its own date. `stored` has
+ * the occurrences kept apart from it: each one changed on its own is in the copy as the others, and the ones deleted are not.
  */
-export function duplicateEntry(entry: Entry, id: string): Entry {
+export function duplicateEntry(entry: Entry, id: string, stored: Entry[] = []): Entry {
   const google = entry.googleDetails;
-  // In the editor of a synced event the guests and the color being edited are in the Google choices.
-  const guests = entry.googleGuests ?? (entry.guests || (google?.attendees ?? []).filter(person => person.email && !person.self && !person.organizer && !person.resource)
-    .map(person => person.email).join(', '));
+  // A synced event has its guests in Google's list, which says who is the user; the ones being edited are in the Google choices.
+  const guests = entry.googleGuests ?? (google?.attendees?.filter(person => person.email && !person.self && !person.organizer && !person.resource)
+    .map(person => person.email).join(', ') ?? entry.guests);
   // A Google series keeps its rule in the RRULE; the copy takes it in the Life's fields when the Life can say it.
   const imported = seriesRepeat(entry);
   const single = entry.icalParentId || (entry.icalSchedule && !imported);
@@ -22,9 +24,12 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
   // said where it ends; the days out of it go along, from where they were before the series moved.
   const { first } = single ? {} : partDays(entry);
   const later = (day: string) => first && first > entry.startDay ? dayKey(civil(day).plus({ days: dayDiff(civil(first), civil(entry.startDay)) })) : day;
-  const out = single ? [] : [...(entry.recurrenceRange?.excluded ?? []), ...leftOut(entry)].map(point => drawnPoint(entry, point));
+  const dayOf = (point: RecurrencePoint) => dayKey(recurrenceInstant(point, entry.zone));
+  const changed = new Set(stored.flatMap(item => item.icalParentId === entry.id ? [dayOf(childPoint(item))] : []));
+  const out = single ? [] : [...(entry.recurrenceRange?.excluded ?? []), ...leftOut(entry)]
+    .filter(point => !changed.has(dayOf(point))).map(point => drawnPoint(entry, point));
   return {
-    ...entry, id, guests, color: entry.googleColorChoice === null ? '' : entry.googleColorChoice || entry.color || google?.color || '',
+    ...entry, id, guests, color: entry.googleColorChoice === null ? '' : entry.color || google?.color || '',
     // What Google keeps of the guests and the e-mail reminders, for the new event to be created with it.
     ...(google ? {
       optionalGuests: entry.optionalGuests ?? optionalGuestEmails(google.attendees),
@@ -43,6 +48,10 @@ export function duplicateEntry(entry: Entry, id: string): Entry {
     googleGuests: undefined, googleNotify: undefined, googleColorChoice: undefined, googleResponse: undefined,
   };
 }
+
+/** What the editor of `saved` shows on the day that was open when it was saved, or on its next one when that day is not in it. */
+export const reopened = (saved: Entry, { startDay }: Entry) =>
+  occurrenceDraft(saved, repeats(saved) ? recurringOccurrence(saved, startDay) ?? recurringOccurrence(saved) : undefined);
 
 /**
  * A copy as it is saved: the days out of its series stay out at the time and on the day it has now, and a repetition chosen for it

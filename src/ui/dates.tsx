@@ -36,7 +36,7 @@ export function CalendarGrid({ month, changeMonth, select, startDay, endDay, com
         const details = count === 1 ? '1 compromisso' : `${count} compromissos`;
         return <Pressable key={day} accessibilityRole="button" accessibilityLabel={compact && counts && date.month === month.month ? `${label}, ${details}` : label}
           accessibilityState={{ selected: boundary || inRange }} onPress={() => select(day)}
-          style={{ flex: 1, height: compact ? Math.ceil(32 * lines) : 41, alignItems: 'center', justifyContent: 'center',
+          style={{ flex: 1, height: compact ? Math.ceil(32 * lines) : 44, alignItems: 'center', justifyContent: 'center',
             borderRadius: compact ? 8 : boundary ? 22 : 0, backgroundColor: boundary ? t.primary : inRange || current ? t.tint : 'transparent' }}>
           <Txt bold={boundary || current} size={compact ? 13 : 15} muted={date.month !== month.month && !inRange}
             color={boundary ? t.onPrimary : inRange || current ? t.accent : undefined}>{date.day}</Txt>

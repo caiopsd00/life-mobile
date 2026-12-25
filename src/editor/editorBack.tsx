@@ -7,7 +7,7 @@ import { ConfirmDialog } from '../ui';
  */
 export const editorBack: { current?: (next?: () => void) => boolean } = {};
 
-/** Keeps unsaved changes from being lost by accident. `leave` closes the editor and shows the screen that was waiting. */
+/** Keeps unsaved changes from being lost by accident. `leave` closes the editor and shows the screen that was waiting, or without one the `then` of `leaveFor`. */
 export function useUnsavedChanges({ saving, changed, close, what }: {
   saving: boolean; changed: () => boolean; close: () => void; what: string;
 }) {
@@ -15,12 +15,13 @@ export function useUnsavedChanges({ saving, changed, close, what }: {
   const waiting = useRef<() => void>(undefined);
   const latest = useRef({ saving, changed, close });
   latest.current = { saving, changed, close };
-  const leave = useCallback(() => {
-    const next = waiting.current;
+  const leaveFor = useCallback((then?: () => void) => {
+    const next = waiting.current ?? then;
     waiting.current = undefined;
     latest.current.close();
     next?.();
   }, []);
+  const leave = useCallback(() => leaveFor(), [leaveFor]);
   const ask = useCallback((next?: () => void) => {
     if (latest.current.saving) {
       // The screen asked for during a save waits for it to end.
@@ -40,5 +41,5 @@ export function useUnsavedChanges({ saving, changed, close, what }: {
     confirmLabel="Descartar" cancelLabel="Continuar editando" danger icon="create-outline"
     // The screen that was waiting takes the place of the editor; closing it first would count, in a review, as going on to the next item.
     close={() => setAsking(undefined)} confirm={asking.next ?? close} />;
-  return { leave, ask, dialog };
+  return { leave, leaveFor, ask, dialog };
 }

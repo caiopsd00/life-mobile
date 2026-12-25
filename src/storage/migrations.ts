@@ -177,6 +177,12 @@ const migrations: Migration[] = [
     // The review left halfway in each screen.
     await db.execAsync('CREATE TABLE IF NOT EXISTS review_progress (screen TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);');
   },
+  // 23
+  async db => {
+    // What the user has not saved in the open editor, for when Android closes the app. `saving`: the last change to any record when
+    // its save began, to tell whether it went through.
+    await db.execAsync('CREATE TABLE IF NOT EXISTS editor_drafts (profile TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, saving INTEGER);');
+  },
 ];
 
 export const databaseVersion = migrations.length;

@@ -24,8 +24,7 @@ export function IconButton({ icon, label, onPress }: { icon: IconName; label: st
 }
 export function Chip({ text, label, selected, onPress }: { text: string; label?: string; selected?: boolean; onPress: () => void }) {
   const t = useTheme();
-  // The chip is 38dp tall; the slop gives it a 48dp touch target.
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!selected }} onPress={onPress} hitSlop={{ top: 5, bottom: 5 }}
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!selected }} onPress={onPress}
     style={[s.chip, { backgroundColor: selected ? t.primary : t.alt, borderColor: selected ? t.primary : t.border }]}><Txt size={12} bold color={selected ? t.onPrimary : t.text}>{text}</Txt></Pressable>;
 }
 export function Field({ label, ...rest }: TextInputProps & { label: string; ref?: Ref<ComponentRef<typeof TextInput>> }) {
@@ -38,7 +37,7 @@ export function Toggle({ label, hint, value, onChange, icon }: { label: string; 
   // The whole row switches it, as in the phone's own settings.
   return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ checked: value }}
     onPress={() => onChange(!value)} android_ripple={icon && { color: t.tint }}
-    style={icon ? [s.row, { minHeight: 58, paddingHorizontal: 16, paddingVertical: 10, gap: 12 }] : s.between}>
+    style={icon ? [s.row, { minHeight: 58, paddingHorizontal: 16, paddingVertical: 10, gap: 12 }] : [s.between, { minHeight: 44 }]}>
     {icon && <Icon name={icon} size={22} color={t.accent} />}
     <View style={{ flex: 1, gap: icon ? 2 : 0 }}><Txt bold>{label}</Txt>{hint && <Txt size={12} muted>{hint}</Txt>}</View>
     <Switch importantForAccessibility="no-hide-descendants" value={value} onValueChange={onChange} trackColor={{ true: t.primary, false: t.border }}

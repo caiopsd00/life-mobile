@@ -201,6 +201,23 @@ function openAt(entry: Entry | undefined, start: number) {
 /** Whether `item` has occurrences that were of the record `id`: kept apart from it, or in the series that goes on from it. */
 const cameFrom = (item: Entry, id: string) => tookOver(item.id, id) || item.icalParentId === id;
 
+/** The ring this alarm had at this time, among the commitments with an alarm as they are now: still its own, or of who took it over. */
+export function ringAmong(entries: Entry[], source: string, at: number, asked = false, zone?: string, read = (entry: Entry) => entry): { ring: AlertJob; entry: Entry; alarm: EventAlarm } | undefined {
+  const { entryId, alarmId } = alarmOfSource(source);
+  const alarmOn = (entry: Entry) => eventAlarms(entry).find(item => item.id === alarmId && (asked || entry.enabled && item.alarmEnabled !== false));
+  const entry = entries.find(item => item.id === entryId);
+  const own = entry && alarmOn(entry);
+  const kept = entry && own && heldRing(read(entry), own, at, asked, zone);
+  if (kept) return { ring: kept, entry, alarm: own };
+  // First who is known to have taken it over: two series divided at the same moment look alike in their records.
+  const heirs = [(item: Entry) => cameFrom(item, entryId), (item: Entry) => !!entry && goesOnIn(entry, item)];
+  for (const isHeir of heirs) for (const item of entries) {
+    const alarm = isHeir(item) ? alarmOn(item) : undefined;
+    const ring = alarm && (item.icalParentId !== entryId ? heldRing(read(item), alarm, at, asked) : entry && ringKeptApart(entry, read(item), alarm, at, asked));
+    if (ring) return { ring, entry: item, alarm };
+  }
+}
+
 /**
  * Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without
  * notifications, and gives the others the name and the end their event has now, also when only that occurrence changed.
@@ -293,22 +310,11 @@ export function configureAlerts() {
     const held: Record<string, Verdict> = Object.create(null);
     const ids = new Set(entries.map(entry => entry.id));
     // Told as it is now: a new repetition or agenda can give the same ring another identity, and an edit another name.
-    const ringNow = (source: string, at: number, asked = false, zone?: string, read = (entry: Entry) => entry): AlertJob | undefined => {
-      const { entryId, alarmId } = alarmOfSource(source);
-      const alarmOn = (entry: Entry) => eventAlarms(entry).find(item => item.id === alarmId && (asked || entry.enabled && item.alarmEnabled !== false));
-      const entry = withAlarm.find(item => item.id === entryId);
-      const own = entry && alarmOn(entry);
-      const kept = entry && own && heldRing(read(entry), own, at, asked, zone);
-      if (kept) return { ...kept, groupSnooze };
-      // First who is known to have taken it over: two series divided at the same moment look alike in their records.
-      const heirs = [(item: Entry) => cameFrom(item, entryId), (item: Entry) => !!entry && goesOnIn(entry, item)];
-      for (const isHeir of heirs) for (const item of withAlarm) {
-        const alarm = isHeir(item) ? alarmOn(item) : undefined;
-        const ring = alarm && (item.icalParentId !== entryId ? heldRing(read(item), alarm, at, asked) : entry && ringKeptApart(entry, read(item), alarm, at, asked));
-        if (!ring) continue;
-        signatures[ring.source] ??= offSignature(item, alarm);
-        return { ...ring, groupSnooze };
-      }
+    const ringNow = (source: string, at: number, asked = false, zone?: string, read?: (entry: Entry) => Entry): AlertJob | undefined => {
+      const found = ringAmong(withAlarm, source, at, asked, zone, read);
+      if (!found) return;
+      if (found.ring.source !== source) signatures[found.ring.source] ??= offSignature(found.entry, found.alarm);
+      return { ...found.ring, groupSnooze };
     };
     for (const { source, original, again: asked, zone } of native.heldRings()) {
       const ring: Verdict = !wentAway(source) && (ringNow(source, original, asked, zone)

@@ -8,7 +8,8 @@ import { NotifyGuestsDialog } from '../editor/EditorDialogs';
 import { editorBack } from '../editor/editorBack';
 import { canCreateIn, repeats, type Calendar, type Entry } from '../model';
 import { recurringScopes, type RecurringScope } from '../model/recurringEvents';
-import { loadAssistantParent, loadAssistantTargets } from '../storage';
+import { creationDefaults } from '../settings/creationDefaults';
+import { loadAssistantParent, loadAssistantTargets, loadDisplaySettings } from '../storage';
 import { errorMessage } from '../shared/text';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { Button, Card, ChoiceField, ErrorLabel, ModalHeading, ModalSurface, Txt, s, useTheme } from '../ui';
@@ -160,6 +161,7 @@ function ProposalEditor({ draft, series, keepImportedRepeat, calendars, existing
 }) {
   const t = useTheme();
   const { top } = useSafeAreaInsets();
+  const { value: settings } = useLocalQuery('defaults', 0, loadDisplaySettings);
   const requestClose = () => { if (!editorBack.current?.()) close(); };
   return <ModalSurface layout="page" close={requestClose}>
     <SafeAreaView style={[s.screen, { backgroundColor: t.background }]}>
@@ -167,7 +169,7 @@ function ProposalEditor({ draft, series, keepImportedRepeat, calendars, existing
         <View style={{ padding: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           <ModalHeading title="Editar proposta" icon="pencil-outline" close={requestClose} />
         </View>
-        <EntryEditor original={draft} calendars={calendars} existing={existing} revision={0} close={close}
+        <EntryEditor original={draft} calendars={calendars} existing={existing} revision={0} close={close} defaults={creationDefaults(settings?.defaults)}
           proposal={{ apply, series, occurrenceOnly, keepImportedRepeat }} />
       </KeyboardAvoidingView>
     </SafeAreaView>

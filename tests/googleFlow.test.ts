@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sendingLabel } from '../src/agenda/agendaView';
+import type { AlarmNotice } from '../src/alarms/alarmActions';
 import type { Calendar, Entry } from '../src/model';
-import type { RecurringScope } from '../src/model/recurringEvents';
+import type { RecurringAction, RecurringScope } from '../src/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 
 /** From what is done on a screen of the Life to what Google Agenda shows, and back, with the real storage and sync. */
@@ -48,8 +49,21 @@ async function life(google: FakeGoogle, accounts = [me]) {
   const entries = async () => storage.loadEntriesBetween('0001-01-01', '9999-12-31', (await storage.loadOverview()).revision);
   const occurrencesOf = async (from: string, to: string) => (await entries()).flatMap(entry =>
     model.occurrences(entry, DateTime.fromISO(from, { zone }), DateTime.fromISO(to, { zone }))).sort((a, b) => +a.start - +b.start);
+  const quiet = async () => undefined;
+  const { recordEdits } = await import('../src/workspace/recordEdits');
+  const { alarmActions } = await import('../src/alarms/alarmActions');
+  const write = async (job: () => Promise<unknown>) => { await job(); };
+  const said: AlarmNotice[] = [];
+  const notify = (notice?: AlarmNotice) => { said.at(-1)?.leave?.(); if (notice) said.push(notice); };
+  const edits = recordEdits({ write, records: screen, notify, alarmActions: alarmActions({ write, calendars, notify, queueChanged() {} }), leaving: change => change() });
   return {
-    storage, sync, model, screen, entries, calendars,
+    storage, sync, model, entries, calendars, edits,
+    /** The last notice on screen. */
+    said: () => said.at(-1)!,
+    screen: { ...screen,
+      /** A change to a series whose "Desfazer" was let go. */
+      async changeSeries(action: RecurringAction) { (await screen.editSeries(action, quiet))?.leave(); },
+      async publishSeries(action: RecurringAction, sending: Parameters<typeof screen.publishSeries>[1]) { (await screen.publishSeries(action, sending, quiet))?.leave(); } },
     find: async (title: string) => (await entries()).find(entry => entry.title === title)!,
     /** What the screens send in the background. */
     async settled() { while (sending.length) await sending.shift(); },
@@ -67,14 +81,14 @@ async function life(google: FakeGoogle, accounts = [me]) {
     /** Changes a series from the occurrence of a day, as its editor does; without an edit, deletes that part of it. */
     async change(entry: Entry, day: string, scope: RecurringScope, edit?: Partial<Entry>) {
       const occurrence = recurring.recurringOccurrence(entry, day);
-      await screen.changeSeries({ series: entry, original: entry, occurrence, scope, keepImportedRepeat: !edit?.frequency, ...(edit ? {
+      await this.screen.changeSeries({ series: entry, original: entry, occurrence, scope, keepImportedRepeat: !edit?.frequency, ...(edit ? {
         edited: { ...recurring.occurrenceDraft(entry, occurrence), ...edit }, ...(scope !== 'all' ? { newId: `${entry.id}-${day}` } : {}) } : { notify: true }) });
     },
     /** Saves a series that is only in the Life in a Google agenda, as its editor does. */
     async publishSeries(entry: Entry, day: string, edit: Partial<Entry>, inviteEmail?: string) {
       const occurrence = recurring.recurringOccurrence(entry, day);
       const edited = { ...recurring.occurrenceDraft(entry, occurrence), ...edit };
-      await screen.publish(edited, false, !!inviteEmail, inviteEmail, false, { series: entry, original: entry, occurrence, scope: 'all', edited });
+      await this.screen.publishSeries({ series: entry, original: entry, occurrence, scope: 'all', edited }, { sendInvites: !!inviteEmail, inviteEmail });
     },
   };
 }
@@ -568,22 +582,72 @@ it('leva inteira ao Google a série que só existia no Life, com os mesmos dias,
   expect(await seen()).toEqual(before);
 });
 
-it('leva ao Google a cópia de uma série sem o dia que saiu dela', async () => {
-  const google = new FakeGoogle({ id: me });
-  const app = await life(google);
+it('a cópia de uma série vai ao Google sem o dia excluído e com o dia mudado à parte no horário dos outros, seja a série do Life ou do Google', async () => {
   const { copyToSave, duplicateEntry } = await import('../src/editor/duplicateEntry');
   const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  for (const owner of ['life', 'google']) {
+    const google = new FakeGoogle({ id: me });
+    if (owner === 'google') google.put(me, series('2035-03-05', 'FREQ=DAILY;UNTIL=20350309T130000Z'));
+    const app = await life(google);
+    if (owner === 'life') {
+      await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#60a5fa', mode: 'silent', visible: true });
+      await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', zone, startTime: '10:00', endTime: '11:00', frequency: 'daily', until: '2035-03-09' });
+    }
+    await app.change(await app.find('Treino'), '2035-03-07', 'this');
+    await app.change(await app.find('Treino'), '2035-03-08', 'this', { title: 'Corrida', startTime: '18:00', endTime: '19:00' });
+    const copied = async () => {
+      const treino = await app.find('Treino');
+      const copy = duplicateEntry(occurrenceDraft(treino, recurringOccurrence(treino, '2035-03-06')), 'copia', await app.storage.loadSeries(treino.id));
+      return copyToSave(copy, { ...copy, title: 'Cópia', calendarId: app.calendars[0].id, startTime: '15:00', endTime: '16:00' });
+    };
+    // Also before Google has the changed day.
+    const waiting = await copied();
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    expect((await copied()).recurrenceRange).toEqual(waiting.recurrenceRange);
+    await app.screen.publish(await copied(), false);
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    const days = ['06', '08', '09'].map(day => `2035-03-${day} 15:00 Cópia`);
+    const copies = (lines: string[]) => lines.filter(line => line.endsWith('Cópia'));
+    expect(copies(google.shows(me, '2035-03-01', '2035-04-01'))).toEqual(days);
+    expect(copies(await app.shows('2035-03-01', '2035-04-01'))).toEqual(days);
+  }
+});
+
+it('a cópia feita com o editor aberto já tem o que foi salvo antes dela, no dia aberto e no alcance escolhido na série', async () => {
+  const { googleColorId, googleEventColors } = await import('../src/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=DAILY;UNTIL=20350309T130000Z'));
+  google.put(me, { ...single('2035-03-05', 'Plantão'), attendees: guests });
+  const app = await life(google);
+  google.fail('offline');
+
+  const plantao = await app.find('Plantão');
+  const [{ color }] = googleEventColors;
+  await app.screen.save({ ...plantao, title: 'Plantão novo', color, googleColorChoice: googleColorId(color), googleGuests: 'colega@exemplo.com, outra@exemplo.com', emailReminders: [60] }, plantao);
+  const copy = await app.screen.copy(plantao, {});
+  expect(copy).toMatchObject({ title: 'Plantão novo', color, guests: 'colega@exemplo.com, outra@exemplo.com', emailReminders: [60], googleSource: undefined, googlePush: undefined });
+  expect((await app.entries()).some(entry => entry.id === copy.id)).toBe(false);
+
+  const edit = { title: 'Corrida', startTime: '18:00', endTime: '19:00' };
+  const drawn = (entry: Entry) => app.model.occurrences(entry, DateTime.fromISO('2035-03-01', { zone }), DateTime.fromISO('2035-04-01', { zone }))
+    .map(item => `${item.start.toFormat('dd HH:mm')} ${item.entry.title}`);
   await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#60a5fa', mode: 'silent', visible: true });
-  await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', zone, startTime: '10:00', endTime: '11:00', frequency: 'daily', until: '2035-03-09' });
-  await app.change(await app.find('Treino'), '2035-03-07', 'this');
-  const treino = await app.find('Treino');
-  const copy = duplicateEntry(occurrenceDraft(treino, recurringOccurrence(treino, '2035-03-06')), 'copia');
-  await app.screen.publish(copyToSave(copy, { ...copy, title: 'Cópia', calendarId: app.calendars[0].id, startTime: '15:00', endTime: '16:00' }), false);
-  await app.settled();
-  await app.sync.syncGoogleCalendars();
-  const days = ['06', '08', '09'].map(day => `2035-03-${day} 15:00 Cópia`);
-  expect(google.shows(me, '2035-03-01', '2035-04-01')).toEqual(days);
-  expect((await app.shows('2035-03-01', '2035-04-01')).filter(line => line.endsWith('Cópia'))).toEqual(days);
+  await app.screen.save({ ...app.model.freshEntry('yoga', 'casa', '2035-03-05'), title: 'Yoga', zone, startTime: '10:00', endTime: '11:00', frequency: 'daily', until: '2035-03-09' });
+  for (const id of [(await app.find('Treino')).id, 'yoga']) {
+    const read = async () => (await app.entries()).find(entry => entry.id === id)!;
+    const copied = async (day: string, scope: RecurringScope) => {
+      const series = await read();
+      await app.change(series, day, scope, edit);
+      const occurrence = recurringOccurrence(series, day);
+      return drawn(await app.screen.copy({ ...occurrenceDraft(series, occurrence), ...edit }, { change: { series, original: series, occurrence, scope, newId: `${id}-${day}` } }));
+    };
+    expect(await copied('2035-03-07', 'this')).toEqual(['07 18:00 Corrida']);
+    expect(await copied('2035-03-08', 'following')).toEqual(['08 18:00 Corrida', '09 18:00 Corrida']);
+    expect(await copied('2035-03-06', 'all')).toEqual(['06 18:00 Corrida', '07 18:00 Corrida']);
+  }
 });
 
 it('exclui a ocorrência à parte de uma série com uma mudança que ainda não foi enviada', async () => {
@@ -639,7 +703,7 @@ it('salva a série com o envio interrompido, uma ou duas vezes, sem trazer de vo
     // Opened as its editor opens it, on the first day and with no occurrence chosen.
     const publish = async (edit: Partial<Entry>) => {
       const entry = await kept();
-      await app.screen.publish({ ...entry, ...edit }, false, false, undefined, false, { series: entry, original: entry, scope: 'all', edited: { ...entry, ...edit } });
+      await app.screen.publishSeries({ series: entry, original: entry, scope: 'all', edited: { ...entry, ...edit } }, {});
     };
     if (again) {
       const back = google.fail('offline');
@@ -1043,10 +1107,16 @@ function androidAt(day: string, id: string, tomorrow = id) {
     dismissed.id ||= jobs.find(job => job.source === tomorrow && job.at === dismissed.at)!.id;
     const verdict = said[`${dismissed.source}@${dismissed.at}`];
     if (typeof verdict === 'object') Object.assign(dismissed, { id: verdict.id, source: verdict.source });
-    next = DateTime.fromMillis(jobs.find(job => !quiet.some(item => job.id === item.id && job.at === item.at))!.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
+    const first = jobs.find(job => !quiet.some(item => job.id === item.id && job.at === item.at));
+    next = first && DateTime.fromMillis(first.at, { zone }).toFormat('yyyy-MM-dd HH:mm');
   };
   const restoreDispensed = async (source: string) => { quiet = quiet.filter(item => item.source !== source); };
-  Object.assign(phone.alarms!, { replacePlan, restoreDispensed, heldRings: () => waits, dispensed: () => quiet, dismissals: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [] });
+  const silenced: typeof waits = [];
+  const dismissAlarm = async (source: string, at: number) => { silenced.push(...waits.filter(item => item.source === source && item.at === at)); waits = waits.filter(item => !silenced.includes(item)); return true; };
+  const undoDismissal = async (source: string, at: number) => { waits.push(...silenced.filter(item => item.source === source && item.at === at)); return true; };
+  const moveAlarm = async (source: string, original: number, at: number) => { waits = [...waits.filter(item => item.source !== source || item.original !== original), { source, original, at }]; return true; };
+  const dispenseAgain = async (source: string, at: number) => { if (!quiet.length) quiet = [Object.assign(dismissed, { source, at })]; return true; };
+  Object.assign(phone.alarms!, { replacePlan, restoreDispensed, dismissAlarm, undoDismissal, moveAlarm, dispenseAgain, heldRings: () => waits, dispensed: () => quiet, dismissals: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [] });
   return () => ({ snoozed: waits.map(item => item.source), dismissed: quiet[0]?.source, next });
 }
 
@@ -1173,6 +1243,98 @@ it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando
     await app.settled();
     vi.useRealTimers();
   }
+});
+
+it.each(['life', 'google'])('desfaz a mudança de uma série com a soneca e a dispensa, antes de ela ir ao Google (%s)', async place => {
+  const alarm = { mode: 'alarm' as const, alarmOffset: 30 };
+  // Another time loses today's snooze, the new part takes it along and the series on other days lets go of it.
+  // The last ones are dragged by two hours.
+  const changes: [RecurringScope, (Partial<Entry> | number)?][] = [['this', { startTime: '15:00', endTime: '16:00' }], ['following', { title: 'Natação' }],
+    ['all', { startDay: '2035-03-08', endDay: '2035-03-08' }], ['following'], ['all', 120], ['this', 120]];
+  for (const [scope, edit] of changes) {
+    if (place === 'google' && !edit) continue;
+    const what = `${place} ${scope} ${JSON.stringify(edit)}`;
+    phone.alarms = {};
+    const google = new FakeGoogle({ id: me });
+    if (place === 'google') google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
+    const app = await life(google);
+    if (place === 'life') {
+      await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+      await app.screen.save({ ...app.model.freshEntry('treino', 'casa', '2035-03-05'), title: 'Treino', startTime: '10:00', endTime: '11:00', zone, frequency: 'daily', ...alarm });
+    } else await app.screen.save({ ...await app.find('Treino'), ...alarm }, await app.find('Treino'));
+    // A day kept apart before it, which the series carries along.
+    await app.change(await app.find('Treino'), '2035-03-12', 'this', { title: 'Prova' });
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    const treino = await app.find('Treino');
+    const android = androidAt('2035-03-07', treino.id);
+    const { configureAlerts } = await import('../src/alarms/alarms');
+    await configureAlerts();
+    const [before, rings, sent] = [await app.entries(), android(), google.writes().length];
+    const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+    const occurrence = recurringOccurrence(treino, '2035-03-07')!;
+    if (typeof edit === 'number') await app.screen.moveTime({ entry: treino, day: '2035-03-07' }, edit * 60_000, scope, undefined, true, app.edits.moveSeries);
+    else await app.edits.changeSeries({ series: treino, original: treino, occurrence, scope,
+      ...(edit ? { edited: { ...occurrenceDraft(treino, occurrence), ...edit }, keepImportedRepeat: true, ...(scope === 'all' ? {} : { newId: 'nova' }) } : {}) }, treino);
+    await configureAlerts();
+    expect(await app.entries(), what).not.toEqual(before);
+    // A sync meanwhile sends nothing.
+    await app.sync.syncGoogleCalendars();
+    await app.said().undo!();
+    await configureAlerts();
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    const byId = (entries: Entry[]) => [...entries].sort((a, b) => a.id.localeCompare(b.id));
+    expect(byId(await app.entries()), what).toEqual(byId(before));
+    expect(android(), what).toEqual(rings);
+    expect(google.writes(), what).toHaveLength(sent);
+    vi.useRealTimers();
+  }
+});
+
+it('diz que a mudança da série já foi ao Google em vez de desfazer, e a série do Life que ia para lá volta inteira', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=5'));
+  const app = await life(google);
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const change = async (day: string, edit?: Partial<Entry>) => {
+    const treino = await app.find('Treino');
+    const occurrence = recurringOccurrence(treino, day)!;
+    await app.edits.changeSeries({ series: treino, original: treino, occurrence, scope: 'following', keepImportedRepeat: true,
+      ...(edit ? { edited: { ...occurrenceDraft(treino, occurrence), ...edit }, newId: day } : {}) }, treino);
+  };
+  await change('2035-03-08', { title: 'Natação' });
+  const { undo } = app.said();
+  // Out of the app, what waited goes.
+  expect(app.sync.releaseSending()).toBe(true);
+  await app.sync.sendQueuedGoogleCreation();
+  const there = ['05 10:00 Treino', '06 10:00 Treino', '07 10:00 Treino', '08 10:00 Natação', '09 10:00 Natação'].map(line => `2035-03-${line}`);
+  await undo!();
+  expect(app.said()).toEqual({ text: 'Já saiu para o Google Agenda e não volta por aqui.' });
+  await endsWith(app, google, there);
+  // Deleted there right away, with nothing to undo.
+  await change('2035-03-07');
+  expect(app.said()).toEqual({ text: 'Excluído também no Google Agenda. Isso não volta.' });
+  await endsWith(app, google, there.filter(line => !line.startsWith('2035-03-07')));
+  // A notice nobody let go of does not keep the change in the phone.
+  await change('2035-03-06', { title: 'Corrida' });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+  await app.sync.syncGoogleCalendars();
+  now.mockRestore();
+  expect(google.shows(me, '2035-03-01', '2035-04-01')).toContain('2035-03-06 10:00 Corrida');
+
+  await app.storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+  await app.screen.save({ ...app.model.freshEntry('ioga', 'casa', '2035-04-02'), title: 'Ioga', startTime: '10:00', endTime: '11:00', zone, frequency: 'weekly' });
+  await app.change(await app.find('Ioga'), '2035-04-09', 'this', { title: 'Alongamento' });
+  const [before, sent] = [await app.entries(), google.writes().length];
+  const ioga = await app.find('Ioga');
+  const edited = { ...ioga, calendarId: app.calendars.find(item => item.googleSource === me)!.id };
+  await app.edits.publish(edited, false, false, undefined, false, { series: ioga, original: ioga, scope: 'all', edited });
+  expect((await app.find('Ioga')).googlePending).toBeTruthy();
+  await app.said().undo!();
+  await app.settled();
+  expect(await app.entries()).toEqual(expect.arrayContaining(before));
+  expect([(await app.entries()).length, google.writes().length]).toEqual([before.length, sent]);
 });
 
 it('volta a ler o Google assim que ele aceita a conta de novo, sem repetir o acesso que ele cancelou antes da hora', async () => {

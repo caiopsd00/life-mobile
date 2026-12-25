@@ -3,7 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { readAccount } from '../account/auth';
 import { configureAlerts } from '../alarms/alarms';
 import { queue } from '../googleCalendar/access';
-import { syncGoogleCalendars } from '../googleCalendar/sync';
+import { releaseSending, syncGoogleCalendars } from '../googleCalendar/sync';
 import { dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from '../storage';
 import { attachmentsFolder, copiedProfile, hashOf, restorableChoices, sendBackup } from './backup';
 import { copyDatabase, type CopyManifest, type KeptCopy } from './copyFormat';
@@ -64,6 +64,8 @@ export async function restoreCopy(address: string, { name }: KeptCopy, say: (lab
     const unsent = await prepareRestored(manifest.counts, profile);
     // What the Life has to send now is in Google when the copy takes its place, and comes back from there.
     say('Atualizando com o Google…');
+    // Also a change to a series that still waits for its "Desfazer".
+    releaseSending();
     await syncGoogleCalendars().catch(() => undefined);
     // Nothing talks to Google meanwhile: an answer to what was there would be written over the copy.
     await queue(async () => {

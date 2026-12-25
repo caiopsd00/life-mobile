@@ -1,6 +1,6 @@
 import { randomUUID } from 'expo-crypto';
 import { DateTime } from 'luxon';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, ScrollView, TextInput, View } from 'react-native';
 import type { RemovedDecoration } from '../airDomo/panelApi';
 import { decorationCode } from '../airDomo/reservations';
@@ -24,7 +24,7 @@ import {
 } from '../googleCalendar/update';
 import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../model/guests';
 import { settleEdit } from '../model/edits';
-import { editImportedTiming } from '../model/icalSchedule';
+import { editImportedTiming, type RepeatValues } from '../model/icalSchedule';
 import {
   alarmPauseWindow, alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
@@ -41,15 +41,17 @@ import {
 } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
-import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, statusOrAlarms, switchAllDay } from './decisions';
+import { afterMove, type AllDayMemory, canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, openedDraft, type PutOff, putOffText, startingOn, startingScope, statusOrAlarms, switchAllDay } from './decisions';
 import { copyToSave } from './duplicateEntry';
 import { DescriptionLinks } from './DescriptionLinks';
+import { otherZoneText } from './eventZone';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog, StartOverDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
 import { repeatSummary, seriesLimit, seriesRepeat } from './repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
+import type { EntryChanges } from './editorDraft';
 import type { MovedEvent } from '../workspace/recordActions';
 
 const noGuests: ContactSuggestion[] = [];
@@ -58,11 +60,12 @@ const modalities: { id: Attendance; label: string }[] = [{ id: 'inPerson', label
 const visibilities = [{ id: 'default', label: 'Padrão' }, { id: 'private', label: 'Privado' }, { id: 'public', label: 'Público' }] as const;
 const responses = [{ id: 'accepted', label: 'Sim' }, { id: 'declined', label: 'Não' }, { id: 'tentative', label: 'Talvez' }] as const;
 const statusOptions = (Object.keys(eventStatuses) as EventStatus[]).map(id => ({ id, label: eventStatuses[id] }));
+const deletedText = 'Este compromisso foi excluído enquanto estava aberto aqui. Volte e confira.';
 const goneText = 'Este evento mudou de dia ou saiu da série enquanto estava aberto aqui. Volte à agenda e abra de novo.';
 
 type EntryEditorActions = {
-  /** `inPlace`: what changed, when it is only the status or the alarms and no new record comes of it. */
-  changeRecurring: (action: RecurringAction, inPlace?: Partial<Entry>) => Promise<void>;
+  /** `inPlace`: what changed, when it is only the status or the alarms and no new record comes of it. `movedFrom`: the Google agenda the series has just left. */
+  changeRecurring: (action: RecurringAction, inPlace?: Partial<Entry>, movedFrom?: string) => Promise<void>;
   save: (entry: Entry) => Promise<void>; createMeet: (id: string) => Promise<void>;
   /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
   publish: (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) => Promise<void>;
@@ -72,17 +75,19 @@ type EntryEditorActions = {
 };
 type DraftReview = { apply: (edit: ProposalEdit) => void; series?: Entry; occurrenceOnly?: boolean; keepImportedRepeat?: boolean };
 
-export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, defaults = builtInDefaults, rings, duplicate, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, proposal }: {
+export function EntryEditor({ original, parent, occurrence, occurrenceStatus, calendars, revision, existing, timelineDefault, initialAlarmId, defaults = builtInDefaults, rings, duplicate, save, publish, createMeet, cancelPublish, remove, moveCalendar, changeRecurring, close: closeEditor, review, resumed, keep, proposal }: {
   original: Entry; parent?: Entry; occurrence?: string; occurrenceStatus?: string; calendars: Calendar[]; revision: number; existing: boolean; timelineDefault?: boolean; initialAlarmId?: string;
   /** The general defaults: an agenda's own go over them. */
   defaults?: CreationDefaults;
   /** Moves the next ring of the saved alarm or rings it once more today; without them the buttons do not show. */
   rings?: Pick<AlarmActions, 'move' | 'ringAgain'>;
-  /** Opens a new, unsaved copy of what the editor shows; without it the button does not show. */
-  duplicate?: (draft: Entry) => void;
+  /** Prepares a new, unsaved copy of what the editor shows, or of what was just saved, and gives how to open it; without it the button does not show. */
+  duplicate?: (shown: Entry, saved?: { change?: RecurringAction }) => Promise<() => void>;
   close: () => void;
   /** One step of a review: only the chosen fields show; `alarmId` narrows it to one alarm of the commitment. */
   review?: { fields: ReadonlySet<ReviewField>; alarmId?: string; skip: () => void };
+  /** What was left unsaved when Android closed the app, to go on from it; `keep` is told what there is to go on from. */
+  resumed?: EntryChanges; keep?: (changes?: EntryChanges) => void;
 } & (EntryEditorActions & { proposal?: never } | Partial<Record<keyof EntryEditorActions, never>> & { proposal: DraftReview })) {
   const t = useTheme();
   const managed = !!(original.googleSource || original.googlePending);
@@ -96,16 +101,23 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   // A Google series asks the same question Google Agenda asks: this event, this and following, or all events.
   const scoped = !proposal && existing && (!managed || !!series.googleSource && !!calendars.find(c => c.id === series.calendarId)?.googleWritable && !original.googlePending) && !strandedInGoogle
     && !series.googlePending && series.kind !== 'alarm' && repeats(series);
+  // One left only in the Life goes to Google whole when saved, but deleting asks about its days as in any other series.
+  const strandedSeries = strandedInGoogle && repeats(series);
   // The occurrence of that day also when the series now happens at another time.
-  const selected = useMemo(() => scoped && !parent ? recurringOccurrence(original, occurrence, occurrenceStatus) ?? recurringOccurrence(original, occurrence) : undefined,
-    [scoped, parent, original, occurrence, occurrenceStatus]);
+  const reached = useMemo(() => (scoped || strandedSeries) && !parent ? recurringOccurrence(original, occurrence, occurrenceStatus) ?? recurringOccurrence(original, occurrence) : undefined,
+    [scoped, strandedSeries, parent, original, occurrence, occurrenceStatus]);
+  const selected = scoped ? reached : undefined;
   const statusKey = selected ? occurrenceStatusKey(selected) : occurrenceStatus;
   const opened = useMemo(() => openedDraft(original, selected, parent), [original, selected, parent]);
-  const [initial, setInitial] = useState(opened);
-  const [edited, set] = useState(opened);
-  const [placed, setPlaced] = useState(!!selected);
+  const [initial, setInitial] = useState(resumed?.initial ?? opened);
+  const [edited, set] = useState(resumed?.edited ?? opened);
+  const [placed, setPlaced] = useState(resumed?.placed || !!selected);
   // The series no longer happens on the day that was opened: the draft stays as it is, and only opening it again can tell what it changes.
   const gone = placed && !parent && !selected;
+  // Deleted elsewhere, as by a sync: saving would create it again.
+  const existed = useRef(existing);
+  if (existing) existed.current = true;
+  const deleted = existed.current && !existing;
   // What changes in the record while it is open (a sync, or the occurrence, which can arrive after the first render) shows in
   // every field the user has not touched, so saving does not take it back.
   if (opened !== initial && !gone) {
@@ -116,22 +128,47 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const [error, setError] = useState<string>(); const [busy, setBusy] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [expandedAlarm, setExpandedAlarm] = useState<string | null>(() => initialAlarmId ?? eventAlarms(original)[0].id);
-  const [addMeet, setAddMeet] = useState(false);
-  const [guestQuery, setGuestQuery] = useState('');
+  const [addMeet, setAddMeet] = useState(resumed?.addMeet ?? false);
+  const [guestQuery, setGuestQuery] = useState(resumed?.guestQuery ?? '');
   const [prompt, setPrompt] = useState<'interrupt' | 'delete' | 'decoration' | 'undo'>();
   const [removingAlarm, setRemovingAlarm] = useState(false);
   // In a review, the alarm's own switch: turned off there, it stays off whatever else changes.
-  const [switchedOff, setSwitchedOff] = useState(false);
+  const [switchedOff, setSwitchedOff] = useState(resumed?.switchedOff ?? false);
   // Google Agenda's question before a change reaches the guests: send them an e-mail or not.
   const [notifyPrompt, setNotifyPrompt] = useState<{ action: 'save' | 'delete'; run: (notify: boolean) => void; occurrences?: number }>();
-  const [notificationsTouched, setNotificationsTouched] = useState(false);
+  const [notificationsTouched, setNotificationsTouched] = useState(resumed?.notificationsTouched ?? false);
   const [inviteConfirmation, setInviteConfirmation] = useState<{ entry: Entry; sender: string; calendar: string; emails: string[] }>();
-  const [keepImportedRepeat, setKeepImportedRepeat] = useState(proposal?.keepImportedRepeat ?? !!series.icalSeries);
+  const [keepImportedRepeat, setKeepImportedRepeat] = useState(resumed?.keepImportedRepeat ?? proposal?.keepImportedRepeat ?? !!series.icalSeries);
   const [confirmation, setConfirmation] = useState<{ action: 'save' | 'delete'; scope: RecurringScope; entry?: Entry; untilDay?: string }>();
   const [startOver, setStartOver] = useState<{ days: number; run: () => void }>();
-  const { leave: close, dialog: discardDialog } = useUnsavedChanges({ saving: busy, close: closeEditor,
-    what: original.kind === 'alarm' ? 'despertador' : 'compromisso',
-    changed: () => changedByUser(edited, initial) || !!guestQuery.trim() });
+  const [putOff, setPutOff] = useState<PutOff | undefined>(resumed?.putOff);
+  const changed = () => changedByUser(edited, initial) || !!guestQuery.trim();
+  const keeper = useRef(keep);
+  keeper.current = keep;
+  useEffect(() => {
+    keeper.current?.(changed() && !deleted ? { initial, edited, placed, guestQuery, keepImportedRepeat, addMeet, notificationsTouched, switchedOff, putOff } : undefined);
+  }, [initial, edited, placed, guestQuery, keepImportedRepeat, addMeet, notificationsTouched, switchedOff, putOff, deleted]);
+  // Closed for whatever reason (saved, discarded, deleted), there is nothing to go on from.
+  useEffect(() => () => keeper.current?.(), []);
+  const { leave: close, leaveFor, dialog: discardDialog } = useUnsavedChanges({ saving: busy, close: closeEditor, changed,
+    what: original.kind === 'alarm' ? 'despertador' : 'compromisso' });
+  // "Duplicar" saves what changed first, by the same way as "Salvar", with every question it asks on the way.
+  const copying = useRef(false);
+  const openCopy = async (shown: Entry, saved?: { change?: RecurringAction }) => {
+    setBusy(true); setError(undefined);
+    try { leaveFor(await duplicate?.(shown, saved)); }
+    catch { setError(`${saved ? 'As mudanças foram salvas, mas não' : 'Não'} foi possível abrir a cópia. Tente de novo.`); }
+    finally { setBusy(false); }
+  };
+  const afterSaving = async (entry?: Entry, change?: RecurringAction) => {
+    if (copying.current && entry) await openCopy(entry, { change });
+    else close();
+  };
+  const press = (action: 'save' | 'copy') => {
+    copying.current = action === 'copy';
+    if (copying.current && !changed() && sameRule && !(canPublishMeet && addMeet)) void openCopy(draft);
+    else void submit(draft, canPublish);
+  };
   const newOutOfOffice = !proposal && !existing && edited.kind === 'away';
   const outOfOfficeCalendar = edited.kind === 'away' ? preferredOutOfOfficeCalendar(calendars) : undefined;
   const homeCalendar = calendars.find(c => c.id === original.calendarId);
@@ -217,6 +254,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const offAlarm = savedAlarm && !snooze && (!original.enabled || nextRing === undefined && !isAlarmPaused(alarmPauseWindow(original, original.zone), +alarmNow));
   const reviewedOn = isAlarm ? withAlarmsOn(draft).enabled : eventAlarms(withAlarmsOn(draft)).find(alarm => alarm.id === reviewed?.id)?.alarmEnabled !== false;
   const attendance = attendanceFor(draft);
+  const zoneText = useMemo(() => otherZoneText({ startDay: draft.startDay, endDay: draft.endDay, startTime: draft.startTime, endTime: draft.endTime, zone: draft.zone, allDay: draft.allDay }),
+    [draft.startDay, draft.endDay, draft.startTime, draft.endTime, draft.zone, draft.allDay]);
   const goesToGoogle = !proposal && existing && leavesLife(original, calendar);
   const awayForGoogle = draft.kind === 'away' && (newOutOfOffice || goesToGoogle) && !!calendar?.googleSource;
   const canPublish = !proposal && (!existing || goesToGoogle) && (draft.kind === 'event' && !!calendar?.googleWritable ||
@@ -231,7 +270,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const setEmails = (minutes: number[]) => update('emailReminders', [...new Set(minutes)]);
   const setOffsets = (minutes: number[]) => update('offsets', [...new Set(minutes)]);
   // Answering an invitation saves at once, as in Google Agenda; a series asks which events the answer is for.
-  const answer = (status: GoogleResponse) => void submit({ ...draft, googleResponse: { status, comment: response?.comment, email: self?.email } });
+  const answer = (status: GoogleResponse) => {
+    copying.current = false;
+    void submit({ ...draft, googleResponse: { status, comment: response?.comment, email: self?.email } });
+  };
   const canAddMeet = !proposal && !editBlock && draft.kind === 'event' && !!draft.googleEventId && !!calendar?.googleMeetSupported;
   const meetLink = /^https:\/\/meet\.google\.com\//i.test(draft.meeting.trim()) ? draft.meeting.trim() : '';
   const requestMeet = async () => {
@@ -250,10 +292,11 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     if (alert === 'notification') setNotificationsTouched(true);
     set(d => ({ ...changeEntryAlert(d, calendar, alert, value), ...(d.googleSource && alert === 'notification' ? { googleAlertOverride: !googleWrite } : {}) }));
   };
-  const allDayOffsets = useRef<AllDayOffsets>(undefined);
+  const allDayMemory = useRef<AllDayMemory>({ timed: !opened.allDay });
   const changeAllDay = (allDay: boolean) => {
-    const { entry, kept } = switchAllDay(edited, allDay, googleBound && entryAlerts(edited, calendar).notification, allDayOffsets.current);
-    allDayOffsets.current = kept;
+    const { entry, memory } = switchAllDay(edited, allDay, { counted: googleBound && entryAlerts(edited, calendar).notification,
+      minutes: calendarDefaults(defaults, calendar).event.duration }, allDayMemory.current);
+    allDayMemory.current = memory;
     set(entry);
   };
   // A commitment still being created takes the defaults of the agenda chosen for it.
@@ -287,10 +330,18 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         : { ...d, kind, calendarId: d.calendarId ?? original.calendarId };
     });
   };
-  const startDate = (startDay: string) => set(d => {
-    const days = Math.round(DateTime.fromISO(d.endDay, { zone: 'UTC' }).diff(DateTime.fromISO(d.startDay, { zone: 'UTC' }), 'days').days);
-    return { ...d, startDay, endDay: dayKey(DateTime.fromISO(startDay, { zone: 'UTC' }).plus({ days: Math.max(0, days) })) };
-  });
+  // What the Assistant changes in a saved series is placed by the series itself, once its reach is chosen.
+  const placedLater = !!proposal && existing && repeats(series);
+  const place = (placed: ReturnType<typeof changeRule>) => { setPutOff(placed.putOff); set(placed.entry); };
+  // A saved series keeps its rule and goes along with its days, unless the rule is being changed too.
+  const startDate = (startDay: string) => place(!isAlarm && !placedLater && (!existing || changesRepeat())
+    ? changeStart(edited, startDay) : { entry: startingOn(edited, startDay) });
+  const changeRepeat = (values: RepeatValues | 'imported') => {
+    setKeepImportedRepeat(values === 'imported');
+    if (values !== 'imported' && !placedLater) { place(changeRule(edited, values, putOff)); return; }
+    const { frequency, interval, weekdays, until, count, monthlyWeek } = values === 'imported' ? series : values;
+    place({ entry: { ...onChosenDay(edited, putOff), frequency, interval, weekdays, until, count, monthlyWeek } });
+  };
   const startTime = (v: string) => set(d => {
     const previousStart = DateTime.fromISO(`${d.startDay}T${d.startTime}`, { zone: d.zone });
     const previousEnd = DateTime.fromISO(`${d.endDay}T${d.endTime}`, { zone: d.zone });
@@ -304,7 +355,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     if (review && !guestQuery.trim() && sameRule && !changedByUser(edited, initial)) { review.skip(); return; }
     // An alarm opened and saved as it was stays as it was, also off.
     if (savedAlarm) { close(); return; }
-    if (gone) { setError(goneText); return; }
+    if (gone || deleted) { setError(deleted ? deletedText : goneText); return; }
     const entry = withAlarmsOn(asked);
     const pendingGuests = (!managed || guestsEditable) && entry.kind === 'event' ? guestEmails(guestQuery) : [];
     if (pendingGuests.some(email => !isGuestEmail(email))) { setError('Informe um e-mail válido ou selecione um contato.'); return; }
@@ -327,6 +378,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const unassigned = existing && original.calendarId === null && normalized.calendarId === null;
     if (invalid || (!isAlarm && !calendar && !unassigned)) { setError(invalid || 'Selecione uma agenda.'); return; }
     if (awayBlocked) { setError(awayBlocked); return; }
+    if (!proposal && !existing && calendar && !canCreateIn(calendar)) { setError('Esta agenda é só para leitura. Escolha outra agenda.'); return; }
     if (proposal) {
       try {
         const entry = reviewedProposal(original, { entry: normalized, keepImportedRepeat }, proposal.occurrenceOnly);
@@ -368,8 +420,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       // A new agenda first: the other changes then go to the event where it now is. A series goes with the days moved or deleted in it.
       if (moving && adjusted.calendarId) await moveCalendar?.(original.id, adjusted.calendarId, !!adjusted.googleNotify);
       await (send ? publish?.(adjusted, canPublishMeet && addMeet, !!invite?.sender || !!invite?.quiet, invite?.sender, invite?.quiet,
-        scoped || strandedInGoogle && !parent && repeats(original) ? { series, original, occurrence: selected, scope: 'all', edited: adjusted, keepImportedRepeat } : undefined) : save?.(adjusted));
-      close();
+        scoped || strandedSeries && !parent ? { series, original, occurrence: selected, scope: 'all', edited: onChosenDay(adjusted, putOff), keepImportedRepeat } : undefined) : save?.(adjusted));
+      await afterSaving(adjusted);
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   const statusOnly = () => {
@@ -387,7 +439,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     if (!entry || !series.googleSource) return false;
     try { return !editReachesGoogle(baseline, entry, true); } catch { return false; }
   };
-  const reviewScope = (entry?: Entry): RecurringScope => wholeSeriesOnly(entry) || !isOrganizer || !(selected || parent) ? 'all' : 'following';
+  const reviewScope = (entry?: Entry): RecurringScope => wholeSeriesOnly(entry) || !isOrganizer || !(reached || parent) ? 'all' : 'following';
   const applyRecurring = async (choice = confirmation, notify?: boolean, sure = false) => {
     if (!choice) return;
     const { scope, entry, action } = choice;
@@ -399,7 +451,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       setError(`A repetição não muda só ${scope === 'this' ? 'neste evento' : 'até uma data'}. Escolha Este e os eventos seguintes ou Todos os eventos.`);
       return;
     }
-    const change: RecurringAction = { series, original, occurrence: selected, scope, keepImportedRepeat, edited: entry };
+    const change: RecurringAction = { series, original, occurrence: reached, scope, keepImportedRepeat,
+      // The series itself finds its first day: counted from the one a rule put off, its other days would move too.
+      edited: entry && scope === 'all' ? onChosenDay(entry, putOff) : entry };
     if (action === 'save' && !sure && series.googleSource) {
       setBusy(true);
       try {
@@ -414,18 +468,18 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }
     setBusy(true);
     try {
-      const complete: RecurringAction = { ...change, edited: entry && notify !== undefined ? { ...entry, googleNotify: notify } : entry,
+      const complete: RecurringAction = { ...change, edited: change.edited && notify !== undefined ? { ...change.edited, googleNotify: notify } : change.edited,
         newId: entry && scope !== 'all' ? randomUUID() : undefined, ...(action === 'delete' && notify ? { notify } : {}),
         ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) };
       // A series of the Life moves with the change itself; one of Google moves first, and the change goes to where it now is.
       const moved = movingSeries && managed && entry.calendarId ? await moveCalendar?.(series.id, entry.calendarId, !!notify, original.recurrenceId) : undefined;
-      await changeRecurring?.(moved ? afterMove(complete, moved) : complete, entry && inPlace(entry, scope));
-      close();
+      await changeRecurring?.(moved ? afterMove(complete, moved) : complete, entry && inPlace(entry, scope), moved && original.calendarId || undefined);
+      await afterSaving(entry, complete);
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   // How many occurrences the series draws through the chosen day, with the opened one; the others already kept apart come on top.
   const rangeCount = (choice: NonNullable<typeof confirmation>) => {
-    try { return recurringRange({ series, original, occurrence: selected, scope: 'until', untilDay: choice.untilDay }, parent ? [original] : []).length; }
+    try { return recurringRange({ series, original, occurrence: reached, scope: 'until', untilDay: choice.untilDay }, parent ? [original] : []).length; }
     catch { return 0; }
   };
   const changesRepeat = () => !sameRule || (['frequency', 'interval', 'weekdays', 'until', 'count', 'monthlyWeek'] as const).some(key => JSON.stringify(edited[key]) !== JSON.stringify(initial[key]));
@@ -437,11 +491,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   /** The reservation of the decoration this commitment is, when the whole of it is what would be deleted. */
   const decoration = oneAlarm ? undefined : decorationCode(original);
   const deleteRecord = () => {
+    copying.current = false;
     setError(gone ? goneText : undefined);
     if (gone) return;
-    if (scoped) {
+    if (scoped || strandedSeries && !oneAlarm) {
       const entry = oneAlarm ? alarmRemoved() : undefined;
-      setConfirmation({ action: 'delete', scope: review ? reviewScope(entry) : selected || parent ? 'this' : 'all', entry });
+      setConfirmation({ action: 'delete', scope: review ? reviewScope(entry) : reached || parent ? 'this' : 'all', entry });
       return;
     }
     if (review && isAlarm && repeats(original)) { setRemovingAlarm(true); return; }
@@ -463,6 +518,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const secondaryAction = draft.googlePending ? <Button title="Interromper envio" variant="secondary" disabled={busy} onPress={() => setPrompt('interrupt')} />
     : existing && (!managed || googleWrite) ? <Button variant="danger" title="Excluir" disabled={busy} onPress={deleteRecord} /> : null;
 
+  const putOffNote = putOff?.to === draft.startDay && <Txt size={13} color={t.accent}>{putOffText(putOff)}</Txt>;
+
   return <View style={s.screen}><ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
     {review && !(isEvent && fieldsLocked) ? null : draft.googlePending ? <Section title="Envio ao Google pendente">
       <Txt muted size={13}>{draft.googlePending.problem || 'O compromisso já está no Life e será enviado quando houver conexão e permissão.'}</Txt>
@@ -481,7 +538,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         set(d => setAlarmActive(d, reviewed ?? eventAlarms(d)[0], active));
       }} />
     </Card>}
-    {isEvent && shows('title') && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!fieldsLocked} onChangeText={v => update('title', v)} maxLength={140} />}
+    {isEvent && shows('title') && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!fieldsLocked} onChangeText={v => update('title', v)} maxLength={140}
+      autoFocus={!existing && !proposal && !original.title} />}
     {isEvent && shows('calendar') && <Section title="Agenda">
       <CalendarPicker calendars={pickerCalendars} selected={draft.calendarId} allowUnassigned={existing && original.calendarId === null}
         readOnly={managed && !canMove || outOfOfficeFixed} change={changeCalendar} />
@@ -500,12 +558,6 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
           : 'Conecte a conta de trabalho e autorize o envio pela agenda principal.'}
         onChange={v => update('awayDeclineNew', v)} />}
     </Section>}
-    {isEvent && shows('status') && <Section title={statusKey ? 'Status desta ocorrência' : 'Status'}>
-      <ChoiceField label="Status" icon="flag-outline" value={eventStatus(draft, statusKey)} options={statusOptions}
-        change={status => set(current => statusKey
-          ? { ...current, occurrenceStatuses: { ...current.occurrenceStatuses, [statusKey]: status } }
-          : { ...current, status })} />
-    </Section>}
     {oneAlarm || !shows('schedule') ? null : isAlarm ? <>
       <TimeField hero label="Horário do despertador" value={draft.startTime} change={startTime} />
       {proposal && <View style={s.row}><DateField label="Data inicial" value={draft.startDay} change={startDate} /></View>}
@@ -514,6 +566,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       : <><Toggle label="Dia inteiro" value={draft.allDay} onChange={changeAllDay} />
         <View style={s.row}><DateField label="Início" value={draft.startDay} change={startDate} />{!draft.allDay && <TimeField label="Hora inicial" value={draft.startTime} change={startTime} />}</View>
         <View style={s.row}><DateField label={draft.allDay ? 'Último dia' : 'Término'} value={draft.endDay} change={v => update('endDay', v)} />{!draft.allDay && <TimeField label="Hora final" value={draft.endTime} change={v => update('endTime', v)} />}</View></>}
+      {putOffNote}
+      {!!zoneText && <Txt size={13} muted>{zoneText}</Txt>}
     </Section>}
     {oneAlarm || !shows('repeat') ? null : isAlarm ? <>
       <WeekdayCircles selected={standaloneWeekdays(draft)} toggle={toggleWeekday} />
@@ -536,13 +590,16 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <View style={s.screen}><Txt muted>{draft.icalParentId ? `Ocorrência de uma série · ${seriesRepeatText}` : draft.icalSeries ? seriesRepeatText
           : repeatSummary(draft, draft.startDay)}</Txt></View>
       </View> :
-        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, limit: seriesLimit(series), rule: seriesRule } : false} change={values => {
-          setKeepImportedRepeat(values === 'imported');
-          set(d => ({ ...d, ...(values === 'imported' ? { frequency: series.frequency, interval: series.interval, weekdays: series.weekdays, until: series.until,
-            count: series.count, monthlyWeek: series.monthlyWeek } : values) }));
-        }} />}
+        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, limit: seriesLimit(series), rule: seriesRule } : false} change={changeRepeat} />}
+      {!shows('schedule') && putOffNote}
       {!managed && series.icalSeries && !keepImportedRepeat && <Txt muted size={12}>A nova regra substitui a repetição importada. As ocorrências já alteradas ficam como compromissos avulsos.</Txt>}
       {googleWrite && series.icalSeries && !keepImportedRepeat && <Txt muted size={12}>A nova regra substitui a repetição da série no Google Agenda.</Txt>}
+    </Section>}
+    {isEvent && shows('status') && <Section title={statusKey ? 'Status desta ocorrência' : 'Status'}>
+      <ChoiceField label="Status" icon="flag-outline" value={eventStatus(draft, statusKey)} options={statusOptions}
+        change={status => set(current => statusKey
+          ? { ...current, occurrenceStatuses: { ...current.occurrenceStatuses, [statusKey]: status } }
+          : { ...current, status })} />
     </Section>}
     {oneAlarm ? reviewed && <AlarmControls entry={draft} alarm={reviewed} change={editAlarm} fields={review.fields} />
     : isAlarm ? <AlarmControls entry={draft} alarm={eventAlarms(draft)[0]} standalone change={editAlarm} fields={alarmFields} nameRow={shows('title') &&
@@ -671,9 +728,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     </View> : <>
       <View style={s.wrap}>
         {secondaryAction}
-        {existing && duplicate && !draft.googlePending && <Button title="Duplicar" icon="copy-outline" variant="secondary" disabled={busy} onPress={() => duplicate(draft)} />}
+        {existing && duplicate && canDuplicate(draft, calendar) && <Button title="Duplicar" icon="copy-outline" variant="secondary" disabled={busy} onPress={() => press('copy')} />}
         <Button title={fieldsLocked ? 'Salvar preferências' : 'Salvar'} icon={canPublish ? 'cloud-upload-outline' : 'checkmark'} busy={busy}
-          style={{ flexGrow: 1 }} onPress={() => void submit(draft, canPublish)} />
+          style={{ flexGrow: 1 }} onPress={() => press('save')} />
       </View>
     </>}
   </FormActions>
@@ -709,16 +766,16 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     }} />}
   {startOver && <StartOverDialog days={startOver.days} move={startOver.run} close={() => setStartOver(undefined)} />}
   {confirmation && <RecurringScopeDialog deleting={confirmation.action === 'delete'} what={oneAlarm ? 'despertador' : 'evento'}
-    date={selected || parent ? occurrenceDraft(original, selected).startDay : undefined}
+    date={reached || parent ? occurrenceDraft(original, reached).startDay : undefined}
     notes={[...(confirmation.action === 'delete' && managed && !confirmation.entry ? ['Também exclui no Google Agenda.'] : []),
       ...(!moving && wholeSeriesOnly(confirmation.entry) ? [parent && !review ? 'Esta mudança fica só no Life. Vale para este evento ou para a série inteira.'
         : 'Esta mudança fica só no Life e, numa série do Google, vale para todos os eventos.'] : [])]}
     choice={confirmation} change={choice => setConfirmation({ ...confirmation, ...choice })}
-    options={{ rangeFirst: !!review, shows: id => id === 'all' || !!(selected || parent) && !(review && id === 'this')
+    options={{ rangeFirst: !!review, shows: id => id === 'all' || !!(reached || parent) && !(review && id === 'this')
       && (id === 'this' && !!parent || !wholeSeriesOnly(confirmation.entry)) && (id !== 'following' || isOrganizer)
       // As in Google Agenda, one event does not have a repetition of its own.
       && !(confirmation.action === 'save' && id !== 'following' && changesRepeat()) }}
-    firstDay={() => occurrenceDraft(original, selected, parent).startDay} countUntil={() => rangeCount(confirmation)} google={managed}
+    firstDay={() => occurrenceDraft(original, reached, parent).startDay} countUntil={() => rangeCount(confirmation)} google={managed}
     confirm={() => void applyRecurring(confirmation)} close={() => setConfirmation(undefined)} />}
   </View>;
 }

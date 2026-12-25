@@ -9,7 +9,7 @@ export function useAlarmNotice() {
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => notify(undefined), notice.undo ? 8500 : 5500);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); notice.leave?.(); };
   }, [notice]);
   return [notice, notify] as const;
 }

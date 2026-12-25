@@ -14,7 +14,6 @@ import { matchesAlarmSelection } from './agenda/agendaSelection';
 import { CalendarEditor } from './calendars/CalendarEditor';
 import { EntryEditor } from './editor/Editor';
 import { EventAlarmEditor } from './alarms/EventAlarmEditor';
-import { duplicateEntry } from './editor/duplicateEntry';
 import type { MoveEvent } from './agenda/useMoveFlow';
 import { editorBack } from './editor/editorBack';
 import { Avatar, ProfilePhotoButton } from './account/ProfileAvatar';
@@ -23,17 +22,16 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { alarms, loadAlarm, restoreSavedAlarms, samePlannedAlarm } from './alarms/alarms';
+import { alarms, loadAlarm, samePlannedAlarm } from './alarms/alarms';
 import * as auth from './account/auth';
 import {
-  colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
+  colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm,
 } from './model';
 import * as db from './storage';
 import { errorMessage } from './shared/text';
 import { screenWatched } from './shared/uiSlice';
 import { useLocalQuery } from './shared/useLocalQuery';
 import { alarmActions } from './alarms/alarmActions';
-import { willRing } from './alarms/alarmEdits';
 import { quickAlarm } from './alarms/quickAlarm';
 import { waitLabel } from './alarms/alarmLabels';
 import { useUnseenAnswer } from './assistant/liveAnswers';
@@ -44,6 +42,9 @@ import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
 import { ScreenBoundary } from './workspace/ScreenBoundary';
 import { recordActions } from './workspace/recordActions';
+import type { EditorDraft, EntryChanges } from './editor/editorDraft';
+import { useEditorDraft } from './editor/useEditorDraft';
+import { recordEdits } from './workspace/recordEdits';
 import { shiftEntry } from './model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
 import { useAlertPlan } from './workspace/useAlertPlan';
@@ -74,9 +75,9 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
 const initialPage = primary[0];
 /** One alarm of a commitment, open on its own. */
-type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string };
+type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string; resumed?: EventAlarm };
 type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
-  | { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean;
+  | { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean; resumed?: EntryChanges;
     /** The alarm whose link opened this commitment; going back returns to it. */
     from?: EventAlarmState };
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
@@ -265,6 +266,9 @@ function Workspace({ account, accountChanged, leave }: {
   }, [refresh, followToday, resendPlan, openTappedAlarm]);
 
   const covered = !!(review.session || editor);
+  const draftLost = useCallback(() => notifyAlarm({ text: 'O que você estava editando não existe mais.' }), [notifyAlarm]);
+  const draft = useEditorDraft({ profile: account.id, covered, lost: draftLost,
+    resume: useCallback(({ existing: _existing, changes, ...open }: EditorDraft) => setEditor({ ...open, resumed: changes } as EditorState), []) });
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
   // Under an editor the page keeps its height: shrinking with the keyboard would move its scroll.
   const [pageHeight, setPageHeight] = useState<number>();
@@ -305,7 +309,12 @@ function Workspace({ account, accountChanged, leave }: {
   }, [editor, context.value, calendars]);
   // The commitment, opened from this alarm, was deleted or lost the alarm: there is nothing to go back to but the list.
   const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
-  useEffect(() => { if (eventAlarmGone) setEditor(undefined); }, [eventAlarmGone]);
+  useEffect(() => {
+    if (!eventAlarmGone) return;
+    // Its editor did not open, so nothing else lets go of the draft that would be offered again.
+    if (editor.resumed) { draft.keep?.(); draftLost(); }
+    setEditor(undefined);
+  }, [eventAlarmGone]);
 
   const queueChanged = () => setAlarmQueueRevision(value => value + 1);
   const write = async (job: () => Promise<unknown>) => {
@@ -316,13 +325,11 @@ function Workspace({ account, accountChanged, leave }: {
   };
   const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued });
-  /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
+  /** A commitment dragged to another time or day, with "Desfazer". */
   const moveWithUndo: MoveEvent = async (item, shift, scope, notify, sure) => {
     if (scope) {
-      const days = await records.moveTime(item, shift, scope, notify, sure);
-      if (typeof days === 'number') return days;
-      notifyAlarm({ text: 'Compromisso movido' });
-      return;
+      const days = await records.moveTime(item, shift, scope, notify, sure, edits.moveSeries);
+      return typeof days === 'number' ? days : undefined;
     }
     let moved: Awaited<ReturnType<typeof records.moveTime>>;
     const bringRingsBack = await alarmListActions.editingRings([{ before: item.entry, after: shiftEntry(item.entry, shift) }],
@@ -345,6 +352,7 @@ function Workspace({ account, accountChanged, leave }: {
     };
   };
   const alarmListActions = alarmActions({ write, calendars: calendars ?? [], notify: notifyAlarm, queueChanged });
+  const edits = recordEdits({ write, records, alarmActions: alarmListActions, notify: notifyAlarm, leaving: draft.leaving });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
   const changeDisplay = (change: (current: DisplaySettings) => DisplaySettings) => {
@@ -426,7 +434,9 @@ function Workspace({ account, accountChanged, leave }: {
     if (editor.type === 'alarm') {
       if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
       return <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
-        actions={alarmListActions}
+        actions={{ ...alarmListActions, edit: (...args) => draft.leaving(() => alarmListActions.edit(...args)), remove: cards => draft.leaving(() => alarmListActions.remove(cards)) }}
+        resumed={editor.resumed}
+        keep={draft.keep && (changes => draft.keep!(changes && { type: 'alarm', existing: true, value: eventAlarm.entry, alarmId: editor.alarmId, changes }))}
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
@@ -435,53 +445,24 @@ function Workspace({ account, accountChanged, leave }: {
     const parent = context.value?.parent;
     return <EntryEditor key={editor.value.id} defaults={defaults} original={current} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
-      duplicate={draft => setEditor({ type: 'entry', value: duplicateEntry(draft, randomUUID()) })}
+      duplicate={async (shown, saved) => {
+        const value = await records.copy(shown, saved);
+        return () => setEditor({ type: 'entry', value });
+      }}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
-      rings={alarmListActions}
-      changeRecurring={async (action, inPlace) => {
-        if (inPlace) {
-          const { status: _status, occurrenceStatuses: _statuses, ...ofSeries } = inPlace;
-          const series = action.scope === 'all' ? await db.loadSeries(action.series.id) : [current];
-          const bringRingsBack = await alarmListActions.editingRings(series.map(before => ({ before, after: { ...before, ...(before.id === current.id ? inPlace : ofSeries) } })),
-            wake => records.changeSeries(action, wake));
-          leftTimeline(current, action.edited, editor.occurrenceStatus);
-          const changed = new Map((await db.loadSeries(action.series.id)).map(entry => [entry.id, entry]));
-          notifyAlarm({ text: 'Compromisso alterado', undo: async () => {
-            await write(() => db.undoEntries(series.flatMap(before => changed.has(before.id) ? [{ before, after: changed.get(before.id) }] : [])));
-            await bringRingsBack();
-          } });
-          return;
-        }
-        await records.changeSeries(action, () => restoreSavedAlarms(action.original, action.edited, [action.original.id, action.series.id]));
-        // The "Desfazer" of the change before would bring back only the series, not the part that now goes on from it.
-        notifyAlarm(undefined);
+      rings={alarmListActions} resumed={editor.resumed}
+      keep={draft.keep && (changes => draft.keep!(changes && { type: 'entry', existing: !!context.value?.entry || !!editor.alreadySaved, value: current,
+        occurrence: editor.occurrence, occurrenceStatus: editor.occurrenceStatus, alarmId: editor.alarmId, changes }))}
+      changeRecurring={async (action, inPlace, movedFrom) => {
+        await edits.changeSeries(action, current, inPlace, movedFrom);
         leftTimeline(current, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
-        const before = context.value?.entry ?? (editor.alreadySaved ? editor.value : undefined);
-        const alarm = e.kind === 'alarm';
-        const rings = (entry: Entry) => willRing(entry, eventAlarms(entry)[0]);
-        const switchedOn = alarm && !rings(current) && rings(e);
-        const bringRingsBack = await alarmListActions.editingRings([{ before: current, after: e }], wake => write(async () => {
-          await records.save(e, current);
-          await wake();
-        }));
+        await edits.save(e, current, !!context.value?.entry || !!editor.alreadySaved);
         leftTimeline(current, e, editor.occurrenceStatus);
-        // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-        if (before) notifyAlarm({ text: alarm ? `Despertador alterado${switchedOn ? ' e ligado' : ''}` : 'Compromisso alterado', undo: async () => {
-          const callGone = !alarm && await records.undoEdit(before, e);
-          if (alarm) await write(() => records.save(before, e));
-          await bringRingsBack();
-          if (callGone) notifyAlarm({ text: 'Desfeito. Só a videochamada não volta.' });
-        } });
-        else if (alarm) notifyAlarm({ text: 'Alarme salvo', undo: () => write(() => db.deleteEntry(e.id)) });
       }}
-      remove={async (_id, notify, decoration) => {
-        if (current.kind === 'alarm') { await alarmListActions.remove([{ entry: current, alarm: eventAlarms(current)[0] }]); return; }
-        await records.remove(current, notify, decoration);
-        if (decoration) notifyAlarm({ text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
-      }}
-      publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
+      remove={(_id, notify, decoration) => edits.remove(current, notify, decoration)}
+      publish={edits.publish} createMeet={records.createMeet} moveCalendar={edits.moveCalendar} cancelPublish={edits.cancelPublish} />;
   };
 
   return <WorkspaceDrawer open={drawer} onChange={setDrawer} swipeEnabled={!covered && !settingsOpen && !quickAlarmOpen && !exitOpen}
@@ -577,16 +558,17 @@ function Workspace({ account, accountChanged, leave }: {
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
         <ScreenBoundary key={review.session ? 'review' : editor?.type}>
-          {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
+          {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} edits={edits} keepDraft={draft.keep} calendars={data.calendars} revision={revision}
             defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
         </ScreenBoundary>
       </View>}
     </View>
-    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130}
+    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || covered) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={covered ? 80 : 130}
       close={() => notifyAlarm(undefined)}
       undoFailed={() => plan.setError(page === 'alarms' ? 'Não foi possível desfazer. Confira o despertador na lista.' : 'Não foi possível desfazer. Confira o compromisso na agenda.')} />}
     {/* It waits for the notice on screen to leave: a window over it would hide its "Desfazer". */}
-    {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && removedDecoration}
+    {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && removedDecoration}
+    {ready && draft.dialog}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}

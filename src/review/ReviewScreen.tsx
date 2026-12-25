@@ -1,18 +1,19 @@
 import { View } from 'react-native';
-import { restoreSavedAlarms } from '../alarms/alarms';
 import { EntryEditor } from '../editor/Editor';
 import { editorBack } from '../editor/editorBack';
+import type { EditorDraft } from '../editor/editorDraft';
 import type { Calendar, CreationDefaults } from '../model';
 import type { EntryContext } from '../storage';
 import { Button, Card, Chip, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
 import type { LocalQuery } from '../shared/useLocalQuery';
 import type { RecordActions } from '../workspace/recordActions';
+import type { RecordEdits } from '../workspace/recordEdits';
 import { ReviewSetup } from './ReviewSetup';
 import type { Review } from './useReview';
 
 /** The review on screen: the choice of fields, then one commitment or alarm at a time, and the end of the queue. */
-export function ReviewScreen({ review, context, records, write, calendars, revision, defaults, alarmsError, retryAlarms }: {
-  review: Review; context: LocalQuery<EntryContext>; records: RecordActions; write: (job: () => Promise<unknown>) => Promise<void>;
+export function ReviewScreen({ review, context, records, edits, keepDraft, calendars, revision, defaults, alarmsError, retryAlarms }: {
+  review: Review; context: LocalQuery<EntryContext>; records: RecordActions; edits: RecordEdits; keepDraft?: (draft?: EditorDraft) => void;
   calendars: Calendar[]; revision: number; defaults: CreationDefaults;
   /** The alarm list, which a review of alarms goes through, could not be read. */
   alarmsError?: string; retryAlarms: () => void;
@@ -53,10 +54,11 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
       <EntryEditor key={`${session.index}:${item.id}`} defaults={defaults} original={entry} parent={parent} calendars={calendars} revision={revision} existing
         occurrence={item.occurrenceDay} occurrenceStatus={item.statusKey} timelineDefault={parent?.includeInTimeline}
         review={{ fields: session.fields, alarmId: item.alarmId, skip: review.next }}
-        changeRecurring={action => records.changeSeries(action, () => restoreSavedAlarms(action.original, action.edited, [action.original.id, action.series.id]))}
-        close={review.next} save={edited => write(async () => { await records.save(edited, entry); await restoreSavedAlarms(entry, edited); })}
-        remove={(_id, notify, decoration) => records.remove(entry, notify, decoration)}
-        publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} /> : <>
+        keep={keepDraft && (changes => keepDraft(changes && { type: 'entry', existing: true, value: entry, occurrence: item.occurrenceDay, occurrenceStatus: item.statusKey, alarmId: item.alarmId, changes }))}
+        changeRecurring={(action, inPlace, movedFrom) => edits.changeSeries(action, entry, inPlace, movedFrom)}
+        close={review.next} save={edited => edits.save(edited, entry, true)}
+        remove={(_id, notify, decoration) => edits.remove(entry, notify, decoration)}
+        publish={edits.publish} createMeet={records.createMeet} moveCalendar={edits.moveCalendar} cancelPublish={edits.cancelPublish} /> : <>
       <View style={[s.screen, s.body]}><Card><Txt bold>Este item não existe mais</Txt></Card></View>
       <FormActions><Button title="Pular" onPress={review.next} /></FormActions>
     </>}

@@ -22,6 +22,38 @@ export function onGoogleSync(listener: (changed: boolean) => void) {
   return () => void listeners.delete(listener);
 }
 
+/** Until when each hold lasts. */
+const holds = new Map<symbol, number>();
+/** Longer than any "Desfazer" stays on screen: past it, what waits goes even if nobody let it go. */
+const longestHold = 30_000;
+/** Whether a sync went by without sending what waits. */
+let keptBack = false;
+const holding = () => [...holds.values()].some(until => until > Date.now()) && (keptBack = true);
+/**
+ * Keeps in the Life what waits to go to Google while a change just made can still be undone; gives how to let it go, which says
+ * whether a sync has kept something back. The agendas keep being read meanwhile, and what waits is saved: if the app closes, the
+ * next sync sends it.
+ */
+export function holdSending() {
+  const hold = Symbol();
+  holds.set(hold, Date.now() + longestHold);
+  return () => {
+    holds.delete(hold);
+    if (holds.size) return false;
+    const kept = keptBack;
+    keptBack = false;
+    return kept;
+  };
+}
+/** Lets go of everything held; whether there was something. The next sync sends it. */
+export function releaseSending() {
+  const held = holds.size > 0;
+  holds.clear();
+  return held;
+}
+/** Takes back a change to a series once nothing is on its way to Google. */
+export const undoSeriesChange = (changes: db.RecordChange[]) => queue(() => db.undoChanges(changes));
+
 let waiting: Promise<GoogleSyncResult> | undefined;
 let automatic: Promise<GoogleSyncResult> | undefined;
 
@@ -302,9 +334,9 @@ async function saveChanges(run: SyncRun, { calendar, credential }: Access, sourc
 /** Sends to one agenda what the user created and changed in the Life. */
 async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Access, credentials: Map<string, Credential>) {
   const { email } = writer.credential;
-  await db.releaseLostOccurrences(calendar.id);
+  if (!holding()) await db.releaseLostOccurrences(calendar.id);
   const creations = await db.listGoogleCreateJobs(calendar.id);
-  if (creations.length || (await db.listGooglePushJobs(calendar.id)).length) {
+  if (!holding() && (creations.length || (await db.listGooglePushJobs(calendar.id)).length)) {
     try {
       const credential = credentials.get(email) ?? await writeCredential(email);
       credentials.set(email, credential);
@@ -353,6 +385,7 @@ const refusedText = { creation: 'Há um evento do Life que não pôde ser enviad
 async function sendEach(jobs: (() => Promise<unknown>)[]) {
   let failing = false;
   for (const send of jobs) {
+    if (holding()) return false;
     const failure = await send();
     const down = failure instanceof GoogleCalendarHttpError && failure.status >= 500;
     if (failure && googleUnavailable(failure) || down && failing) return false;

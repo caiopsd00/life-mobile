@@ -105,11 +105,11 @@ function CustomRepeat({ entry, initial, weeks, close, save }: {
       </View>
       {custom.frequency === 'weekly' && <View style={{ gap: 8 }}>
         <Txt size={13} bold>Repete em</Txt>
-        <View style={[s.row, { gap: 6, justifyContent: 'space-between' }]}>{weekCircles.map(([day, letter, name]) => {
+        <View style={[s.row, { gap: 4, justifyContent: 'space-between' }]}>{weekCircles.map(([day, letter, name]) => {
           const on = custom.weekdays.includes(day);
           return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={name} accessibilityState={{ checked: on }}
             onPress={() => set({ weekdays: on ? custom.weekdays.filter(item => item !== day) : [...custom.weekdays, day] })}
-            style={{ flex: 1, maxWidth: 40, aspectRatio: 1, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
+            style={{ flex: 1, maxWidth: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
               borderColor: on ? t.primary : t.border, backgroundColor: on ? t.primary : 'transparent' }}>
             <Txt bold color={on ? t.onPrimary : t.text}>{letter}</Txt>
           </Pressable>;
@@ -141,7 +141,7 @@ function CustomRepeat({ entry, initial, weeks, close, save }: {
 
 function UnitChip({ text, selected, onPress }: { text: string; selected: boolean; onPress: () => void }) {
   const t = useTheme();
-  return <Pressable accessibilityRole="radio" accessibilityState={{ selected }} onPress={onPress} hitSlop={{ top: 5, bottom: 5 }}
+  return <Pressable accessibilityRole="radio" accessibilityState={{ selected }} onPress={onPress}
     style={[s.chip, { backgroundColor: selected ? t.primary : t.alt, borderColor: selected ? t.primary : t.border }]}>
     <Txt size={13} bold color={selected ? t.onPrimary : t.text}>{text}</Txt>
   </Pressable>;

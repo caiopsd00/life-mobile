@@ -1,7 +1,7 @@
 import { drawnPoint, recurrencePointFor } from '../model';
 import type { RecurringAction } from '../model/recurringEvents';
 import * as db from '../storage';
-import { sendQueuedGoogleCreation } from './sync';
+import { releaseSending, sendQueuedGoogleCreation } from './sync';
 
 /**
  * Deleting part of a series happens in Google right away, so a change of the series that still waits goes there first: Google
@@ -11,6 +11,7 @@ export async function withSeriesInGoogle(action: RecurringAction): Promise<Recur
   const { original, occurrence, scope } = action;
   const { entry: before } = await db.loadEntryContext(action.series.id);
   if (scope === 'all' || !before || !db.seriesGoesFirst(before)) return action;
+  releaseSending();
   await sendQueuedGoogleCreation();
   const { entry: series } = await db.loadEntryContext(before.id);
   if (!series) throw new Error('A série não está mais nesta agenda do Google.');

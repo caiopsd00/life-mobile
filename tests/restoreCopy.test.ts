@@ -211,7 +211,7 @@ it('a série dividida que nunca chegou ao Google volta inteira, sem a parte nova
   const { recurringOccurrence, occurrenceDraft } = await import('../src/model/recurringEvents');
   const occurrence = recurringOccurrence(series, '2035-03-19');
   const online = google.fail('offline');
-  await app.screen.changeSeries({ series, original: series, occurrence, scope: 'following', keepImportedRepeat: true, newId: 'parte', edited: { ...occurrenceDraft(series, occurrence), title: 'Treino novo' } });
+  await app.screen.editSeries({ series, original: series, occurrence, scope: 'following', keepImportedRepeat: true, newId: 'parte', edited: { ...occurrenceDraft(series, occurrence), title: 'Treino novo' } }, async () => undefined);
   expect(await app.titles()).toEqual(['Treino', 'Treino novo']);
   await app.keep();
   await app.restore((await app.list())[0]);
@@ -220,6 +220,28 @@ it('a série dividida que nunca chegou ao Google volta inteira, sem a parte nova
   expect(await app.titles()).toEqual(['Treino']);
   expect((await app.find('Treino')).recurrenceRange).toBeUndefined();
   expect(google.writes()).toEqual([]);
+});
+
+it('a série mudada há pouco, que ainda esperava o Desfazer, vai ao Google antes da troca, e o rascunho do editor não volta com a cópia', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, { ...event('treino', 'Treino', '2035-03-05'), recurrence: ['RRULE:FREQ=WEEKLY;COUNT=4'] });
+  const app = await life(google);
+  await app.storage.connectGoogleAccount(me);
+  await app.storage.setGoogleWritePermission(me, true);
+  await app.sync();
+  const series = await app.find('Treino');
+  await app.storage.saveEditorDraft('perfil', { type: 'alarm', existing: true, value: series, alarmId: 'primary', changes: app.model.newEventAlarm('primary', {}) });
+  await app.keep();
+  const { recurringOccurrence, occurrenceDraft } = await import('../src/model/recurringEvents');
+  const occurrence = recurringOccurrence(series, '2035-03-05');
+  await app.screen.editSeries({ series, original: series, occurrence, scope: 'all', keepImportedRepeat: true, edited: { ...occurrenceDraft(series, occurrence), title: 'Treino novo' } }, async () => undefined);
+  await app.sync();
+  expect(google.writes()).toEqual([]);
+  await app.restore((await app.list())[0]);
+  expect(google.writes()).toHaveLength(1);
+  await app.sync();
+  expect(await app.titles()).toEqual(['Treino novo']);
+  expect(await app.storage.readEditorDraft('perfil')).toBeUndefined();
 });
 
 it('só compara reservas com a agenda depois de ler nela o que entrou no Google depois da cópia', async () => {

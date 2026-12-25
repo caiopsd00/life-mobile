@@ -17,7 +17,7 @@ import {
 } from './actions';
 import { dayText, describeChanges } from './entryText';
 import { day, optional } from './fields';
-import type { RecordChange } from './undo';
+import type { RecordChange } from '../storage';
 import { googleEditableFields, sendsToGoogle, withGoogleDayNotices } from './googleRules';
 
 /**

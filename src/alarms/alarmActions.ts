@@ -1,16 +1,18 @@
 import { DateTime } from 'luxon';
 import {
-  alarmPauseWindow, alarmSource, alertZone, type Calendar, dayKey, type Entry, entryAlerts, type EventAlarm, eventAlarms, isAlarmPaused, keepsRing, passedAlarmJob, repeats,
+  alarmOfSource, alarmPauseWindow, alarmSource, alertZone, type Calendar, dayKey, type Entry, entryAlerts, type EventAlarm, eventAlarms, isAlarmPaused, keepsRing, passedAlarmJob, repeats,
 } from '../model';
+import { wentToOtherDays } from '../shared/takenOver';
 import * as db from '../storage';
-import { alarms, configureAlerts, restoreSavedAlarm, ringAgainToday } from './alarms';
+import { alarms, configureAlerts, restoreSavedAlarm, ringAgainToday, ringAmong } from './alarms';
 import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarms, dismissNextRing, onItsRing, setAlarmActive, willRing, withoutEventAlarm } from './alarmEdits';
-import type { AlarmCardState } from './alarmList';
+import type { AlarmCardState, Snooze } from './alarmList';
 import { type AlarmRef, seriesAlarms, sourceOf } from './alarmSeries';
 import type { RingMove } from './move';
 
-export type AlarmNotice = { text: string; undo?: () => Promise<void> };
+/** `leave`: the notice went away without its "Desfazer", or with it, which then has already begun. */
+export type AlarmNotice = { text: string; undo?: () => Promise<void>; leave?: () => void };
 type Ring = { source: string; at: number };
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -79,6 +81,20 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     await write(async () => { await db.undoEntries(edits); await bringBack(silent); });
     queueChanged();
   };
+  /** How the rings a change takes away return once it is undone. The ones in `passed`, whose own time is over, have to be turned off along with it. */
+  const wayBack = (lost: Snooze[], wakes: (source: string) => boolean, off: string[] = []) => {
+    const ahead = lost.filter(({ source, original }) => original > Date.now() && !off.includes(source));
+    const passed = lost.filter(item => !ahead.includes(item));
+    const dispensed = (alarms?.dispensed() ?? []).filter(({ source }) => wakes(source));
+    return { passed, bringRingsBack: async () => {
+      if (!lost.length && !dispensed.length) return;
+      await configureAlerts();
+      for (const { source, original, at } of ahead) await alarms?.moveAlarm(source, original, at);
+      for (const { source, at } of dispensed) await alarms?.dispenseAgain(source, at);
+      await bringBack(passed);
+      queueChanged();
+    } };
+  };
   /**
    * Makes an edit that can take away rings that wait, as another time does, and gives how Android goes back to what it had when the
    * edit is undone. The rings whose own time passed would be lost: they are turned off before it, as all those of an alarm in `off`.
@@ -89,19 +105,27 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
   const editingRings = async (edits: db.EntryEdit[], edit: (wake: () => Promise<void>) => Promise<void>, { on, off = [] }: { on?: string[]; off?: string[] } = {}) => {
     const lost = edits.flatMap(item => lostRings(item, calendars.find(({ id }) => id === item.after?.calendarId)))
       .concat((alarms?.heldRings() ?? []).filter(({ source }) => off.includes(source))).filter((item, index, all) => all.findIndex(sameRing(item)) === index);
-    const ahead = lost.filter(({ source, original }) => original > Date.now() && !off.includes(source));
-    const passed = lost.filter(item => !ahead.includes(item));
     const woken = on ?? edits.flatMap(({ before, after }) => after ? changedAlarms(before, after).map(alarm => alarmSource(after, alarm)) : []);
-    const dispensed = (alarms?.dispensed() ?? []).filter(({ source }) => woken.includes(source));
+    const { passed, bringRingsBack } = wayBack(lost, source => woken.includes(source), off);
     await silence(passed, () => edit(async () => { for (const source of woken) await restoreSavedAlarm(source); }));
-    return async () => {
-      if (!lost.length && !dispensed.length) return;
-      await configureAlerts();
-      for (const { source, original, at } of ahead) await alarms?.moveAlarm(source, original, at);
-      for (const { source, at } of dispensed) await alarms?.dispenseAgain(source, at);
-      await bringBack(passed);
-      queueChanged();
-    };
+    return bringRingsBack;
+  };
+  /**
+   * The same for a change already made to several records of a series, before its plan goes: a ring that a new part or a day kept
+   * apart takes over is not lost. Gives how Android goes back to what it had.
+   */
+  const settlingRings = async (changes: db.RecordChange[]) => {
+    const before = new Set(changes.flatMap(change => change.before ? [change.id] : []));
+    const now = changes.flatMap(({ after }) => after && entryAlerts(after, calendars.find(({ id }) => id === after.calendarId)).alarm ? [after] : []);
+    const ofSeries = (source: string) => before.has(alarmOfSource(source).entryId);
+    const lost = (alarms?.heldRings() ?? []).filter(({ source, at, original, again, zone }) => {
+      if (!ofSeries(source)) return false;
+      const found = wentToOtherDays(alarmOfSource(source).entryId) ? undefined : ringAmong(now, source, original, again, zone);
+      return !found || isAlarmPaused(alarmPauseWindow(found.alarm, alertZone(found.entry, DateTime.local())), at);
+    });
+    const { passed, bringRingsBack } = wayBack(lost, ofSeries);
+    await silence(passed, async () => undefined);
+    return bringRingsBack;
   };
   /**
    * The alarms of these cards in every record they are in: a card of a series stands for the whole of it, with the days kept apart.
@@ -230,6 +254,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
         : [`${groups.length} despertadores alterados`, on && plural(on, 'foi ligado', 'foram ligados')].filter(Boolean).join(' · '), undo });
     },
     editingRings,
+    settlingRings,
     async remove(cards: AlarmRef[]) {
       const { groups, undo } = await changeAlarms(cards, (entry, alarm) => {
         if (entry.kind === 'alarm') return;

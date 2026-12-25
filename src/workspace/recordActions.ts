@@ -1,19 +1,24 @@
 import { randomUUID } from 'expo-crypto';
 import { readPanelAddress } from '../airDomo/addressStore';
 import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
+import { duplicateEntry, reopened } from '../editor/duplicateEntry';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';
 import { entryEditBlock } from '../googleCalendar/rights';
 import { withSeriesInGoogle } from '../googleCalendar/seriesFirst';
-import { stopGoogleCreation } from '../googleCalendar/sync';
+import { holdSending, releaseSending, sendQueuedGoogleCreation, stopGoogleCreation, undoSeriesChange } from '../googleCalendar/sync';
 import { withoutEdit } from '../googleCalendar/update';
 import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
-import type { Calendar, Entry, RecurrencePoint } from '../model';
+import { type Calendar, type Entry, type RecurrencePoint, recurrencePointFor } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
 import { ownMessage } from '../shared/text';
 import * as db from '../storage';
 
 export type MovedEvent = { event: Entry; apart?: Entry };
+/** The way back from a change to a series. `leave`: it is no longer offered, and what waited for that goes to Google. */
+export type SeriesUndo = { undo: () => Promise<Undone>; leave: () => void };
+type Undone = db.Undone;
+type SeriesChange = { toGoogle: boolean; changes: db.RecordChange[] };
 
 /** What the editor, the review and the Agenda's drag do to a commitment: in the Life, or in Google first when Google owns it. */
 export function recordActions({ write, refresh, reload, calendars, sendOutbox, syncNow, seriesContinued }: {
@@ -23,7 +28,7 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
   refresh: () => void; reload: () => Promise<unknown>;
   calendars: Calendar[];
   sendOutbox: () => void; syncNow: () => void;
-  /** "This and following" ended a series and continued it in a new one. */
+  /** "This and following" ended a series and continued it in a new one; undone, the new one goes on in the series. */
   seriesContinued: (id: string, newId: string) => void;
 }) {
   /** Saves a record; notifications or a color changed in a Google event leave for Google right away. */
@@ -32,10 +37,11 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
   };
   /** That it is off, for a decoration that stays in the revenue: nothing depends on the panel hearing it. */
   const tellStays = (decoration: RemovedDecoration) => void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
-  /** Changes a series; deleting part of a Google series goes to Google first. */
+  /** Deleting part of a Google series goes to Google first, so it does not come back. */
+  const deletesInGoogle = (action: RecurringAction) => !action.edited && !!action.series.googleSource;
   const changeSeries = (action: RecurringAction, done?: () => Promise<void>) => write(async () => {
     if (action.scope === 'following' && action.newId) seriesContinued(action.series.id, action.newId);
-    if (!action.edited && action.series.googleSource) {
+    if (deletesInGoogle(action)) {
       const current = await withSeriesInGoogle(action);
       await removeGoogleEvent(current.original.id, current, action.notify);
     }
@@ -43,11 +49,47 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     await done?.();
   });
   /**
+   * Makes a change to a series and gives the way back. Until it is taken or left, nothing goes to Google: there, the days started
+   * over and the e-mails sent would not come back. `settle` runs before the new plan of alerts goes to Android.
+   */
+  const withUndo = async (change: () => Promise<SeriesChange>, settle: (changes: db.RecordChange[]) => Promise<void>,
+    moveBack?: () => Promise<unknown>): Promise<SeriesUndo | undefined> => {
+    const letGo = holdSending();
+    let made: SeriesChange | undefined;
+    let open = true;
+    const leave = () => {
+      if (!open) return;
+      open = false;
+      if (letGo() || made?.toGoogle) sendOutbox();
+    };
+    try {
+      await write(async () => {
+        made = await change();
+        await settle(made.changes);
+      });
+    } catch (error) {
+      leave();
+      throw error;
+    }
+    if (!made?.changes.length && !moveBack) { leave(); return; }
+    const changes = made?.changes ?? [];
+    return { leave, async undo() {
+      open = false;
+      let undone: Undone = 'undone';
+      try { if (changes.length) await write(async () => { undone = await undoSeriesChange(changes); }); }
+      finally { if (letGo() || made?.toGoogle) sendOutbox(); }
+      if (undone === 'undone') await moveBack?.();
+      return undone;
+    } };
+  };
+  /**
    * Moves a Google event to another agenda in Google, then syncs so the new agenda shows it as Google has it, or to find out where
    * it is if Google did not answer. Gives the event as the move left it, with its occurrence kept apart that started at `point`.
    */
   const moveCalendar = async (id: string, calendarId: string, notify?: boolean, point?: RecurrencePoint): Promise<MovedEvent> => {
     let moved: Partial<MovedEvent> = {};
+    // An event goes to another agenda only after what changed in it.
+    if (releaseSending()) await sendQueuedGoogleCreation();
     try {
       await write(async () => {
         await moveGoogleEventToAgenda(id, calendarId, notify);
@@ -59,8 +101,29 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
   };
   return {
     save,
-    changeSeries,
     moveCalendar,
+    /** Changes a series as the editor does; `movedFrom`: the Google agenda it was in, when the same edit has just moved it. */
+    async editSeries(action: RecurringAction, settle: (changes: db.RecordChange[]) => Promise<void>, movedFrom?: string) {
+      if (deletesInGoogle(action)) { await changeSeries(action, () => settle([])); return; }
+      const newId = action.scope === 'following' ? action.newId : undefined;
+      if (newId) seriesContinued(action.series.id, newId);
+      const back = await withUndo(() => db.trackRecurringChange(action), settle,
+        movedFrom === undefined ? undefined : () => moveCalendar(action.series.id, movedFrom, action.edited?.googleNotify));
+      return back && { ...back, async undo() {
+        const undone = await back.undo();
+        if (undone === 'undone' && newId) seriesContinued(newId, action.series.id);
+        return undone;
+      } };
+    },
+    /** Sends to Google a series that is only in the Life, with the change made to it. */
+    publishSeries: (action: RecurringAction, sending: Parameters<typeof db.queueGoogleSeries>[1], settle: (changes: db.RecordChange[]) => Promise<void>) =>
+      withUndo(async () => ({ toGoogle: true, changes: await db.queueGoogleSeries(action, sending) }), settle),
+    /** A new commitment, not saved yet, equal to the one on screen; `saved` when it was just saved, with the change made to its series, if it has one. */
+    async copy(shown: Entry, saved?: { change?: RecurringAction }) {
+      const record = saved && await (saved.change ? changedRecord(saved.change) : db.loadEntryContext(shown.id).then(({ entry }) => entry));
+      const source = record ? reopened(record, shown) : shown;
+      return duplicateEntry(source, randomUUID(), await db.loadSeries(source.id));
+    },
     /** Takes an edit back: the record returns to how it was before it, in the agenda it was in. True when all but its video call did: Google does not give one back. */
     async undoEdit(before: Entry, edited: Entry) {
       const google = !!(before.googleSource || before.googlePending);
@@ -101,11 +164,12 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       };
     },
     /**
-     * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. Gives what
-     * changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only
+     * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope, by `move`. Gives
+     * what changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only
      * moves if the user is `sure`: before that it gives how many they are.
      */
-    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure = false) {
+    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure = false,
+      move: (action: RecurringAction) => Promise<unknown> = changeSeries) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
       if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');
       const home = calendars.find(calendar => calendar.id === entry.calendarId);
@@ -123,11 +187,11 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       const action = { series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined };
       const days = sure ? 0 : await db.daysStartingOver(action);
       if (days) return days;
-      await changeSeries(action);
+      await move(action);
     },
-    /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
-    async publish(entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) {
-      await (series ? db.queueGoogleSeries(series, { addMeet, sendInvites, inviteEmail, quiet }) : db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail, quiet));
+    /** Sends to Google what is only in the Life. */
+    async publish(entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean) {
+      await db.queueGoogleCreation(entry, addMeet, sendInvites, inviteEmail, quiet);
       refresh();
       sendOutbox();
     },
@@ -137,5 +201,14 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       await reload();
     },
   };
+}
+
+/** The record that has the change just made to a series: the series, its new part or the occurrence now kept apart from it. */
+async function changedRecord({ series, original, occurrence, scope, newId }: RecurringAction) {
+  const read = async (id: string) => (await db.loadEntryContext(id)).entry;
+  const part = scope === 'all' ? undefined : scope === 'following' ? newId && await read(newId)
+    : original.id !== series.id ? await read(original.id) : occurrence && await db.findOccurrence(series.id, recurrencePointFor(occurrence));
+  // In a Google series, a change that is only of the Life goes to the whole of it.
+  return part || read(series.id);
 }
 export type RecordActions = ReturnType<typeof recordActions>;

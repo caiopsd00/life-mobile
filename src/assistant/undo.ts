@@ -3,9 +3,6 @@ import { repeats, type Entry } from '../model';
 import type { Approval } from './actions';
 import type { AssistantMessage, ChatMessage } from './history';
 
-/** A record as an approval found it and as it left it; null where there was none. */
-export type RecordChange = { id: string; before: Entry | null; after: Entry | null };
-
 const items = (count: number, one: string, many: string) => count ? [`${count} ${count === 1 ? one : many}`] : [];
 /** What went back and what did not, once undone. */
 export const undoneText = ({ undone, changed, sent }: { undone: number; changed: number; sent: number }) => [

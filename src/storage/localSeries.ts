@@ -8,6 +8,7 @@ import type { Entry, RecurrencePoint } from '../model';
 import { guestEmails } from '../model/guests';
 import { recurrenceLines } from '../model/icalSchedule';
 import { planRecurringChange, type RecurringAction } from '../model/recurringEvents';
+import { trackChange } from './changeUndo';
 import { writeTransaction } from './connection';
 import { readSeries, sameRecord } from './entryRows';
 import { queueCreation, withInstantStatuses } from './googleCreations';
@@ -32,10 +33,11 @@ const queueSeries = (transaction: SQLite.SQLiteDatabase, series: Entry, timing: 
 
 /**
  * Sends to its Google agenda a series that exists only in the Life, with the change made to it. Google then draws the days the
- * Life draws. It does not know the occurrences changed on their own yet, so those go as events of their own.
+ * Life draws. It does not know the occurrences changed on their own yet, so those go as events of their own. Gives
+ * the records it changed.
  */
 export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvites, inviteEmail, quiet }: Sending = {}) {
-  return writeTransaction(async transaction => {
+  return writeTransaction(async transaction => (await trackChange(transaction, action.series.id, async () => {
     const { entries, master, children } = await readSeries(transaction, action.series.id, null);
     if (!sameRecord(master, action.series) || !sameRecord(entries.find(entry => entry.id === action.original.id), action.original)) throw changedInSync();
     const { updates } = planRecurringChange({ ...action, scope: 'all', newId: undefined }, children);
@@ -53,7 +55,7 @@ export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvite
         { sendInvites: sendInvites && guests.length > 0 && guests.every(email => asked.has(email)), inviteEmail, schedule: quiet ? { quietGuests: true } : {} });
     }
     await queueSeries(transaction, series, timing, { addMeet, sendInvites, inviteEmail, quiet });
-  });
+  })).changes);
 }
 
 /**

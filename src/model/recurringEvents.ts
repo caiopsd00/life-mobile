@@ -325,7 +325,8 @@ export function rangeEdit(reference: Entry, edited: Entry) {
   return { apply, changed: !!Object.keys(changes).length || marked || !!startDelta || !!endDelta };
 }
 
-function childPoint(entry: Entry): RecurrencePoint {
+/** Where an occurrence kept apart was in its series. */
+export function childPoint(entry: Entry): RecurrencePoint {
   // Imports made before recurrence identities were stored still have a displayed date.
   return entry.recurrenceId ?? (entry.allDay ? entry.startDay : +DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone }));
 }

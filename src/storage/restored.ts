@@ -29,7 +29,7 @@ export const countUnsent = async () => (await (await database()).getFirstAsync<{
  * to the one Google may have by now; a changed one takes what Google has, which is read whole again, and keeps the color and the
  * alerts that are only of the Life. The new part of a split series counts as Google's: without it there, the series goes on whole
  * and the part leaves. Only the question of where a moved event is stays, as it is only read. An agenda that was missing back then
- * is counted as missing from now on.
+ * is counted as missing from now on. What was open in the editor back then is not offered again.
  */
 const forgetGoogleQueue = `
   UPDATE entries SET body = json_set(body, '$.googleSource', (SELECT source_id FROM google_creations WHERE entry_id = entries.id)) WHERE id IN (
@@ -41,7 +41,8 @@ const forgetGoogleQueue = `
   UPDATE entries SET body = json_set(body, '$.googlePush', json_object('moving', json_extract(body, '$.googlePush.moving'))) WHERE json_type(body, '$.googlePush') = 'object';
   UPDATE entries SET body = json_remove(body, '$.googlePush') WHERE json_type(body, '$.googlePush') = 'object' AND json_extract(body, '$.googlePush.moving') IS NULL;
   UPDATE google_sources SET sync_token = NULL, missing_since = NULL;
-  UPDATE google_accounts SET synced_at = NULL, problem = NULL;`;
+  UPDATE google_accounts SET synced_at = NULL, problem = NULL;
+  DELETE FROM editor_drafts;`;
 
 /**
  * Checks the copy that arrived and gets it ready to be this phone's database: this Life's version, nothing to send to Google and the
