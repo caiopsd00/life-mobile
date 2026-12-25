@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { AlarmNotice } from '../alarms/alarmActions';
+import { errorMessage } from '../shared/text';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import * as db from '../storage';
 import { Button, ErrorLabel, ModalCard, Txt } from '../ui';
@@ -33,7 +34,7 @@ function DecorationRemoved({ removal: { title, day }, answer, later }: { removal
   const [error, setError] = useState<string>();
   const choose = (counted: boolean) => {
     setBusy(true); setError(undefined);
-    void answer(counted).catch(problem => { setError(problem instanceof Error ? problem.message : String(problem)); setBusy(false); });
+    void answer(counted).catch(problem => { setError(errorMessage(problem, 'Não consegui guardar a resposta.')); setBusy(false); });
   };
   return <ModalCard title="Decoração excluída no Google" icon="gift-outline" dismissible={!busy} close={later}>
     <Txt bold>{`${title}, ${shortDay(day)}`}</Txt>

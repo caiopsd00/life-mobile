@@ -1250,7 +1250,7 @@ it.each(['life', 'google'])('desfaz a mudança de uma série com a soneca e a di
   // Another time loses today's snooze, the new part takes it along and the series on other days lets go of it.
   // The last ones are dragged by two hours.
   const changes: [RecurringScope, (Partial<Entry> | number)?][] = [['this', { startTime: '15:00', endTime: '16:00' }], ['following', { title: 'Natação' }],
-    ['all', { startDay: '2035-03-08', endDay: '2035-03-08' }], ['following'], ['all', 120], ['this', 120]];
+    ['all', { startDay: '2035-03-08', endDay: '2035-03-08' }], ['following'], ['all', 120], ['this', 120], ['following', 120]];
   for (const [scope, edit] of changes) {
     if (place === 'google' && !edit) continue;
     const what = `${place} ${scope} ${JSON.stringify(edit)}`;
@@ -1278,7 +1278,8 @@ it.each(['life', 'google'])('desfaz a mudança de uma série com a soneca e a di
       ...(edit ? { edited: { ...occurrenceDraft(treino, occurrence), ...edit }, keepImportedRepeat: true, ...(scope === 'all' ? {} : { newId: 'nova' }) } : {}) }, treino);
     await configureAlerts();
     expect(await app.entries(), what).not.toEqual(before);
-    // A sync meanwhile sends nothing.
+    // A sync meanwhile sends nothing. The one that brings a divided series again leaves its days apart out of the part that ends.
+    if (place === 'google' && scope === 'following') google.put(me, { ...google.event(me, 'treino')! });
     await app.sync.syncGoogleCalendars();
     await app.said().undo!();
     await configureAlerts();
@@ -1335,6 +1336,21 @@ it('diz que a mudança da série já foi ao Google em vez de desfazer, e a séri
   await app.settled();
   expect(await app.entries()).toEqual(expect.arrayContaining(before));
   expect([(await app.entries()).length, google.writes().length]).toEqual([before.length, sent]);
+});
+
+it('o Desfazer da série dividida não traz de volta o dia que foi excluído no Google enquanto isso', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=5'));
+  const app = await life(google);
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const treino = await app.find('Treino');
+  const occurrence = recurringOccurrence(treino, '2035-03-08')!;
+  await app.edits.changeSeries({ series: treino, original: treino, occurrence, scope: 'following', keepImportedRepeat: true, newId: 'nova',
+    edited: { ...occurrenceDraft(treino, occurrence), title: 'Natação' } }, treino);
+  google.put(me, { id: 'treino_20350306T130000Z', recurringEventId: 'treino', originalStartTime: at('2035-03-06', '10:00'), status: 'cancelled' });
+  await app.sync.syncGoogleCalendars();
+  await app.said().undo!();
+  await endsWith(app, google, ['05', '07', '08', '09'].map(day => `2035-03-${day} 10:00 Treino`));
 });
 
 it('volta a ler o Google assim que ele aceita a conta de novo, sem repetir o acesso que ele cancelou antes da hora', async () => {

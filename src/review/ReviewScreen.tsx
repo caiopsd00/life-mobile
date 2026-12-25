@@ -31,10 +31,11 @@ export function ReviewScreen({ review, context, records, edits, keepDraft, calen
   if (!item) return <>
     <View style={[s.screen, s.body]}><Card><Txt bold>Revisão concluída</Txt>
       <Txt muted>{total === 1 ? 'Você passou pelo único item.' : `Você passou pelos ${total} itens.`}</Txt></Card></View>
-    <FormActions>
+    {/* In one line, as the other bars: the notice with "Desfazer" stays right above it. */}
+    <FormActions><View style={s.wrap}>
       <Button title="Anterior" icon="chevron-back" variant="secondary" onPress={review.previous} />
-      <Button title="Fechar revisão" onPress={review.close} />
-    </FormActions>
+      <Button title="Fechar revisão" style={{ flexGrow: 1 }} onPress={review.close} />
+    </View></FormActions>
   </>;
   const entry = context.value?.entry;
   const parent = context.value?.parent;

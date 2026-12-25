@@ -78,7 +78,7 @@ const initialPage = primary[0];
 type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string; resumed?: EventAlarm };
 type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
   | { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean; resumed?: EntryChanges;
-    /** The alarm whose link opened this commitment; going back returns to it. */
+    /** The alarm whose link opened this commitment; going back returns to it, as it is saved by then. */
     from?: EventAlarmState };
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
 const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
@@ -149,6 +149,8 @@ function Workspace({ account, accountChanged, leave }: {
   const [exitOpen, setExitOpen] = useState(false);
   const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
   const [editor, setEditor] = useState<EditorState>();
+  /** Grows with each alarm notification tapped: its editor opens from what is saved, also over the one of that same alarm. */
+  const [tapped, setTapped] = useState(0);
   /** Back one step: from a commitment opened by its alarm to the alarm, and from there to the screen underneath. */
   const closeEditor = useCallback(() => setEditor(current => current?.type === 'entry' ? current.from : undefined), []);
 
@@ -245,6 +247,7 @@ function Workspace({ account, accountChanged, leave }: {
     const show = () => {
       setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview();
       setPage('alarms');
+      setTapped(value => value + 1);
       setEditor(target && alarmEditor(target.entry, target.alarm.id));
       if (!target) notifyAlarm({ text: 'Este despertador não existe mais.' });
     };
@@ -267,7 +270,8 @@ function Workspace({ account, accountChanged, leave }: {
 
   const covered = !!(review.session || editor);
   const draftLost = useCallback(() => notifyAlarm({ text: 'O que você estava editando não existe mais.' }), [notifyAlarm]);
-  const draft = useEditorDraft({ profile: account.id, covered, lost: draftLost,
+  // The alarm of the Air Domo opens the panel, where a guest waits: the question comes when the user leaves it.
+  const draft = useEditorDraft({ profile: account.id, covered: covered || page === 'airDomo', lost: draftLost,
     resume: useCallback(({ existing: _existing, changes, ...open }: EditorDraft) => setEditor({ ...open, resumed: changes } as EditorState), []) });
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
   // Under an editor the page keeps its height: shrinking with the keyboard would move its scroll.
@@ -433,17 +437,17 @@ function Workspace({ account, accountChanged, leave }: {
     }
     if (editor.type === 'alarm') {
       if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
-      return <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
+      return <EventAlarmEditor key={`${tapped}:${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
         actions={{ ...alarmListActions, edit: (...args) => draft.leaving(() => alarmListActions.edit(...args)), remove: cards => draft.leaving(() => alarmListActions.remove(cards)) }}
         resumed={editor.resumed}
         keep={draft.keep && (changes => draft.keep!(changes && { type: 'alarm', existing: true, value: eventAlarm.entry, alarmId: editor.alarmId, changes }))}
-        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
+        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: { ...editor, resumed: undefined } })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
     // The editor follows what changes in the record while it is open, as a sync does.
     const current = context.value?.entry ?? editor.value;
     const parent = context.value?.parent;
-    return <EntryEditor key={editor.value.id} defaults={defaults} original={current} parent={parent}
+    return <EntryEditor key={`${tapped}:${editor.value.id}`} defaults={defaults} original={current} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
       duplicate={async (shown, saved) => {
         const value = await records.copy(shown, saved);

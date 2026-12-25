@@ -1,9 +1,11 @@
 import type * as SQLite from 'expo-sqlite';
 import { type Entry, repeats } from '../model';
+import { leftOut } from '../model/icalSchedule';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { calendarExists } from './assistantRows';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, insertEntry } from './entryRows';
+import { withoutOccurrences } from './googleWaiting';
 
 /** The way back from a change to several records at once, while nothing of it went to Google. */
 
@@ -48,6 +50,11 @@ async function readCurrent(db: SQLite.SQLiteDatabase, id: string): Promise<Curre
   return { entry: row ? JSON.parse(row.body) as Entry : null, request: await readRequest(db, id) };
 }
 
+const leftOutOf = (series: Entry) => [...(series.recurrenceRange?.excluded ?? []), ...leftOut(series)];
+/** Whether a series still goes from and to where a change left it. While that waits, a sync also leaves out of it the days Google keeps apart: that is no change. */
+const sameReach = ({ recurrenceRange: now }: Entry, { recurrenceRange: left }: Entry) => same(now?.from, left?.from) && same(now?.before, left?.before)
+  && (left?.excluded ?? []).every(point => now?.excluded?.includes(point));
+
 /** What a record goes back to; undefined when it changed since and has to stay as it is. */
 async function reverted(db: SQLite.SQLiteDatabase, { before, after, request }: RecordChange, current: Current): Promise<{ entry: Entry | null } | undefined> {
   if (request ? !same(current.request, request.after) : current.request.outbox) return;
@@ -56,8 +63,10 @@ async function reverted(db: SQLite.SQLiteDatabase, { before, after, request }: R
   // Google goes on changing its own part of an event: only what this change made goes back.
   const { entry } = current;
   const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => !same(before[key as keyof Entry], after[key as keyof Entry])) as (keyof Entry)[];
-  if (keys.some(key => !same(entry[key], after[key]))) return;
-  return { entry: { ...entry, ...Object.fromEntries(keys.map(key => [key, before[key]])) } };
+  if (keys.some(key => key === 'recurrenceRange' ? !sameReach(entry, after) : !same(entry[key], after[key]))) return;
+  const known = [before, after].flatMap(leftOutOf);
+  return { entry: withoutOccurrences({ ...entry, ...Object.fromEntries(keys.map(key => [key, before[key]])) },
+    leftOutOf(entry).filter(point => !known.includes(point))) };
 }
 
 const insertRow = (db: SQLite.SQLiteDatabase, table: string, row: Row) => db.runAsync(

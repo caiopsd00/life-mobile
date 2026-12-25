@@ -265,6 +265,40 @@ it('só compara reservas com a agenda depois de ler nela o que entrou no Google 
   expect(google.requests).toHaveLength(length);
 });
 
+it('não volta a perguntar do valor de uma decoração excluída depois da cópia', async () => {
+  const google = new FakeGoogle({ id: me });
+  for (const id of ['pelolife', 'pelogoogle', 'pendente', 'aberta', 'fica']) {
+    google.put(me, { ...event(id, `Decoração ${id}`, '2035-03-05'), description: `Decoração do Código Airbnb: HM${id}` });
+  }
+  const app = await life(google);
+  const leaves = async (id: string) => { google.put(me, { ...google.event(me, id)!, status: 'cancelled' }); await app.sync(); };
+  const asked = async () => (await app.storage.loadDecorationRemovals()).map(({ code }) => code);
+  const keepMoney = async () => { for (const removal of await app.storage.loadDecorationRemovals()) await app.screen.settleDecoration(removal, true); };
+  await app.storage.connectGoogleAccount(me);
+  await app.storage.setGoogleWritePermission(me, true);
+  await app.sync();
+  await leaves('pendente');
+  await app.keep();
+  await keepMoney();
+  await app.screen.remove(await app.find('Decoração pelolife'));
+  await leaves('pelogoogle');
+  await keepMoney();
+  await leaves('aberta');
+  await app.restore((await app.list())[0]);
+  expect(await asked()).toEqual(['HMaberta']);
+  await app.sync();
+  expect(await asked()).toEqual(['HMaberta']);
+  expect(await app.titles()).toEqual(['Decoração fica']);
+
+  // In a new phone, only the copy knows what is still to ask.
+  rmSync(phone.folder, { recursive: true });
+  mkdirSync(phone.folder);
+  const other = await life(google);
+  await other.restore((await other.list())[1]);
+  expect(await other.titles()).toEqual(['Decoração fica']);
+  expect((await other.storage.loadDecorationRemovals()).map(({ code }) => code)).toEqual(['HMaberta']);
+});
+
 /** A copy of a Life with one alarm, changed on the server as `sql` says, which this phone then goes on without. */
 async function oldCopy(sql = '') {
   const app = await life(new FakeGoogle({ id: me }));

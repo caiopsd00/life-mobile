@@ -2,6 +2,7 @@ import type * as SQLite from 'expo-sqlite';
 import { decorationCode, decorationMark } from '../airDomo/reservations';
 import type { Entry } from '../model';
 import { database, runWrite, write } from './connection';
+import { deleteEntryRow } from './entryRows';
 
 /** A paid decoration that a sync took out of its agenda. Whether its money stays in the domo's revenue is for the user to say. */
 export type DecorationRemoval = { code: string; sourceId: string; eventId: string; title: string; day: string };
@@ -35,14 +36,19 @@ export async function settleDecorationRemoval(code: string, deleted: boolean) {
   await runWrite(deleted ? 'UPDATE decoration_removals SET confirmed = 1 WHERE code = ?' : 'DELETE FROM decoration_removals WHERE code = ?', code);
 }
 
+/** The code of every decoration in an agenda now. */
+async function decorationsThere(db: SQLite.SQLiteDatabase) {
+  const rows = await db.getAllAsync<{ description: string }>(`SELECT json_extract(body, '$.description') AS description FROM entries
+    WHERE instr(json_extract(body, '$.description'), ?) > 0`, decorationMark);
+  return new Set(rows.map(decorationCode));
+}
+
 /** The deleted ones that wait for the user's answer. Moved to another agenda, or made again, a decoration is still there. */
 export async function loadDecorationRemovals() {
   const db = await database();
   const removals = await db.getAllAsync<DecorationRemoval>(`SELECT ${removalColumns} FROM decoration_removals WHERE confirmed = 1 ORDER BY day`);
   if (!removals.length) return removals;
-  const kept = await db.getAllAsync<{ description: string }>(`SELECT json_extract(body, '$.description') AS description FROM entries
-    WHERE instr(json_extract(body, '$.description'), ?) > 0`, decorationMark);
-  const there = new Set(kept.map(decorationCode));
+  const there = await decorationsThere(db);
   for (const { code } of removals) if (there.has(code)) await forgetDecorationRemoval(code);
   return removals.filter(({ code }) => !there.has(code));
 }
@@ -50,3 +56,20 @@ export async function loadDecorationRemovals() {
 export const forgetDecorationRemoval = (code: string) => runWrite('DELETE FROM decoration_removals WHERE code = ?', code);
 /** Asks about it again, after the answer was undone. */
 export const restoreDecorationRemoval = async (removal: DecorationRemoval) => { await write(db => saveRemoval(db, removal, true)); };
+
+/**
+ * Gives a copy, about to take the place of the Life as it is now, what is still to ask today: a decoration deleted since then would
+ * leave the copy in its first sync and be asked about again, after the answer. Of an agenda the Life does not read now, as in a new
+ * phone, the copy knows more and stays as it is.
+ */
+export async function bringDecorationRemovals(copy: SQLite.SQLiteDatabase, now: SQLite.SQLiteDatabase) {
+  const read = JSON.stringify((await now.getAllAsync<{ id: string }>('SELECT id FROM google_sources WHERE sync_token IS NOT NULL')).map(({ id }) => id));
+  await copy.runAsync('DELETE FROM decoration_removals WHERE source_id IN (SELECT value FROM json_each(?))', read);
+  for (const removal of await now.getAllAsync<DecorationRemoval & { confirmed: number }>(`SELECT ${removalColumns}, confirmed FROM decoration_removals`)) {
+    await saveRemoval(copy, removal, !!removal.confirmed);
+  }
+  const there = await decorationsThere(now);
+  const copied = await copy.getAllAsync<{ id: string; description: string }>(`SELECT id, json_extract(body, '$.description') AS description FROM entries
+    WHERE json_extract(body, '$.googleSource') IN (SELECT value FROM json_each(?)) AND instr(json_extract(body, '$.description'), ?) > 0`, read, decorationMark);
+  for (const entry of copied) if (!there.has(decorationCode(entry))) await deleteEntryRow(copy, entry.id);
+}

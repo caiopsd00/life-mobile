@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, putOffText, startingScope, statusOrAlarms, switchAllDay } from '../src/editor/decisions';
 import { otherZoneText } from '../src/editor/eventZone';
 import { mergedGoogleEdit } from '../src/googleCalendar/update';
-import { type Calendar, type Entry, freshEntry } from '../src/model';
+import { type Calendar, type Entry, type EventAlarm, freshEntry, newEventAlarm } from '../src/model';
 
 const meeting: Entry = { ...freshEntry('reuniao', 'trabalho', '2035-03-06'), title: 'Reunião', startTime: '10:00', endTime: '11:00', offsets: [10], googleSource: 'eu@exemplo.com',
   googleDetails: { attendees: ['ana', 'bia'].map(name => ({ email: `${name}@exemplo.com` })), reminders: [], usesDefaultReminders: false } };
@@ -18,6 +18,18 @@ it('com o editor aberto, mostra o que mudou no Google e guarda só o que a pesso
   expect(mergedGoogleEdit(now, meeting, { ...meeting, startTime: '15:00', endTime: '16:00' }))
     .toEqual({ ...now, startDay: '2035-03-06', endDay: '2035-03-06', startTime: '15:00', endTime: '16:00' });
   expect(mergedGoogleEdit(now, meeting, meeting)).toBe(now);
+});
+
+it('junta os despertadores um a um: o que mudou aqui fica, e o outro segue como está agora', () => {
+  const alarm = (id: string, snooze: number) => ({ ...newEventAlarm(id), snooze });
+  const shown: Entry = { ...meeting, mode: 'alarm', alarms: [alarm('a', 20), alarm('b', 5)] };
+  const edited = { ...shown, alarms: [alarm('a', 20), alarm('b', 15)] };
+  const merged = (now: EventAlarm[], to: Entry = edited) => mergedGoogleEdit({ ...shown, alarms: now }, shown, to).alarms!.map(({ id, snooze }) => `${id} ${snooze}`);
+  // The change to the first one is undone, or the first one goes away and another comes, while the second is being edited.
+  expect(merged([alarm('a', 5), alarm('b', 5)])).toEqual(['a 5', 'b 15']);
+  expect(merged([alarm('b', 5), alarm('c', 10)])).toEqual(['b 15', 'c 10']);
+  // Deleted here, or created here.
+  expect(merged([alarm('a', 5), alarm('b', 5)], { ...shown, alarms: [alarm('a', 20), alarm('d', 10)] })).toEqual(['a 5', 'd 10']);
 });
 
 it('não conta como mudança o nome do convidado que chega sozinho', () => {

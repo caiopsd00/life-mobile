@@ -2,6 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { countedTables } from '../lifeServer/copyFormat';
 import { database, databaseFolder, write } from './connection';
+import { bringDecorationRemovals } from './decorationRemovals';
 import { databaseVersion, migrate } from './migrations';
 import { changesMade, countRows } from './snapshot';
 
@@ -81,6 +82,7 @@ export async function takeRestoredDatabase(mark: number) {
     if (await changesMade(db) !== mark) throw new Error('Algo mudou no Life enquanto eu guardava a cópia de agora. Nada foi trocado. Tente de novo.');
     const restored = await openArriving();
     try {
+      await restored.withTransactionAsync(() => bringDecorationRemovals(restored, db));
       // The revisions go past the ones of both databases: with one in common, what is kept in memory would pass for the restored.
       const own = await lastRevision(restored);
       const step = own + await lastRevision(db);
