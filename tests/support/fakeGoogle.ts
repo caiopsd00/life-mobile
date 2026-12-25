@@ -12,6 +12,13 @@ export const at = (day: string, time: string, timeZone = zone): GoogleDate =>
   ({ dateTime: DateTime.fromISO(`${day}T${time}`, { zone: timeZone }).toISO({ suppressMilliseconds: true })!, timeZone });
 const instant = (when: GoogleDate) => when.dateTime ? DateTime.fromISO(when.dateTime) : DateTime.fromISO(when.date!, { zone });
 const stamp = (when: DateTime, allDay: boolean) => allDay ? when.toFormat('yyyyMMdd') : when.toUTC().toFormat("yyyyMMdd'T'HHmmss'Z'");
+const like = ({ date, timeZone }: GoogleDate, when: DateTime): GoogleDate => date ? { date: when.toISODate()! } : { dateTime: when.toISO({ suppressMilliseconds: true })!, timeZone };
+/** A day of a series as Google gives it while it is like the others. */
+function dayOf(series: GoogleEvent, { start, end }: { start: DateTime; end: DateTime }): GoogleEvent {
+  const { recurrence: _recurrence, ...inherited } = series;
+  const from = like(series.start!, start);
+  return { ...inherited, id: `${series.id}_${stamp(start, !!from.date)}`, recurringEventId: series.id, originalStartTime: from, start: from, end: like(series.start!, end) };
+}
 const refusal = (status: number, reason: string) => Response.json({ error: { errors: [{ reason }] } }, { status });
 
 /**
@@ -76,16 +83,19 @@ export class FakeGoogle {
     return [...starts.values()].filter(value => +value <= last && +value < +to && +value + length > +from
       && ![value.toFormat("yyyyMMdd'T'HHmmss"), stamp(value, false), ...(series.start!.date ? [stamp(value, true)] : [])].some(name => excluded.has(name))).map(value => ({ start: value, end: value.plus(length) }));
   }
+  /** Each event Google Agenda draws between two moments, the days of a series one by one. */
+  private drawn(calendarId: string, begin: DateTime, end: DateTime) {
+    const events = [...this.calendars.get(calendarId)!.events.values()].filter(item => !item.gone).map(item => item.event);
+    return events.filter(event => event.status !== 'cancelled').flatMap(event => {
+      if (event.recurringEventId) return [event];
+      const apart = new Set(events.filter(item => item.recurringEventId === event.id).map(item => +instant(item.originalStartTime!)));
+      return this.occurrences(event, begin, end).filter(item => !apart.has(+item.start)).map(item => event.recurrence ? dayOf(event, item) : event);
+    }).filter(event => +instant(event.end!) > +begin && +instant(event.start!) < +end).sort((a, b) => +instant(a.start!) - +instant(b.start!));
+  }
   /** What Google Agenda draws between two days: "day time title". */
   shows(calendarId: string, from: string, to: string) {
-    const events = [...this.calendars.get(calendarId)!.events.values()].filter(item => !item.gone).map(item => item.event);
     const [begin, end] = [from, to].map(day => DateTime.fromISO(day, { zone }));
-    return events.filter(event => event.status !== 'cancelled').flatMap(event => {
-      if (event.recurringEventId) return [{ start: instant(event.start!), title: event.summary }];
-      const apart = new Set(events.filter(item => item.recurringEventId === event.id).map(item => +instant(item.originalStartTime!)));
-      return this.occurrences(event, begin, end).filter(item => !apart.has(+item.start)).map(item => ({ start: item.start, title: event.summary }));
-    }).filter(item => +item.start >= +begin && +item.start < +end).sort((a, b) => +a.start - +b.start)
-      .map(item => `${item.start.setZone(zone).toFormat('yyyy-MM-dd HH:mm')} ${item.title}`);
+    return this.drawn(calendarId, begin, end).filter(event => +instant(event.start!) >= +begin).map(event => `${instant(event.start!).setZone(zone).toFormat('yyyy-MM-dd HH:mm')} ${event.summary}`);
   }
   private occurrence(calendarId: string, id: string): GoogleEvent | undefined {
     const [, seriesId, day] = /^(.+)_(\d{8})(?:T\d{6}Z)?$/.exec(id) ?? [];
@@ -94,10 +104,7 @@ export class FakeGoogle {
     const allDay = !!series.start!.date;
     const around = DateTime.fromFormat(day, 'yyyyMMdd', { zone: 'utc' });
     const found = this.occurrences(series, around.minus({ days: 1 }), around.plus({ days: 2 })).find(item => `${seriesId}_${stamp(item.start, allDay)}` === id);
-    if (!found) return undefined;
-    const when = (value: DateTime): GoogleDate => allDay ? { date: value.toISODate()! } : { dateTime: value.toISO({ suppressMilliseconds: true })!, timeZone: series.start!.timeZone };
-    const { recurrence: _recurrence, ...inherited } = series;
-    return { ...inherited, id, recurringEventId: seriesId, originalStartTime: when(found.start), start: when(found.start), end: when(found.end) };
+    return found && dayOf(series, found);
   }
   private email(calendarId: string, event: GoogleEvent, what: string) {
     for (const guest of event.attendees ?? []) if (guest.email !== calendarId && !guest.self) this.emails.push(`${what} ${guest.email}: ${event.summary}`);
@@ -122,10 +129,23 @@ export class FakeGoogle {
       return Response.json({ items: [...this.calendars.values()].filter(({ info }) => !info.accounts || info.accounts.includes(account ?? '')).map(({ info }) => ({ ...info, primary: info.id === account || undefined })) });
     }
     if (path === '/colors') return Response.json({ event: {} });
+    if (path === '/calendars') {
+      const info = { timeZone: zone, accessRole: 'owner', defaultReminders: [], conferenceProperties: { allowedConferenceSolutionTypes: ['hangoutsMeet'] },
+        ...body, id: `${++this.seq}@group.calendar.google.com` } as Stored['info'];
+      this.calendars.set(info.id, { info, events: new Map() });
+      return Response.json(info);
+    }
+    const [, whole] = /^\/(?:users\/me\/calendarList|calendars)\/([^/]+)$/.exec(path) ?? [];
+    if (whole) {
+      const { info } = this.calendars.get(whole) ?? {};
+      if (method === 'DELETE' && this.calendars.delete(whole)) return new Response(null, { status: 204 });
+      return info ? Response.json(info) : refusal(404, 'notFound');
+    }
     const [, calendarId, eventId, extra] = /^\/calendars\/([^/]+)\/events(?:\/([^/]+))?(?:\/(move|instances))?$/.exec(path) ?? [];
     const calendar = this.calendars.get(calendarId);
     if (!calendar) return refusal(404, 'notFound');
     if (method !== 'GET' && !['owner', 'writer'].includes(calendar.info.accessRole!)) return refusal(403, 'forbidden');
+    if (!eventId && query.singleEvents === 'true') return Response.json({ items: this.drawn(calendarId, DateTime.fromISO(query.timeMin), DateTime.fromISO(query.timeMax)) });
     if (!eventId && method === 'GET') {
       const since = query.syncToken ? Number(query.syncToken) : 0;
       if (query.syncToken && since < this.oldest) return refusal(410, 'fullSyncRequired');
@@ -134,8 +154,10 @@ export class FakeGoogle {
       return Response.json({ items: items.map(item => item.event), nextSyncToken: String(this.seq) });
     }
     if (!eventId) {
-      const created = body as GoogleEvent;
+      const created = { id: `google${++this.seq}`, ...body } as GoogleEvent;
       if (calendar.events.has(created.id)) return refusal(409, 'duplicate');
+      // The call takes a moment to have its link, which comes as a change of the event.
+      if (created.conferenceData?.createRequest) queueMicrotask(() => this.put(calendarId, { ...created, hangoutLink: `https://meet.google.com/${created.id}`, conferenceData: undefined }));
       const event = this.put(calendarId, created);
       if (query.sendUpdates === 'all') this.email(calendarId, event, 'convite');
       return Response.json(event);

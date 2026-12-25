@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
  * Lets the server run the Life's own code: the app's files are imported without their extension, and the parts of the
  * phone have a replacement in `phone/`. Import it before anything of `src/`.
  */
-const phone = new Map([['expo', 'expo.ts'], ['expo-sqlite', 'sqlite.ts'], ['expo-file-system', 'files.ts']]);
+const phone = new Map([['expo', 'expo.ts'], ['expo-sqlite', 'sqlite.ts'], ['expo-file-system', 'files.ts'], ['expo-crypto', 'crypto.ts'], ['expo-secure-store', 'secureStore.ts']]);
 registerHooks({
   resolve(specifier, context, next) {
     const replaced = phone.get(specifier);

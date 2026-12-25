@@ -86,7 +86,7 @@ beforeEach(async () => {
   free = Infinity;
   clock = Date.parse('2030-01-01T12:00:00Z');
   copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, () => clock += 60_000, () => free);
-  server = createLifeServer({ copies, released: () => 1, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: {} as never });
+  server = createLifeServer({ copies, released: () => 1, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: {} as never, writing: {} as never });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   phone.port = (server.address() as AddressInfo).port;
 });

@@ -26,6 +26,7 @@ Não contorne nem altere a proteção da `main`. O repositório é público: ant
 
 - A ida para o servidor tem quatro fases, e quem descreve cada uma é o servidor (`server/phases.ts`); a tela do celular só mostra e obedece. A próxima fase só libera com `node server/liberar.ts <fase>`, depois de conferir os dados da anterior.
 - Só um lado escreve no Google Agenda. Até a fase 4, é o celular: antes disso, o servidor não envia nada às agendas do usuário.
+- A fase 3 treina a escrita numa agenda criada só para isso, “Life · Teste” (`server/testar.ts`, com as situações em `server/testCases.ts`), e com uma autorização do Google que não alcança as agendas do usuário. O resultado fica em `~/.local/share/life-servidor/teste/ultimo.json`; o que foi pedido ao Google, em `pedidos.txt`.
 - Uma cópia de segurança guardada nunca é alterada nem apagada; o servidor trabalha sobre outra cópia do banco.
 - Restaurar uma cópia é com o celular (`src/lifeServer/restore.ts`): ele guarda uma cópia de como está, troca o banco inteiro e nunca envia ao Google o que a cópia antiga ainda esperava enviar.
 - `server/loader.ts` deixa o servidor usar o próprio código do Life, com substitutos do celular em `server/phone/`. Por isso, em `src/`, não use sintaxe do TypeScript que gera código (`enum`, `readonly` no construtor).

@@ -2,6 +2,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Phase } from '../src/lifeServer/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
 import type { Reading } from './reading.ts';
+import { testAgendaName } from './testAgenda.ts';
+import type { WritingTest } from './writingTest.ts';
 
 /** The highest step the user may run. It only goes up by `liberar.ts`, after the data of the step before was checked. */
 export function releaseStore(path: string) {
@@ -23,13 +25,15 @@ export function releaseStore(path: string) {
 const steps = [
   { title: 'Cópia de segurança', text: 'Copia tudo o que está no Life para o servidor e para o Mac. Não muda nada no celular nem no Google.' },
   { title: 'Servidor lê o Google', text: 'O servidor só lê o Google Agenda, e eu comparo com o que está no Life. Não escreve nada.' },
-  { title: 'Teste de escrita', text: 'O servidor escreve só numa agenda de teste, separada das suas.' },
+  { title: 'Teste de escrita', text: 'O servidor cria, muda e exclui compromissos só numa agenda de teste, separada das suas.' },
   { title: 'Life pelo web', text: 'O servidor assume o envio ao Google no lugar do celular. Dá para voltar atrás.' },
 ];
 
 const total = (value: number, one: string, many: string) => `${value.toLocaleString('pt-BR')} ${value === 1 ? one : many}`;
 
-const moment = (at: number) => new Date(at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+/** How long before Google ends an access the step says so. */
+const RENEW_BEFORE = 3 * 24 * 60 * 60_000;
+export const moment = (at: number) => new Date(at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 function copyNote(copy: SavedCopy) {
   const when = moment(copy.at);
@@ -41,22 +45,38 @@ function copyNote(copy: SavedCopy) {
 function readingPhase({ accounts, running, problem, last }: Reading, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
   const missing = accounts.filter(account => !account.connected).length;
   if (missing) return { state: 'ready', note: `Falta conectar ${total(missing, 'conta', 'contas')} do Google ao servidor, só para leitura.`, actions: [{ kind: 'open', label: 'Conectar o Google', url: googleUrl }] };
+  // Google ends the access by itself while its app is not published; given again before that, the reading does not stop.
+  const [end] = accounts.flatMap(({ until }) => until && until - Date.now() < RENEW_BEFORE ? [until] : []).sort((a, b) => a - b);
+  const ending = end && `O acesso do Google vence em ${moment(end)}. Renove antes, para a leitura não parar.`;
   const compared = last && `Lido em ${moment(last.at)}: ${total(last.events.same, 'evento igual', 'eventos iguais')} ao celular, ${last.events.explained + last.entries.explained ? `${last.events.explained} mudaram no Google depois da cópia` : 'nenhum mudou depois da cópia'} e ${total(last.agendas.unexplained + last.events.unexplained + last.entries.unexplained, 'diferença', 'diferenças')} para o Claude conferir.`;
   if (running) return { state: 'running', note: 'Lendo o Google e comparando com a última cópia…', actions: [] };
-  return { state: problem ? 'failed' : last ? 'checking' : 'ready', note: [problem, compared].filter(Boolean).join(' ') || undefined, actions: [{ kind: 'server', label: last ? 'Ler de novo' : 'Ler o Google' }] };
+  return { state: problem ? 'failed' : last ? 'checking' : 'ready', note: [problem, compared, ending].filter(Boolean).join(' ') || undefined,
+    actions: [{ kind: 'server', label: last ? 'Ler de novo' : 'Ler o Google' }, ...(ending ? [{ kind: 'open' as const, label: 'Renovar o Google', url: googleUrl }] : [])] };
 }
 
-export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = ''): Phase[] {
+/** What the buttons of the third step say, which is how the phone asks for each thing. */
+export const testActions = { first: 'Testar a escrita', again: 'Testar de novo', remove: 'Apagar a agenda de teste' };
+
+function writingPhase({ email, allowed, done, problem, last, agenda }: WritingTest, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
+  if (done !== undefined) return { state: 'running', note: done ? `Testando no Google: ${done}.` : 'Preparando a agenda de teste…', actions: [] };
+  const wrong = last?.cases.flatMap(({ name, problem }) => problem ? [`“${name}”`] : []) ?? [];
+  const result = last && `Testado em ${moment(last.at)}: ${last.cases.length - wrong.length} de ${last.cases.length} certos.${wrong.length ? ` Não deu certo: ${wrong.join(', ')}. O Claude confere.` : ''}`;
+  const actions: Phase['actions'] = !allowed ? [{ kind: 'open', label: 'Autorizar no Google', url: googleUrl }] : [
+    last ? { kind: 'server', label: testActions.again } : { kind: 'server', label: testActions.first, confirm: `O servidor cria a agenda “${testAgendaName}” no seu Google e treina só nela. As suas outras agendas não são tocadas.` },
+    ...(agenda ? [{ kind: 'server' as const, label: testActions.remove, confirm: `A agenda “${testAgendaName}” sai do seu Google com tudo o que está nela. As suas outras agendas não mudam.` }] : [])];
+  return { state: problem || wrong.length ? 'failed' : last ? 'checking' : 'ready', actions,
+    note: [problem, result, !allowed && (!last || agenda) && `Falta autorizar no Google a conta ${email}. Essa permissão só alcança a agenda de teste.`].filter(Boolean).join(' ') || undefined };
+}
+
+export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest): Phase[] {
   const last = copies.at(-1);
   return steps.map(({ title, text }, index): Phase => {
     const id = index + 1;
     if (id === 1) return { id, title, text, state: !last ? 'ready' : released > 1 ? 'done' : 'checking',
       note: last && `${copyNote(last)}${released > 1 ? '' : ' Agora o Claude confere antes de liberar a próxima fase.'}`,
       actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }, ...(last ? [{ kind: 'restore' as const, label: 'Restaurar uma cópia' }] : [])] };
-    if (id === 2 && released >= 2 && reading) {
-      const phase = readingPhase(reading, googleUrl);
-      return { id, title, text, ...phase, ...(released > 2 && phase.state === 'checking' ? { state: 'done' as const } : {}) };
-    }
+    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : undefined;
+    if (phase) return { id, title, text, ...phase, ...(released > id && phase.state === 'checking' ? { state: 'done' as const } : {}) };
     return { id, title, text, state: 'locked', actions: [],
       note: id <= released ? 'A fase anterior foi conferida. Esta ainda está sendo preparada.' : `Libera depois que a fase ${id - 1} for conferida.` };
   });

@@ -69,7 +69,7 @@ async function read(order: ReadingOrder) {
   if (problem) return problem;
 
   const deleted = new Set(readFileSync(deletedPath, 'utf8').split('\n'));
-  const last: Comparison = { copy: order.copy, at: Date.now(), ...compareDatabases(order.copied, join(base, copyDatabase), deleted) };
+  const last: Comparison = { copy: order.copy, at: Date.now(), ...compareDatabases(order.copied, join(base, copyDatabase), deleted, undefined, order.tests) };
   const path = join(order.folder, comparisonFile);
   writeFileSync(`${path}.novo`, JSON.stringify(last, null, 1), { mode: 0o600 });
   renameSync(`${path}.novo`, path);

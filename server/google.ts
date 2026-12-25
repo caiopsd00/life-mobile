@@ -2,18 +2,38 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { CopyError } from './copies.ts';
 
-/** While the server only compares, this is all it asks Google for: with it, Google itself refuses any change. */
-export const readScope = 'https://www.googleapis.com/auth/calendar.readonly';
-type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string> };
-type Token = { access_token?: string; refresh_token?: string; scope?: string; error?: string };
+/** What each authorization lets the server do in Google Agenda. Anything else is refused by Google itself, whatever the server asks. */
+export const scopes = {
+  /** Reads every agenda, and changes none. */
+  read: 'https://www.googleapis.com/auth/calendar.readonly',
+  /** Reaches only the agendas made with this authorization: none of the user's own. */
+  test: 'https://www.googleapis.com/auth/calendar.app.created',
+};
+export type Purpose = keyof typeof scopes;
+type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string>; test?: Record<string, string> };
+type Token = { access_token?: string; refresh_token?: string; refresh_token_expires_in?: number; id_token?: string; scope?: string; error?: string };
 /** Google no longer takes an authorization: only the user can give another. */
 class ExpiredAccess extends CopyError {}
 
-/** The server's own authorization of each Google account, given once by the user on Google's page. Kept only on this computer. */
+/** The account that entered, as Google itself writes it in the answer. */
+function accountOf({ id_token: token }: Token) {
+  try { return (JSON.parse(Buffer.from(token!.split('.')[1], 'base64url').toString('utf8')) as { email?: string }).email?.toLowerCase(); } catch { return undefined; }
+}
+
+/** The server's own authorizations of each Google account, given by the user on Google's page. Kept only on this computer. */
 export function googleAccess(path: string, redirect: string, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
   const read = (): Saved => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Saved : { accounts: {} };
   const save = (next: Saved) => { writeFileSync(`${path}.novo`, JSON.stringify(next), { mode: 0o600 }); renameSync(`${path}.novo`, path); };
-  let pending: { state: string; verifier: string; email: string; at: number } | undefined;
+  /** Each kind has a place of its own, so one never takes the place of the other. */
+  const kept = (saved: Saved, purpose: Purpose) => purpose === 'read' ? saved.accounts : saved.test ?? {};
+  const withKept = (saved: Saved, purpose: Purpose, next: Record<string, string>): Saved => ({ ...saved, [purpose === 'read' ? 'accounts' : 'test']: next });
+  let pending: { state: string; verifier: string; email: string; purpose: Purpose; at: number } | undefined;
+  /** Until when each authorization is good, as Google said the last time it was used. */
+  const ends = new Map<string, number>();
+  const noteEnd = (purpose: Purpose, email: string, { refresh_token_expires_in: seconds }: Token) => {
+    if (seconds) ends.set(`${purpose} ${email}`, now() + seconds * 1000);
+    else ends.delete(`${purpose} ${email}`);
+  };
 
   async function token(body: Record<string, string>) {
     const { client } = read();
@@ -28,47 +48,58 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
 
   return {
     hasClient: () => !!read().client,
-    connected: () => Object.keys(read().accounts),
+    connected: (purpose: Purpose = 'read') => Object.keys(kept(read(), purpose)),
+    until: (email: string, purpose: Purpose = 'read') => ends.get(`${purpose} ${email}`),
     saveClient(id: string, secret: string) {
       if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id) || !/^[\w-]{10,200}$/.test(secret)) throw new CopyError('Confira o ID e a chave do cliente: um deles não está no formato do Google.');
-      const saved = read();
+      const { client, accounts, test } = read();
       // An authorization belongs to the client that asked for it.
-      save({ client: { id, secret }, accounts: saved.client?.id === id ? saved.accounts : {} });
+      save({ client: { id, secret }, ...(client?.id === id ? { accounts, test } : { accounts: {} }) });
     },
-    start(email: string) {
+    start(email: string, purpose: Purpose = 'read') {
       const { client } = read();
       if (!client) throw new CopyError('Falta cadastrar o acesso do Google.');
-      pending = { state: randomBytes(24).toString('base64url'), verifier: randomBytes(48).toString('base64url'), email, at: now() };
+      pending = { state: randomBytes(24).toString('base64url'), verifier: randomBytes(48).toString('base64url'), email, purpose, at: now() };
       return `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
-        client_id: client.id, redirect_uri: redirect, response_type: 'code', scope: readScope, access_type: 'offline', prompt: 'consent', login_hint: email,
+        client_id: client.id, redirect_uri: redirect, response_type: 'code', scope: `openid email ${scopes[purpose]}`, access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false', login_hint: email,
         state: pending.state, code_challenge: createHash('sha256').update(pending.verifier).digest('base64url'), code_challenge_method: 'S256',
       })}`;
     },
+    /** Keeps the authorization Google has just given, and says what it is for. */
     async finish(state: string, code: string) {
       const request = pending;
       pending = undefined;
       if (!request || request.state !== state || now() - request.at > 15 * 60_000) throw new CopyError('Esse retorno do Google não é do último pedido feito aqui. Conecte de novo.');
-      const answer = await token({ grant_type: 'authorization_code', code, code_verifier: request.verifier, redirect_uri: redirect });
+      const { email, purpose, verifier } = request;
+      const answer = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect });
       if (!answer.refresh_token) throw new CopyError('O Google não deu acesso contínuo. Conecte de novo.');
-      if (answer.scope !== readScope) throw new CopyError('O Google não deu a permissão de leitura da agenda. Conecte de novo e marque a permissão pedida.');
-      // The main agenda of an account has its address as id.
-      const primary = await fetcher('https://www.googleapis.com/calendar/v3/users/me/calendarList/primary?fields=id', { headers: { Authorization: `Bearer ${answer.access_token}` }, signal: AbortSignal.timeout(30_000) })
-        .then(response => response.json() as Promise<{ id?: string }>).catch(() => ({ id: undefined }));
-      if (!primary.id) throw new CopyError('O Google não confirmou qual conta entrou. Confira se a Google Calendar API está ativada no projeto.');
-      if (primary.id.toLowerCase() !== request.email.toLowerCase()) throw new CopyError('Você entrou com outra conta. Conecte de novo com a conta que aparece no botão.');
+      // More than what was asked is refused too: what the server cannot do is Google's to guarantee.
+      if ((answer.scope ?? '').split(' ').filter(scope => /\/auth\/(?!userinfo\.)/.test(scope)).join(' ') !== scopes[purpose]) {
+        throw new CopyError(`A permissão dada não foi só a ${purpose === 'read' ? 'de leitura das agendas' : 'da agenda de teste'}. Tente de novo e marque a caixa que o Google mostrar.`);
+      }
+      const entered = accountOf(answer);
+      if (!entered) throw new CopyError('O Google não confirmou qual conta entrou. Conecte de novo.');
+      if (entered !== email.toLowerCase()) throw new CopyError('Você entrou com outra conta. Conecte de novo com a conta que aparece no botão.');
       const saved = read();
-      save({ ...saved, accounts: { ...saved.accounts, [request.email]: answer.refresh_token } });
+      save(withKept(saved, purpose, { ...kept(saved, purpose), [email]: answer.refresh_token }));
+      noteEnd(purpose, email, answer);
+      return purpose;
     },
     /** A new access to an account, which lasts longer than a reading. An account whose authorization ended is no longer connected, so the page offers to connect it again. */
-    async credential(email: string) {
-      const refresh = read().accounts[email];
-      if (!refresh) throw new Error('Esta conta ainda não foi conectada ao servidor.');
+    async credential(email: string, purpose: Purpose = 'read') {
+      const refresh = kept(read(), purpose)[email];
+      if (!refresh) throw new CopyError('Esta conta ainda não foi conectada ao servidor.');
       try {
-        return { email, accessToken: (await token({ grant_type: 'refresh_token', refresh_token: refresh })).access_token };
+        const answer = await token({ grant_type: 'refresh_token', refresh_token: refresh });
+        if (kept(read(), purpose)[email] === refresh) noteEnd(purpose, email, answer);
+        return { email, accessToken: answer.access_token };
       } catch (error) {
         const saved = read();
         // Connected again while Google answered, the new authorization stays.
-        if (error instanceof ExpiredAccess && saved.accounts[email] === refresh) { delete saved.accounts[email]; save(saved); }
+        if (error instanceof ExpiredAccess && kept(saved, purpose)[email] === refresh) {
+          const { [email]: _ended, ...others } = kept(saved, purpose);
+          save(withKept(saved, purpose, others));
+        }
         throw error;
       }
     },

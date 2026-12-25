@@ -9,7 +9,7 @@ export type Difference = { same: number; explained: number; unexplained: number 
 /** `forgotten`: cancelled days of a series that Google no longer lists. They count only if a day of the series shows differently. */
 export type Comparison = { copy: string; at: number; agendas: Difference; events: Difference & { forgotten: number }; entries: Difference; samples: string[] };
 /** An agenda, an event of one, or an item of the Life with the event it came from. */
-type Row = { key: string; body: string; agenda?: string; event?: string | null };
+type Row = { key: string; body: string; agenda: string; event?: string | null };
 
 const readEvent = (row: Row) => JSON.parse(row.body) as GoogleEvent;
 const readEntry = (row: Row) => JSON.parse(row.body) as Entry;
@@ -26,13 +26,14 @@ function plain({ googleAlertOverride, ...rest }: Entry): Entry {
 
 /**
  * Compares what the server read from Google with what the phone had in a copy. `deleted` has the events Google said it
- * deleted, each as its agenda and its id. Both databases are only read.
+ * deleted, each as its agenda and its id; `tests`, the agendas the server made to try writing in, which are left out. Both
+ * databases are only read.
  */
-export function compareDatabases(phonePath: string, serverPath: string, deleted: Set<string>, now = Date.now()) {
+export function compareDatabases(phonePath: string, serverPath: string, deleted: Set<string>, now = Date.now(), tests: string[] = []) {
   const phone = new DatabaseSync(phonePath, { readOnly: true });
   const server = new DatabaseSync(serverPath, { readOnly: true });
   try {
-    const both = (sql: string) => [phone, server].map(db => new Map((db.prepare(sql).all() as Row[]).map(row => [row.key, row])));
+    const both = (sql: string) => [phone, server].map(db => new Map((db.prepare(sql).all() as Row[]).filter(row => !tests.includes(row.agenda)).map(row => [row.key, row])));
     const samples: string[] = [];
     const compare = (kind: string, [before, after]: Map<string, Row>[], differences: (mine: Row, theirs: Row) => string[], changedInGoogle: (row: Row) => boolean) => {
       const result: Difference = { same: 0, explained: 0, unexplained: 0 };
@@ -50,7 +51,7 @@ export function compareDatabases(phonePath: string, serverPath: string, deleted:
     };
 
     // The agendas come first: the one that is missing takes everything in it along.
-    const agendas = both("SELECT id AS key, '{}' AS body FROM google_sources");
+    const agendas = both("SELECT id AS key, id AS agenda, '{}' AS body FROM google_sources");
     const agendaResult = compare('agenda', agendas, () => [], () => false);
 
     const events = both("SELECT source_id || ' ' || event_id AS key, source_id AS agenda, body FROM google_events");
@@ -60,7 +61,7 @@ export function compareDatabases(phonePath: string, serverPath: string, deleted:
     /** After the copy, Google gave the event another mark, brought it to an agenda the phone reads or said it was deleted. A day kept apart goes with its series. */
     const isChanged = (key: string): boolean => {
       const [mine, theirs] = events.map(side => side.get(key));
-      if (theirs) return mine ? readEvent(mine).etag !== readEvent(theirs).etag : agendas[0].has(theirs.agenda!);
+      if (theirs) return mine ? readEvent(mine).etag !== readEvent(theirs).etag : agendas[0].has(theirs.agenda);
       const series = mine && seriesOf(mine);
       return deleted.has(key) || !!series && isChanged(series);
     };
@@ -76,7 +77,7 @@ export function compareDatabases(phonePath: string, serverPath: string, deleted:
 
     const [from, to] = [DateTime.fromMillis(now).minus({ years: 5 }), DateTime.fromMillis(now).plus({ years: 3 })];
     const moments = (row: Row) => occurrences(readEntry(row), from, to).map(({ start, end }) => [+start, +end]);
-    const entries = both(`SELECT id AS key, json_extract(body, '$.googleSource') || ' ' || json_extract(body, '$.googleEventId') AS event, body
+    const entries = both(`SELECT id AS key, json_extract(body, '$.googleSource') AS agenda, json_extract(body, '$.googleSource') || ' ' || json_extract(body, '$.googleEventId') AS event, body
       FROM entries WHERE json_extract(body, '$.googleSource') IS NOT NULL`);
     const entryResult = compare('item', entries, (mine, theirs) => {
       const [a, b] = [plain(readEntry(mine)), plain(readEntry(theirs))];

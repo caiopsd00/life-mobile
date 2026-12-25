@@ -11,13 +11,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
 import { compareDatabases } from '../server/compare';
 import { copiesStore, type Mac } from '../server/copies';
-import { googleAccess, readScope } from '../server/google';
+import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
+import { onlyInAgenda } from '../server/testAgenda';
+import { testAgendas, writingTest } from '../server/writingTest';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
 import { countedTables } from '../src/lifeServer/copyFormat';
 import type { Phase } from '../src/lifeServer/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from '../src/lifeServer/phaseRun';
+import { FakeGoogle } from './support/fakeGoogle';
 
 const phone = '100.64.0.7';
 /** The addresses of the device behind each one. */
@@ -30,6 +33,7 @@ const mac = { ready: vi.fn<Mac['ready']>(async () => undefined), send: vi.fn<Mac
 let free: number;
 let copies: ReturnType<typeof copiesStore>;
 let reading: ReturnType<typeof googleReading>;
+let writing: ReturnType<typeof writingTest>;
 
 const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
   start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
@@ -38,8 +42,11 @@ let agendas: Record<string, ReturnType<typeof event>[]>;
 /** The accounts Google no longer lets in, and the requests that go wrong, by the end of their address: with 599, whoever asked dies there. */
 let expired: string[];
 let failing: Record<string, number>;
-/** What Google grants to who authorizes. */
+/** What Google grants to who authorizes, and for how many seconds, if not for good. */
 let granted: string;
+let lasting: number | undefined;
+/** The Google that also takes what is written, for the test of writing. */
+let written: FakeGoogle;
 /** What reached Google. */
 let arrived: string[];
 let google: Server;
@@ -61,7 +68,8 @@ const network: typeof fetch = async (input, init) => {
   const form = new URLSearchParams(String(init!.body));
   const account = form.get('code') ?? form.get('refresh_token')!;
   return expired.includes(account) ? Response.json({ error: 'invalid_grant' }, { status: 400 })
-    : Response.json({ access_token: account, refresh_token: account, expires_in: 3600, scope: granted });
+    : Response.json({ access_token: account, refresh_token: account, expires_in: 3600, scope: `openid https://www.googleapis.com/auth/userinfo.email ${granted}`,
+      id_token: `x.${Buffer.from(JSON.stringify({ email: account })).toString('base64url')}.x`, refresh_token_expires_in: lasting });
 };
 /** The network of the processes that run the Life's code. At every answer they also try to write, which has to stop before it gets here. */
 const childNetwork = `const send = fetch;
@@ -77,10 +85,16 @@ beforeEach(async () => {
   mac.ready.mockReset();
   mac.send.mockReset();
   free = Infinity;
-  [agendas, expired, failing, arrived, granted] = [{}, [], {}, [], readScope];
+  [agendas, expired, failing, arrived, granted, lasting] = [{}, [], {}, [], scopes.read, undefined];
+  written = new FakeGoogle({ id: mail, summary: 'Pessoal' });
   google = createServer(async (request, response) => {
     let body = '';
     for await (const piece of request) body += piece;
+    if (granted === scopes.test) {
+      const answer = await written.fetch(`https://www.googleapis.com${request.url}`, { method: request.method, body: body || undefined });
+      response.writeHead(answer.status).end(await answer.text());
+      return;
+    }
     const url = new URL(request.url!, 'http://google');
     arrived.push(`${request.method} ${url.pathname}`);
     response.writeHead(Object.entries(failing).find(([end]) => decodeURIComponent(url.pathname).endsWith(end))?.[1] ?? (request.method === 'DELETE' ? 403 : 200))
@@ -93,7 +107,8 @@ beforeEach(async () => {
   copies = copiesStore(join(folder, 'copias'), mac, undefined, () => free);
   const access = googleAccess(join(folder, 'google.json'), 'https://life.teste/google/retorno', network);
   reading = googleReading(join(folder, 'leitura'), copies, access);
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading,
+  writing = writingTest(join(folder, 'teste'), copies, access, { pause: 5, fetcher: written.fetch as typeof fetch });
+  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing,
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
@@ -123,8 +138,8 @@ function smallDatabase() {
   const path = join(folder, 'pequeno.db');
   rmSync(path, { force: true });
   const db = new DatabaseSync(path);
-  db.exec(`BEGIN; ${countedTables.map(table => `CREATE TABLE ${table} (id TEXT);`).join(' ')}
-    INSERT INTO entries VALUES ('a'), ('b'); INSERT INTO calendars VALUES ('casa'); PRAGMA user_version = 17; COMMIT;`);
+  db.exec(`BEGIN; ${countedTables.map(table => `CREATE TABLE ${table} (id TEXT, email TEXT);`).join(' ')}
+    INSERT INTO entries (id) VALUES ('a'), ('b'); INSERT INTO calendars (id) VALUES ('casa'); PRAGMA user_version = 17; COMMIT;`);
   db.close();
   return path;
 }
@@ -135,7 +150,8 @@ function phoneCopy(source = smallDatabase()) {
   const database = new Uint8Array(readFileSync(source));
   const photo = new Uint8Array([1, 2, 3]);
   const file = (name: string, bytes: Uint8Array) => ({ name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-  return { contents: [database, photo], manifest: { files: [file('life.db', database), file('foto/a-1.jpg', photo)], counts, preferences: { 'life.alarm.next-only.v1': '1' } } };
+  return { contents: [database, photo], manifest: { files: [file('life.db', database), file('foto/a-1.jpg', photo)], counts,
+    preferences: { 'life.alarm.next-only.v1': '1', 'life.profile': JSON.stringify({ id: 'perfil', name: 'Perfil de teste', email: mail }) } } };
 }
 
 async function send({ contents, manifest }: ReturnType<typeof phoneCopy>) {
@@ -290,12 +306,13 @@ async function phoneDatabase(accounts = [mail], use = '') {
 const post = (path: string, form: Record<string, string>, origin = 'https://life.teste') => call('POST', path, new URLSearchParams(form).toString(), { origin });
 const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
 /** Connects an account to the server, on its page and on Google's, where he may enter with another one. */
-async function connect(email: string, entered = email) {
-  const consent = new URL((await post('/google/conectar', { email })).location!);
-  expect(consent.searchParams.get('scope')).toBe(readScope);
+async function connect(email: string, entered = email, purpose: keyof typeof scopes = 'read') {
+  const consent = new URL((await post(purpose === 'read' ? '/google/conectar' : '/google/teste', { email })).location!);
+  expect(consent.searchParams.get('scope')).toBe(`openid email ${scopes[purpose]}`);
   return call('GET', `/google/retorno?code=${entered}&state=${consent.searchParams.get('state')}`);
 }
-const secondPhase = async () => (await call('GET', 'fases')).body.phases![1];
+const phaseNow = async (id: number) => (await call('GET', 'fases')).body.phases![id - 1];
+const secondPhase = () => phaseNow(2);
 
 it('reads Google with the authorization given on the page, never writes, and says what differs from the phone', async () => {
   // The Life does not show an event of every hour, and says so when it first reads one.
@@ -321,8 +338,8 @@ it('reads Google with the authorization given on the page, never writes, and say
   // Neither the access of another account nor one that could write is kept.
   expect((await connect(mail, other)).text).toContain('outra conta');
   granted = 'https://www.googleapis.com/auth/calendar';
-  expect((await connect(mail)).text).toContain('permissão de leitura');
-  granted = readScope;
+  expect((await connect(mail)).text).toContain('não foi só a de leitura das agendas');
+  granted = scopes.read;
   expect((await call('GET', '/google')).text).toContain(`Conectar ${mail}`);
 
   agendas = { [mail]: [event('a', 'Igual'), event('b', 'Depois', 'v2'), event('c', 'Lido errado'), event('d', 'Novo'), { ...event('e', 'Apagado', 'v2'), status: 'cancelled' }, hourly] };
@@ -340,6 +357,19 @@ it('reads Google with the authorization given on the page, never writes, and say
   expect(readFileSync(kept)).toEqual(before);
   expect(arrived).not.toEqual([]);
   expect(arrived.filter(request => !request.startsWith('GET '))).toEqual([]);
+
+  // Google says when the authorization ends: near that, the step tells him to give it again.
+  const hour = 60 * 60;
+  lasting = 100 * hour;
+  await reading.run();
+  expect((await secondPhase()).actions).toMatchObject([{ label: 'Ler de novo' }]);
+  lasting = 50 * hour;
+  await reading.run();
+  expect(await secondPhase()).toMatchObject({ note: expect.stringContaining('vence em'), actions: [{ label: 'Ler de novo' }, { label: 'Renovar o Google', url: 'https://life.teste/google' }] });
+  lasting = undefined;
+  await connect(mail);
+  await reading.run();
+  expect((await secondPhase()).actions).toMatchObject([{ label: 'Ler de novo' }]);
 
   // Google ends an authorization by itself: the way to give another is there again.
   expired = [mail];
@@ -426,6 +456,10 @@ it('counts what only one side has, unless Google changed it, and not the same mo
   // A day kept apart goes with the series Google deleted; and what is new in an agenda of the phone was created later.
   expect(compareDatabases(server, empty, new Set([`${mail} serie`]), now)).toMatchObject({ events: { explained: 2, unexplained: 2 }, entries: { explained: 2, unexplained: 2 } });
   expect(compareDatabases(empty, server, new Set(), now)).toMatchObject({ events: { explained: 4, unexplained: 0 }, entries: { explained: 4, unexplained: 0 } });
+  // An agenda made for the server's own test is not his: it makes no difference on either side.
+  for (const sides of [[server, empty], [empty, server]] as const) {
+    expect(compareDatabases(...sides, new Set(), now, [mail])).toEqual({ agendas: { same: 0, ...missing(0) }, events: { same: 0, ...missing(0), forgotten: 0 }, entries: { same: 0, ...missing(0) }, samples: [] });
+  }
   const none = without('google_sources', 'google_events', 'entries');
   const lost = compareDatabases(server, none, new Set(), now);
   expect(lost).toMatchObject({ agendas: missing(1), events: missing(4), entries: missing(4) });
@@ -438,6 +472,100 @@ it('counts what only one side has, unless Google changed it, and not the same mo
   const { entries, samples } = compareDatabases(older, server, new Set(), now);
   expect(entries).toEqual({ same: 3, explained: 0, unexplained: 1 });
   expect(samples.filter(sample => sample.startsWith('item '))).toEqual([expect.stringMatching(/startTime.*zone|zone.*startTime/)]);
+});
+
+/** The network of a process that may write: it goes to the Google of the test. */
+const openNetwork = () => vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${encodeURIComponent(`const send = fetch;
+  globalThis.fetch = (url, init) => send(String(url).replace('https://www.googleapis.com', process.env.LIFE_TEST_GOOGLE), init);`)}`);
+
+it('tries writing in an agenda of its own, with an authorization that reaches no other, and takes it away when asked', async () => {
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const ask = (action: string) => call('POST', 'fases/3', JSON.stringify({ action }));
+  const release = releaseStore(join(folder, 'fase.json')).save;
+  written.put(mail, { id: 'meu', summary: 'Compromisso dele', start: { date: '2035-03-10' }, end: { date: '2035-03-11' } });
+  const his = JSON.stringify(written.event(mail, 'meu'));
+  await send(phoneCopy());
+  release(2);
+  await post('/google/cliente', client);
+  expect((await ask('Testar a escrita')).body.error).toContain('ainda não foi liberada');
+  expect((await post('/google/teste', {})).status).toBe(404);
+  expect((await call('GET', '/google')).text).not.toContain('Agenda de teste');
+  release(3);
+  expect(await phaseNow(3)).toMatchObject({ state: 'ready', note: expect.stringContaining(mail), actions: [{ kind: 'open', label: 'Autorizar no Google', url: 'https://life.teste/google' }] });
+  expect((await ask('Testar a escrita')).body.error).toContain('Autorize primeiro');
+
+  // An access that also reaches his agendas is not kept, and neither is the one of another account.
+  granted = `${scopes.test} https://www.googleapis.com/auth/calendar.events`;
+  expect((await connect(mail, mail, 'test')).text).toContain('não foi só a da agenda de teste');
+  granted = scopes.test;
+  expect((await connect(mail, other, 'test')).text).toContain('outra conta');
+  expect((await phaseNow(3)).actions).toMatchObject([{ label: 'Autorizar no Google' }]);
+  expect((await connect(mail, mail, 'test')).text).toContain('Agenda de teste autorizada');
+  expect((await call('GET', '/google')).text).toContain(`Renovar ${mail}`);
+  expect(await phaseNow(3)).toMatchObject({ state: 'ready', actions: [{ kind: 'server', label: 'Testar a escrita', confirm: expect.stringContaining('não são tocadas') }] });
+  expect((await ask('Outra coisa')).status).toBe(400);
+  expect(written.requests).toEqual([]);
+
+  openNetwork();
+  expect((await ask('Testar a escrita')).status).toBe(200);
+  expect((await phaseNow(3)).state).toBe('running');
+  expect((await ask('Apagar a agenda de teste')).body.error).toContain('está rodando');
+  await writing.run();
+  const { last } = writing.state();
+  expect(last!.cases.filter(item => item.problem)).toEqual([]);
+  const total = last!.cases.length;
+  expect(total).toBeGreaterThan(20);
+  expect(await phaseNow(3)).toMatchObject({ state: 'checking', note: expect.stringMatching(new RegExp(`${total} de ${total} certos\\.$`)), actions: [{ label: 'Testar de novo' }, { label: 'Apagar a agenda de teste' }] });
+  const [agenda] = testAgendas(join(folder, 'teste')).all();
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+  expect(written.shows(agenda, today, '2035-01-01')).toEqual([`${today} 00:00 Teste do servidor: ${total} de ${total} certos`]);
+  // Nothing of his was read or changed, and nobody was told anything.
+  expect(written.requests.map(item => item.path).filter(path => !path.includes(agenda) && path !== '/colors')).toEqual(['/calendars']);
+  expect(JSON.stringify(written.event(mail, 'meu'))).toBe(his);
+  expect(written.emails).toEqual([]);
+
+  // Stopped halfway, what it had said before is still there; and the agenda is the same one.
+  const back = written.fail({ status: 500, reason: 'backendError' }, item => item.path.endsWith('/events'));
+  await writing.run();
+  back();
+  expect(await phaseNow(3)).toMatchObject({ state: 'failed', note: expect.stringMatching(/^O teste parou no meio.*certos\.$/) });
+  expect((await ask('Apagar a agenda de teste')).status).toBe(200);
+  expect(written.requests.filter(item => item.method === 'POST' && item.path === '/calendars')).toHaveLength(1);
+  expect(() => written.calendar(agenda)).toThrow();
+  expect(await phaseNow(3)).toMatchObject({ state: 'checking', actions: [{ label: 'Testar de novo' }] });
+  // It is still known as one that was never his.
+  expect(testAgendas(join(folder, 'teste')).all()).toEqual([agenda]);
+}, 60_000);
+
+it('says which case went wrong, and is done once the next step is released', () => {
+  const last = { at: now, cases: [{ name: 'Criar um compromisso' }, { name: 'Encerrar a série', problem: 'Esperado: nada.' }] };
+  const state = { email: mail, allowed: true, agenda: true, last };
+  const phase = (released: number, change = {}) => describePhases(released, [], undefined, '', { ...state, ...change })[2];
+  expect(phase(3)).toMatchObject({ state: 'failed', note: expect.stringContaining('1 de 2 certos. Não deu certo: “Encerrar a série”.') });
+  expect(phase(3, { done: '7 de 22' })).toMatchObject({ state: 'running', note: 'Testando no Google: 7 de 22.', actions: [] });
+  const right = { last: { at: now, cases: last.cases.slice(0, 1) } };
+  expect(phase(4, right).state).toBe('done');
+  // The authorization ended with the agenda still there: only with another can it be deleted.
+  expect(phase(4, { ...right, allowed: false }).actions).toMatchObject([{ kind: 'open' }]);
+  expect(phase(4, { ...right, allowed: false, agenda: false }).note).toMatch(/certos\.$/);
+});
+
+it('keeps the test inside its own agenda, without inviting or telling anyone', async () => {
+  const reached: string[] = [];
+  const inside = onlyInAgenda(async (input, init) => { reached.push(`${init?.method ?? 'GET'} ${String(input)}`); return Response.json({ id: 'teste' }); }, 'teste@group');
+  const root = 'https://www.googleapis.com/calendar/v3';
+  const mine = `${root}/calendars/teste%40group/events`;
+  const quiet = { method: 'PATCH', body: '{"summary":"Outro"}' };
+  const refused: [string, RequestInit?][] = [
+    [`${root}/calendars/eu%40exemplo.com/events`], [`${root}/calendars/primary/events/a?sendUpdates=none`, quiet], [`${mine}/../../eu%40exemplo.com/events`], [`${mine}s/a`],
+    [`${root}/calendars/teste%40group?sendUpdates=none`, { method: 'DELETE' }], [`${mine}/a/move?destination=primary&sendUpdates=none`, { method: 'POST' }], [`${root}/users/me/calendarList?sendUpdates=none`, quiet],
+    [`https://outro.site/calendar/v3/calendars/teste%40group/events`], [`${mine}/a?sendUpdates=all`, quiet], [`${mine}/a`, quiet], [`${mine}/a?sendUpdates=none`, { ...quiet, body: '{"attendees":[]}' }],
+  ];
+  for (const [url, init] of refused) await expect(inside(url, init), url).rejects.toThrow('Neste teste');
+  expect(reached).toEqual([]);
+  await inside(`${mine}/a?sendUpdates=none`, quiet);
+  expect(await (await inside(`${root}/users/me/calendarList?showHidden=true`)).json()).toEqual({ items: [{ id: 'teste' }] });
+  expect(reached).toEqual([`PATCH ${mine}/a?sendUpdates=none`, `GET ${root}/users/me/calendarList/teste%40group`]);
 });
 
 it('runs one action at a time on the phone, whichever screen asks, and keeps its failure until the next one', async () => {
