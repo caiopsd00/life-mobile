@@ -6,7 +6,11 @@ export type CopyManifest = {
   counts: Record<string, number>;
   /** The choices kept outside the database. Never a key, a password or an authorization. */
   preferences: Record<string, string>;
+  /** Sent by the phone right before it goes back to an older copy: the way to come back from that. */
+  beforeRestore?: boolean;
 };
+/** A copy the server keeps, as the phone lists them. `version` is of its database. */
+export type KeptCopy = { name: string; at: number; version: number; counts: Record<string, number>; beforeRestore?: boolean };
 
 export const copyDatabase = 'life.db';
 export const countedTables = [

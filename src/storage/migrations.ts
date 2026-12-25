@@ -168,6 +168,8 @@ const migrations: Migration[] = [
   },
 ];
 
+export const databaseVersion = migrations.length;
+
 /** The database already went through a newer Life, and this one does not know what it would be writing over. */
 export class NewerDatabaseError extends Error {
   constructor() { super('Seus dados são de uma versão mais nova do Life. Atualize o Life para abri-los. Nada foi mudado.'); }

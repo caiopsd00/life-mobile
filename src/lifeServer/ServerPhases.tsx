@@ -4,6 +4,7 @@ import { readPanelAddress } from '../airDomo/addressStore';
 import { errorMessage } from '../shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
 import { sendBackup } from './backup';
+import { RestoreCopy } from './RestoreCopy';
 import type { Phase, PhaseAction, PhaseState } from './phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { readPhases, runPhase, serverAddress } from './serverApi';
@@ -25,6 +26,7 @@ export function ServerPhases() {
   /** Why the steps could not be read. What went wrong with an action is `problem`, which reading them does not solve. */
   const [error, setError] = useState<string>();
   const { busy, problem } = useSyncExternalStore(watchPhaseRun, currentPhaseRun);
+  const [restoring, setRestoring] = useState(false);
   const idle = !busy;
   useEffect(() => { void readPanelAddress().then(panel => setAddress(serverAddress(panel))); }, []);
   const refresh = useCallback(async () => {
@@ -48,9 +50,11 @@ export function ServerPhases() {
       else throw new Error('Esta fase pede uma versão mais nova do Life.');
     } finally { await refresh(); }
   });
-  const press = (phase: Phase, action: PhaseAction) => action.confirm
-    ? Alert.alert(phase.title, action.confirm, [{ text: 'Cancelar', style: 'cancel' }, { text: action.label, onPress: () => run(phase, action) }])
-    : run(phase, action);
+  const press = (phase: Phase, action: PhaseAction) => {
+    if (action.kind === 'restore') setRestoring(true);
+    else if (action.confirm) Alert.alert(phase.title, action.confirm, [{ text: 'Cancelar', style: 'cancel' }, { text: action.label, onPress: () => run(phase, action) }]);
+    else run(phase, action);
+  };
 
   if (address === '') return <View style={s.body}><Txt muted>Abra primeiro o painel do Air Domo neste celular e salve o endereço. O Life usa o mesmo servidor.</Txt></View>;
   return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
@@ -72,5 +76,6 @@ export function ServerPhases() {
           variant={phase.state === 'ready' ? undefined : 'secondary'} onPress={() => press(phase, action)} />)}
       </View>;
     })}
+    {restoring && address && <RestoreCopy address={address} close={() => { setRestoring(false); void refresh(); }} />}
   </ScrollView>;
 }

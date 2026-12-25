@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import { googleCalendarAvailable } from '../googleCalendar/access';
-import { sendQueuedGoogleCreation, syncGoogleCalendars } from '../googleCalendar/sync';
+import { onGoogleSync, sendQueuedGoogleCreation, syncGoogleCalendars } from '../googleCalendar/sync';
 
 const firstSyncDelay = 3000;
 const syncInterval = 120_000;
@@ -13,6 +13,8 @@ export function useGoogleSync(refresh: () => void) {
     if (changed) refresh();
     setRevision(value => value + 1);
   }, [refresh]);
+  // Whoever asked for the sync, the screens read what it brought.
+  useEffect(() => onGoogleSync(answered), [answered]);
   useEffect(() => {
     if (!googleCalendarAvailable) return;
     let disposed = false;
@@ -21,9 +23,7 @@ export function useGoogleSync(refresh: () => void) {
     const update = () => {
       if (!ready || syncing) return;
       syncing = true;
-      void syncGoogleCalendars().then(result => {
-        if (!disposed && result.accounts) answered(result.changed);
-      }).catch(() => { if (!disposed) refresh(); }).finally(() => { syncing = false; });
+      void syncGoogleCalendars().catch(() => { if (!disposed) refresh(); }).finally(() => { syncing = false; });
     };
     // The first sync waits for the opening screen to finish reading the phone's own data.
     let idle: ReturnType<typeof requestIdleCallback> | undefined;
@@ -41,9 +41,9 @@ export function useGoogleSync(refresh: () => void) {
       if (idle !== undefined) cancelIdleCallback(idle);
       listener.remove(); clearInterval(poll);
     };
-  }, [refresh, answered]);
+  }, [refresh]);
   /** Sends the commitments waiting in the Google outbox; a failure leaves them there for the next sync. */
-  const sendOutbox = useCallback(() => void sendQueuedGoogleCreation().then(result => answered(result.changed)).catch(() => undefined), [answered]);
-  const syncNow = useCallback(() => void syncGoogleCalendars().then(result => answered(result.changed)).catch(() => undefined), [answered]);
+  const sendOutbox = useCallback(() => void sendQueuedGoogleCreation().catch(() => undefined), []);
+  const syncNow = useCallback(() => void syncGoogleCalendars().catch(() => undefined), []);
   return { revision, sendOutbox, syncNow };
 }

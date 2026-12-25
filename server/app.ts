@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
+import type { KeptCopy } from '../src/lifeServer/copyFormat.ts';
 import { CopyError, type Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';
@@ -65,7 +66,8 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
   }
 
-  async function answer(request: IncomingMessage, url: URL): Promise<{ status?: number; body: unknown }> {
+  /** `body` goes as JSON; a piece of a copy goes as it is. */
+  async function answer(request: IncomingMessage, url: URL): Promise<{ status?: number; body: unknown } | { bytes: Buffer }> {
     const [, root, what, id, action] = url.pathname.split('/');
     if (root !== 'api') return { status: 404, body: { error: 'Endereço desconhecido.' } };
     if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`) } };
@@ -76,6 +78,13 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       if (reading.accounts().some(account => !account.connected)) throw new CopyError('Conecte primeiro as contas do Google.');
       void reading.run();
       return { body: { ok: true } };
+    }
+    if (request.method === 'GET' && what === 'copias') {
+      return { body: { copies: copies.list().map(({ name, at, version, counts, beforeRestore }): KeptCopy => ({ name, at, version, counts, beforeRestore })) } };
+    }
+    if (request.method === 'GET' && what === 'copia' && id && !action) {
+      const file = url.searchParams.get('arquivo');
+      return file === null ? { body: copies.manifest(id) } : { bytes: copies.piece(id, Number(file), Number(url.searchParams.get('de'))) };
     }
     if (request.method === 'POST' && what === 'copia' && !id) {
       let manifest: unknown;
@@ -114,7 +123,9 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       });
       return;
     }
-    answer(request, url).then(({ status = 200, body }) => send(status, body), error => {
+    answer(request, url).then(result => 'bytes' in result
+      ? response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).end(result.bytes)
+      : send(result.status ?? 200, result.body), error => {
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
       send(500, { error: 'O servidor do Life falhou. Nada foi mudado no celular.' });

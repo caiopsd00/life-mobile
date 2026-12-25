@@ -15,9 +15,9 @@ import { hasGoogleFields } from './update';
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
 const noResult: GoogleSyncResult = { changed: false, accounts: 0, problems: 0 };
 
-const listeners = new Set<() => void>();
-/** Calls back after each time the Life talked to the connected accounts; returns how to stop. */
-export function onGoogleSync(listener: () => void) {
+const listeners = new Set<(changed: boolean) => void>();
+/** Calls back after each time the Life talked to the connected accounts, with whether something changed in it; returns how to stop. */
+export function onGoogleSync(listener: (changed: boolean) => void) {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
@@ -33,6 +33,17 @@ export function syncGoogleCalendars() {
   if (!googleCalendarAvailable) return Promise.resolve(noResult);
   automatic ??= (waiting ?? queue(() => synchronize())).finally(() => { automatic = undefined; });
   return automatic;
+}
+
+/**
+ * Makes sure an agenda was read before anything is compared with it. With an older copy just restored, what Google already has
+ * would look missing and be created again.
+ */
+export async function requireAgendaRead(sourceId: string) {
+  const read = async () => !!(await db.listGoogleSources()).find(source => source.id === sourceId)?.token;
+  if (await read()) return;
+  await syncGoogleCalendars();
+  if (!await read()) throw new Error('Ainda não consegui ler esta agenda no Google, e o que já está lá poderia entrar de novo. Confira a internet e tente outra vez.');
 }
 
 export function connectGoogle(email?: string) {
@@ -141,7 +152,7 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
   for (const { email } of accounts) {
     await db.noteGoogleSync(email, { read: !run.problems.has(email), problem: run.problems.get(email) ?? run.unsent.get(email) ?? null });
   }
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(run.changed);
   return { changed: run.changed, accounts: accounts.length, problems: new Set([...run.problems.keys(), ...run.unsent.keys()]).size };
 }
 

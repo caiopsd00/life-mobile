@@ -1,6 +1,7 @@
 import { randomUUID } from 'expo-crypto';
 import { type RefObject, useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
+import { requireAgendaRead } from '../googleCalendar/sync';
 import type { Calendar, CreationDefaults, Entry } from '../model';
 import { calendarDefaults } from '../settings/creationDefaults';
 import * as db from '../storage';
@@ -44,6 +45,7 @@ export function ReservationSync({ address, source, calendars, general, publish, 
     setStep({ at: 'comparing' });
     try {
       await applying;
+      await requireAgendaRead(calendar.googleSource!);
       const { revision } = await db.loadOverview();
       const { changes, decorations, problems } = everything
         ? await readRun<PanelBookings>(address, source).then(data => ({ changes: bookingsAsChanges(data), decorations: [], problems: data.problems }))

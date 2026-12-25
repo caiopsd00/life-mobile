@@ -5,6 +5,7 @@
 export { prepareDatabase } from './connection';
 export { NewerDatabaseError } from './migrations';
 export { withDatabaseSnapshot } from './snapshot';
+export { canRestore, countUnsent, dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from './restored';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
   loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, keepAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, loadSeries, findOccurrence, hasUnassignedEntries,

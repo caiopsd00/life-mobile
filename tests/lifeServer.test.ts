@@ -178,6 +178,25 @@ it('keeps a copy only after checking it, and takes it to the Mac', async () => {
   expect(logged).toHaveBeenCalled();
 });
 
+it('gives back a copy it keeps, in pieces, and nothing outside it', async () => {
+  const copy = phoneCopy();
+  await send(copy);
+  const [{ name }] = copies.list();
+  const later = phoneCopy();
+  Object.assign(later.manifest, { beforeRestore: true });
+  await send(later);
+  const listed = JSON.parse((await call('GET', 'copias')).text).copies;
+  expect(listed).toHaveLength(2);
+  expect(listed).toEqual(expect.arrayContaining([{ name, at: expect.any(Number), version: 17, counts: copy.manifest.counts }, expect.objectContaining({ beforeRestore: true })]));
+  const path = `copia/${name}`;
+  expect((await call('GET', path)).body).toEqual(copy.manifest);
+  expect((await call('GET', `${path}?arquivo=1&de=1`)).text).toBe('\u0002\u0003');
+  expect((await call('GET', `${path}?arquivo=1&de=3`)).text).toBe('');
+  for (const wrong of ['copia/..', 'copia/%2e%2e?arquivo=0&de=0', 'copia/outra', `${path}?arquivo=9&de=0`, `${path}?arquivo=0&de=-1`]) expect((await call('GET', wrong)).status).not.toBe(200);
+  expect((await call('GET', 'copias', undefined, { 'x-life': '' })).status).toBe(403);
+  expect((await call('GET', 'fases')).body.phases![0].actions.map(({ kind }) => kind)).toEqual(['copy', 'restore']);
+});
+
 it('leaves out a copy damaged on the disk, and does not take it to the Mac', async () => {
   vi.spyOn(console, 'error').mockReturnValue(undefined);
   mac.ready.mockRejectedValue(new Error('Mac dormindo'));

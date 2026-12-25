@@ -52,7 +52,7 @@ export function describePhases(released: number, copies: SavedCopy[], reading?: 
     const id = index + 1;
     if (id === 1) return { id, title, text, state: !last ? 'ready' : released > 1 ? 'done' : 'checking',
       note: last && `${copyNote(last)}${released > 1 ? '' : ' Agora o Claude confere antes de liberar a próxima fase.'}`,
-      actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }] };
+      actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }, ...(last ? [{ kind: 'restore' as const, label: 'Restaurar uma cópia' }] : [])] };
     if (id === 2 && released >= 2 && reading) {
       const phase = readingPhase(reading, googleUrl);
       return { id, title, text, ...phase, ...(released > 2 && phase.state === 'checking' ? { state: 'done' as const } : {}) };

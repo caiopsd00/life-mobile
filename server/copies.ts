@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { type CopyFile, type CopyManifest, copyDatabase, countedTables, validCopyFile } from '../src/lifeServer/copyFormat.ts';
+import { type CopyFile, type CopyManifest, copyDatabase, countedTables, type KeptCopy, validCopyFile } from '../src/lifeServer/copyFormat.ts';
 
 /**
  * The safety copies of the Life, as the phone sends them. A copy arrives in a folder of its own and only takes its place
@@ -13,11 +13,13 @@ import { type CopyFile, type CopyManifest, copyDatabase, countedTables, validCop
  */
 export class CopyError extends Error {}
 
-export type SavedCopy = { name: string; at: number; bytes: number; counts: Record<string, number>; version: number; mac: { at: number } | { error: string } | null };
+export type SavedCopy = KeptCopy & { bytes: number; mac: { at: number } | { error: string } | null };
 /** The Mac, which keeps every copy too. `ready` fails when it does not answer; `send` takes a packed copy and checks it there. */
 export type Mac = { ready: () => Promise<void>; send: (file: string, name: string, sha256: string) => Promise<void> };
 
 const MAX_BYTES = 1_000_000_000;
+/** How much of a file goes back to the phone at a time. */
+const PIECE_BYTES = 2_000_000;
 /** What a copy leaves free: the package for the Mac, the database a reading works on and the rest of the computer use the same disk. */
 const SPARE_BYTES = 2_000_000_000;
 const ARRIVING = 'chegando-';
@@ -37,7 +39,7 @@ export function readManifest(value: unknown): CopyManifest {
   }
   if (new Set(files.map(file => file.name)).size !== files.length || !files.some(file => file.name === copyDatabase)) throw new CopyError('A cópia chegou sem o banco do Life.');
   if (total(files) > MAX_BYTES) throw new CopyError('A cópia passou do tamanho que eu aceito.');
-  return { files, counts: given.counts, preferences: given.preferences };
+  return { files, counts: given.counts, preferences: given.preferences, ...(given.beforeRestore === true ? { beforeRestore: true } : {}) };
 }
 
 /** Opens the database that arrived, without changing it, and compares it with what the phone counted. */
@@ -77,13 +79,18 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
     try { return [read(name)]; } catch (error) { console.error(`A cópia ${name} não abre.`, error); return []; }
   });
 
+  const manifest = (name: string) => {
+    if (!list().some(copy => copy.name === name)) throw new CopyError('Essa cópia não está mais no servidor.');
+    return JSON.parse(readFileSync(join(folder, name, 'conteudo.json'), 'utf8')) as CopyManifest;
+  };
+
   let sending: Promise<void> | undefined;
   async function deliver(name: string) {
     let work: string | undefined;
     try {
       // A Mac that is off all night would have the copy packed again at every try, for nothing.
       await mac.ready();
-      if (!sameAsPhone(join(folder, name), (JSON.parse(readFileSync(join(folder, name, 'conteudo.json'), 'utf8')) as CopyManifest).files)) throw new CopyError('A cópia do servidor mudou depois de conferida.');
+      if (!sameAsPhone(join(folder, name), manifest(name).files)) throw new CopyError('A cópia do servidor mudou depois de conferida.');
       work = mkdtempSync(join(tmpdir(), 'life-copia-'));
       const file = join(work, 'copia.tar.gz');
       await run('tar', ['-czf', file, '-C', folder, name]);
@@ -98,6 +105,18 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
   return {
     list,
     path: (name: string) => join(folder, name),
+    /** What a copy that is in place carries, for the phone to take it back. */
+    manifest,
+    /** One piece of a file of a copy that is in place, from `offset` on; empty at its end. */
+    piece(name: string, index: number, offset: number) {
+      const file = manifest(name).files[index];
+      if (!file || !Number.isInteger(offset) || offset < 0) throw new CopyError('Essa parte da cópia não existe.');
+      const source = openSync(join(folder, name, file.name), 'r');
+      try {
+        const piece = Buffer.alloc(PIECE_BYTES);
+        return piece.subarray(0, readSync(source, piece, 0, PIECE_BYTES, offset));
+      } finally { closeSync(source); }
+    },
     start(value: unknown) {
       const manifest = readManifest(value);
       dropArriving();
@@ -132,7 +151,8 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
         const at = now();
         const name = `life-${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z').replaceAll(':', '')}-${id.slice(0, 4)}`;
         writeFileSync(join(copy.path, 'conteudo.json'), JSON.stringify(copy.manifest, null, 1), { mode: 0o600 });
-        const saved: SavedCopy = { name, at, bytes: total(copy.manifest.files), counts: copy.manifest.counts, version, mac: null };
+        const saved: SavedCopy = { name, at, bytes: total(copy.manifest.files), counts: copy.manifest.counts, version, mac: null,
+          ...(copy.manifest.beforeRestore ? { beforeRestore: true } : {}) };
         writeFileSync(join(copy.path, 'copia.json'), JSON.stringify(saved, null, 1), { mode: 0o600 });
         const written = [...copy.manifest.files.map(file => file.name), 'conteudo.json', 'copia.json'].map(file => join(copy.path, file));
         for (const path of new Set([...written, ...written.map(dirname)])) settle(path);
