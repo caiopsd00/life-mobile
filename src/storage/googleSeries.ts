@@ -11,6 +11,7 @@ import {
   optionalGuestEmails, permissionFields, stageGoogleEdit, withGuestChange, withSeriesPreferences,
 } from '../googleCalendar/update';
 import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
+import { settleEdit, startsElsewhere, withRingsBack } from '../model/edits';
 import { keepsDays, maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { deleteEntryRow, readSeries, sameRecord, updateEntryBody } from './entryRows';
@@ -43,7 +44,7 @@ export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: Recu
   if (scope === 'until') return changeRange(open);
   if (scope === 'this' && child) {
     // An occurrence Google already keeps apart changes on its own.
-    return writeGoogleEntry(db, { ...edited, frequency: original.frequency, interval: original.interval, weekdays: original.weekdays, until: original.until });
+    return writeGoogleEntry(db, settleEdit(original, { ...edited, frequency: original.frequency, interval: original.interval, weekdays: original.weekdays, until: original.until }));
   }
   const cut = child ? original.recurrenceId : occurrence && recurrencePointFor(occurrence);
   // From the first occurrence, "this and following" is the whole series, and a change that exists only in the Life
@@ -53,7 +54,7 @@ export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: Recu
     || !editReachesGoogle(shownOccurrence(open), edited, true))) return changeWholeSeries(open);
   if (cut === undefined) throw new Error('Abra a ocorrência que você quer alterar.');
   if (scope === 'this') {
-    await addException(open, cut, occurrence, edited);
+    await addException(open, cut, occurrence, settleEdit(shownOccurrence(open), edited));
     await excludeOccurrences(open, [cut]);
     return true;
   }
@@ -90,9 +91,11 @@ async function changeWholeSeries(open: OpenSeries) {
   const opened = shownOccurrence(open);
   const unchanged = Object.entries(edited).every(([key, value]) => JSON.stringify(value) === JSON.stringify(opened[key as keyof Entry]));
   const shown = unchanged ? undefined : opened;
-  for (const child of children) await updateEntryBody(db, withSeriesPreferences(child, edited, shown));
+  const settled = (entry: Entry) => startsElsewhere(opened, edited) ? withRingsBack(entry) : entry;
+  for (const child of children) await updateEntryBody(db, { ...settled(withSeriesPreferences(child, edited, shown)),
+    ...(child.id === action.original.id ? { status: edited.status } : {}) });
   if (!keepsDays(action)) moveDays(series.id);
-  return writeGoogleEntry(db, withSeriesPreferences(next ?? series, edited, shown));
+  return writeGoogleEntry(db, settled(withSeriesPreferences(next ?? series, edited, shown)));
 }
 
 /** Google has no "until" choice: each occurrence changes on its own, as "this event" would, and the series stays one. */
@@ -106,8 +109,8 @@ async function changeRange(open: OpenSeries) {
   const { apply, changed } = rangeEdit(shown, edited);
   if (!changed) return false;
   for (const item of items) {
-    if (item.child) await writeGoogleEntry(db, apply(item.child));
-    else await addException(open, item.point, item.occurrence, apply(item.draft));
+    if (item.child) await writeGoogleEntry(db, settleEdit(item.child, apply(item.child)));
+    else await addException(open, item.point, item.occurrence, settleEdit(item.draft, apply(item.draft)));
   }
   const drawn = items.filter(item => !item.child).map(item => item.point);
   if (drawn.length) await excludeOccurrences(open, drawn);

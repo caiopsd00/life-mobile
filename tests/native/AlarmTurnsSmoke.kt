@@ -82,6 +82,12 @@ fun main() {
     check(afterRestart.restoreDispensed("first", 70L))
     afterRestart.replace(listOf(actionFirst, actionSecond, nextDay), sources, JSONObject(), 70L, 0L)
     check(afterRestart.pendingAlarm("first", 100L, snoozed = false) != null)
+    // "Desfazer" of the change that brought it back dismisses it again, also for the next plans, and no other ring.
+    val dismissedAgain = AlarmTurns(JSONObject(afterRestart.encode().toString()))
+    check(dismissedAgain.dispenseAgain("first", 100L, 80L) && !dismissedAgain.dispenseAgain("first", 100L, 80L))
+    dismissedAgain.replace(listOf(actionFirst, actionSecond, nextDay), sources, JSONObject(), 80L, 0L)
+    check(dismissedAgain.jobs.map { it.getString("id") } == listOf("second", "tomorrow") && dismissedAgain.dispensed(80L).single().getLong("at") == 100L)
+    check(dismissedAgain.move("second", 100L, 200L, 80L) && !dismissedAgain.dispenseAgain("second", 200L, 80L))
     afterRestart.collect(ALARM, 101L)
     check(!afterRestart.dismissPending("first", 100L, snoozed = false, now = 102L))
     val snooze = checkNotNull(afterRestart.finish(actionFirst, 102L, snooze = true)?.snoozed)
@@ -281,6 +287,19 @@ fun main() {
     val rang = checkNotNull(kept.selectAlarm(7 * hour + 10 * minute))
     kept.replace(week.take(2), JSONObject().put("pill", "v3").put("gym", "v1"), JSONObject(), 7 * hour + 11 * minute, 0L, verdicts(7 * hour to true, 31 * hour to true))
     check(kept.finish(rang, 7 * hour + 12 * minute, snooze = true)?.snoozed != null)
+    // Its commitment was finished: the snooze ends, also while it rings, and "Desfazer" brings it back; a moved ring still ahead returns
+    // to its own time with the commitment. Any other change lets the one that rings go on.
+    val finishing = AlarmTurns(JSONObject(otherDay.encode().toString()))
+    finishing.collect(ALARM, 7 * hour + 10 * minute)
+    check(finishing.selectAlarm(7 * hour + 10 * minute) != null)
+    fun ended(said: Any) = AlarmTurns(JSONObject(finishing.encode().toString())).apply {
+        replace(emptyList(), JSONObject().put("pill", "v2").put("gym", "v1"), JSONObject(), 7 * hour + 11 * minute, 0L,
+            JSONObject().put("pill@${7 * hour}", said).put("pill@${31 * hour}", said))
+    }
+    check(ended(false).waiting(ALARM).size == 1)
+    val finished = ended("finished")
+    check(finished.jobs.isEmpty() && finished.dispensed(8 * hour).isEmpty() && finished.dismissals().map { it.getLong(OWN_TIME) } == listOf(7 * hour))
+    check(finished.undoDismissal("pill", 7 * hour + 10 * minute, 7 * hour + 12 * minute) != null && finished.waiting(ALARM).single().has(RING_UNTIL))
     // The day of the moved ring was dismissed: only it goes. The signature alone, as when the time changed, takes both.
     check(changed(verdicts(7 * hour to true, 31 * hour to false)).snoozes(7 * hour).map { it.getLong("at") } == listOf(7 * hour + 10 * minute))
     check(changed(JSONObject()).snoozes(7 * hour).isEmpty() && changed(JSONObject(), "v1").snoozes(7 * hour).size == 2)

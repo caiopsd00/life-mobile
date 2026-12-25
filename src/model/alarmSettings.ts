@@ -21,7 +21,8 @@ export const skipAlsoDay = (value: string | undefined, day: string, today: strin
 
 export function alarmPauseFor(entry: AlarmSettings & { kind?: Kind; skipDay?: string }): AlarmPause | undefined {
   if (entry.alarmPause) return entry.alarmPause;
-  if (entry.alarmEnabled === false) return {};
+  // How an old clock alarm says it is paused; in a commitment's alarm it only means switched off.
+  if (entry.kind === 'alarm' && entry.alarmEnabled === false) return {};
   const skipped = entry.kind === 'alarm' ? entry.skipDay : entry.alarmSkipDay;
   const [day, ...others] = skippedDays(skipped);
   return day && !others.length ? { startDay: day, endDay: day } : undefined;

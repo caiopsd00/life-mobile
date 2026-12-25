@@ -16,6 +16,7 @@ vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
+vi.mock('../src/alarms/alarms', () => ({ heldRings: () => [] }));
 vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: vi.fn() }));
 vi.mock('../src/assistant/readPreference', () => ({ readAssistantLookups: async () => true }));
 vi.mock('../src/assistant/keys', () => ({ readApiKey: mocks.key }));

@@ -1,7 +1,7 @@
 import { View } from 'react-native';
-import { restoreSavedAlarm } from '../alarms/alarms';
+import { restoreSavedAlarms } from '../alarms/alarms';
 import { EntryEditor } from '../editor/Editor';
-import { alarmSource, type Calendar, type CreationDefaults, type Entry, eventAlarms } from '../model';
+import type { Calendar, CreationDefaults } from '../model';
 import type { EntryContext } from '../storage';
 import { Button, Card, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
 import type { LocalQuery } from '../shared/useLocalQuery';
@@ -33,15 +33,6 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
   </>;
   const entry = context.value?.entry;
   const parent = context.value?.parent;
-  /** An alarm switched on in the review rings again even if its next ring had been dismissed. */
-  const revive = async (edited?: Entry) => {
-    const { alarmId } = item;
-    if (!edited || !alarmId || !entry) return;
-    const find = (from: Entry) => eventAlarms(from).find(alarm => alarm.id === alarmId);
-    const on = (from: Entry) => from.enabled && find(from) && find(from)!.alarmEnabled !== false;
-    const alarm = find(edited);
-    if (alarm && on(edited) && !on(entry)) await restoreSavedAlarm(alarmSource(entry, alarm));
-  };
   return <>
     <View style={[s.between, { paddingHorizontal: 16, paddingVertical: 12, gap: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
       <View style={{ flex: 1, gap: 2 }}>
@@ -54,8 +45,8 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
       <EntryEditor key={`${session.index}:${item.id}`} defaults={defaults} original={entry} parent={parent} calendars={calendars} revision={revision} existing
         occurrence={item.occurrenceDay} occurrenceStatus={item.statusKey} timelineDefault={parent?.includeInTimeline}
         review={{ fields: session.fields, alarmId: item.alarmId, skip: review.next }}
-        changeRecurring={action => records.changeSeries(action, () => revive(action.edited))}
-        close={review.next} save={edited => write(async () => { await records.save(edited, entry); await revive(edited); })}
+        changeRecurring={action => records.changeSeries(action, () => restoreSavedAlarms(action.original, action.edited, [action.original.id, action.series.id]))}
+        close={review.next} save={edited => write(async () => { await records.save(edited, entry); await restoreSavedAlarms(entry, edited); })}
         remove={(_id, notify, decoration) => records.remove(entry, notify, decoration)}
         publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} /> : <>
       <View style={[s.screen, s.body]}><Card><Txt bold>Este item não existe mais</Txt></Card></View>

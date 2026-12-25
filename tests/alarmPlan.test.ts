@@ -39,7 +39,7 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   mocks.held.mockReturnValue([{ source: 'acordar', at: today + 660_000, original: today }, { source: 'acordar', at: saturday + 3_600_000, original: saturday, postponedFrom: saturday }]);
   mocks.display.mockResolvedValue(undefined);
   const { configureAlerts } = await import('../src/alarms/alarms');
-  const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])).map(Boolean); };
+  const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])).map(ring => typeof ring === 'object'); };
   expect(await verdicts(daily)).toEqual([true, true]);
   expect(await verdicts({ ...daily, skipDay: '2027-01-08 2027-01-10', alarmNoticeOffset: 30, title: 'Outro nome' })).toEqual([true, true]);
   // Saved again after today's time, it only starts tomorrow; paused from Friday on, the moved ring is judged by its new time.
@@ -58,6 +58,23 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   mocks.held.mockReturnValue([{ source: 'acordar', at: today + 7_200_000, original: today, postponedFrom: today, again: true }]);
   const off = { ...daily, enabled: false, skipDay: '2027-01-07' };
   expect([await verdicts(off), await verdicts({ ...off, enabled: true }), await verdicts({ ...off, startTime: '08:00' })]).toEqual([[true], [true], [false]]);
+  mocks.held.mockReturnValue([]);
+});
+
+it('depois de uma viagem, a soneca e o toque deslocado do despertador avulso continuam, com o próximo na hora de lá', async () => {
+  const [home, away] = ['America/Sao_Paulo', 'Europe/Lisbon'];
+  const today = DateTime.fromISO('2027-01-07T07:00', { zone: home }).toMillis();
+  vi.useFakeTimers({ now: today + 300_000, toFake: ['Date'] });
+  // The database already gives the alarm in the zone where the phone is now.
+  const alarm = { ...freshEntry('acordar', null, '2027-01-04', 'alarm'), zone: away, startTime: '07:00', frequency: 'daily' as const };
+  mocks.held.mockReturnValue([{ source: 'acordar', at: today + 600_000, original: today, zone: home }]);
+  mocks.entries.mockResolvedValue([alarm]);
+  mocks.display.mockResolvedValue(undefined);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  await configureAlerts();
+  const [jobs, held] = [0, 5].map(index => JSON.parse(mocks.replacePlan.mock.lastCall![index]));
+  expect(held).toMatchObject({ [`acordar@${today}`]: { at: today } });
+  expect(jobs.find((job: { mode: string }) => job.mode === 'alarm')).toMatchObject({ zone: away, at: DateTime.fromISO('2027-01-08T07:00', { zone: away }).toMillis() });
   mocks.held.mockReturnValue([]);
 });
 
@@ -152,7 +169,7 @@ it('dividida a série e fechado o Life antes do plano, a soneca vai para a parte
   mocks.held.mockReturnValue([]);
 });
 
-it('compromisso Finalizado não avisa, não toca e solta a soneca dele, só naquele dia da série', async () => {
+it('a soneca segue depois de o compromisso acabar, e só Finalizado a cala, também a que está tocando, e só naquele dia da série', async () => {
   const zone = 'America/Sao_Paulo';
   const at = (day: string) => DateTime.fromISO(`${day}T07:00`, { zone }).toMillis();
   vi.useFakeTimers({ now: at('2027-01-07') + 300_000, toFake: ['Date'] });
@@ -165,15 +182,19 @@ it('compromisso Finalizado não avisa, não toca e solta a soneca dele, só naqu
     mocks.entries.mockResolvedValue([entry]);
     await configureAlerts();
     const [jobs, , , , , held] = mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value);
-    return { days: (mode: string) => jobs.filter((job: { mode: string }) => job.mode === mode).map((job: { at: number }) => DateTime.fromMillis(job.at, { zone }).toISODate()), waits: !!held[`aula@${today}`] };
+    return { days: (mode: string) => jobs.filter((job: { mode: string }) => job.mode === mode).map((job: { at: number }) => DateTime.fromMillis(job.at, { zone }).toISODate()), waits: held[`aula@${today}`]?.source ?? held[`aula@${today}`] };
   };
   const done = await plan({ ...series, occurrenceStatuses: { '2027-01-07': 'done', '2027-01-08': 'done' } });
-  expect([done.waits, done.days('alarm')[0], done.days('notification')[0]]).toEqual([false, '2027-01-09', '2027-01-09']);
+  expect([done.waits, done.days('alarm')[0], done.days('notification')[0]]).toEqual(['finished', '2027-01-09', '2027-01-09']);
   const doing = await plan({ ...series, occurrenceStatuses: { '2027-01-07': 'inProgress' } });
-  expect([doing.waits, doing.days('alarm')[0]]).toEqual([true, '2027-01-08']);
+  expect([doing.waits, doing.days('alarm')[0]]).toEqual(['aula', '2027-01-08']);
   // The whole of an endless series: only the day marked otherwise, and the search ends.
   const whole = await plan({ ...series, status: 'done', occurrenceStatuses: { '2027-01-10': 'pending' } });
-  expect([whole.waits, whole.days('alarm'), (await plan({ ...series, status: 'done' })).days('alarm')]).toEqual([false, ['2027-01-10'], []]);
+  expect([whole.waits, whole.days('alarm'), (await plan({ ...series, status: 'done' })).days('alarm')]).toEqual(['finished', ['2027-01-10'], []]);
+  // A single one that ended days ago still snoozes, until it is finished.
+  const ended = { ...series, frequency: 'none' as const, startDay: '2027-01-07', endDay: '2027-01-07' };
+  vi.setSystemTime(at('2027-01-12'));
+  expect([(await plan(ended)).waits, (await plan({ ...ended, status: 'done' })).waits]).toEqual(['aula', 'finished']);
   mocks.held.mockReturnValue([]);
 });
 

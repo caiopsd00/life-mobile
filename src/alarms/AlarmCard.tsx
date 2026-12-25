@@ -4,7 +4,7 @@ import { Animated, PanResponder, Pressable, Switch, Text, Vibration, View } from
 import type { Calendar } from '../model';
 import { Icon, s, Txt, useTheme } from '../ui';
 import { alarms } from './alarms';
-import { alarmDuration, waitLabel } from './alarmLabels';
+import { alarmDuration, offLabel, repeatLabel, waitLabel } from './alarmLabels';
 import { waitingRing, type AlarmCardState } from './alarmList';
 
 function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove: () => Promise<void>; children: ReactNode }) {
@@ -70,14 +70,17 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
   const standalone = entry.kind === 'alarm';
   const color = entry.color || calendar?.color || t.accent;
   const offset = alarm.alarmOffset ?? 0;
+  // Paused, it is on and says so; off, it says when it would ring, and how it repeats goes below.
+  const header = card.pauseLabel ?? (on ? card.dayLabel : offLabel(card.offAt ?? card.nextAt, now));
   const details = [
+    standalone && !on && entry.frequency !== 'none' && repeatLabel(entry),
     !standalone && calendar?.name,
     !standalone && (offset ? `${alarmDuration(offset)} antes de ${entry.title}` : title !== entry.title ? entry.title : undefined),
   ].filter(Boolean).join(' · ');
   const until = card.snoozedUntil === undefined ? undefined : DateTime.fromMillis(card.snoozedUntil);
   const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Deslocado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : until.diff(now, 'days').days < 6 ? 'ccc HH:mm' : 'dd/MM HH:mm', { locale: 'pt-BR' })}`;
   const status = on ? waiting ? waiting.toLowerCase()
-    : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : 'desligado';
+    : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : '';
   return <SwipeAlarm disabled={locked || selecting} remove={() => act.remove(card)}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
     accessibilityState={selecting ? { checked: picked } : undefined}
     accessibilityActions={[{ name: 'delete', label: 'Excluir despertador' }, { name: 'longpress', label: 'Selecionar' }]}
@@ -85,7 +88,7 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
       if (event.nativeEvent.actionName === 'delete') void act.remove(card);
       if (event.nativeEvent.actionName === 'longpress') act.select(card);
     }}
-    accessibilityLabel={`${title}, ${card.time}, ${card.pauseLabel ?? card.dayLabel}, ${status}. ${selecting ? '' : 'Toque para editar. Segure para selecionar.'}`}
+    accessibilityLabel={`${title}, ${card.time}, ${[header, status].filter(Boolean).join(', ')}. ${selecting ? '' : 'Toque para editar. Segure para selecionar.'}`}
     onPress={() => selecting ? act.select(card) : act.open(card)}
     onLongPress={() => { if (selecting || locked) return; Vibration.vibrate(15); act.select(card); }}
     android_ripple={{ color: `${color}55` }}
@@ -94,7 +97,7 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
     <View style={[s.row, { minHeight: 28 }]}>
       {selecting && <Icon name={picked ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={picked ? t.accent : t.muted} />}
       {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
-      <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={on ? t.text : t.muted}>{card.pauseLabel ?? card.dayLabel}</Txt></View>
+      <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={on ? t.text : t.muted}>{header}</Txt></View>
       <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
       {!selecting && on && waitingRing(card) !== undefined && <View style={[s.row, { gap: 10 }]}>
         {!!alarms && <>

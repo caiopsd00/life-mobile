@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { entryEditBlock } from '../googleCalendar/rights';
-import { dayKey } from '../model';
+import { dayKey, isFinished } from '../model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
 import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';
@@ -71,7 +71,7 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       const title = item.entry.title || '(Sem título)';
       const cardHeight = end - start - verticalCardGap;
       const ambient = ambientIcon(item);
-      const done = item.entry.completed.includes(item.day);
+      const done = isFinished(item);
       const response = inviteResponse(item.entry.googleDetails);
       const colors = cardLook(item.color, t.background, light, response);
       const struck = done || colors.struck;
@@ -81,7 +81,7 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       const rows = Math.max(1, Math.floor((cardHeight - 2 * cardTitlePadding) / lineHeight));
       const showTime = rows >= 2 && cardWidth >= 54;
       const titleRows = Math.max(1, showTime ? rows - 1 : rows);
-      return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', concluído' : ''}${response ? `, ${responseLabels[response]}` : ''}`} open={openEvent}
+      return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', finalizado' : ''}${response ? `, ${responseLabels[response]}` : ''}`} open={openEvent}
         drag={draggable(item) ? drag : undefined} stamp={stamp} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
           width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
           paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: done ? 0.5 : 1,
@@ -92,7 +92,7 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
           {!ambient && colors.stripes && <Stripes color={colors.stripes} width={cardWidth - horizontalCardGap} height={cardHeight} />}
           <Text numberOfLines={moved ? 1 : titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
             includeFontPadding: false, textDecorationLine: struck ? 'line-through' : 'none' }}>
-            {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{title}
+            {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{done ? '✓ ' : ''}{title}
           </Text>
           {(showTime || moved) && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
             lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal',

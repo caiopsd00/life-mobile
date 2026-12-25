@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
 import { z } from 'zod';
+import { onItsRing, saveAlarmEdits } from '../alarms/alarmEdits';
 import { calendarDefaults } from '../settings/creationDefaults';
 import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { editReachesGoogle, googleAllDayOffsets } from '../googleCalendar/update';
@@ -62,6 +63,8 @@ export type BatchRecord = { entry: Entry; revision: number };
 export type BatchContext = {
   now: DateTime; calendars: Calendar[]; defaults: CreationDefaults; newId: () => string;
   records: Map<string, BatchRecord>;
+  /** The rings that wait in Android, as in a snooze: changing their alarm does not end them. */
+  held?: Parameters<typeof onItsRing>[2];
 };
 
 const has = (value: unknown) => value !== null && value !== undefined;
@@ -269,8 +272,14 @@ function updateAlarm(fields: Record<string, unknown>, context: BatchContext): Ba
   const record = target(context.records.get(String(fields.id)), 'alarm', String(fields.id));
   const before = record.entry;
   const { id: _id, group, rampSeconds, pauseFrom, pauseUntil, ...rest } = fields;
-  let after = patchAlarm(before, onlyFields(rest, Object.keys(alarmFields)), context.now);
-  after = validateActionEntry(alarmExtras(after, { group, rampSeconds, pauseFrom, pauseUntil }));
+  const patched = patchAlarm(before, onlyFields(rest, Object.keys(alarmFields)), context.now);
+  let after = alarmExtras(patched, { group, rampSeconds, pauseFrom, pauseUntil });
+  if (rest.enabled !== false) {
+    const saved = saveAlarmEdits(before, { ...after, skipDay: before.skipDay }, context.now);
+    const kept = has(rest.startDay) ? saved : onItsRing(before, saved, context.held ?? []);
+    after = has(rest.skipDay) ? { ...kept, skipDay: patched.skipDay } : kept;
+  }
+  after = validateActionEntry(after);
   const changes = describeChanges(before, after, context);
   if (!changes.length) throw new Error('Nada mudaria neste despertador.');
   return { operation: 'edit', kind: 'alarm', before, entry: after, targetId: before.id, targetRevision: record.revision,

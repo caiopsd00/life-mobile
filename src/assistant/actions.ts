@@ -5,6 +5,7 @@ import {
   maxRampSeconds, maxSnooze, newEventAlarm, occurrences, onClock, sameDays, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
   type Calendar, type Entry, type EventAlarm,
 } from '../model';
+import { saveAlarmEdits } from '../alarms/alarmEdits';
 import { isWorkspaceAccount } from '../googleCalendar/create';
 import { civil, dayDiff } from '../model/dates';
 import { guestEmails, isGuestEmail } from '../model/guests';
@@ -213,6 +214,7 @@ export function patchEvent(stored: Entry, fields: Fields, now: DateTime, calenda
     if (next.alarms?.length && next.alarms.length > 1) invalid('Este compromisso tem vários despertadores. Ajuste a antecedência pelo editor do Life.');
     next = { ...changeEntryAlert(next, calendar, 'alarm', true), alarmOffset,
       ...(next.alarms?.length ? { alarms: next.alarms.map(alarm => ({ ...alarm, alarmOffset })) } : {}) };
+    next = saveAlarmEdits(original, next, now);
   }
   if (notificationOffsets) next = { ...changeEntryAlert(next, calendar, 'notification', notificationOffsets.length > 0), offsets: unique(notificationOffsets),
     // As in the editor: an agenda that takes no changes keeps them in the Life, where the next sync would undo them.
@@ -235,15 +237,17 @@ export function patchEvent(stored: Entry, fields: Fields, now: DateTime, calenda
 
 export function patchAlarm(original: Entry, fields: Fields, now: DateTime, creating = false) {
   const { title, startDay, startTime, weekdays, enabled, vibrate, sound, snooze, ringMinutes, alarmNoticeOffset, skipDay } = fields;
-  const next = { ...original };
+  let next = { ...original };
   for (const [key, value] of Object.entries({ title, startTime, enabled, vibrate, sound, snooze, ringMinutes })) {
     if (value != null) Object.assign(next, { [key]: value });
   }
-  if (skipDay != null) next.skipDay = skipDay && skipAlsoDay(original.skipDay, skipDay, dayKey(now.setZone(original.zone)));
   if (sound != null) next.alarmTone = undefined;
   if (alarmNoticeOffset != null) next.alarmNoticeOffset = alarmNoticeOffset === -1 ? null : alarmNoticeOffset;
   if (weekdays) { next.weekdays = unique(weekdays); next.frequency = weekdays.length ? 'weekly' : 'none'; }
   next.alarmTime = next.startTime;
+  // Changed, it is on again, as in the Life's own screens, unless he asked for it off.
+  if (!creating && enabled !== false) next = saveAlarmEdits(original, next, now);
+  if (skipDay != null) next.skipDay = skipDay && skipAlsoDay(next.skipDay, skipDay, dayKey(now.setZone(original.zone)));
   if (startDay != null) {
     const date = DateTime.fromISO(`${startDay}T${next.startTime}`, { zone: next.zone });
     if (+date <= +now) invalid('Informe uma data e um horário futuros para o despertador.');

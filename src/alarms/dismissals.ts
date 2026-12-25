@@ -4,7 +4,7 @@ import { alarmSource, alarmTitle, type Entry, type EventAlarm, eventAlarms } fro
 /** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. `original`: the ring's own time. */
 export type Dismissal = { source: string; at: number; original: number; dismissedAt: number; how: string };
 export type DismissedCard = Dismissal & { key: string; title: string; when: string; detail: string; entry?: Entry; alarm?: EventAlarm };
-const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada' };
+const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada', finished: 'Compromisso finalizado' };
 
 /** "07:03", "Ontem, 23:10" or "12/12, 08:00"; inside a sentence, "às 07:03", "ontem às 23:10"… */
 function clockLabel(at: DateTime, now: DateTime, inSentence = false) {

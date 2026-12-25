@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { changedByUser, leavesLife, momentText, startingScope, switchAllDay } from '../src/editor/decisions';
+import { changedByUser, leavesLife, momentText, startingScope, statusOrAlarms, switchAllDay } from '../src/editor/decisions';
 import { mergedGoogleEdit } from '../src/googleCalendar/update';
 import { type Calendar, type Entry, freshEntry } from '../src/model';
 
@@ -21,6 +21,14 @@ it('com o editor aberto, mostra o que mudou no Google e guarda só o que a pesso
 it('não conta como mudança o nome do convidado que chega sozinho', () => {
   expect(changedByUser({ ...meeting, guestContacts: [{ email: 'ana@exemplo.com', name: 'Ana' }] }, meeting)).toBe(false);
   expect(changedByUser({ ...meeting, googleGuests: '' }, meeting)).toBe(true);
+});
+
+it('reconhece a mudança só do status ou dos despertadores, que tem Desfazer também numa série', () => {
+  const opened = { ...freshEntry('aula', 'agenda', '2027-01-08'), title: 'Aula' };
+  const saved = { ...opened, title: 'Aula', status: 'done' as const };
+  expect(statusOrAlarms({ ...opened, status: 'done', guestContacts: [] }, opened, saved)).toEqual({ status: 'done' });
+  expect(statusOrAlarms({ ...opened, status: 'done', title: 'Outra' }, opened, saved)).toBeUndefined();
+  expect(statusOrAlarms({ ...opened }, opened, saved)).toBeUndefined();
 });
 
 it('devolve as notificações quando Dia inteiro é ligado sem querer, mas não as que mudaram depois', () => {

@@ -6,6 +6,7 @@ import {
 } from '../assistant/actions';
 import { type ChatScope, pendingAssistantAction } from '../assistant/history';
 import { type Calendar, dayKey, repeats } from '../model';
+import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import type { RecurringScope } from '../model/recurringEvents';
 import { uiSlice } from '../shared/uiSlice';
@@ -159,7 +160,7 @@ async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, app
       keepImportedRepeat: approval.edited?.keepImportedRepeat ?? action.changes?.frequency == null,
     });
   } else if (edited) {
-    await writeEntry(db, editImportedTiming(target, edited));
+    await writeEntry(db, settleEdit(target, editImportedTiming(target, edited)));
   } else {
     await deleteEntryRow(db, target.id);
   }

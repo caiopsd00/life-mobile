@@ -1,7 +1,8 @@
 import { randomUUID } from 'expo-crypto';
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
-import type { Calendar, Entry } from '../model';
+import { restoreSavedAlarm, restoreSavedAlarms } from '../alarms/alarms';
+import { alarmSource, eventAlarms, type Calendar, type Entry } from '../model';
 import {
   assistantCostRecord, attachmentsInUse, chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn,
 } from '../storage';
@@ -26,6 +27,17 @@ import { limitBlockMessage, limitStatuses, readLimits } from './limits';
 import { ChatBubble } from './AssistantMessage';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
+
+/** An alarm changed by an approval is on again, also for a ring dismissed in its notification. */
+async function restoreChangedAlarms(message: ChatMessage) {
+  if (message.role !== 'assistant') return;
+  for (const { before, entry, outcome } of message.batch?.items ?? []) {
+    if (before && outcome?.state === 'applied') await restoreSavedAlarms(before, entry);
+  }
+  const { kind, operation, changes, result } = message.action ?? {};
+  if (operation !== 'edit' || (kind === 'alarm' ? changes?.skipDay || changes?.enabled === false : !changes?.wake && changes?.alarmOffset == null)) return;
+  for (const entry of result?.entries ?? []) for (const alarm of eventAlarms(entry)) await restoreSavedAlarm(alarmSource(entry, alarm));
+}
 
 export function Assistant({ profile, ...chatProps }: ChatProps & { profile: string }) {
   const [hasKey, setHasKey] = useState<boolean>();
@@ -220,8 +232,10 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
     if (!action) return;
     Keyboard.dismiss();
     void run('save', async () => {
-      publish(await resolveAssistantAction(scope, message.id, approval, randomUUID()));
+      const resolved = await resolveAssistantAction(scope, message.id, approval, randomUUID());
+      publish(resolved);
       updateReview(message.id);
+      await restoreChangedAlarms(resolved);
       if (approval && action.operation !== 'view') await eventSaved();
     });
   };
@@ -232,6 +246,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
     void run('save', async () => {
       const resolved = await resolveAssistantBatch(scope, message.id, approved);
       publish(resolved);
+      await restoreChangedAlarms(resolved);
       if (approved && resolved.role === 'assistant' && resolved.batch?.items.some(item => item.outcome?.state === 'applied')) await eventSaved();
     });
   };

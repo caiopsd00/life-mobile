@@ -14,8 +14,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.Log
@@ -93,7 +91,7 @@ internal object AirDomoWatch {
         if (address.isBlank()) {
             scheduler.cancel(JOB_ID)
             context.getSystemService(AlarmManager::class.java).cancel(turn(context))
-            for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) end(context, kind)
+            for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) AlarmQueue.endDomo(context, kind)
             removeClosed(context, emptyList())
             return
         }
@@ -161,16 +159,6 @@ internal object AirDomoWatch {
         }
     }
 
-    /** Nothing of this [kind] waits anymore: its alarm leaves the queue, and stops if it rings. */
-    private fun end(context: Context, kind: String) {
-        if (!AlarmQueue.endDomo(context, kind)) return
-        Handler(Looper.getMainLooper()).post {
-            val ringing = RingScreen.alarm?.takeIf { it.job.optString(DOMO) == kind } ?: return@post
-            runCatching { context.startService(ringAction(context, SOLVED, ringing)) }
-                .onFailure { Log.w(LOG_TAG, "Não foi possível atualizar o toque com o caso resolvido.", it) }
-        }
-    }
-
     /** The open items not told yet. */
     fun fresh(items: List<AttentionItem>, seen: Set<String>) = items.filter { it.id !in seen }
 
@@ -228,7 +216,7 @@ internal object AirDomoWatch {
         val fresh = fresh(items, seen)
         for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) {
             val waiting = items.filter { it.sound == kind }
-            if (waiting.isEmpty()) end(context, kind) else AlarmQueue.callDomo(context, kind, domoTitle(waiting), returned || fresh.any { it.sound == kind })
+            if (waiting.isEmpty()) AlarmQueue.endDomo(context, kind) else AlarmQueue.callDomo(context, kind, domoTitle(waiting), returned || fresh.any { it.sound == kind })
         }
         fresh.filter { it.sound == AttentionItem.NOTICE }.forEach { notify(context, it) }
         // Only the open ones are kept: an item closed on the panel no longer counts.

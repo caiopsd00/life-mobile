@@ -271,6 +271,9 @@ internal object AlarmQueue {
     @Synchronized fun activeForScreen(c: Context, key: String): RingingAlarm? =
         state(c).activeForScreen(key, System.currentTimeMillis())?.let { RingingAlarm(titled(c, listOf(it)).single()) }
 
+    /** Whether this alarm of the queue still has its turn: it can end outside the ring screen. */
+    @Synchronized fun rings(c: Context, alarm: RingingAlarm) = state(c).waiting(ALARM).any { RingingAlarm(it).commandKey == alarm.commandKey }
+
     @Synchronized fun next(c: Context): RingingAlarm? {
         val state = state(c)
         val now = System.currentTimeMillis()
@@ -352,11 +355,10 @@ internal object AlarmQueue {
         settle(c, state, strict = false)
     }
 
-    @Synchronized fun endDomo(c: Context, kind: String): Boolean {
+    /** Nothing of this [kind] waits anymore: its alarm leaves the queue, and stops if it rings. */
+    @Synchronized fun endDomo(c: Context, kind: String) {
         val state = state(c)
-        if (!state.endDomo(kind)) return false
-        settle(c, state, strict = false)
-        return true
+        if (state.endDomo(kind)) settle(c, state, strict = false)
     }
 
     @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()
@@ -444,6 +446,13 @@ internal object AlarmQueue {
         if (state.restoreDispensed(source, System.currentTimeMillis())) persist(c, state)
     }
 
+    @Synchronized fun dispenseAgain(c: Context, source: String, at: Long): Boolean {
+        val state = state(c)
+        if (!state.dispenseAgain(source, at, System.currentTimeMillis())) return false
+        settle(c, state)
+        return true
+    }
+
     /** A ring as the app reads it. */
     private fun ringMap(job: JSONObject): Map<String, Any> = buildMap {
         put("source", job.getString("source"))
@@ -451,6 +460,7 @@ internal object AlarmQueue {
         put("original", originalTime(job).toDouble())
         if (job.has(POSTPONED)) put(POSTPONED, job.getLong(POSTPONED).toDouble())
         if (job.optBoolean(AGAIN)) put(AGAIN, true)
+        job.optString(ZONE).takeIf { it.isNotEmpty() }?.let { put(ZONE, it) }
     }
 
     @Synchronized fun snoozes(c: Context): List<Map<String, Any>> = state(c).snoozes(System.currentTimeMillis()).map(::ringMap)

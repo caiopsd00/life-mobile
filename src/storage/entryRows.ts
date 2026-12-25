@@ -1,9 +1,9 @@
 import type * as SQLite from 'expo-sqlite';
-import { type Entry, legacyEntry } from '../model';
+import { atPhoneZone, type Entry, legacyEntry } from '../model';
 
 /** The reads and writes of one row of `entries` that the other parts of the database share. */
 
-export const parseEntry = (body: string) => legacyEntry(JSON.parse(body) as Entry);
+export const parseEntry = (body: string) => atPhoneZone(legacyEntry(JSON.parse(body) as Entry));
 
 /** Two copies of a record are the same when nothing in it changed since the screen opened it. */
 export const sameRecord = (a: Entry | undefined, b: Entry | undefined) => JSON.stringify(a) === JSON.stringify(b);

@@ -6,6 +6,7 @@ import { entryEditBlock } from '../googleCalendar/rights';
 import { withSeriesInGoogle } from '../googleCalendar/seriesFirst';
 import { stopGoogleCreation } from '../googleCalendar/sync';
 import { withoutEdit } from '../googleCalendar/update';
+import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import type { Calendar, Entry, RecurrencePoint } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
@@ -82,7 +83,10 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
     }),
-    /** Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. */
+    /**
+     * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. Gives what
+     * changed in a commitment that moved alone, for `undoEdit`.
+     */
     async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
       if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');
@@ -91,7 +95,11 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       const blocked = entryEditBlock(parent ?? entry, home);
       if (blocked) throw new Error(blocked);
       const told = notify !== undefined ? { googleNotify: notify } : {};
-      if (!scope) return write(() => save({ ...editImportedTiming(entry, shiftEntry(entry, shift)), ...told }, entry));
+      if (!scope) {
+        const edited = { ...settleEdit(entry, editImportedTiming(entry, shiftEntry(entry, shift))), ...told };
+        await write(() => save(edited, entry));
+        return { before: entry, edited };
+      }
       const occurrence = parent ? undefined : recurringOccurrence(entry, item.day, item.statusKey);
       const edited = { ...shiftEntry(occurrenceDraft(entry, occurrence, parent), shift), ...told };
       await changeSeries({ series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined });

@@ -3,7 +3,7 @@ import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { standaloneWeekdays, type Entry, type EventAlarm } from '../model';
 import { alarmReviewFields, type ReviewField } from '../review/review';
 import { Button, Icon, ModalCard, SettingsGroup, Txt, s, useTheme } from '../ui';
-import { bulkAlarmFields, editAlarmInBulk, type BulkAlarmField } from './alarmEdits';
+import { bulkAlarmFields, changesInBulk, editAlarmInBulk, type BulkAlarmField } from './alarmEdits';
 import type { AlarmCardState } from './alarmList';
 import { AlarmControls } from './AlarmSettings';
 import { WeekdayCircles } from './AlarmFields';
@@ -12,8 +12,10 @@ import { WeekdayCircles } from './AlarmFields';
  * Edits several alarms at once, as the review does: first what to change, then one value for all of them. The name
  * and the time stay each alarm's own, and so does every setting left unmarked.
  */
-export function BulkAlarmEdit({ cards, close, save }: {
-  cards: AlarmCardState[]; close: () => void;
+export function BulkAlarmEdit({ cards, days, close, save }: {
+  cards: AlarmCardState[];
+  /** The same alarms on every day of their series: one of them can differ from the card shown. */
+  days: AlarmCardState[]; close: () => void;
   save: (change: (entry: Entry, alarm: EventAlarm) => Entry) => Promise<void>;
 }) {
   const t = useTheme();
@@ -50,12 +52,13 @@ export function BulkAlarmEdit({ cards, close, save }: {
 
   const apply = async () => {
     if (busy) return;
-    setBusy(true);
     const changing = new Set(chosen);
+    if (!changesInBulk(days, changing, model)) { close(); return; }
+    setBusy(true);
     try { await save((entry, alarm) => editAlarmInBulk(entry, alarm, changing, model)); close(); } finally { setBusy(false); }
   };
   return <ModalCard title={`Editar ${many}`} icon="create-outline" close={close}>
-    <Txt muted>{`Começa com os valores de ${first.title}. Ao aplicar, o que está aqui vale para todos.`}</Txt>
+    <Txt muted>{`Começa com os valores de ${first.title}. Ao aplicar, o que está aqui vale para todos, e os desligados ligam.`}</Txt>
     <ScrollView style={scroll} contentContainerStyle={{ gap: 12 }}>
       {chosen.includes('repeat') && <View style={{ gap: 6 }}>
         <Txt bold size={13}>Dias da semana</Txt>

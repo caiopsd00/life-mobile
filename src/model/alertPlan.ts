@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { findImportedOccurrences } from './icalSchedule';
 import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm, skipsDay } from './alarmSettings';
 import { civil, dayKey, recurrenceInstant, zoned } from './dates';
-import { effectiveMode, eventStatus, notificationClock, notifiesPhone, occurrenceStatusKey } from './entries';
+import { effectiveMode, isFinished, notificationClock, notifiesPhone } from './entries';
 import { drawnPoint, entryOccurrences, localOccurrences } from './recurrence';
 import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence, ReminderDetails } from './types';
 
@@ -90,7 +90,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   const accept = (item: Occurrence) => {
     const at = timeOf(item);
     return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
-      && !entry.completed.includes(item.day) && eventStatus(entry, occurrenceStatusKey(item)) !== 'done' && !skipsDay(skipDay, item.day);
+      && !isFinished(item) && !skipsDay(skipDay, item.day);
   };
   for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
     entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {
@@ -141,6 +141,7 @@ function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; ke
     sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
     toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
     ...(alarm.alarmNoticeOffset != null && { noticeLead: alarm.alarmNoticeOffset }),
+    ...(entry.kind === 'alarm' && { zone: entry.zone }),
   };
 }
 
@@ -153,7 +154,8 @@ function asOfDay(entry: Entry, here: DateTime): Entry {
 const asIfOn = (entry: Entry, here: DateTime): Entry => entry.kind !== 'alarm' ? entry : { ...asOfDay(entry, here), enabled: true, skipDay: '' };
 
 /** The alarm's own ring at this time, if it still has one as it is now. */
-function ringAt(entry: Entry, alarm: EventAlarm, at: number, again: boolean) {
+function ringAt(entry: Entry, alarm: EventAlarm, at: number, again: boolean, zone = entry.zone) {
+  if (zone !== entry.zone && entry.kind === 'alarm') entry = { ...entry, zone };
   const [ring] = upcomingFirings((again ? asIfOn : asOfDay)(entry, DateTime.fromMillis(at, { zone: entry.zone })), DateTime.fromMillis(at - 1), alarm.alarmTime,
     alarm.alarmOffset ?? 0, 1, undefined, 0, again ? undefined : alarm.alarmSkipDay);
   return ring?.at === at ? ring : undefined;
@@ -162,13 +164,14 @@ function ringAt(entry: Entry, alarm: EventAlarm, at: number, again: boolean) {
 /**
  * Whether the alarm, as it is now, still has its own ring at this time, which Android holds in a snooze, moved or ringing.
  * Other days of it do not matter, nor does a pause: that one is judged by the time the ring now has. `again`: the user asked
- * for it once more, so it counts even with the alarm off or that day dismissed.
+ * for it once more, so it counts even with the alarm off or that day dismissed. `zone`: where the phone was when a clock alarm
+ * got this time, since after a trip the same alarm has others.
  */
-export const keepsRing = (entry: Entry, alarm: EventAlarm, at: number, again = false) => !!ringAt(entry, alarm, at, again);
+export const keepsRing = (entry: Entry, alarm: EventAlarm, at: number, again = false, zone?: string) => !!ringAt(entry, alarm, at, again, zone);
 
 /** The ring `keepsRing` speaks of, as the plan gives it to Android. */
-export function heldRing(entry: Entry, alarm: EventAlarm, at: number, again = false): AlertJob | undefined {
-  const ring = ringAt(entry, alarm, at, again);
+export function heldRing(entry: Entry, alarm: EventAlarm, at: number, again = false, zone?: string): AlertJob | undefined {
+  const ring = ringAt(entry, alarm, at, again, zone);
   return ring && alarmJob(entry, alarm, ring);
 }
 

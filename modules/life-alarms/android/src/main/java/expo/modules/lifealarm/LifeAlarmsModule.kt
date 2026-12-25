@@ -76,6 +76,7 @@ class LifeAlarmsModule : Module() {
         AsyncFunction("updateEventNotices") { events: String -> EventReminders.update(context, objects(JSONArray(events))) }
         AsyncFunction("removeEventNotices") { tags: List<String> -> EventReminders.remove(context, tags) }
         AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
+        AsyncFunction("dispenseAgain") { source: String, at: Double -> AlarmQueue.dispenseAgain(context, source, at.toLong()) }
         AsyncFunction("moveAlarm") { source: String, at: Double, to: Double -> AlarmQueue.move(context, source, at.toLong(), to.toLong()) }
         AsyncFunction("ringAgain") { job: String, at: Double -> AlarmQueue.ringAgain(context, JSONObject(job), at.toLong()) }
         Function("reactivated") { AlarmQueue.reactivated(context) }

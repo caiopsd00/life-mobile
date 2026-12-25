@@ -33,6 +33,14 @@ export function changedByUser(edited: Entry, opened: Entry) {
   return chosen(edited) !== chosen(opened);
 }
 
+const inPlaceFields = new Set<string>(['status', 'occurrenceStatuses', 'alarms', 'mode', 'notifyWithAlarm']);
+/** What `saved` takes from the user's changes when they are only of the status or the alarms, which the records keep apart from the rest. */
+export function statusOrAlarms(edited: Entry, opened: Entry, saved: Entry): Partial<Entry> | undefined {
+  const changed = (Object.keys({ ...opened, ...edited }) as (keyof Entry)[])
+    .filter(key => key !== 'guestContacts' && JSON.stringify(opened[key]) !== JSON.stringify(edited[key]));
+  return changed.length && changed.every(key => inPlaceFields.has(key)) ? Object.fromEntries(changed.map(key => [key, saved[key]])) : undefined;
+}
+
 /** A commitment that exists only in the Life goes to Google whole once its agenda is a Google one. */
 export const leavesLife = (entry: Entry, agenda?: Calendar) =>
   !entry.googleSource && !entry.googlePending && entry.kind !== 'alarm' && !!agenda?.googleSource;

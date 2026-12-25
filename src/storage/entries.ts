@@ -2,13 +2,14 @@ import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { alarmGroupNames } from '../alarms/alarmGroups';
 import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
-import { dayKey, type Entry, legacyEntry, type RecurrencePoint } from '../model';
+import { atPhoneZone, dayKey, type Entry, type RecurrencePoint } from '../model';
 import { uiSlice } from '../shared/uiSlice';
 import {
   alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entryParentOnE, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
 } from './entryQueries';
 import type { Overview } from './calendars';
 import { database } from './connection';
+import { parseEntry } from './entryRows';
 
 export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; continues: number | null; revision: number };
 
@@ -26,8 +27,9 @@ const decodedLimit = 4096;
 export function decodeEntry(row: EntryRow) {
   let cached = decoded.get(row.id);
   const { revision, attempted, problem, continues } = row;
-  if (cached?.revision !== revision || cached.attempted !== attempted || cached.problem !== problem || cached.continues !== continues) {
-    const entry = legacyEntry(JSON.parse(row.body) as Entry);
+  if (cached?.revision !== revision || cached.attempted !== attempted || cached.problem !== problem || cached.continues !== continues
+    || atPhoneZone(cached.entry) !== cached.entry) {
+    const entry = parseEntry(row.body);
     if (attempted !== null) entry.googlePending = { attempted: !!attempted, problem, ...(continues ? { continues: true } : {}) };
     cached = { revision, attempted, problem, continues, entry };
   }
@@ -94,7 +96,7 @@ export function loadAlarmEntries(overview: Overview, reminders = false, now: Dat
   // Nothing alerts after the day a single commitment ends, and that day is over everywhere two days later.
   const earliest = dayKey(now.minus({ days: 2 }));
   const kept = JSON.stringify(heldIds());
-  const key = JSON.stringify([overview.revision, earliest, kept, overview.calendars.map(c => [c.id, c.mode])]);
+  const key = JSON.stringify([overview.revision, overview.zone, earliest, kept, overview.calendars.map(c => [c.id, c.mode])]);
   const cached = alarmLists.get(reminders);
   if (cached?.key === key) return cached.request;
   const request = queryEntries(`${entrySelect} WHERE e.id IN (${reminders ? alarmAndReminderIds : alarmIds}) ORDER BY e.rowid`, earliest, kept);
@@ -124,6 +126,10 @@ export async function loadEntryContext(id: string): Promise<EntryContext> {
   const entry = items.find(item => item.id === id);
   return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
 }
+
+/** A series and the occurrences kept apart from it, the finished ones too; or the record alone, when it is no series. */
+export const loadSeries = (seriesId: string) =>
+  queryEntries(`${entrySelect} WHERE e.id = ? OR ${entryParentOnE} = ? ORDER BY e.rowid`, seriesId, seriesId);
 
 /** The occurrence kept apart from a series that started at this original point. */
 export async function findOccurrence(seriesId: string, point: RecurrencePoint | undefined): Promise<Entry | undefined> {

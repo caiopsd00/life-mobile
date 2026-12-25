@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { duplicateEntry } from '../src/editor/duplicateEntry';
 import { repeatSummary, simpleRepeat } from '../src/editor/repeatSummary';
 import { parseCalendarFile } from '../src/model/calendarImport';
-import { freshEntry, legacyEntry, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
+import { freshEntry, isFinished, legacyEntry, newEventAlarm, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
+import { settleEdit } from '../src/model/edits';
 import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/model/recurringEvents';
 import { alertJobs } from './support/alerts';
 
@@ -139,6 +140,48 @@ END:VCALENDAR`));
       edited: { ...occurrenceDraft(series, occurrence), startDay: '2027-01-04', endDay: '2027-01-04' } });
     const moved = recurringOccurrence(edited, '2027-01-04')!;
     expect(edited.occurrenceStatuses?.[occurrenceStatusKey(moved)!]).toBe('done');
+  });
+
+  it('o status de um dia fica nele quando o compromisso passa a se repetir e quando a série toda muda a partir do dia mudado à parte', () => {
+    const finished = (entries: Entry[]) => entries.flatMap(entry => occurrences(entry, at('2027-01-01'), at('2027-01-08')))
+      .filter(isFinished).map(item => item.start.toFormat('dd HH:mm'));
+    const single = diary({ frequency: 'none', startDay: '2027-01-02', endDay: '2027-01-02', status: 'done' });
+    expect(finished([settleEdit(single, { ...single, frequency: 'daily' })])).toEqual([`02 ${single.startTime}`]);
+    const series = diary();
+    const occurrence = recurringOccurrence(series, '2027-01-03')!;
+    const [master, apart] = change(series, { scope: 'this', occurrence, newId: 'apart', edited: { ...occurrenceDraft(series, occurrence), title: 'Outro' } }).updates;
+    for (const scope of ['all', 'following'] as const) {
+      const { updates, deletes } = planRecurringChange({ series: master, original: apart, scope, newId: scope === 'all' ? undefined : 'nova',
+        edited: { ...occurrenceDraft(apart, undefined, master), location: 'Sala 2', status: 'done' } }, [apart]);
+      expect([finished(updates), deletes]).toEqual([[`03 ${series.startTime}`], []]);
+    }
+    // Deixou de se repetir: o dia que fica guarda o status dele, também se mudou de horário junto.
+    const marked = diary({ occurrenceStatuses: { '2027-01-03': 'done' } });
+    for (const [day, shown] of [['2027-01-03', ['03 15:00']], ['2027-01-04', []]] as const) {
+      const opened = recurringOccurrence(marked, day)!;
+      const { updates } = change(marked, { scope: 'all', occurrence: opened, edited: { ...occurrenceDraft(marked, opened), startTime: '15:00', endTime: '16:00', frequency: 'none', until: '' } });
+      expect([updates.length, finished(updates)]).toEqual([1, shown]);
+    }
+  });
+
+  it('em outro horário, o toque dispensado volta a valer em cada registro que mudou de hora, e o desligado continua desligado', () => {
+    const alarms = [{ ...newEventAlarm('a'), alarmSkipDay: '2027-01-03' }, { ...newEventAlarm('b'), alarmEnabled: false }];
+    const series = diary({ alarms });
+    const occurrence = recurringOccurrence(series, '2027-01-03')!;
+    const opened = occurrenceDraft(series, occurrence);
+    const later = { ...opened, startTime: '15:00', endTime: '16:00' };
+    const state = (entries: Entry[]) => entries.map(entry => entry.alarms!.map(alarm => alarm.alarmEnabled === false ? 'desligado' : alarm.alarmSkipDay || 'toca').join());
+    expect(state([settleEdit(opened, later)])).toEqual(['toca,desligado']);
+    expect(state([settleEdit(opened, { ...opened, title: 'Outro' })])).toEqual(['2027-01-03,desligado']);
+    // Só o dia que mudou de horário; a série guarda o dela.
+    const single = change(series, { scope: 'this', occurrence, newId: 'apart', edited: later }).updates;
+    expect(state(single)).toEqual(['2027-01-03,desligado', 'toca,desligado']);
+    // A série toda, com o dia mudado à parte junto; outro nome não mexe em nenhum.
+    const [master, apart] = change(series, { scope: 'this', occurrence, newId: 'apart', edited: { ...opened, title: 'Outro' } }).updates;
+    const next = recurringOccurrence(master, '2027-01-04')!;
+    const all = (fields: Partial<Entry>) => state(change(master, { scope: 'all', occurrence: next, edited: { ...occurrenceDraft(master, next), ...fields } }, [apart]).updates);
+    expect(all({ startTime: '15:00', endTime: '16:00' })).toEqual(['toca,desligado', 'toca,desligado']);
+    expect(all({ location: 'Sala 2' })).toEqual(['2027-01-03,desligado', '2027-01-03,desligado']);
   });
 });
 

@@ -23,16 +23,16 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { alarms, loadAlarm, restoreSavedAlarm, samePlannedAlarm } from './alarms/alarms';
+import { alarms, loadAlarm, restoreSavedAlarms, samePlannedAlarm } from './alarms/alarms';
 import * as auth from './account/auth';
 import {
-  alarmSource, colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
+  colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
 } from './model';
 import * as db from './storage';
 import { screenWatched } from './shared/uiSlice';
 import { useLocalQuery } from './shared/useLocalQuery';
 import { alarmActions } from './alarms/alarmActions';
-import { onlyGroupChanged } from './alarms/alarmEdits';
+import { willRing } from './alarms/alarmEdits';
 import { quickAlarm } from './alarms/quickAlarm';
 import { waitLabel } from './alarms/alarmLabels';
 import { calendarDefaults, creationDefaults, newCommitment } from './settings/creationDefaults';
@@ -181,7 +181,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [error, setError] = useState<string>();
   const readLocal = useCallback(async () => {
     const next = await db.loadOverview();
-    setData(previous => previous?.revision === next.revision && previous.calendars === next.calendars ? previous : next);
+    setData(previous => previous?.revision === next.revision && previous.zone === next.zone && previous.calendars === next.calendars ? previous : next);
     setError(undefined);
     return next;
   }, []);
@@ -210,7 +210,7 @@ function Workspace({ account, accountChanged, leave }: {
   const alarmSelection = useRef<() => void>(undefined);
   const [alarmSelecting, setAlarmSelecting] = useState(false);
   const alarmList = useLocalQuery(data && page === 'alarms'
-    ? JSON.stringify(data.calendars.map(c => [c.id, c.mode])) : undefined, revision, () => db.loadAlarmEntries(data!));
+    ? JSON.stringify([data.zone, data.calendars.map(c => [c.id, c.mode])]) : undefined, revision, () => db.loadAlarmEntries(data!));
   const visibleAlarms = useMemo(() => {
     if (!calendars || !alarmList.value) return [];
     const shown = new Map(screenCalendars('alarms', calendars, screens.alarms).map(calendar => [calendar.id, calendar]));
@@ -296,7 +296,7 @@ function Workspace({ account, accountChanged, leave }: {
     const entry = alarmId ? context.value?.entry : undefined;
     const calendar = calendars?.find(item => item.id === entry?.calendarId);
     const alarm = entry && entryAlerts(entry, calendar).alarm ? eventAlarms(entry).find(item => item.id === alarmId) : undefined;
-    return entry && alarm && { entry, alarm, calendar };
+    return entry && alarm && { entry, parent: context.value?.parent, alarm, calendar };
   }, [editor, context.value, calendars]);
   // The commitment, opened from this alarm, was deleted or lost the alarm: there is nothing to go back to but the list.
   const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
@@ -314,15 +314,15 @@ function Workspace({ account, accountChanged, leave }: {
   /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
   const moveWithUndo: MoveEvent = async (item, shift, scope, notify) => {
     if (scope) { await records.moveTime(item, shift, scope, notify); notifyAlarm({ text: 'Compromisso movido' }); return; }
-    const calendar = calendars?.find(({ id }) => id === item.entry.calendarId);
-    const bringRingsBack = await alarmListActions.editingRings(item.entry, shiftEntry(item.entry, shift), calendar, () => records.moveTime(item, shift, undefined, notify));
+    let moved: Awaited<ReturnType<typeof records.moveTime>>;
+    const bringRingsBack = await alarmListActions.editingRings([{ before: item.entry, after: shiftEntry(item.entry, shift) }],
+      async () => { moved = await records.moveTime(item, shift, undefined, notify); });
     notifyAlarm({ text: 'Compromisso movido', undo: async () => {
-      await records.moveTime(item, -shift, undefined, notify);
+      if (moved) await records.undoEdit(moved.before, moved.edited);
       await bringRingsBack();
     } });
   };
-  const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged,
-    rearm: () => void readLocal().then(plan.send).catch(refresh) });
+  const alarmListActions = alarmActions({ write, calendars: calendars ?? [], notify: notifyAlarm, queueChanged });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
   const changeDisplay = (change: (current: DisplaySettings) => DisplaySettings) => {
@@ -369,7 +369,10 @@ function Workspace({ account, accountChanged, leave }: {
     catch { plan.setError('O alarme foi salvo. Não foi possível atualizar os disparos no Android.'); }
     const now = DateTime.local();
     const next = nextAlarmFiring(entry, now);
-    notifyAlarm({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo' });
+    notifyAlarm({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo', undo: async () => {
+      await write(() => db.deleteEntry(entry.id));
+      setEditor(current => current?.type === 'entry' && current.value.id === entry.id ? undefined : current);
+    } });
     setQuickAlarmOpen(false);
     showCreatedAlarm(entry);
     setEditor({ type: 'entry', value: entry, alreadySaved: true });
@@ -400,10 +403,7 @@ function Workspace({ account, accountChanged, leave }: {
     if (editor.type === 'alarm') {
       if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
       return <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
-        save={e => write(async () => {
-          await records.save(e, eventAlarm.entry);
-          if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
-        })} rings={alarmListActions} remove={() => alarmListActions.remove([eventAlarm])}
+        actions={alarmListActions}
         openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
@@ -415,26 +415,44 @@ function Workspace({ account, accountChanged, leave }: {
       duplicate={draft => setEditor({ type: 'entry', value: duplicateEntry(draft, randomUUID()) })}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
       rings={alarmListActions}
-      changeRecurring={async action => {
-        await records.changeSeries(action);
+      changeRecurring={async (action, inPlace) => {
+        if (inPlace) {
+          const { status: _status, occurrenceStatuses: _statuses, ...ofSeries } = inPlace;
+          const series = action.scope === 'all' ? await db.loadSeries(action.series.id) : [current];
+          const bringRingsBack = await alarmListActions.editingRings(series.map(before => ({ before, after: { ...before, ...(before.id === current.id ? inPlace : ofSeries) } })),
+            wake => records.changeSeries(action, wake));
+          leftTimeline(current, action.edited, editor.occurrenceStatus);
+          const changed = new Map((await db.loadSeries(action.series.id)).map(entry => [entry.id, entry]));
+          notifyAlarm({ text: 'Compromisso alterado', undo: async () => {
+            await write(() => db.undoEntries(series.flatMap(before => changed.has(before.id) ? [{ before, after: changed.get(before.id) }] : [])));
+            await bringRingsBack();
+          } });
+          return;
+        }
+        await records.changeSeries(action, () => restoreSavedAlarms(action.original, action.edited, [action.original.id, action.series.id]));
         // The "Desfazer" of the change before would bring back only the series, not the part that now goes on from it.
         notifyAlarm(undefined);
         leftTimeline(current, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
-        const before = context.value?.entry;
-        const bringRingsBack = await alarmListActions.editingRings(current, e, data.calendars.find(item => item.id === e.calendarId), () => write(async () => {
+        const before = context.value?.entry ?? (editor.alreadySaved ? editor.value : undefined);
+        const alarm = e.kind === 'alarm';
+        const rings = (entry: Entry) => willRing(entry, eventAlarms(entry)[0]);
+        const switchedOn = alarm && !rings(current) && rings(e);
+        const bringRingsBack = await alarmListActions.editingRings([{ before: current, after: e }], wake => write(async () => {
           await records.save(e, current);
-          if (e.kind === 'alarm' && !onlyGroupChanged(current, e)) await restoreSavedAlarm(e.id);
+          await wake();
         }));
         leftTimeline(current, e, editor.occurrenceStatus);
         // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: async () => {
-          await (before.kind !== 'alarm' ? records.undoEdit(before, e) : write(async () => { await records.save(before, e); await restoreSavedAlarm(before.id); }));
+        if (before) notifyAlarm({ text: alarm ? `Despertador alterado${switchedOn ? ' e ligado' : ''}` : 'Compromisso alterado', undo: async () => {
+          await (alarm ? write(() => records.save(before, e)) : records.undoEdit(before, e));
           await bringRingsBack();
         } });
+        else if (alarm) notifyAlarm({ text: 'Alarme salvo', undo: () => write(() => db.deleteEntry(e.id)) });
       }}
       remove={async (_id, notify, decoration) => {
+        if (current.kind === 'alarm') { await alarmListActions.remove([{ entry: current, alarm: eventAlarms(current)[0] }]); return; }
         await records.remove(current, notify, decoration);
         if (decoration) notifyAlarm({ text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
       }}
@@ -493,7 +511,7 @@ function Workspace({ account, accountChanged, leave }: {
             changeZoom={zoom => changeDisplay(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
-            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError} notify={text => notifyAlarm({ text })}
+            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError}
             actions={alarmListActions} queueRevision={alarmQueueRevision}
             onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}

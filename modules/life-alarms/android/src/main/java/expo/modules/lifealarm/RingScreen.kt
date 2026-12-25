@@ -17,7 +17,7 @@ internal const val SNOOZE_ALL = "life.alarm.SNOOZE_ALL"
  * also those with their own tone. With [EXTRA_MINUTES] (left, down and right), all of them for that longer time.
  */
 internal const val SNOOZE_QUEUE = "life.alarm.SNOOZE_QUEUE"
-/** The panel no longer waits for the host: its alarm already left the queue and stops ringing. */
+/** The alarm that rings already left the queue, as nothing waits for the host anymore or its commitment was finished: it stops. */
 internal const val SOLVED = "life.alarm.SOLVED"
 /** The queue behind the alarm that rings changed, or the user swiped its notification away: both are shown as they are now. */
 internal const val REFRESH = "life.alarm.REFRESH"
@@ -64,10 +64,13 @@ internal object RingScreen {
     fun refresh() = listeners.toList().forEach { it(alarm) }
     /** How many alarms the notification of the ring counts in the queue, the ringing one included. */
     var counted = 0
-    /** Changed outside the service, as when the app turns off an alarm of the queue: the notification and the screen count it again. */
+    /** Changed outside the service: one that lost its turn stops, and of the others the notification and the screen count again how many wait. */
     fun followQueue(context: Context) = Handler(Looper.getMainLooper()).post {
         val ringing = alarm ?: return@post
-        runCatching { if (AlarmQueue.queued(context) != counted) context.startService(ringAction(context, REFRESH, ringing)) }
+        runCatching {
+            if (!AlarmQueue.rings(context, ringing)) context.startService(ringAction(context, SOLVED, ringing))
+            else if (AlarmQueue.queued(context) != counted) context.startService(ringAction(context, REFRESH, ringing))
+        }
             .onFailure { Log.w(LOG_TAG, "Não foi possível atualizar o toque com a fila de agora.", it) }
     }
 }

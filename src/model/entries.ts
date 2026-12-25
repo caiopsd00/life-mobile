@@ -66,6 +66,14 @@ export function legacyEntry(entry: Entry): Entry {
   return entry.kind === 'task' || entry.kind === 'birthday' ? { ...entry, kind: 'event' } : entry;
 }
 
+/** A clock alarm has no place of its own: 07:00 is 07:00 wherever the phone is now, also after a trip. */
+export function atPhoneZone(entry: Entry): Entry {
+  // Asked only for a clock alarm: finding the zone takes time, and the Agenda reads thousands of records.
+  if (entry.kind !== 'alarm') return entry;
+  const zone = DateTime.local().zoneName ?? entry.zone;
+  return entry.zone === zone ? entry : { ...entry, zone };
+}
+
 export const eventStatus = (entry: Entry, occurrence?: string): EventStatus =>
   (occurrence ? entry.occurrenceStatuses?.[occurrence] : undefined) ?? entry.status ?? 'pending';
 
@@ -103,6 +111,10 @@ export const occurrenceStatusKey = (item: Occurrence) =>
   item.entry.frequency !== 'none' || item.entry.icalSeries
     ? (item.entry.icalSchedule && !item.entry.allDay ? String(+item.start) : item.day)
     : undefined;
+
+/** Whether the user finished this occurrence: its alarms no longer ring, and the Agenda shows it struck through. */
+export const isFinished = (item: Occurrence) =>
+  item.entry.completed.includes(item.day) || eventStatus(item.entry, occurrenceStatusKey(item)) === 'done';
 
 export const appearsInTimeline = (entry: Entry, series?: Entry) =>
   entry.kind !== 'alarm' && (entry.includeInTimeline ?? series?.includeInTimeline) === true && attendanceFor(entry) === 'inPerson';

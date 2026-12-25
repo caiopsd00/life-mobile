@@ -19,7 +19,7 @@ export {
 } from './alarmSettings';
 export {
   maxNotificationAdvance, defaultGuestPermissions, effectiveMode, hasAlarm, timelineTitleOptions, timelineTitle, notificationClock,
-  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, eventStatus, onClock, keepUntouched, occurrenceStatusKey, appearsInTimeline,
+  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, atPhoneZone, eventStatus, onClock, keepUntouched, occurrenceStatusKey, isFinished, appearsInTimeline,
   freshEntry, validateEntry,
 } from './entries';
 export {

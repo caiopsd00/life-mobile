@@ -1,6 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { calendarEventId } from '../model/calendarImport';
+import { statusOnItsDay } from '../model/edits';
 import { googleMeetStatus, googleVideoLink } from '../googleCalendar/meet';
 import type { GoogleEvent } from '../googleCalendar/types';
 import {
@@ -98,7 +99,7 @@ export function adoptGoogleEntry(entry: Entry, prior?: Entry, series?: Entry, de
   // The Timeline choice stays unset, which already follows the series.
   if (!prior && series) return { ...withSeriesPreferences(withSeriesNotifications(entry, series), series), includeInTimeline: entry.includeInTimeline };
   if (!prior) return defaults ? withArrivalDefaults(entry, defaults) : entry;
-  const preferred = { ...withInstantStatuses(keepLocalGooglePreferences(entry, prior), prior), guestContacts: prior.guestContacts };
+  const preferred = { ...withInstantStatuses(statusOnItsDay(prior, keepLocalGooglePreferences(entry, prior)), prior), guestContacts: prior.guestContacts };
   if (!entry.googleCreated) return preferred;
   const details = prior.googleLocalDetails ?? (!prior.googleSource ? {
     guests: entry.googleDetails?.attendees?.length ? '' : prior.guests, meeting: prior.meeting, attachment: prior.attachment,

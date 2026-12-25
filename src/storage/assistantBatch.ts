@@ -5,6 +5,7 @@ import { keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch
 import type { ChatScope } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { type Entry, repeats } from '../model';
+import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import { partStart } from '../model/recurringEvents';
 import { errorMessage } from '../shared/text';
@@ -99,7 +100,7 @@ async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
     for (const child of children) await updateEntryBody(db, withSeriesPreferences(child, entry, target));
   }
   // For a Google event, writeEntry keeps the fields only Google changes; notifications and color go to Google.
-  const pushed = await writeEntry(db, entry);
+  const pushed = await writeEntry(db, settleEdit(target, entry));
   if (!target.googleSource) return 'Atualizado no Life.';
   return pushed ? 'Salvo no Life e na fila de envio ao Google Agenda.' : 'Ajustes do Life salvos. O Google Agenda não precisou mudar.';
 }

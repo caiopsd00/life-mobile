@@ -1,11 +1,11 @@
 import type * as SQLite from 'expo-sqlite';
 import { importedTimingChanged } from '../model/icalSchedule';
 import { mergedGoogleEdit } from '../googleCalendar/update';
-import type { Entry } from '../model';
+import { type Entry, keepUntouched } from '../model';
 import { moveException } from '../model/recurringEvents';
 import { write, writeTransaction } from './connection';
 import { readEntry } from './entries';
-import { deleteLocalEntry, saveLocalEntry } from './entryRows';
+import { deleteEntryRow, deleteLocalEntry, saveLocalEntry } from './entryRows';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync } from './googleEventRows';
 
@@ -32,11 +32,30 @@ export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
   return write(db => writeEntry(db, e));
 }
 
-/** Changes a record as it is now, whatever a screen still shows of it. Gives it as it was before; nothing when it no longer exists. */
-export const changeEntry = (id: string, change: (entry: Entry) => Entry) => writeTransaction(async db => {
-  const entry = await readEntry(db, id);
-  if (entry) await writeEntry(db, change(entry));
-  return entry;
+/** What a change did to a record: without `after`, it was deleted. */
+export type EntryEdit = { before: Entry; after?: Entry };
+
+/** Changes or deletes records as they are now, whatever a screen still shows of them, all or none. One that no longer exists is left out. */
+export const changeEntries = (ids: Iterable<string>, change: (entry: Entry) => Entry | undefined) => writeTransaction(async db => {
+  const edits: EntryEdit[] = [];
+  for (const id of new Set(ids)) {
+    const before = await readEntry(db, id);
+    if (!before) continue;
+    const after = change(before);
+    if (after) await writeEntry(db, after);
+    else await deleteEntryRow(db, id);
+    edits.push({ before, after });
+  }
+  return edits;
+});
+
+/** Takes these changes back: only what each one changed returns, over the record as it is now, and one deleted exists again. */
+export const undoEntries = (edits: EntryEdit[]) => writeTransaction(async db => {
+  for (const { before, after } of edits) {
+    const current = await readEntry(db, before.id);
+    if (!current !== !after) throw new Error(current ? 'O registro já existe.' : 'O registro não existe mais.');
+    await writeEntry(db, current ? keepUntouched(current, after!, before) : before);
+  }
 });
 
 export async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {

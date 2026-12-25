@@ -2,10 +2,11 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DateTime } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { freshEntry, newEventAlarm, type Calendar } from '../src/model';
+import { withoutEventAlarm } from '../src/alarms/alarmEdits';
+import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../src/model';
 import type { GoogleEvent } from '../src/googleCalendar/types';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
@@ -923,10 +924,11 @@ it('deletes and restores a standalone alarm with its saved group', async () => {
   const storage = await setup();
   const alarm = { ...freshEntry('standalone', null, '2027-01-01', 'alarm'), alarmGroup: 'Manhã', enabled: true };
   await storage.saveEntry(alarm);
-  const removed = await storage.removeAlarmCard(alarm.id, 'primary');
+  const removed = await storage.changeEntries([alarm.id], () => undefined);
   expect((await storage.loadEntryContext(alarm.id)).entry).toBeUndefined();
-  await storage.restoreAlarmCard(removed);
-  expect((await storage.loadEntryContext(alarm.id)).entry).toMatchObject(alarm);
+  await storage.undoEntries(removed);
+  expect((await storage.loadEntryContext(alarm.id)).entry).toEqual(alarm);
+  await expect(storage.undoEntries(removed)).rejects.toThrow('já existe');
 });
 
 it('deletes just the linked alarm, preserves notifications and restores without replacing event edits', async () => {
@@ -935,17 +937,38 @@ it('deletes just the linked alarm, preserves notifications and restores without 
   const second = newEventAlarm('second');
   const event = { ...freshEntry('event', null, '2027-01-01'), mode: 'alarm' as const, notifyWithAlarm: true, alarms: [first, second] };
   await storage.saveEntry(event);
-  const removedFirst = await storage.removeAlarmCard(event.id, first.id);
+  const remove = (id: string, alarmId: string) => storage.changeEntries([id], entry => ({ ...entry, ...withoutEventAlarm(entry, alarmId) }));
+  const removedFirst = await remove(event.id, first.id);
   expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({ mode: 'alarm', alarms: [second] });
-  const removedLast = await storage.removeAlarmCard(event.id, second.id);
+  const removedLast = await remove(event.id, second.id);
   const remaining = (await storage.loadEntryContext(event.id)).entry!;
   expect(remaining).toMatchObject({ mode: 'notification', offsets: event.offsets, alarms: [] });
   await storage.saveEntry({ ...remaining, title: 'Edited while the alarm was absent' });
-  await storage.restoreAlarmCard(removedLast);
-  await storage.restoreAlarmCard(removedFirst);
+  await storage.undoEntries(removedLast);
+  await storage.undoEntries(removedFirst);
   expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({
     title: 'Edited while the alarm was absent', mode: 'alarm', notifyWithAlarm: true, alarms: [first, second],
   });
+});
+
+it('desfaz a mudança dos despertadores da série toda em cada registro, sem levar o que mudou depois', async () => {
+  const storage = await setup();
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const alarms = [newEventAlarm('sair')];
+  const series = { ...freshEntry('aula', null, '2035-03-01'), title: 'Aula', frequency: 'daily' as const, mode: 'alarm' as const, alarms };
+  await storage.saveEntry(series);
+  await storage.saveEntry({ ...freshEntry('apart', null, '2035-03-02'), title: 'Aula', mode: 'alarm', icalParentId: 'aula', recurrenceId: '2035-03-02',
+    alarms: [{ ...alarms[0], alarmOffset: 60, alarmSkipDay: '2035-03-02' }] });
+  const before = await storage.loadSeries('aula');
+  expect(before.map(entry => entry.id)).toEqual(['aula', 'apart']);
+  const occurrence = recurringOccurrence(before[0], '2035-03-04')!;
+  await storage.changeRecurringEvent({ series: before[0], original: before[0], occurrence, scope: 'all',
+    edited: { ...occurrenceDraft(before[0], occurrence), alarms: [{ ...alarms[0], snooze: 3 }] } });
+  const after = await storage.loadSeries('aula');
+  expect(after.map(entry => entry.alarms![0].snooze)).toEqual([3, 3]);
+  await storage.saveEntry({ ...after[1], location: 'Sala 2' });
+  await storage.undoEntries(before.map((entry, index) => ({ before: entry, after: after[index] })));
+  expect(await storage.loadSeries('aula')).toEqual([before[0], { ...before[1], location: 'Sala 2' }]);
 });
 
 it('muda e exclui um despertador no registro como ele está agora, sem levar ao Google o que a tela ainda mostrava', async () => {
@@ -967,20 +990,20 @@ it('muda e exclui um despertador no registro como ele está agora, sem levar ao 
   const alarms = [newEventAlarm('first'), newEventAlarm('second')];
   await storage.saveEntry({ ...synced, mode: 'alarm', alarms });
   const shown = await pull('Reunião movida', 14);
-  const before = await storage.changeEntry(synced.id, entry => ({ ...entry, alarms: [{ ...entry.alarms![0], alarmEnabled: false }, entry.alarms![1]] }));
+  const [{ before }] = await storage.changeEntries([synced.id], entry => ({ ...entry, alarms: [{ ...entry.alarms![0], alarmEnabled: false }, entry.alarms![1]] }));
   expect(before).toEqual(shown);
   expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ title: 'Reunião movida', startTime: '14:00', alarms: [{ alarmEnabled: false }, alarms[1]] });
   await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
 
   // Um que ainda está indo para o Google também perde um despertador, e o recebe de volta.
   await storage.queueGoogleCreation({ ...freshEntry('novo', synced.calendarId, '2035-03-02'), title: 'Novo', mode: 'alarm', alarms });
-  const removed = await storage.removeAlarmCard('novo', 'first');
+  const removed = await storage.changeEntries(['novo'], entry => ({ ...entry, ...withoutEventAlarm(entry, 'first') }));
   expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual([alarms[1]]);
-  await storage.restoreAlarmCard(removed);
+  await storage.undoEntries(removed);
   expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual(alarms);
 
   // O que já saiu da agenda não volta a existir.
-  await expect(storage.changeEntry('excluído', entry => entry)).resolves.toBeUndefined();
+  await expect(storage.changeEntries(['excluído'], entry => entry)).resolves.toEqual([]);
   expect((await storage.loadEntryContext('excluído')).entry).toBeUndefined();
 });
 
@@ -1012,4 +1035,23 @@ it('gives a whole picture of the database and leaves nothing behind', async () =
   await expect(storage.withDatabaseSnapshot(async () => { throw new Error('sem rede'); })).rejects.toThrow('sem rede');
   expect(existsSync(path)).toBe(false);
   expect((await storage.loadOverview()).calendars).toHaveLength(1);
+});
+
+it('em viagem, o despertador avulso toca na hora de onde o celular está, sem mudar o banco, e o compromisso segue no fuso dele', async () => {
+  const home = Settings.defaultZone;
+  try {
+    Settings.defaultZone = 'America/Sao_Paulo';
+    const storage = await setup();
+    const zone = 'America/Sao_Paulo';
+    await storage.saveEntry({ ...freshEntry('acordar', null, '2027-01-08', 'alarm'), zone, startTime: '07:00' });
+    await storage.saveEntry({ ...freshEntry('reuniao', null, '2027-01-08'), zone, startTime: '10:00', endTime: '11:00', mode: 'alarm' });
+    const now = DateTime.fromISO('2027-01-07T12:00', { zone });
+    const rings = async () => {
+      const overview = await storage.loadOverview();
+      return (await storage.loadAlarmEntries(overview, true, now)).map(entry => [entry.id, DateTime.fromMillis(nextAlarmFiring(entry, now)!.at).toUTC().toFormat('dd HH:mm')]);
+    };
+    expect(await rings()).toEqual([['acordar', '08 10:00'], ['reuniao', '08 13:00']]);
+    Settings.defaultZone = 'Europe/Lisbon';
+    expect(await rings()).toEqual([['acordar', '08 07:00'], ['reuniao', '08 13:00']]);
+  } finally { Settings.defaultZone = home; }
 });

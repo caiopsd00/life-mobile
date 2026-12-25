@@ -43,6 +43,8 @@ internal const val GROUP_SNOOZE = "groupSnooze"
 internal const val POSTPONED = "postponedFrom"
 /** Marks a ring the user asked for once more today, after the alarm's own time, until it is turned off. */
 internal const val AGAIN = "again"
+/** The zone that gave a clock alarm its time: only the app reads it, to know the ring after a trip. */
+internal const val ZONE = "zone"
 /** The original time of a common snooze, for the order among those that return together. */
 private const val ORIGINAL = "originalAt"
 /**
@@ -56,6 +58,8 @@ private const val NOTICE_LEAD = "noticeLead"
 private val settings = listOf("sound", "vibrate", "ringMinutes", "rampSeconds", "snooze", GROUP_SNOOZE, NOTICE_LEAD)
 /** The ring kept in the record of a dismissal made in the app. */
 private const val UNDO = "ring"
+/** The app's word on a ring whose commitment was finished, and how its dismissal is recorded. */
+private const val FINISHED = "finished"
 /** The ring's own time in the record of a dismissal, by which the app finds the alarm it is of now. */
 internal const val OWN_TIME = "original"
 
@@ -227,11 +231,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * The app's new plan. [verdicts] says, for each ring of [held], by [heldKey], whether its alarm still has it: skipping,
      * completing or editing another day changes the alarm's signature, but not the ring that waits. A ring it does not speak
      * of follows the signature, or, if it began to ring meanwhile, goes on as it is. An alarm in place of the verdict is the
-     * same ring, now of an occurrence apart from its series: what waits or was dismissed becomes of that alarm.
+     * same ring, now of an occurrence apart from its series: what waits or was dismissed becomes of that alarm. [FINISHED] ends
+     * the ring also while it plays; "Desfazer" still brings it back.
      */
     fun replace(
         incoming: List<JSONObject>, newSignatures: JSONObject, newPauses: JSONObject, generatedAt: Long, renewAt: Long, verdicts: JSONObject = JSONObject(),
     ) {
+        fun finished(job: JSONObject) = verdicts.opt(heldKey(job)) == FINISHED
         val apart = verdicts.keys().asSequence().toList().mapNotNull { key -> verdicts.optJSONObject(key)?.let { key to it } }.toMap()
         // One in the queue or ringing keeps its name until it snoozes: the buttons on the screen speak of it.
         for (job in jobs) if (idleAlarm(job) && job.optBoolean("snoozed")) apart[heldKey(job)]?.let { ring ->
@@ -247,7 +253,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         fun stays(job: JSONObject): Boolean {
             val source = job.getString("source")
             val signature = job.optString("signature", signatures.optString(source))
-            return newSignatures.has(source) && (verdicts.opt(heldKey(job)) as? Boolean
+            return newSignatures.has(source) && !finished(job) && (verdicts.opt(heldKey(job)) as? Boolean
                 ?: (heldKey(job) in apart || job.has(RING_UNTIL) || signature.isEmpty() || signature == newSignatures.optString(source)))
         }
         handled = handled.filter {
@@ -259,13 +265,15 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         val pendingQuick = quickRequests.map { it.getString("key") }.toHashSet()
         val preserve = jobs.filter { job ->
             val at = job.getLong("at")
-            job.has(RING_UNTIL) || stays(job) && !inPause(at, newPauses.optJSONObject(job.getString("source"))) &&
+            job.has(RING_UNTIL) && !finished(job) || stays(job) && !inPause(at, newPauses.optJSONObject(job.getString("source"))) &&
                 (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optBoolean(UNTITLED) || at <= generatedAt && !lost(job, generatedAt)) ||
                 // The app does not know the panel's alarms: only the panel, or the user, ends them.
                 domoAlarm(job) ||
                 // An alarm from a notification button stays until the app saves it, and while it rings or snoozes.
                 job.has(QUICK) && (job.optBoolean(AWAITING) || job.optBoolean("snoozed") || job.optString(QUICK) in pendingQuick)
         }
+        // One whose own time is still ahead comes back with the plan if the commitment is opened again.
+        for (job in jobs) if (finished(job) && originalTime(job) <= generatedAt) recordDismissal(job, FINISHED, generatedAt, undoable = true)
         // Its next snooze is judged by the alarm of now, not by the one from before the change that did not touch this ring.
         for (job in preserve) if (stays(job)) job.put("signature", newSignatures.optString(job.getString("source")))
         // What does not ring yet rings as its alarm is now, not as it was when it snoozed or was postponed.
@@ -747,6 +755,16 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         val restored = dispensed(now).filter { it.optString("source") == source }
         if (restored.isEmpty()) return false
         handled = handled.filterNot { it in restored }
+        return true
+    }
+
+    /** "Desfazer" of a change that had brought this ring back: it is dismissed again, as it was before. */
+    fun dispenseAgain(source: String, at: Long, now: Long): Boolean {
+        val job = jobs.firstOrNull {
+            idleAlarm(it) && !it.optBoolean("snoozed") && it.getString("source") == source && it.getLong("at") == at && at > now
+        } ?: return false
+        jobs = jobs.filterNot { it === job }
+        handled = handled + handledEntry(job, now).put("dispensed", true).put("source", source)
         return true
     }
 

@@ -10,10 +10,10 @@ import { CalendarPicker } from '../calendars/CalendarFields';
 import type { AlarmActions } from '../alarms/alarmActions';
 import { MoveButton } from '../alarms/MoveAlarm';
 import { RingAgainButton } from '../alarms/RingAgain';
-import { nextRingLabel, repeatLabel } from '../alarms/alarmLabels';
+import { nextRingLabel, offLabel, repeatLabel } from '../alarms/alarmLabels';
 import { alarmGroupName } from '../alarms/alarmGroups';
-import { onlyGroupChanged, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
-import { pendingSnooze } from '../alarms/alarms';
+import { onItsRing, ringIfOn, saveAlarmEdits, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
+import { heldRings, pendingSnooze } from '../alarms/alarms';
 import { type ProposalEdit, reviewedProposal, withoutLimits } from '../assistant/actions';
 import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { applyGoogleReminders } from '../googleCalendar/projection';
@@ -23,11 +23,12 @@ import {
   googleReminderLimit, mergedGoogleEdit, selfAttendee,
 } from '../googleCalendar/update';
 import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../model/guests';
+import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import {
-  alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
+  alarmPauseWindow, alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
-  type GuestPermissions, labels, lastDay, newEventAlarm, nextAlarmFiring, occurrenceStatusKey, partDays, repeats, alarmToSave, standaloneWeekdays,
+  type GuestPermissions, labels, lastDay, newEventAlarm, isAlarmPaused, nextAlarmFiring, occurrenceStatusKey, partDays, repeats, alarmToSave, standaloneWeekdays,
   type RecurrencePoint, timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
@@ -40,7 +41,7 @@ import {
 } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
-import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, switchAllDay } from './decisions';
+import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, statusOrAlarms, switchAllDay } from './decisions';
 import { copyToSave } from './duplicateEntry';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
@@ -59,7 +60,8 @@ const statusOptions = (Object.keys(eventStatuses) as EventStatus[]).map(id => ({
 const goneText = 'Este evento mudou de dia ou saiu da série enquanto estava aberto aqui. Volte à agenda e abra de novo.';
 
 type EntryEditorActions = {
-  changeRecurring: (action: RecurringAction) => Promise<void>;
+  /** `inPlace`: what changed, when it is only the status or the alarms and no new record comes of it. */
+  changeRecurring: (action: RecurringAction, inPlace?: Partial<Entry>) => Promise<void>;
   save: (entry: Entry) => Promise<void>; createMeet: (id: string) => Promise<void>;
   /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
   publish: (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) => Promise<void>;
@@ -117,6 +119,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const [guestQuery, setGuestQuery] = useState('');
   const [prompt, setPrompt] = useState<'interrupt' | 'delete' | 'decoration' | 'undo'>();
   const [removingAlarm, setRemovingAlarm] = useState(false);
+  // In a review, the alarm's own switch: turned off there, it stays off whatever else changes.
+  const [switchedOff, setSwitchedOff] = useState(false);
   // Google Agenda's question before a change reaches the guests: send them an e-mail or not.
   const [notifyPrompt, setNotifyPrompt] = useState<{ action: 'save' | 'delete'; run: (notify: boolean) => void; occurrences?: number }>();
   const [notificationsTouched, setNotificationsTouched] = useState(false);
@@ -196,15 +200,20 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const notificationOffsets = draft.offsets.length ? draft.offsets : [0];
   const orderedNotificationOffsets = [...new Set(notificationOffsets)].sort((a, b) => a - b);
   const alarmNow = DateTime.local();
-  // Until edited, a snoozed alarm says when it rings again.
-  const savedAlarm = isAlarm && existing && !proposal && edited === initial;
-  const snooze = savedAlarm ? pendingSnooze(original.id) : undefined;
-  const upcomingRing = snooze?.at ?? (savedAlarm && original.enabled ? nextAlarmFiring(original, alarmNow)?.at : undefined);
-  // Filing the alarm in a group leaves it on or off, as it was.
-  const groupOnly = isAlarm && existing && !proposal && onlyGroupChanged(initial, edited);
-  // What the alarm will do once saved: saving switches it on. A proposal keeps the date the Assistant gave it.
-  const nextRing = groupOnly ? nextAlarmFiring(original, alarmNow)?.at : isAlarm
-    ? nextAlarmFiring(proposal ? { ...draft, enabled: true } : alarmToSave({ ...draft, enabled: true }, original, !existing, alarmNow), alarmNow)?.at : undefined;
+  const savedAlarm = isAlarm && existing && !proposal && !changedByUser(edited, initial);
+  /** The draft as saving it leaves its alarms: a new one, or one changed, is on. The Assistant did that in its own proposal. */
+  const withAlarmsOn = (entry: Entry) => proposal || switchedOff ? entry : existing ? saveAlarmEdits(initial, entry) : isAlarm ? { ...entry, enabled: true } : entry;
+  /** The clock alarm with the day it is saved with. */
+  const datedAlarm = (entry: Entry) => onItsRing(original, alarmToSave(entry, original, !existing), existing ? heldRings() : []);
+  // What the alarm will do once saved. A proposal keeps the date the Assistant gave it.
+  const nextRing = savedAlarm ? nextAlarmFiring(original, alarmNow)?.at : isAlarm
+    ? nextAlarmFiring(proposal ? { ...draft, enabled: true } : datedAlarm(withAlarmsOn(draft)), alarmNow)?.at : undefined;
+  // Until edited, a snoozed alarm says when it rings again; and also then, if that is all it still has.
+  const snooze = savedAlarm || isAlarm && existing && !proposal && nextRing === undefined ? pendingSnooze(original.id) : undefined;
+  const upcomingRing = savedAlarm ? snooze?.at ?? (original.enabled ? nextRing : undefined) : undefined;
+  // It is off also when its only ring already came, unless a pause is what holds it.
+  const offAlarm = savedAlarm && !snooze && (!original.enabled || nextRing === undefined && !isAlarmPaused(alarmPauseWindow(original, original.zone), +alarmNow));
+  const reviewedOn = isAlarm ? withAlarmsOn(draft).enabled : eventAlarms(withAlarmsOn(draft)).find(alarm => alarm.id === reviewed?.id)?.alarmEnabled !== false;
   const attendance = attendanceFor(draft);
   const goesToGoogle = !proposal && existing && leavesLife(original, calendar);
   const awayForGoogle = draft.kind === 'away' && (newOutOfOffice || goesToGoogle) && !!calendar?.googleSource;
@@ -289,9 +298,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     return { ...d, startTime: v, ...(isAlarm ? {} : { endDay: dayKey(proposed), endTime: proposed.toFormat('HH:mm') }) };
   });
   const sameRule = keepImportedRepeat === !!series.icalSeries;
-  const submit = async (entry = draft, send = false, invite?: { sender?: string; quiet?: boolean }) => {
+  const submit = async (asked = draft, send = false, invite?: { sender?: string; quiet?: boolean }) => {
     if (review && !guestQuery.trim() && sameRule && !changedByUser(edited, initial)) { review.skip(); return; }
+    // An alarm opened and saved as it was stays as it was, also off.
+    if (savedAlarm) { close(); return; }
     if (gone) { setError(goneText); return; }
+    const entry = withAlarmsOn(asked);
     const pendingGuests = (!managed || guestsEditable) && entry.kind === 'event' ? guestEmails(guestQuery) : [];
     if (pendingGuests.some(email => !isGuestEmail(email))) { setError('Informe um e-mail válido ou selecione um contato.'); return; }
     const guests = !managed && pendingGuests.length ? guestEmails([entry.guests, ...pendingGuests].join(',')).join(', ') : entry.guests;
@@ -301,14 +313,12 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const guestContacts = !managed && entry.kind === 'event' && (entry.guestContacts || pendingGuests.length)
       ? rememberGuests(guests, entry.guestContacts, localGuestSuggestions ?? noGuests) : entry.guestContacts;
     const title = entry.title.trim() || (entry.kind === 'alarm' ? defaultAlarmTitle : '');
-    // Saving an alarm switches it on, as clock apps do; the list's switch turns it off. A review keeps it as it was, and
-    // so does a change of group alone.
-    const timed: Entry = groupOnly ? { ...original, alarmGroup: alarmGroupName(entry.alarmGroup ?? '') } : { ...entry, guests, guestContacts, title, zone: entry.zone.trim(), ...(googleGuests !== undefined ? { googleGuests } : {}),
+    const timed: Entry = { ...entry, guests, guestContacts, title, zone: entry.zone.trim(), ...(googleGuests !== undefined ? { googleGuests } : {}),
       ...(entry.alarmGroup !== undefined && { alarmGroup: alarmGroupName(entry.alarmGroup) }),
       ...(entry.alarms && { alarms: entry.alarms.map(alarm => alarm.alarmGroup === undefined ? alarm
         : { ...alarm, alarmGroup: alarmGroupName(alarm.alarmGroup) }) }),
-      ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false, ...(proposal || review ? {} : { enabled: true }) } : {}) };
-    const normalized = withCountedUntil(!proposal && isAlarm && !groupOnly ? alarmToSave(timed, original, !existing)
+      ...(isAlarm ? { endDay: entry.startDay, alarmTime: entry.startTime, allDay: false } : {}) };
+    const normalized = withCountedUntil(!proposal && isAlarm ? datedAlarm(timed)
       : existing || proposal ? timed : copyToSave(original, timed));
     // Which of the series it is for is asked only later: one occurrence alone goes to any day.
     const invalid = validateEntry(proposal?.occurrenceOnly || scoped && !changesRepeat() ? withoutLimits(normalized) : scoped ? { ...normalized, until: '' } : normalized);
@@ -334,7 +344,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     // A series that goes to Google goes whole, as its agenda says: there is no part of it to choose.
     if (scoped && !send) {
       setError(undefined);
-      if ((review || series.googleSource) && !pendingGuests.length && statusOnly()) {
+      if (!pendingGuests.length && statusOnly()) {
         // A status belongs to this occurrence alone: there is no reach to choose.
         void applyRecurring({ action: 'save', scope: parent ? 'this' : 'all', entry: normalized });
         return;
@@ -344,8 +354,8 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       setConfirmation({ action: 'save', scope: review && start !== 'all' ? reviewScope(normalized) : start, entry: normalized });
       return;
     }
-    const adjusted = original.icalSeries && !keepImportedRepeat ? { ...normalized, icalSchedule: undefined, icalSeries: undefined } :
-      !fieldsLocked ? editImportedTiming(original, normalized) : normalized;
+    const adjusted = settleEdit(original, original.icalSeries && !keepImportedRepeat ? { ...normalized, icalSchedule: undefined, icalSeries: undefined } :
+      !fieldsLocked ? editImportedTiming(original, normalized) : normalized);
     if (!review && normalized.googleNotify === undefined && asksNotify(adjusted)) {
       setError(undefined);
       setNotifyPrompt({ action: 'save', run: notify => void submit({ ...entry, googleNotify: notify }) });
@@ -364,6 +374,9 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     const rest = (entry: Entry) => ({ ...entry, status: undefined, occurrenceStatuses: undefined });
     return sameRule && changedByUser(edited, initial) && !changedByUser(rest(edited), rest(initial));
   };
+  /** What changed, when it is only the status or the alarms and stays in the records that already exist: such a change can go back. */
+  const inPlace = (entry: Entry, scope: RecurringScope) => sameRule && (scope === 'all' || scope === 'this' && !!parent)
+    && (!series.googleSource || statusOnly() || wholeSeriesOnly(entry)) ? statusOrAlarms(edited, initial, entry) : undefined;
   /**
    * In a Google series, what exists only in the Life (alarms, Timeline, status) changes the whole series, or only an
    * occurrence Google already keeps apart.
@@ -397,7 +410,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) };
       // A series of the Life moves with the change itself; one of Google moves first, and the change goes to where it now is.
       const moved = movingSeries && managed && entry.calendarId ? await moveCalendar?.(series.id, entry.calendarId, !!notify, original.recurrenceId) : undefined;
-      await changeRecurring?.(moved ? afterMove(change, moved) : change);
+      await changeRecurring?.(moved ? afterMove(change, moved) : change, entry && inPlace(entry, scope));
       close();
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
@@ -454,8 +467,10 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     {!isAlarm && !managed && !proposal && !review && <View style={s.wrap}>{kinds.map(kind => <Chip key={kind} text={labels[kind]} selected={kind === draft.kind}
       onPress={() => changeKind(kind)} />)}</View>}
     {shows('enabled') && review?.alarmId && <Card>
-      <Toggle label="Ligado" value={isAlarm ? draft.enabled : reviewed?.alarmEnabled !== false}
-        onChange={active => set(d => setAlarmActive(d, reviewed ?? eventAlarms(d)[0], active))} />
+      <Toggle label="Ligado" value={reviewedOn} onChange={active => {
+        setSwitchedOff(!active);
+        set(d => setAlarmActive(d, reviewed ?? eventAlarms(d)[0], active));
+      }} />
     </Card>}
     {isEvent && shows('title') && <Field label="Título" placeholder="Adicionar título" value={draft.title} editable={!fieldsLocked} onChangeText={v => update('title', v)} maxLength={140} />}
     {isEvent && shows('calendar') && <Section title="Agenda">
@@ -497,6 +512,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <View style={{ flex: 1, gap: 2 }}>
           <Txt bold>{snooze?.postponedFrom ? 'Toque deslocado' : 'Próximo alarme'}</Txt>
           <Txt muted size={13}>{snooze ? `${snooze.postponedFrom ? 'Deslocado' : 'Em soneca'} · ${nextRingLabel(DateTime.fromMillis(snooze.at), DateTime.local())}`
+            : offAlarm ? offLabel(ringIfOn(original, eventAlarms(original)[0], alarmNow)?.at, alarmNow)
             : nextRing ? nextRingLabel(DateTime.fromMillis(nextRing), DateTime.local()) : 'Sem disparo previsto'}</Txt>
           {rings && upcomingRing !== undefined &&
             <MoveButton title={alarmTitle(original, eventAlarms(original)[0])} source={original.id} at={upcomingRing}
@@ -530,7 +546,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       </View>} /> : shows('alarm') && <Card>
       <Toggle label="Tocar como despertador" hint="Toca em tela cheia, como um alarme." value={wakes} onChange={v => toggleAlert('alarm', v)} />
     </Card>}
-    {isEvent && shows('alarm') && wakes && <EventAlarmCards entry={draft} alarms={eventAlarms(draft)} now={alarmNow} expanded={expandedAlarm} expand={setExpandedAlarm}
+    {isEvent && shows('alarm') && wakes && <EventAlarmCards entry={draft} alarms={eventAlarms(draft)} saved={eventAlarms(withAlarmsOn(draft))} now={alarmNow} expanded={expandedAlarm} expand={setExpandedAlarm}
       change={editAlarm} remove={id => set(d => ({ ...d, alarms: eventAlarms(d).filter(item => item.id !== id) }))} add={addAlarm} />}
     {isEvent && shows('notification') && <Card>
       <Toggle label="Notificar" value={notifies} onChange={v => toggleAlert('notification', v)} />

@@ -112,6 +112,8 @@ it('mantém pausas antigas e a prévia usa a antecedência também para alarmes 
   const now = at('2027-01-04T07:00');
   expect(alarmPauseFor(standalone)).toEqual({ startDay: '2027-01-04', endDay: '2027-01-04' });
   expect(alarmPauseFor({ ...standalone, alarmEnabled: false })).toEqual({});
+  // Num compromisso, é só desligado: não diz "Pausado sem data de fim".
+  expect(alarmPauseFor({ ...newEventAlarm('sair'), alarmEnabled: false })).toBeUndefined();
   const next = alertJobs([standalone], [], now)[0];
   expect(next).toMatchObject({ at: +at('2027-01-05T07:45'), mode: 'alarm', snooze: 125, sound: 'silent', vibrate: true });
   expect(nextAlarmTime(standalone, now, 90)).toBe(+at('2027-01-05T07:30'));

@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
 import { dayDiff, laterWeekdays } from './dates';
+import { settleEdit, startsElsewhere, statusOnItsDay, withRingsBack } from './edits';
 import { editImportedTiming, leftOut } from './icalSchedule';
 import {
   countedUntil, dayKey, drawnPoint, eventStatus, firstRepeat, lastDay, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
@@ -195,7 +196,7 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   if (scope === 'this') {
     if (edited && Object.keys(changes).every(key => key in noRecurrence)) return { updates, deletes };
     if (child) {
-      if (edited) updates.push(editImportedTiming(original, { ...edited, ...noRecurrence, weekdays: [] }));
+      if (edited) updates.push(settleEdit(original, editImportedTiming(original, { ...edited, ...noRecurrence, weekdays: [] })));
       else deletes.push(original.id);
     } else {
       if (cut === undefined) throw new Error('Abra a ocorrência que você quer alterar.');
@@ -203,7 +204,7 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
       updates.push({ ...series, recurrenceRange: { ...series.recurrenceRange, excluded } });
       if (edited) {
         if (!newId) throw new Error('Não foi possível criar a ocorrência editada.');
-        updates.push(singleEvent(edited, series, newId, cut, occurrence && occurrenceStatusKey(occurrence)));
+        updates.push(settleEdit(reference, singleEvent(edited, series, newId, cut, occurrence && occurrenceStatusKey(occurrence))));
       }
     }
     return { updates, deletes };
@@ -219,8 +220,8 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
       excluded: [...new Set([...(series.recurrenceRange?.excluded ?? []), ...drawn])] } });
     items.forEach((item, index) => {
       if (!edit) item.child && deletes.push(item.child.id);
-      else if (item.child) updates.push(editImportedTiming(item.child, edit.apply(item.child)));
-      else updates.push(singleEvent(edit.apply(item.draft), series, `${newId}-${index}`, item.point, occurrenceStatusKey(item.occurrence!)));
+      else if (item.child) updates.push(settleEdit(item.child, editImportedTiming(item.child, edit.apply(item.child))));
+      else updates.push(settleEdit(item.draft, singleEvent(edit.apply(item.draft), series, `${newId}-${index}`, item.point, occurrenceStatusKey(item.occurrence!))));
     });
     return { updates, deletes };
   }
@@ -239,7 +240,7 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   if (!edited) return { updates, deletes: selectedChildren.map(entry => entry.id) };
 
   // When opened from an exception, apply only fields the user actually changed.
-  const draft = child ? { ...series, ...dates(reference), until: reference.until, ...changes } as Entry : edited;
+  const draft = child ? { ...series, ...dates(reference), until: reference.until, ...changes, status: series.status } as Entry : edited;
   const id = following ? newId! : series.id;
   const range = following ? {
     ...series.recurrenceRange, from: cut, excluded: series.recurrenceRange?.excluded?.filter(afterCut),
@@ -247,7 +248,9 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
   const moved = moveSeries(series, { ...draft, id, recurrenceRange: range }, reference, keepImportedRepeat, following);
   const { newRule, changedTiming, shifted } = moved;
   const next = following && moved.next.count === series.count ? { ...moved.next, count: undefined } : moved.next;
-  updates.push(next);
+  // The status of the exception is of its own day, also when that day becomes the first of the new part, or the only one left.
+  const opened = child && newRule && (following || !repeats(next)) ? statusOnItsDay(original, { ...next, status: edited.status }) : statusOnItsDay(series, next);
+  updates.push(startsElsewhere(reference, edited) ? withRingsBack(opened) : opened);
   const settings = Object.fromEntries(Object.entries(changes).filter(([key]) => !occurrenceFields.has(key)));
   for (const item of selectedChildren) {
     if (newRule && following && item.id === original.id) {
@@ -257,8 +260,8 @@ export function planRecurringChange(action: RecurringAction, children: Entry[]) 
     const parent = repeats(next) && !newRule ? id : undefined;
     const moved = changedTiming || item.calendarId !== next.calendarId
       ? moveException(item, series, shifted) : item;
-    updates.push({ ...moved, ...settings, icalParentId: parent, recurrenceId: parent ? item.recurrenceId : undefined,
-      includeInTimeline: moved.includeInTimeline ?? next.includeInTimeline });
+    updates.push(settleEdit(item, { ...moved, ...settings, ...(item.id === original.id ? { status: edited.status } : {}), icalParentId: parent,
+      recurrenceId: parent ? item.recurrenceId : undefined, includeInTimeline: moved.includeInTimeline ?? next.includeInTimeline }));
   }
   return { updates, deletes };
 }

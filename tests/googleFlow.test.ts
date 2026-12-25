@@ -104,6 +104,53 @@ it('muda o dia de uma série no Google junto com a repetição, na série inteir
   }
 });
 
+it('o compromisso Finalizado que passa a se repetir no Google continua finalizado só no dia dele', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, single('2035-03-05', 'Plantão'));
+  const app = await life(google);
+  const plantao = await app.find('Plantão');
+  await app.screen.save({ ...plantao, status: 'done' }, plantao);
+  google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=3', 'Plantão'));
+  await app.sync.syncGoogleCalendars();
+  const items = app.model.occurrences(await app.find('Plantão'), DateTime.fromISO('2035-03-01', { zone }), DateTime.fromISO('2035-04-01', { zone }));
+  expect(items.map(item => [item.day, app.model.isFinished(item)])).toEqual([['2035-03-05', true], ['2035-03-06', false], ['2035-03-07', false]]);
+});
+
+it('o toque dispensado de um evento do Google volta a valer quando ele muda de horário, na parte da série que mudou', async () => {
+  const rings = { all: ['05 11:00', '12 11:00', '19 11:00'], this: ['12 11:00', '19 10:00'], following: ['12 11:00', '19 11:00'] };
+  for (const scope of ['all', 'this', 'following'] as const) {
+    const google = new FakeGoogle({ id: me });
+    google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO;COUNT=3'));
+    const app = await life(google);
+    const treino = await app.find('Treino');
+    const [alarm] = app.model.eventAlarms(treino);
+    await app.screen.save({ ...treino, mode: 'alarm', alarms: [{ ...alarm, alarmOffset: 0, alarmSkipDay: '2035-03-05 2035-03-12' }] }, treino);
+    await app.drag(await app.find('Treino'), '2035-03-12', 1 / 24, scope);
+    await app.settled();
+    expect(await app.alarms('2035-03-01')).toEqual(rings[scope].map(ring => `2035-03-${ring}`));
+  }
+});
+
+it('desfazer o arrasto devolve também o toque dispensado, no Google e num compromisso só do Life', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, single('2035-03-05', 'Plantão'));
+  const app = await life(google);
+  const plantao = await app.find('Plantão');
+  const alarms = [{ ...app.model.eventAlarms(plantao)[0], alarmOffset: 0, alarmSkipDay: '2035-03-05' }];
+  await app.screen.save({ ...plantao, mode: 'alarm', alarms }, plantao);
+  const local = { ...app.model.freshEntry('local', null, '2035-03-05'), title: 'Só no Life', mode: 'alarm' as const, alarms };
+  await app.screen.save(local);
+  for (const title of ['Plantão', 'Só no Life']) {
+    const before = await app.find(title);
+    const moved = await app.screen.moveTime({ entry: before, day: '2035-03-05' }, 3_600_000);
+    expect((await app.find(title)).alarms![0].alarmSkipDay).toBe('');
+    await app.settled();
+    await app.screen.undoEdit(moved!.before, moved!.edited);
+    await app.settled();
+    expect(await app.find(title)).toMatchObject({ startTime: before.startTime, endTime: before.endTime, alarms: before.alarms });
+  }
+});
+
 it('recusa mudar de dia a série com uma repetição que não diz para onde iria', async () => {
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-01', 'FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1'));

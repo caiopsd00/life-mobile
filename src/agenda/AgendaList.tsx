@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { type ComponentRef, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, type GestureResponderEvent, type LayoutRectangle, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import { dayKey, occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
+import { dayKey, isFinished, occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
@@ -219,8 +219,9 @@ function ListRow({ row, open }: { row: AgendaListRow; open: OpenRow }) {
   const time = item.entry.allDay ? ['Dia', 'inteiro'] : [start.toFormat('yyyy-MM-dd') === row.day ? start.toFormat('HH:mm') : '00:00',
     end.toFormat('yyyy-MM-dd') === row.day ? end.toFormat('HH:mm') : '24:00'];
   const response = inviteResponse(item.entry.googleDetails);
+  const done = isFinished(item);
   const details = [response && response !== 'accepted' ? responseLabels[response].replace(/^./, c => c.toUpperCase()) : '', item.calendar?.name ?? 'Sem agenda', item.entry.location, item.entry.googlePending && 'Envio pendente'].filter(Boolean).join(' · ');
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${item.entry.title}, ${time.join(' ')}`}
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${item.entry.title}, ${time.join(' ')}${done ? ', finalizado' : ''}`}
     onPress={event => open(row, event)}>
     <Card style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 10 }}>
       <View style={{ width: 46 }}>
@@ -230,7 +231,7 @@ function ListRow({ row, open }: { row: AgendaListRow; open: OpenRow }) {
       <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 8, overflow: 'hidden', borderWidth: response === 'needsAction' || response === 'declined' ? 1.5 : 0,
         borderColor: item.color, backgroundColor: response === 'needsAction' || response === 'declined' ? 'transparent' : response === 'tentative' ? `${item.color}66` : item.color }} />
       <View style={{ flex: 1 }}>
-        <Txt bold lines={2}><Text style={{ textDecorationLine: response === 'declined' ? 'line-through' : 'none' }}>{item.entry.title}</Text>{item.entry.completed.includes(item.day) ? ' ✓' : ''}</Txt>
+        <Txt bold lines={2}><Text style={{ textDecorationLine: done || response === 'declined' ? 'line-through' : 'none' }}>{item.entry.title}</Text>{done ? ' ✓' : ''}</Txt>
         <Txt muted size={12} lines={1}>{details}</Txt>
       </View>
       <Icon name="chevron-forward" color={t.muted} size={16} />

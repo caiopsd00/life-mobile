@@ -168,6 +168,24 @@ describe('propostas em lote', () => {
     expect(item.changes).toHaveLength(3);
   });
 
+  it('mudar um despertador desligado o liga, menos quando o pedido é deixar desligado ou só pular um dia', () => {
+    const off = { ...alarm('acordar', 'Acordar', '06:30', [1, 2, 3, 4, 5], false), skipDay: '2027-03-02' };
+    const update = (fields: Record<string, unknown>) => prepareBatch('update_alarms', { items: [{ id: 'acordar', ...fields }] }, context({ acordar: off }))[0];
+    for (const fields of [{ snooze: 7 }, { group: 'Semana' }]) {
+      expect(update(fields)).toMatchObject({ entry: { enabled: true, skipDay: '' }, changes: expect.arrayContaining(['Ligado: Não → Sim']) });
+    }
+    expect(update({ snooze: 7, skipDay: '2027-03-03' }).entry).toMatchObject({ enabled: true, skipDay: '2027-03-03' });
+    expect(update({ snooze: 7, enabled: false }).entry).toMatchObject({ enabled: false, snooze: 7 });
+    expect(update({ skipDay: '2027-03-03' }).entry!.enabled).toBe(false);
+    // De uma vez só e em soneca, continua no dia dele, ou a soneca acabaria.
+    const today = now.setZone(off.zone).toFormat('yyyy-MM-dd');
+    const once: Entry = { ...off, enabled: true, skipDay: '', frequency: 'none', weekdays: [], startDay: today, endDay: today, startTime: '00:00', endTime: '00:00', alarmTime: '00:00' };
+    const original = +DateTime.fromISO(`${today}T00:00`, { zone: once.zone });
+    const louder = (held: { source: string; original: number }[]) => prepareBatch('update_alarms', { items: [{ id: 'acordar', snooze: 7 }] }, { ...context({ acordar: once }), held })[0].entry!.startDay;
+    expect(louder([{ source: 'acordar', original }])).toBe(today);
+    expect(louder([]) > today).toBe(true);
+  });
+
   it('entende o horário pedido no fuso do celular e grava no fuso do compromisso', () => {
     const update = (before: Entry, fields: Record<string, unknown>, at = now) =>
       prepareBatch('update_events', { items: [{ id: before.id, ...fields }] }, { ...context({ [before.id]: before }), now: at })[0];

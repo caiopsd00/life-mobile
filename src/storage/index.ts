@@ -7,13 +7,12 @@ export { NewerDatabaseError } from './migrations';
 export { withDatabaseSnapshot } from './snapshot';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
-  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, keepAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, findOccurrence, hasUnassignedEntries,
+  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, keepAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, loadSeries, findOccurrence, hasUnassignedEntries,
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
 export { loadDisplaySettings, changeDisplaySettings, saveDisplaySettings } from './displaySettings';
-export { saveEntry, changeEntry, deleteEntry } from './entryWrites';
-export { removeAlarmCard, restoreAlarmCard } from './alarmCards';
+export { saveEntry, changeEntries, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
 export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,

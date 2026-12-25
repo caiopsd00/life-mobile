@@ -7,6 +7,7 @@ import {
 } from '../storage';
 import { invalidInputMessage } from './actions';
 import { describeCalendars, freeTime, searchAgenda, searchRange, type FreeTimeInput, type SearchInput } from './agendaRead';
+import { heldRings } from '../alarms/alarms';
 import { batchTargets, prepareBatch } from './batch';
 import { readTools } from './eventTool';
 import { readAssistantLookups } from './readPreference';
@@ -133,7 +134,7 @@ const agendaTools: AgendaTools = {
   },
   async batch(tool, input) {
     const [{ calendars }, display, records] = await Promise.all([loadOverview(), loadDisplaySettings(), loadAssistantRecords(batchTargets(tool, input))]);
-    return prepareBatch(tool, input, { now: DateTime.local(), calendars, defaults: creationDefaults(display?.defaults), newId: randomUUID, records });
+    return prepareBatch(tool, input, { now: DateTime.local(), calendars, defaults: creationDefaults(display?.defaults), newId: randomUUID, records, held: heldRings() });
   },
 };
 

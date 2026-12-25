@@ -267,7 +267,7 @@ class RingService : Service() {
                     else if (alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
                         stopSignals()
                         current = null
-                        startNext("Resolvido" to alarm.title)
+                        startNext((if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
                     }
                 }
                 else -> {
