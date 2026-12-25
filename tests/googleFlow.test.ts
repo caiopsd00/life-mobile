@@ -617,6 +617,26 @@ it('ao mudar só o fim ou a repetição da série, os dias excluídos ou mudados
   }
 });
 
+it('sem internet, mudar o fim e depois mover a série, ou o contrário, leva junto o dia excluído na regra', async () => {
+  const end = { frequency: 'daily', until: '2035-03-11' } as const;
+  for (const [edits, days, time] of [[['end', 'move'], ['06', '08', '09', '10', '11', '12'], '10:00'], [['move', 'end'], ['06', '08', '09', '10', '11'], '10:00'],
+    [['hour', 'end'], ['05', '07', '08', '09', '10', '11'], '11:00']] as const) {
+    const google = new FakeGoogle({ id: me });
+    google.put(me, { ...series('2035-03-05', 'FREQ=DAILY;COUNT=8'), recurrence: ['RRULE:FREQ=DAILY;COUNT=8', 'EXDATE;TZID=America/Sao_Paulo:20350306T100000'] });
+    const app = await life(google);
+    const online = google.fail('offline');
+    for (const edit of edits) {
+      const entry = await app.find('Treino');
+      await (edit === 'move' ? app.drag(entry, '2035-03-09', 1, 'all') : app.change(entry, '2035-03-09', 'all', edit === 'end' ? end : { startTime: '11:00', endTime: '12:00' }));
+      await app.settled();
+    }
+    const left = days.map(day => `2035-03-${day} ${time} Treino`);
+    expect(await app.shows('2035-03-01', '2035-05-01')).toEqual(left);
+    online();
+    await endsWith(app, google, left);
+  }
+});
+
 it('muda ou exclui só dali em diante a série que mudou de dia e ainda não foi enviada', async () => {
   for (const edit of [undefined, { title: 'Corrida' }]) {
     const google = new FakeGoogle({ id: me });

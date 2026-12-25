@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { dayDiff, laterWeekdays } from './dates';
 import { editImportedTiming, leftOut } from './icalSchedule';
 import {
-  countedUntil, dayKey, eventStatus, firstRepeat, lastDay, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
+  countedUntil, dayKey, drawnPoint, eventStatus, firstRepeat, lastDay, nextOccurrence, occurrences, occurrenceStatusKey, partDays, recurrenceInstant, recurrencePointFor,
   repeats, sameDays, shiftWallTime, type Entry, type Occurrence, type RecurrenceDates, type RecurrencePoint,
 } from './index';
 
@@ -143,7 +143,8 @@ function moveSeries(series: Entry, edited: Entry, reference: Entry, keepImported
     dates: basis?.dates ?? dates(series), until: basis?.until ?? series.until, start: (basis?.start ?? 0) + startDelta, end: (basis?.end ?? 0) + endDelta,
   };
   // With only another repetition or end, Google keeps the days left out of a series, and the ones changed on their own.
-  const kept = newRule && series.googleSource && !following && !changedTiming && !ahead ? [...(series.recurrenceRange?.excluded ?? []), ...leftOut(series)] : [];
+  const kept = newRule && series.googleSource && !following && !changedTiming && !ahead
+    ? [...(series.recurrenceRange?.excluded ?? []), ...leftOut(series)].map(point => drawnPoint(series, point)) : [];
   const next: Entry = {
     ...edited,
     ...(newRule && (following || edited.frequency === 'none') ? dates(edited) : {

@@ -320,20 +320,20 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
   const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) }, next.googleSingle);
   if (fields && target.blocked) throw new Error(target.blocked);
   if (fields) {
-    // A new repetition has its own end; the occurrences kept apart, or left out, stay out of it.
+    const rule = pending.fields?.recurrence ?? target.remote?.recurrence ?? [];
+    const start = pending.fields?.start ?? target.remote?.start;
+    // A series that goes to another day or time takes its rule along: Google would keep the old days of the week, end and exclusions.
+    const along = (lines: string[]) => fields.start && start && lines.length ? movedRule(lines, start, fields.start) : lines;
     if (fields.recurrence) {
-      const excluded = [...new Set([prior, next].flatMap(({ recurrenceRange }) => recurrenceRange?.excluded ?? []))];
+      // A new repetition has its own end; the occurrences kept apart, or left out, stay out of it. A series moved and not sent yet
+      // still has them where they were, and only the new version says where they are now.
+      const excluded = [...new Set([prior.recurrenceShift ? next : prior, next].flatMap(({ recurrenceRange }) => recurrenceRange?.excluded ?? []))];
       entry = { ...entry, recurrenceRange: excluded.length ? { excluded } : undefined };
       // Those written in the rule itself go with the new one: Google only remembers the ones taken out later.
-      const rule = next.recurrenceRange?.excluded?.length && fields.recurrence.length ? pending.fields?.recurrence ?? target.remote?.recurrence ?? [] : [];
-      fields.recurrence = [...fields.recurrence, ...rule.filter(line => /^EXDATE/i.test(line))];
-    }
-    // A series that goes to another day or time takes its rule along: Google would keep the old days of the week, end and exclusions.
-    if (fields.start && !fields.recurrence && !prior.icalParentId) {
-      const rule = pending.fields?.recurrence ?? target.remote?.recurrence;
-      const start = pending.fields?.start ?? target.remote?.start;
-      const moved = rule?.length && start ? movedRule(rule, start, fields.start) : rule;
-      if (moved && !sameList(moved, rule!)) fields.recurrence = moved;
+      if (next.recurrenceRange?.excluded?.length && fields.recurrence.length) fields.recurrence = [...fields.recurrence, ...along(rule.filter(line => /^EXDATE/i.test(line)))];
+    } else if (!prior.icalParentId) {
+      const moved = along(rule);
+      if (!sameList(moved, rule)) fields.recurrence = moved;
     }
     edited = true;
     entry = { ...entry, ...editableGoogleFields(next) };
