@@ -19,6 +19,9 @@ export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,
   type GoogleDeletion,
 } from './googleDeletion';
+export {
+  listDecorationRemovals, settleDecorationRemoval, loadDecorationRemovals, forgetDecorationRemoval, restoreDecorationRemoval, type DecorationRemoval,
+} from './decorationRemovals';
 export { seriesGoesFirst } from './seriesPoints';
 export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';

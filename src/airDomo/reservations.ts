@@ -1,4 +1,8 @@
 import { type Calendar, changeEntryAlert, type CreationDefaults, type Entry, newEventAlarm } from '../model';
+import { civil, dayDiff } from '../model/dates';
+import { settleEdit } from '../model/edits';
+import { editImportedTiming } from '../model/icalSchedule';
+import { shiftEntry } from '../model/recurringEvents';
 import { newCommitment } from '../settings/creationDefaults';
 import { searchKey } from '../shared/text';
 
@@ -8,7 +12,7 @@ export type PanelReservation = { code: string; checkIn: string; checkOut: string
 export type PanelBlock = { uid: string; checkIn: string; checkOut: string; note: string | null };
 export type PanelBookings = { reservations: PanelReservation[]; blocks: PanelBlock[]; problems: string[] };
 
-/** The domo's check-in and check-out, the limits of each commitment. */
+/** The domo's check-in and check-out, the limits of each new commitment. */
 export const checkInTime = '14:00';
 export const checkOutTime = '11:00';
 
@@ -33,7 +37,7 @@ export type PanelChange = {
 export type PanelDecoration = { key: string; code: string; title: string; day: string; price: number };
 export type PanelRegistration = { agenda: PanelChange[]; decorations?: PanelDecoration[]; problems: string[] };
 
-/** "Reservas para a agenda" brings everything, as if each item were new: what the agenda already has stays as it is. */
+/** "Reservas para a agenda" brings everything, as if each item were new: what the agenda already has only changes if he says so. */
 export const bookingsAsChanges = ({ reservations, blocks }: PanelBookings): PanelChange[] => [
   ...reservations.map(({ code, checkIn, checkOut, ...guest }) => ({ action: 'new' as const, kind: 'reservation' as const, key: code, checkIn, checkOut, title: `${guest.name} (Airbnb)`, guest })),
   ...blocks.map(({ uid, checkIn, checkOut, note }) => ({ action: 'new' as const, kind: 'block' as const, key: uid, checkIn, checkOut, title: note ? `${note} (Bloqueio)` : 'Bloqueio' })),
@@ -55,14 +59,49 @@ const withMoney = (description: string, guest: NonNullable<PanelChange['guest']>
 const isCancelled = ({ title }: { title: string }) => /\(cancelad[ao]\)/i.test(title);
 const isBlock = ({ title, description }: Entry) => description === blockDescription || /\bbloqueio\b/i.test(title);
 
-const shortDay = (day: string) => day.split('-').reverse().slice(0, 2).join('/');
+export const shortDay = (day: string) => day.split('-').reverse().slice(0, 2).join('/');
 const stay = ({ checkIn, checkOut }: { checkIn: string; checkOut: string }) => `${shortDay(checkIn)} a ${shortDay(checkOut)}`;
+
+const stayOf = ({ startDay, endDay }: Entry) => stay({ checkIn: startDay, checkOut: endDay });
 
 export type Booking = { key: string; label: string; entry: Entry };
 export type Adjustment = Booking & { original: Entry };
-export type AgendaPlan = { create: Booking[]; update: Adjustment[]; remove: Booking[]; present: { key: string; label: string }[] };
+/** What an answer does to the agenda. With neither, everything stays as it is. */
+export type Choice = { id: string; label: string; create?: Entry; update?: Omit<Adjustment, 'key' | 'label'> };
+/** What the Life does not decide alone: nothing of it goes to the agenda before he answers. */
+export type Question = { key: string; label: string; about: string[]; choices: Choice[] };
+export type AgendaPlan = { create: Booking[]; update: Adjustment[]; remove: Booking[]; present: { key: string; label: string }[]; ask: Question[] };
 
-const decorationLine = (code: string) => `Decoração do ${codeLine(code)}`;
+/** Whether its hours are the ones the Life gives a stay: any other is one the user set. */
+const standardTime = ({ allDay, startTime, endTime }: Entry) => !allDay && startTime === checkInTime && endTime === checkOutTime;
+/**
+ * The commitment with what comes from its item: the name, the days, the money and, in one written by hand, the code. The hours
+ * the user set stay. It stays in the agenda when cancelled, as a record, but no longer shows in the Cronograma.
+ */
+function adjusted(found: Entry, change: PanelChange): Entry {
+  const kept = change.guest ? withMoney(found.description, change.guest) : found.description;
+  const description = change.kind === 'reservation' && !found.description.includes(codeLabel) ? [kept, codeLine(change.key)].filter(Boolean).join('\n') : kept;
+  const entry: Entry = { ...found, title: change.title, startDay: change.checkIn, endDay: change.checkOut, description,
+    ...(standardTime(found) ? { zone: domoZone } : {}),
+    ...(change.action === 'cancelled' ? { includeInTimeline: false } : isCancelled(found) ? { includeInTimeline: true } : {}) };
+  return settleEdit(found, editImportedTiming(found, entry));
+}
+
+/** Said when the days change and the hours, set by him, do not. */
+const ownTime = (found: Entry, entry: Entry) => !found.allDay && !standardTime(found) && stayOf(entry) !== stayOf(found)
+  ? [`Fica o seu horário: entrada às ${found.startTime}, saída às ${found.endTime}`] : [];
+/** What an adjustment changes in a commitment, before and after. */
+function differences(found: Entry, entry: Entry) {
+  const received = ({ description }: Entry) => /Você recebe: (-?R\$ [\d.]+,\d\d)/.exec(description)?.[1];
+  const [before, after] = [found, entry].map(received);
+  return [...stayOf(found) !== stayOf(entry) ? [`Na agenda: ${stayOf(found)}`, `Na reserva: ${stayOf(entry)}`] : [],
+    ...found.title !== entry.title ? [`O nome "${found.title}" vira "${entry.title}"`] : [],
+    ...before !== after ? [`Você recebe: era ${before}, agora ${after}`] : [], ...ownTime(found, entry)];
+}
+
+/** What the description of every decoration's commitment has, before the code of its reservation. */
+export const decorationMark = `Decoração do ${codeLabel}`;
+const decorationLine = (code: string) => `${decorationMark}${code}`;
 /** The reservation a decoration's commitment is of; none for any other commitment. */
 export const decorationCode = ({ description }: Pick<Entry, 'description'>) => /Decoração do Código Airbnb: (\w+)/.exec(description)?.[1];
 
@@ -94,21 +133,34 @@ function otherSurname(title: string, first: string, known: Set<string>) {
 }
 
 /**
+ * What he may have written for this item under another name, as a nickname: on its days, or on the ones it had. A stay he closed
+ * directly is nobody's reservation, but over the days of a new one he has to look at it.
+ */
+const lookalikes = (change: PanelChange, mine: Entry[]) => change.action === 'cancelled' ? [] : mine.filter(entry =>
+  [change, change.before].some(days => days && entry.startDay === days.checkIn && entry.endDay === days.checkOut)
+  && !entry.description.includes(codeLabel) && !isCancelled(entry)
+  && (change.kind === 'block' || !isBlock(entry) && (change.action === 'new' || !words(entry.title).includes('fora'))));
+
+/**
  * The commitment each item is in the agenda: by its code or, without one, by how the agenda has it, as the user wrote it by
  * hand. The same days are not the same stay: one that is another reservation's, already cancelled, or that another item of
- * this list changes stands for nobody else, and only one named after the item, the most alike, is changed or deleted with it.
+ * this list changes stands for nobody else, and only one named after the item, the most alike, is it. The others that may be it are
+ * its `doubts`: he tells. A new block closes the days, whoever they are for.
  */
 function commitmentsOf(changes: PanelChange[], mine: Entry[]) {
   const found = new Map<PanelChange, Entry>();
   const taken = new Set<string>();
-  const onDays = (change: PanelChange) => {
-    const { checkIn, checkOut, title } = change.action === 'new' ? change : change.before ?? change;
-    const there = mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut && !taken.has(entry.id) && !entry.description.includes(codeLabel));
-    const free = change.action === 'new' ? there : there.flatMap(entry => { const name = namedAfter(change, entry); return name ? [{ entry, ...name }] : []; })
+  const free = (change: PanelChange) => {
+    const { checkIn, checkOut } = change.before ?? change;
+    return mine.filter(entry => entry.startDay === checkIn && entry.endDay === checkOut && !taken.has(entry.id) && !entry.description.includes(codeLabel));
+  };
+  const named = (change: PanelChange) => {
+    const { title } = change.before ?? change;
+    const alike = free(change).flatMap(entry => { const name = namedAfter(change, entry); return name ? [{ entry, ...name }] : []; })
       .sort((a, b) => b.alike - a.alike || a.others - b.others).map(({ entry }) => entry);
-    if (change.kind === 'reservation') return free.find(entry => !isCancelled(entry) && !isBlock(entry));
+    if (change.kind === 'reservation') return alike.find(entry => !isCancelled(entry) && !isBlock(entry));
     // A block that comes back is found as it was left, cancelled.
-    return free.find(entry => entry.title === title && (change.action !== 'new' || !isCancelled(entry))) ?? free.find(entry => !isCancelled(entry));
+    return alike.find(entry => entry.title === title) ?? alike.find(entry => !isCancelled(entry));
   };
   const look = (items: PanelChange[], where: (change: PanelChange) => Entry | undefined) => {
     for (const change of items) {
@@ -116,50 +168,66 @@ function commitmentsOf(changes: PanelChange[], mine: Entry[]) {
       if (entry) { found.set(change, entry); taken.add(entry.id); }
     }
   };
+  const newBlock = (change: PanelChange) => change.kind === 'block' && change.action === 'new';
   // The decoration's description has the reservation's code too.
   look(changes.filter(change => change.kind === 'reservation'), change => mine.find(entry => entry.description.includes(codeLine(change.key)) && !decorationCode(entry)));
-  look(changes.filter(change => change.action !== 'new'), onDays);
-  look(changes, onDays);
-  return found;
+  look(changes.filter(change => change.action !== 'new'), named);
+  look(changes.filter(change => !newBlock(change)), named);
+  const doubts = new Map(changes.filter(change => !newBlock(change) && !found.has(change))
+    .map(change => [change, lookalikes(change, mine).filter(entry => !taken.has(entry.id))]));
+  const doubtful = new Set([...doubts.values()].flat());
+  look(changes.filter(newBlock), change => free(change).find(entry => !isCancelled(entry) && !doubtful.has(entry)));
+  return { found, doubts };
 }
 
 /**
  * What the domo's agenda needs for these items, from 14:00 of the check-in to 11:00 of the check-out. One that is not there
- * is created, unless it was cancelled; a new one already there stays as it is. A changed or cancelled one takes the new days
- * and title. New ones go to the Cronograma, in person, with the agenda's own notifications. A cancelled one leaves the
- * Cronograma and stays in the agenda, as money came in; only one refunded in full leaves the agenda, and one that stands
- * again comes back to the Cronograma. Its decoration is another matter: it stays until the user deletes it.
+ * is created, unless it was cancelled or he says which of his is it; a new one already there stays as it is, and on other days
+ * he decides. A changed or cancelled one takes the new days and title, at the hours it has. New ones go to the Cronograma, in
+ * person, with the agenda's own notifications. A cancelled one leaves the Cronograma and stays in the agenda, as money came in;
+ * only one refunded in full leaves the agenda, and one that stands again comes back to the Cronograma. Its decoration is
+ * another matter: it stays until the user deletes it.
  */
 export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
   const mine = agenda.filter(entry => entry.calendarId === calendar.id && entry.kind === 'event' && entry.frequency === 'none');
-  const commitments = commitmentsOf(changes, mine);
-  const plan: AgendaPlan = { create: [], update: [], remove: [], present: [] };
+  const { found: commitments, doubts } = commitmentsOf(changes, mine);
+  const plan: AgendaPlan = { create: [], update: [], remove: [], present: [], ask: [] };
   for (const change of changes) {
     const { before } = change;
     const found = commitments.get(change);
     // One written by hand is told by its own title: he sees what is about to change.
     const byHand = found && change.kind === 'reservation' && !found.description.includes(codeLabel);
-    const label = `${change.title} · ${stay(change)}${before && change.action === 'changed' && stay(before) !== stay(change) ? ` (antes ${stay(before)})` : ''}${byHand && change.action !== 'new' ? `, na agenda como "${found.title}"` : ''}`;
+    // As the agenda has it: he may have moved it himself since the panel last saw it there.
+    const was = found ? stayOf(found) : change.action === 'changed' && before ? stay(before) : stay(change);
+    const label = `${change.title} · ${stay(change)}${was !== stay(change) ? ` (antes ${was})` : ''}${byHand && change.action !== 'new' ? `, na agenda como "${found.title}"` : ''}`;
     const description = change.guest ? reservationDescription(change.key, change.guest) : blockDescription;
-    if (found && change.action === 'new' && !isCancelled(found)) { plan.present.push({ key: change.key, label }); continue; }
+    if (found && change.action === 'new' && !isCancelled(found)) {
+      if (stayOf(found) === stay(change)) { plan.present.push({ key: change.key, label }); continue; }
+      // He may have moved it himself, and the panel does not know that.
+      const entry = adjusted(found, change);
+      plan.ask.push({ key: change.key, label: change.title, about: differences(found, entry), choices: [
+        { id: 'adjust', label: `Mudar para ${stay(change)}`, update: { entry, original: found } }, { id: 'keep', label: `Deixar em ${stayOf(found)}` }] });
+      continue;
+    }
     if (found && change.action === 'cancelled' && change.refunded) {
       const decorated = mine.some(entry => decorationCode(entry) === change.key);
       plan.remove.push({ key: change.key, label: `${label}${decorated ? '. A decoração continua na agenda.' : ''}`, entry: found });
       continue;
     }
     if (found) {
-      const cancelled = change.action === 'cancelled';
-      const kept = change.guest ? withMoney(found.description, change.guest) : found.description;
-      // It stays in the agenda, as a record, but no longer shows in the Cronograma.
-      const entry = { ...found, title: change.title, startDay: change.checkIn, startTime: checkInTime, endDay: change.checkOut, endTime: checkOutTime, zone: domoZone,
-        description: byHand ? [kept, codeLine(change.key)].filter(Boolean).join('\n') : kept, ...(cancelled ? { includeInTimeline: false } : isCancelled(found) ? { includeInTimeline: true } : {}) };
-      const same = (['title', 'startDay', 'startTime', 'endDay', 'endTime', 'zone', 'description', 'includeInTimeline'] as const).every(field => entry[field] === found[field]);
-      if (same) plan.present.push({ key: change.key, label }); else plan.update.push({ key: change.key, label, entry, original: found });
+      const entry = adjusted(found, change);
+      const same = (['title', 'startDay', 'endDay', 'zone', 'description', 'includeInTimeline'] as const).every(field => entry[field] === found[field]);
+      if (same) plan.present.push({ key: change.key, label }); else plan.update.push({ key: change.key, label: [label, ...ownTime(found, entry)].join('. '), entry, original: found });
       continue;
     }
     if (change.action === 'cancelled') { plan.present.push({ key: change.key, label: `${label} (não estava na agenda)` }); continue; }
     const entry = newCommitment(newId(), calendar, change.checkIn, defaults, { time: checkInTime, inTimeline: true });
-    plan.create.push({ key: change.key, label, entry: { ...entry, zone: domoZone, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime } });
+    const own = { ...entry, zone: domoZone, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime };
+    const doubt = doubts.get(change) ?? [];
+    if (!doubt.length) { plan.create.push({ key: change.key, label, entry: own }); continue; }
+    plan.ask.push({ key: change.key, label, about: [`Já há ${doubt.length === 1 ? 'um compromisso que pode ser o mesmo' : 'compromissos que podem ser o mesmo'}. O que você usar fica com o nome e as datas ${change.kind === 'block' ? 'do bloqueio' : 'da reserva'}.`],
+      choices: [...doubt.map(item => ({ id: item.id, label: `Usar "${item.title}", ${stayOf(item)}`, update: { entry: adjusted(item, change), original: item } })),
+        { id: 'create', label: 'Criar outro', create: own }] });
   }
   plan.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));
   return plan;
@@ -192,11 +260,56 @@ export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[]
   return next;
 }
 
+/** Of an adjustment that takes a decoration to another day, both days. */
+export function decorationMove({ original, entry }: Pick<Adjustment, 'original' | 'entry'>) {
+  return decorationCode(original) && original.startDay !== entry.startDay ? { from: shortDay(original.startDay), to: shortDay(entry.startDay) } : undefined;
+}
+
+/**
+ * Adds to the plan a question for each paid decoration that a change of the check-in leaves on another day. The two are not tied
+ * to each other: it only goes along if he says so.
+ */
+export function askDecorationMoves(plan: AgendaPlan, changes: PanelChange[], calendar: Calendar, agenda: Entry[]): AgendaPlan {
+  const ask = changes.flatMap(({ action, kind, key, checkIn, before }) => {
+    if (kind !== 'reservation' || action === 'cancelled') return [];
+    const was = before?.checkIn ?? agenda.find(entry => entry.calendarId === calendar.id && entry.description.includes(codeLine(key)) && !decorationCode(entry))?.startDay;
+    if (!was || was === checkIn) return [];
+    return agenda.filter(entry => entry.calendarId === calendar.id && entry.frequency === 'none' && decorationCode(entry) === key && entry.startDay !== checkIn).map((entry): Question => {
+      // Another price may be going into the same commitment: the move goes over it.
+      const original = plan.update.find(item => item.original.id === entry.id)?.entry ?? entry;
+      const moved = shiftEntry(original, dayDiff(civil(checkIn), civil(original.startDay)) * DAY * 60_000);
+      return { key: `mover:${entry.id}`, label: original.title, about: [`A reserva mudou para ${shortDay(checkIn)}, e a decoração está na agenda em ${shortDay(entry.startDay)}.`], choices: [
+        { id: 'move', label: `Levar para ${shortDay(checkIn)}`, update: { original, entry: settleEdit(original, editImportedTiming(original, moved)) } },
+        { id: 'keep', label: `Deixar em ${shortDay(entry.startDay)}` }] };
+    });
+  });
+  return { ...plan, ask: [...plan.ask, ...ask] };
+}
+
+/** What a question offers: a commitment he already gave to another item of the list is not of this one too. */
+export const openChoices = ({ key, choices }: Question, answers: Record<string, string>) =>
+  choices.filter(({ id, update }) => !update || !Object.entries(answers).some(([other, answer]) => other !== key && answer === id && id === update.original.id));
+
+/** The plan with what he answered in it; `ask` keeps only what still waits for an answer, without a commitment another answer took. */
+export function withAnswers(plan: AgendaPlan, answers: Record<string, string>): AgendaPlan {
+  const next: AgendaPlan = { ...plan, create: [...plan.create], update: [...plan.update], present: [...plan.present], ask: [] };
+  for (const question of plan.ask) {
+    const { key } = question;
+    const choice = openChoices(question, answers).find(({ id }) => id === answers[key]);
+    const label = `${question.label}: ${choice?.label}`;
+    if (!choice) next.ask.push(question);
+    else if (choice.create) next.create.push({ key, label, entry: choice.create });
+    else if (choice.update) next.update.push({ key, label, ...choice.update });
+    else next.present.push({ key, label });
+  }
+  return next;
+}
+
 /** What is left of a plan when part of it already went in: that part is in the agenda now, and only the panel may not know it yet. */
 export function planLeft(plan: AgendaPlan, applied: Set<string>): AgendaPlan {
   const left = <T extends Booking>(items: T[]) => items.filter(item => !applied.has(item.key));
   const done = [...plan.create, ...plan.update, ...plan.remove].filter(item => applied.has(item.key)).map(({ key, label }) => ({ key, label }));
-  return { create: left(plan.create), update: left(plan.update), remove: left(plan.remove), present: [...plan.present, ...done] };
+  return { create: left(plan.create), update: left(plan.update), remove: left(plan.remove), present: [...plan.present, ...done], ask: plan.ask };
 }
 
 /** The Google agendas the Life may create events in. */

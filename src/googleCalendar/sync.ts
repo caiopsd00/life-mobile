@@ -87,6 +87,8 @@ type SyncRun = {
   previous: Map<string, Source>;
   /** The accounts whose list of agendas arrived; the agendas of the others keep their offline copy. */
   checked: Set<string>;
+  /** The agendas whose changes arrived whole. */
+  read: Set<string>;
   /** The account with the most access to each agenda, and the one that sends to it. */
   readers: Map<string, Access>;
   writers: Map<string, Access>;
@@ -114,7 +116,7 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
   if (!accounts.length) return noResult;
   const sources = await db.listGoogleSources();
   let colors: ReturnType<typeof listGoogleEventColors> | undefined;
-  const run: SyncRun = { accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), readers: new Map(), writers: new Map(),
+  const run: SyncRun = { accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), read: new Set(), readers: new Map(), writers: new Map(),
     primaryAccounts: new Map(), problems: new Map(), unsent: new Map(), changed: false, moved: new Set(),
     colors: credential => colors ??= listGoogleEventColors(credential.accessToken).catch(() => ({})) };
 
@@ -149,6 +151,7 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
       }
     }
   }
+  await confirmDecorationRemovals(run);
   for (const { email } of accounts) {
     await db.noteGoogleSync(email, { read: !run.problems.has(email), problem: run.problems.get(email) ?? run.unsent.get(email) ?? null });
   }
@@ -226,9 +229,25 @@ async function readAgenda(run: SyncRun, access: Access) {
       await db.advanceGoogleSource(source);
       if (primaryEmail !== (previous?.primaryEmail ?? undefined)) run.changed = true;
     }
+    run.read.add(calendar.id);
   } catch (error) {
+    run.read.delete(calendar.id);
     // Even "not found": the account's list has just shown this agenda, and only that list tells when it is gone.
     run.problems.set(credential.email, errorText(error));
+  }
+}
+
+/**
+ * Asks Google whether the decorations that left the Life were deleted there. Without an answer it is left for the next sync, and
+ * also while an agenda they may have been taken to was not read: a wrong "deleted" would have the user take money out of the revenue.
+ */
+async function confirmDecorationRemovals({ accounts, checked, read, readers }: SyncRun) {
+  if (checked.size < accounts.length || [...readers].some(([id, { rank }]) => calendarCanEdit(rank) && !read.has(id))) return;
+  for (const { code, sourceId, eventId } of await db.listDecorationRemovals()) {
+    const reader = readers.get(sourceId);
+    if (!reader || !read.has(sourceId)) continue;
+    const there = await googleAgendaHas(reader.credential.accessToken, sourceId, eventId).catch(() => undefined);
+    if (there !== undefined) await db.settleDecorationRemoval(code, !there);
   }
 }
 

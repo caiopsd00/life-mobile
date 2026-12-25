@@ -1514,3 +1514,75 @@ it('antes de mover a série inteira do Google, conta os dias mudados ou excluíd
   await app.settled();
   expect(await asks(60)).toBeUndefined();
 });
+
+it('pergunta do valor só da decoração que o Google diz que foi excluída, e nunca da que sumiu por outro motivo', async () => {
+  const google = new FakeGoogle({ id: me }, { id: 'domo' }, { id: 'outra' });
+  const decoration = (code: string, id = code.toLowerCase()) => ({ ...single('2035-03-05', `Decoração ${code}`), id, description: `Decoração de R$100\nDecoração do Código Airbnb: ${code}` });
+  for (const code of ['HMFORA', 'HMMUDOU', 'HMLISTA', 'HMLIFE', 'HMREFEITA']) google.put('domo', decoration(code));
+  google.put('domo', { ...decoration('HMSERIE'), recurrence: ['RRULE:FREQ=DAILY;COUNT=2'] });
+  const app = await life(google);
+  const asked = async () => (await app.storage.loadDecorationRemovals()).map(item => [item.code, item.title, item.day]);
+  const gone = (id: string) => google.put('domo', { id, status: 'cancelled' });
+  // Deleted, but Google does not answer whether it was: only the next sync asks.
+  gone('hmfora');
+  const back = google.fail('offline', ({ path }) => path.endsWith('/events/hmfora'));
+  await app.sync.syncGoogleCalendars();
+  expect([await app.find('Decoração HMFORA'), await asked()]).toEqual([undefined, []]);
+  back();
+  // Taken to another agenda, made again with another event, deleted in the Life, or a series: nobody is asked.
+  for (const id of ['hmmudou', 'hmrefeita', 'hmserie']) gone(id);
+  google.put('outra', { ...decoration('HMMUDOU'), iCalUID: 'outro@google.com' });
+  google.put('domo', decoration('HMREFEITA', 'nova'));
+  await app.screen.remove(await app.find('Decoração HMLIFE'), undefined, undefined);
+  // A whole reading that comes without an event that is still there.
+  google.expireCursors();
+  vi.stubGlobal('fetch', async (input: unknown, init?: RequestInit) => {
+    const response = await google.fetch(input, init);
+    if (!response.ok || !String(input).includes('/calendars/domo/events?')) return response;
+    const body = await response.json() as { items: { id: string }[] };
+    return Response.json({ ...body, items: body.items.filter(({ id }) => id !== 'hmlista') });
+  });
+  await app.sync.syncGoogleCalendars();
+  expect([await app.find('Decoração HMLISTA'), await asked()]).toEqual([undefined, [['HMFORA', 'Decoração HMFORA', '2035-03-05']]]);
+  // It waits for his answer, and comes back if he undoes it.
+  await app.sync.syncGoogleCalendars();
+  const [removal] = await app.storage.loadDecorationRemovals();
+  const undo = await app.screen.settleDecoration(removal!, true);
+  expect(await asked()).toEqual([]);
+  await undo();
+  expect(await asked()).toHaveLength(1);
+});
+
+it('não pergunta do valor da decoração quando a agenda some da conta ou a conta é desconectada', async () => {
+  const google = new FakeGoogle({ id: me }, { id: 'domo' });
+  google.put('domo', { ...single('2035-03-05', 'Decoração'), description: 'Decoração do Código Airbnb: HMANA' });
+  const app = await life(google);
+  google.calendar('domo').accounts = [];
+  await app.sync.syncGoogleCalendars();
+  vi.useFakeTimers({ now: Date.now() + 2 * 60 * 60_000, toFake: ['Date'] });
+  await app.sync.syncGoogleCalendars();
+  expect([await app.find('Decoração'), await app.storage.loadDecorationRemovals()]).toEqual([undefined, []]);
+  google.calendar('domo').accounts = undefined;
+  await app.sync.syncGoogleCalendars();
+  await app.sync.disconnectGoogle(me);
+  await app.sync.syncGoogleCalendars();
+  expect([(await app.find('Decoração')).title, await app.storage.loadDecorationRemovals(), await app.storage.listDecorationRemovals()]).toEqual(['Decoração', [], []]);
+});
+
+it('não pergunta do valor da decoração levada para outra agenda antes de conseguir ler todas as que podem tê-la', async () => {
+  const other = 'outra@exemplo.com';
+  for (const [accounts, unread] of [[[me], '/calendars/outra/events'], [[me, other], '/users/me/calendarList']] as const) {
+    const google = new FakeGoogle({ id: 'domo', accounts: [me] }, { id: 'outra', accounts: [accounts.at(-1)!] });
+    const decoration = { ...single('2035-03-05', 'Decoração'), description: 'Decoração do Código Airbnb: HMANA' };
+    google.put('domo', decoration);
+    const app = await life(google, [...accounts]);
+    google.put('domo', { id: decoration.id, status: 'cancelled' });
+    google.put('outra', { ...decoration, iCalUID: 'outro@google.com' });
+    const back = google.fail('offline', ({ path, account }) => path.includes(unread) && account === accounts.at(-1));
+    await app.sync.syncGoogleCalendars();
+    expect([await app.find('Decoração'), await app.storage.loadDecorationRemovals()]).toEqual([undefined, []]);
+    back();
+    await app.sync.syncGoogleCalendars();
+    expect([(await app.find('Decoração')).title, await app.storage.loadDecorationRemovals()]).toEqual(['Decoração', []]);
+  }
+});

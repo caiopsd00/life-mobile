@@ -29,6 +29,8 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
   const save = async (entry: Entry, original?: Entry) => {
     if (await db.saveEntry(entry, original)) sendOutbox();
   };
+  /** That it is off, for a decoration that stays in the revenue: nothing depends on the panel hearing it. */
+  const tellStays = (decoration: RemovedDecoration) => void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
   /** Changes a series; deleting part of a Google series goes to Google first. */
   const changeSeries = (action: RecurringAction, done?: () => Promise<void>) => write(async () => {
     if (action.scope === 'following' && action.newId) seriesContinued(action.series.id, action.newId);
@@ -84,8 +86,19 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
         throw new Error(`O valor já saiu do faturamento, mas a decoração continua na agenda. Exclua de novo. ${error instanceof Error ? error.message : ''}`.trim());
       }
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
-      if (decoration?.counted) void readPanelAddress().then(address => cancelDecoration(address, decoration)).catch(() => undefined);
+      if (decoration?.counted) tellStays(decoration);
     }),
+    /** What he said of the money of a decoration deleted in Google Agenda: without the panel, it does not leave the revenue. Gives the way back. */
+    async settleDecoration(removal: db.DecorationRemoval, counted: boolean) {
+      const { code } = removal;
+      if (counted) tellStays({ code, counted });
+      else await cancelDecoration(await readPanelAddress(), { code, counted });
+      await db.forgetDecorationRemoval(code);
+      return async () => {
+        if (!counted) await cancelDecoration(await readPanelAddress(), { code, counted: true });
+        await db.restoreDecorationRemoval(removal);
+      };
+    },
     /**
      * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. Gives what
      * changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only

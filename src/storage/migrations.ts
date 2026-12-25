@@ -166,6 +166,12 @@ const migrations: Migration[] = [
     await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_drafts (
       profile TEXT NOT NULL, account TEXT NOT NULL, message TEXT, cards TEXT, PRIMARY KEY (profile, account));`);
   },
+  // 21
+  async db => {
+    // The paid decorations deleted straight in Google Agenda, until the user says whether their money stays in the revenue.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS decoration_removals (code TEXT PRIMARY KEY NOT NULL, source_id TEXT NOT NULL, event_id TEXT NOT NULL,
+      title TEXT NOT NULL, day TEXT NOT NULL, confirmed INTEGER NOT NULL);`);
+  },
 ];
 
 export const databaseVersion = migrations.length;

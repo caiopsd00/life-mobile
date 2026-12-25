@@ -23,7 +23,7 @@ vi.mock('../src/storage', () => ({
   listGoogleCreationLinks: mocks.listGoogleCreationLinks, setGoogleWriteDestination: mocks.setGoogleWriteDestination,
   listGoogleCreateJobs: mocks.listGoogleCreateJobs,
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
-  releaseLostOccurrences: async () => undefined, listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
+  releaseLostOccurrences: async () => undefined, listDecorationRemovals: async () => [], listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
   refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
   noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
 }));

@@ -9,7 +9,8 @@ vi.mock('../src/googleCalendar/eventActions', () => ({ removeGoogleEvent: async 
   if (mocks.googleFails) throw new Error('Sem internet.');
   mocks.calls.push(`google ${id}`);
 } }));
-vi.mock('../src/storage', () => ({ deleteEntry: async (id: string) => { mocks.calls.push(`life ${id}`); } }));
+vi.mock('../src/storage', () => ({ deleteEntry: async (id: string) => { mocks.calls.push(`life ${id}`); },
+  forgetDecorationRemoval: async (code: string) => { mocks.calls.push(`respondida ${code}`); }, restoreDecorationRemoval: async ({ code }: { code: string }) => { mocks.calls.push(`de volta ${code}`); } }));
 
 import { freshEntry } from '../src/model/entries';
 import { recordActions } from '../src/workspace/recordActions';
@@ -51,4 +52,19 @@ it('mantida no faturamento, a decoração sai da agenda mesmo com o painel fora,
   expect(mocks.calls).toEqual(['google decoracao', 'google reserva', 'life local']);
   // Still on its way to Google, it would only seem deleted.
   await expect(records.remove({ ...decoration, googleSource: undefined, googlePending: {} as Entry['googlePending'] })).rejects.toThrow(/ainda está indo para o Google/);
+});
+
+it('tira do faturamento a decoração excluída no Google só quando ele responde e o painel confirma, com volta', async () => {
+  const removal = { code: 'HMANA', sourceId: 'g', eventId: 'e', title: 'Decoração R$100 (Ana)', day: '2027-01-12' };
+  const told = (counted: boolean) => `painel /api/money/decoration {"code":"HMANA","counted":${counted},"cancelled":true}`;
+  panelUp = false;
+  await expect(records.settleDecoration(removal, false)).rejects.toThrow(/Não consegui falar com o painel/);
+  expect(mocks.calls).toEqual([]);
+  // Kept in the revenue, the answer does not depend on the panel.
+  await records.settleDecoration(removal, true);
+  expect(mocks.calls).toEqual(['respondida HMANA']);
+  mocks.calls = []; panelUp = true;
+  const undo = await records.settleDecoration(removal, false);
+  await undo();
+  expect(mocks.calls).toEqual([told(false), 'respondida HMANA', told(true), 'de volta HMANA']);
 });

@@ -51,6 +51,7 @@ import { useReview } from './review/useReview';
 import type { AgendaSource } from './airDomo/panelApi';
 import { type PanelArea, panelAreas } from './airDomo/areas';
 import { airDomoSource, resumeAirDomoWatch } from './airDomo/addressStore';
+import { useDecorationRemovals } from './airDomo/useDecorationRemovals';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
@@ -328,6 +329,18 @@ function Workspace({ account, accountChanged, leave }: {
       await bringRingsBack();
     } });
   };
+  const removedDecoration = useDecorationRemovals({ version: google.revision, settle: records.settleDecoration, notify: notifyAlarm });
+  /** An adjustment of the Air Domo's list, with its way back. */
+  const adjustWithUndo = async (entry: Entry, original: Entry) => {
+    const bringRingsBack = await alarmListActions.editingRings([{ before: original, after: entry }], wake => write(async () => {
+      await records.save(entry, original);
+      await wake();
+    }));
+    return async () => {
+      await records.undoEdit(original, entry);
+      await bringRingsBack();
+    };
+  };
   const alarmListActions = alarmActions({ write, calendars: calendars ?? [], notify: notifyAlarm, queueChanged });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
@@ -535,7 +548,7 @@ function Workspace({ account, accountChanged, leave }: {
             viewEvent={event => { if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); agendaDay.select(event.startDay); }} />}
           {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults}
-            publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} remove={entry => records.remove(entry)} />}
+            publish={entry => records.publish(entry, false)} update={adjustWithUndo} remove={entry => records.remove(entry)} />}
           {page === 'server' && <ServerPhases />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
         </Suspense></ScreenBoundary>
@@ -569,6 +582,8 @@ function Workspace({ account, accountChanged, leave }: {
     {(page === 'alarms' || page === 'agenda' || page === 'timeline' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130}
       close={() => notifyAlarm(undefined)}
       undoFailed={() => plan.setError(page === 'alarms' ? 'Não foi possível desfazer. Confira o despertador na lista.' : 'Não foi possível desfazer. Confira o compromisso na agenda.')} />}
+    {/* It waits for the notice on screen to leave: a window over it would hide its "Desfazer". */}
+    {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && removedDecoration}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}

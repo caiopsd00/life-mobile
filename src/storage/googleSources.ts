@@ -8,6 +8,7 @@ import { calendarDefaults, creationDefaults } from '../settings/creationDefaults
 import { takeOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { database, runWrite, writeTransaction } from './connection';
+import { noteDecorationRemovals } from './decorationRemovals';
 import { deleteEntryRow } from './entryRows';
 import { adoptGoogleEntry, confirmCreation } from './googleCreations';
 import { deleteGoogleEvent } from './googleEventRows';
@@ -155,6 +156,7 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
       removed.delete(id);
       apart.set(seriesId, [...(apart.get(seriesId) ?? []), point]);
     }
+    await noteDecorationRemovals(transaction, source.id, [...removed]);
     for (const id of removed) {
       await transaction.runAsync("DELETE FROM entries WHERE id = ? AND json_extract(body, '$.googleSource') = ?", id, source.id);
     }

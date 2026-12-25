@@ -26,7 +26,7 @@ export function AirDomoPanel({ area, showArea, reload, called, editing, edit, ag
   /** The phone's back button inside the panel, while it has a window to close or a screen to go back to. */
   back: RefObject<(() => void) | null>;
   calendars: Calendar[]; general: CreationDefaults;
-  publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<void>; remove: (entry: Entry) => Promise<void>;
+  publish: (entry: Entry) => Promise<void>; update: (entry: Entry, original: Entry) => Promise<() => Promise<void>>; remove: (entry: Entry) => Promise<void>;
 }) {
   const t = useTheme();
   const [address, setAddress] = useState<string>();
