@@ -1,7 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
-import { keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
+import { applyOrder, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
 import type { ChatScope } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { type Entry, repeats } from '../model';
@@ -11,6 +11,7 @@ import { partStart } from '../model/recurringEvents';
 import { errorMessage } from '../shared/text';
 import { readChatMessage, saveResolvedMessage } from './assistantChat';
 import { assistantRow, calendarExists, createApproved } from './assistantRows';
+import { tracked } from './assistantUndo';
 import { writeTransaction } from './connection';
 import { decodeEntry } from './entries';
 import { deleteLocalEntry, readSeries, updateEntryBody } from './entryRows';
@@ -34,23 +35,23 @@ export async function resolveAssistantBatch(scope: ChatScope, messageId: number,
       const outcomes: NonNullable<BatchItem['outcome']>[] = [];
       const kept = (item: BatchItem) => item.operation === 'delete'
         && leftBehind(item.targetId!, batch.items, (_, index) => outcomes[index].state === 'applied');
-      // Deletions go last: an alarm that moves into a commitment only leaves once the commitment has it.
-      const order = [...batch.items.keys()].sort((a, b) => Number(batch.items[a].operation === 'delete') - Number(batch.items[b].operation === 'delete'));
-      for (const index of order) {
+      const undo: BatchItem['undo'][] = [];
+      for (const index of applyOrder(batch.items)) {
         const item = batch.items[index];
         if (!chosen.has(index) || item.problem) { outcomes[index] = { state: 'skipped' }; continue; }
         if (kept(item)) { outcomes[index] = { state: 'skipped', message: keptAlarmMessage }; continue; }
         await db.execAsync('SAVEPOINT assistant_item;');
         try {
-          const message = await applyBatchItem(db, item);
+          const done = await tracked(db, item.targetId, () => applyBatchItem(db, item));
           await db.execAsync('RELEASE assistant_item;');
-          outcomes[index] = { state: 'applied', message };
+          outcomes[index] = { state: 'applied', message: done.message, ...(done.toGoogle ? { toGoogle: true } : {}) };
+          undo[index] = done.undo;
         } catch (error) {
           await db.execAsync('ROLLBACK TO assistant_item; RELEASE assistant_item;');
           outcomes[index] = { state: 'failed', message: errorMessage(error, 'Falha ao salvar.') };
         }
       }
-      const items = batch.items.map((item, index) => ({ ...item, outcome: outcomes[index] }));
+      const items = batch.items.map((item, index) => ({ ...item, outcome: outcomes[index], ...(undo[index] ? { undo: undo[index] } : {}) }));
       const applied = items.filter(item => item.outcome.state === 'applied').length;
       const failed = items.filter(item => item.outcome.state === 'failed').length;
       message.batch = { ...batch, state: 'confirmed', items,
@@ -68,16 +69,17 @@ function checkAhead(alarm: Entry) {
   }
 }
 
-async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
+async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem): Promise<{ message: string; toGoogle?: boolean }> {
   if (item.operation === 'create') {
     const entry = validateActionEntry(item.entry!);
     if (entry.kind === 'alarm') {
       checkAhead(entry);
       await createApproved(db, { ...entry, calendarId: null });
-      return 'Despertador criado.';
+      return { message: 'Despertador criado.' };
     }
     if (!entry.calendarId || !await calendarExists(db, entry.calendarId)) throw new Error('A agenda não está mais disponível.');
-    return await createApproved(db, entry) ? 'Criado no Life e na fila de envio ao Google Agenda.' : 'Criado no Life.';
+    const toGoogle = await createApproved(db, entry);
+    return { message: toGoogle ? 'Criado no Life e na fila de envio ao Google Agenda.' : 'Criado no Life.', toGoogle };
   }
   const current = item.targetId ? await assistantRow(db, item.targetId) : undefined;
   if (!current || current.revision !== item.targetRevision) throw new Error('O registro mudou depois da proposta. Peça uma nova proposta.');
@@ -85,7 +87,7 @@ async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
   if (item.operation === 'delete') {
     if (target.googleSource || target.googlePending) throw new Error('Exclua este evento na Agenda do Life ou no Google Agenda.');
     await deleteLocalEntry(db, target.id);
-    return 'Excluído do Life.';
+    return { message: 'Excluído do Life.' };
   }
   const entry = editImportedTiming(target, validateActionEntry({ ...item.entry!, id: target.id, calendarId: target.kind === 'alarm' ? null : item.entry!.calendarId }));
   if (target.kind === 'alarm' && (entry.startDay !== target.startDay || entry.startTime !== target.startTime || !target.enabled)) checkAhead(entry);
@@ -94,13 +96,13 @@ async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem) {
       // The whole series, as "todos os eventos": days left out stay out and the ones moved on their own go along.
       const keepImportedRepeat = (['frequency', 'interval', 'weekdays', 'until'] as const).every(key => JSON.stringify(entry[key]) === JSON.stringify(target[key]));
       await applyRecurringMutation(db, { series: target, original: target, occurrence: partStart(target), scope: 'all', edited: item.entry!, keepImportedRepeat });
-      return 'Atualizado no Life.';
+      return { message: 'Atualizado no Life.' };
     }
     const { children } = await readSeries(db, target.id, target.googleSource ?? null);
     for (const child of children) await updateEntryBody(db, withSeriesPreferences(child, entry, target));
   }
   // For a Google event, writeEntry keeps the fields only Google changes; notifications and color go to Google.
   const pushed = await writeEntry(db, settleEdit(target, entry));
-  if (!target.googleSource) return 'Atualizado no Life.';
-  return pushed ? 'Salvo no Life e na fila de envio ao Google Agenda.' : 'Ajustes do Life salvos. O Google Agenda não precisou mudar.';
+  if (!target.googleSource) return { message: 'Atualizado no Life.', toGoogle: pushed };
+  return { message: pushed ? 'Salvo no Life e na fila de envio ao Google Agenda.' : 'Ajustes do Life salvos. O Google Agenda não precisou mudar.', toGoogle: pushed };
 }

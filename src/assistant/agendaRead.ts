@@ -113,7 +113,7 @@ function googleNote(entry: Entry, calendar?: Calendar) {
   if (entry.googlePending) return 'aguardando envio ao Google';
   if (!entry.googleSource) return undefined;
   if (!calendar?.googleWritable || entryEditBlock(entry, calendar)) return 'título e horário mudam só no Google Agenda';
-  return entry.icalSeries ? 'data, horário e repetição da série mudam só pelo editor do Life' : undefined;
+  return entry.icalSeries ? 'um dia só da série muda com edit_event ou sai com delete_event; data, horário e repetição da série toda mudam só na Agenda do Life' : undefined;
 }
 
 export async function searchAgenda(input: SearchInput, data: Lookup, now: DateTime) {
@@ -213,6 +213,9 @@ export async function searchAgenda(input: SearchInput, data: Lookup, now: DateTi
 const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 const timeOf = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 
+/** Out of office blocks the whole day; alarms, other all-day items and "free" events do not take time. */
+export const takesTime = (entry: Entry) => entry.kind !== 'alarm' && entry.busy !== false && (!entry.allDay || entry.kind === 'away');
+
 /** Free intervals between busy commitments, within the working hours of each day. */
 export function freeTime(input: FreeTimeInput, data: Pick<Lookup, 'events' | 'calendars'>, now: DateTime) {
   const { from, to } = searchRange(input, now);
@@ -226,9 +229,7 @@ export function freeTime(input: FreeTimeInput, data: Pick<Lookup, 'events' | 'ca
   const start = DateTime.fromISO(from);
   const end = DateTime.fromISO(to).plus({ days: 1 });
   for (const entry of data.events) {
-    if (entry.kind === 'alarm' || !entry.calendarId || !counted.has(entry.calendarId)) continue;
-    // Out of office blocks the whole day; other all-day items and "free" events do not take time.
-    if (entry.busy === false || entry.allDay && entry.kind !== 'away') continue;
+    if (!takesTime(entry) || !entry.calendarId || !counted.has(entry.calendarId)) continue;
     for (const occurrence of occurrences(entry, start, end)) {
       let cursor = occurrence.start.setZone(now.zone);
       const stop = occurrence.end.setZone(now.zone);

@@ -1,3 +1,4 @@
+import { errorMessage } from '../shared/text';
 import type { Usage } from './history';
 
 export type ResponseDelta = { kind: 'reasoning' | 'text'; delta: string };
@@ -9,12 +10,21 @@ export type AssistantTurn = {
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
   reasoning_details?: Detail[];
 };
+/** Why there is no answer and what to do about it, as the user reads it; `detail` is what the provider or Android said, for the details. */
+export class AnswerError extends Error {
+  readonly detail?: string;
+  constructor(message: string, detail?: string) {
+    super(message);
+    this.detail = detail || undefined;
+  }
+}
+export const savedMessage = 'Sua mensagem está guardada.';
 /** An answer that began and did not finish: what it spent, when the provider said, and whether asking again could end otherwise. */
-export class InterruptedAnswer extends Error {
+export class InterruptedAnswer extends AnswerError {
   readonly usage?: Usage;
   readonly repeatable: boolean;
-  constructor(message: string, usage?: Usage, repeatable = true) {
-    super(message);
+  constructor(message: string, usage?: Usage, repeatable = true, detail?: string) {
+    super(message, detail);
     this.usage = usage;
     this.repeatable = repeatable;
   }
@@ -23,6 +33,8 @@ export type StepResult = {
   text: string; reasoning: string; calls: ToolCall[]; message: AssistantTurn;
   usage?: Usage; model?: string; provider?: string;
 };
+
+const droppedConnection = `A conexão caiu no meio da resposta. ${savedMessage}`;
 
 type Chunk = {
   model?: string; provider?: string; error?: { message?: unknown };
@@ -86,12 +98,12 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     if (data === '[DONE]') { done = true; return; }
     let chunk: Chunk;
     try { chunk = JSON.parse(data); }
-    catch { throw new InterruptedAnswer('A resposta do modelo veio incompleta. Nada foi salvo.', result.usage); }
+    catch { throw new InterruptedAnswer(`A resposta do modelo veio incompleta. ${savedMessage}`, result.usage); }
     if (chunk.usage) result.usage = readUsage(chunk.usage);
     const choice = chunk.choices?.[0];
     if (chunk.error || choice?.finish_reason === 'error') {
-      const reason = typeof chunk.error?.message === 'string' && chunk.error.message ? ` (${chunk.error.message})` : '';
-      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`, result.usage);
+      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta. ${savedMessage}`, result.usage, true,
+        typeof chunk.error?.message === 'string' ? chunk.error.message : undefined);
     }
     if (chunk.model) result.model = chunk.model;
     if (chunk.provider) result.provider = chunk.provider;
@@ -123,8 +135,8 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     }
     const reason = choice?.finish_reason;
     if (reason) {
-      if (reason === 'length') cut = 'O modelo chegou ao limite de tamanho e parou no meio da resposta. Nada foi salvo. Tente um nível de raciocínio menor ou outro modelo.';
-      if (reason === 'content_filter') cut = 'O provedor do modelo recusou o pedido pelo filtro de conteúdo. Nada foi salvo.';
+      if (reason === 'length') cut = 'O modelo chegou ao limite de tamanho e parou no meio da resposta. Tente um nível de raciocínio menor ou outro modelo.';
+      if (reason === 'content_filter') cut = 'O provedor do modelo recusou o pedido pelo filtro de conteúdo. Escreva de outro jeito ou escolha outro modelo.';
       finished = true;
     }
   }
@@ -137,7 +149,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
       const chunk = await reader.read().catch((error: unknown) => {
         if (finished) return { done: true as const, value: undefined };
         // The connection fell, or the user stopped: what was spent so far is still spent.
-        throw new InterruptedAnswer(error instanceof Error ? error.message : String(error), result.usage);
+        throw new InterruptedAnswer(droppedConnection, result.usage, true, errorMessage(error, String(error)));
       });
       if (chunk.done) break;
       onData?.();
@@ -151,7 +163,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     if (!done) receive(pending + decoder.decode());
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
   if (cut) throw new InterruptedAnswer(cut, result.usage, false);
-  if (!finished) throw new InterruptedAnswer('A conexão terminou antes da resposta completa. Nada foi salvo.', result.usage);
+  if (!finished) throw new InterruptedAnswer(droppedConnection, result.usage);
   const toolCalls = calls.filter(Boolean);
   const message: AssistantTurn = {
     role: 'assistant', content: text || null,

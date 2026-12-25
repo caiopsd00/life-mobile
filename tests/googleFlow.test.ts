@@ -870,6 +870,109 @@ it('convida para o dia mudado à parte quem entrou na série que ainda esperava'
   for (const title of ['Treino', 'Prova']) expect((await app.find(title)).googleDetails?.attendees?.map(guest => guest.email)).toContain('nova@exemplo.com');
 });
 
+it('muda ou exclui pelo Assistente só um dia da série do Google, depois de aprovado, e nada muda sem internet', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), attendees: guests });
+  const app = await life(google);
+  const { approveAction } = await import('../src/assistant/approveAction');
+  const { previewEdit } = await import('../src/assistant/actions');
+  const { googleOccurrenceBlock, guestsToAsk } = await import('../src/assistant/googleRules');
+  const scope = { profile: 'google:teste', account: 'conta' };
+  const calendar = app.calendars.find(item => item.googleSource === me)!;
+  const propose = async (operation: 'edit' | 'delete', targetDay: string, changes?: Record<string, unknown>, notify?: boolean) => {
+    const { pending } = await app.storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+    const action = { kind: 'event' as const, operation, selector: { targetTitle: 'Treino', targetDay }, ...(changes ? { changes } : {}), scope: 'this' as const };
+    await app.storage.updateChatReply(scope, { ...pending, status: 'complete', text: '', action: { ...action, state: 'pending' } });
+    const [target] = (await app.storage.loadAssistantTargets(action)).items;
+    const parent = target!.entry.icalParentId ? await app.storage.loadAssistantParent(target!.entry.icalParentId) : undefined;
+    const approval = { targetId: target!.entry.id, targetRevision: target!.revision, parentRevision: parent?.revision, scope: 'this' as const,
+      occurrenceDay: target!.occurrenceDay, occurrenceKey: target!.occurrenceKey, notify };
+    const draft = operation === 'edit' ? { ...previewEdit(action, target!.entry, parent?.entry, approval, DateTime.local(), calendar), calendarId: target!.entry.calendarId } : undefined;
+    const block = googleOccurrenceBlock({ target: target!.entry, series: parent?.entry ?? target!.entry, calendar, scope: 'this', changes, detail: target!.detail, draft });
+    return { block, asked: guestsToAsk(target!.detail, calendar, draft), message: pending.id,
+      approve: () => approveAction(scope, pending.id, { ...approval, ...(draft ? { editSnapshot: JSON.stringify(draft) } : {}) }) };
+  };
+
+  const later = await propose('edit', '2035-03-12', { startTime: '15:00' }, true);
+  expect(later).toMatchObject({ block: undefined, asked: ['colega@exemplo.com'] });
+  expect(await later.approve()).toMatchObject({ action: { state: 'confirmed', result: { message: expect.stringMatching(/fila de envio ao Google Agenda. Só este evento/) } } });
+  await app.sync.sendQueuedGoogleCreation();
+  expect(google.emails).toEqual(['alteração colega@exemplo.com: Treino']);
+  // The day already kept apart changes again, on its own.
+  await (await propose('edit', '2035-03-12', { title: 'Treino leve' })).approve();
+  await app.sync.sendQueuedGoogleCreation();
+
+  // Without internet nothing changes and the card goes on waiting.
+  const gone = await propose('delete', '2035-03-19');
+  const offline = vi.fn(async () => { throw new TypeError('Network request failed'); });
+  vi.stubGlobal('fetch', offline);
+  await expect(gone.approve()).rejects.toThrow(/Confira a internet/);
+  expect(offline).toHaveBeenCalled();
+  expect(await app.shows('2035-03-19', '2035-03-20')).toEqual(['2035-03-19 10:00 Treino']);
+  vi.stubGlobal('fetch', google.fetch);
+  expect(await gone.approve()).toMatchObject({ action: { state: 'confirmed', result: { message: 'Compromisso excluído do Life e do Google Agenda. Só este evento.' } } });
+
+  const left = ['2035-03-05 10:00 Treino', '2035-03-12 15:00 Treino leve', '2035-03-26 10:00 Treino'];
+  expect(google.shows(me, '2035-03-01', '2035-04-01')).toEqual(left);
+  expect(await app.shows('2035-03-01', '2035-04-01')).toEqual(left);
+  await app.sync.syncGoogleCalendars();
+  expect(await app.shows('2035-03-01', '2035-04-01')).toEqual(left);
+
+  // The status of one day stays in the Life: nobody is asked about e-mails, Google hears nothing and "Desfazer" takes it back.
+  const done = await propose('edit', '2035-03-26', { status: 'done' });
+  expect(done).toMatchObject({ block: undefined, asked: [] });
+  expect(await done.approve()).toMatchObject({ action: { state: 'confirmed', undo: [{}], result: { message: 'Compromisso atualizado no Life. Só este evento.' } } });
+  expect(Object.values((await app.find('Treino')).occurrenceStatuses ?? {})).toEqual(['done']);
+  expect(await app.storage.listGooglePushJobs(me)).toEqual([]);
+  expect(await app.storage.undoApproval(scope, done.message)).toMatchObject({ action: { state: 'undone' } });
+  expect((await app.find('Treino')).occurrenceStatuses).toBeUndefined();
+  // A day already marked and then kept apart takes the new status, and not the one it had.
+  await (await propose('edit', '2035-04-02', { status: 'inProgress' })).approve();
+  await (await propose('edit', '2035-04-02', { status: 'done', title: 'Treino final' })).approve();
+  expect((await app.find('Treino final')).status).toBe('done');
+  await app.sync.sendQueuedGoogleCreation();
+  expect((await propose('edit', '2035-04-02', { status: 'pending' })).asked).toEqual([]);
+  // A day kept apart also leaves alone.
+  await (await propose('delete', '2035-04-02')).approve();
+  expect(google.shows(me, '2035-03-26', '2035-04-10')).toEqual(['2035-03-26 10:00 Treino', '2035-04-09 10:00 Treino']);
+  expect(await app.shows('2035-03-26', '2035-04-10')).toEqual(['2035-03-26 10:00 Treino', '2035-04-09 10:00 Treino']);
+
+  // What is not of one day, or not of Google, is said before the approval, and refused if it came anyway.
+  const alarm = await propose('edit', '2035-03-26', { wake: true });
+  expect(alarm.block).toMatch(/fica só no Life e vale para a série toda/);
+  await expect(alarm.approve()).rejects.toThrow(/preferências do Life valem para todos/);
+  const repeat = await propose('edit', '2035-03-26', { frequency: 'daily' });
+  expect(repeat.block).toMatch(/Num dia de uma série do Google/);
+  await expect(repeat.approve()).rejects.toThrow(/Num dia de uma série do Google/);
+});
+
+it('desfaz do que o Assistente aprovou só o que ficou no Life, e diz o que já foi ao Google', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, single('2035-03-05', 'Consulta'));
+  google.put(me, single('2035-03-06', 'Prova'));
+  const app = await life(google);
+  const { prepareBatch } = await import('../src/assistant/batch');
+  const { undoReach } = await import('../src/assistant/undo');
+  const { creationDefaults } = await import('../src/settings/creationDefaults');
+  const scope = { profile: 'google:teste', account: 'conta' };
+  const [consulta, prova] = [await app.find('Consulta'), await app.find('Prova')];
+  const items = prepareBatch('update_events', { items: [{ id: consulta.id, status: 'done', alarms: [{ offset: 15 }] }, { id: prova.id, title: 'Prova final' }] }, {
+    now: DateTime.local(), calendars: app.calendars, defaults: creationDefaults(), newId: () => 'sino', records: await app.storage.loadAssistantRecords([consulta.id, prova.id]) });
+  const { pending } = await app.storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+  await app.storage.updateChatReply(scope, { ...pending, status: 'complete', batch: { state: 'pending', items } });
+  const approved = await app.storage.resolveAssistantBatch(scope, pending.id, [0, 1]);
+  expect(undoReach(approved as { batch: { state: 'confirmed'; items: typeof items } })).toEqual({ back: 1, text: 'Desfazer traz de volta 1 item. 1 item já foi ao Google Agenda e não volta.' });
+  await app.sync.sendQueuedGoogleCreation();
+  // Another change of Google in between stays; only what the approval changed in the Life goes back.
+  google.put(me, { ...single('2035-03-05', 'Consulta'), location: 'Sala 9' });
+  await app.sync.syncGoogleCalendars();
+  expect(await app.storage.undoApproval(scope, pending.id)).toMatchObject({ batch: { result: expect.stringMatching(/^Desfeito.*1 item já foi ao Google Agenda e não volta\.$/) } });
+  const back = await app.find('Consulta');
+  expect(back).toMatchObject({ location: 'Sala 9', mode: consulta.mode });
+  expect([back.status, back.alarms]).toEqual([consulta.status, consulta.alarms]);
+  expect(await app.find('Prova final')).toBeDefined();
+});
+
 it('mantém as semanas da série de 15 em 15 dias que muda de dia', async () => {
   for (const days of [-1, 3]) {
     const google = new FakeGoogle({ id: me });

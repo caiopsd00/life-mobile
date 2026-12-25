@@ -1,7 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import type { CostRecord } from '../assistant/costs';
-import type { AssistantMessage, Attachment, ChatMemory, ChatMessage, ChatScope, Message, UserMessage } from '../assistant/history';
-import { database, runWrite, writeTransaction } from './connection';
+import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, type Message, type UserMessage } from '../assistant/history';
+import { database, runWrite, write, writeTransaction } from './connection';
 
 const chatWhere = 'profile = ? AND account = ?';
 type ChatRow = { id: number; at: number; body: string };
@@ -27,6 +27,7 @@ export async function readChatPage(scope: ChatScope, before?: number) {
   return { messages: rows.slice(0, 30).map(chatMessage), hasMore: rows.length > 30 };
 }
 
+/** The message sent leaves the draft in the same step, so the app closing meanwhile neither loses it nor brings it twice. */
 export async function startChatTurn(scope: ChatScope, user: UserMessage) {
   return writeTransaction(async db => {
     const insert = async <M extends Message>(message: M): Promise<M & { id: number; at: number }> => {
@@ -37,7 +38,21 @@ export async function startChatTurn(scope: ChatScope, user: UserMessage) {
     };
     const sent = await insert(user);
     const pending = await insert<AssistantMessage>({ role: 'assistant', text: '', status: 'pending' });
+    await db.runAsync(`UPDATE assistant_drafts SET message = NULL WHERE ${chatWhere}`, scope.profile, scope.account);
     return { sent, pending };
+  });
+}
+
+/** Asks the last message again, in the place of the answer that did not come: the message is the same one, and what was already paid stays. */
+export async function restartChatTurn(scope: ChatScope, replyId: number) {
+  return writeTransaction(async db => {
+    const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} ORDER BY id DESC LIMIT 2`, scope.profile, scope.account);
+    const [reply, sent] = rows.map(chatMessage);
+    if (reply?.id !== replyId || reply.role !== 'assistant' || !canAskAgain(reply) || sent?.role !== 'user') throw new Error('Esta mensagem já foi respondida.');
+    const body: AssistantMessage = { role: 'assistant', text: '', status: 'pending', ...(reply.cost ? { cost: reply.cost } : {}) };
+    const at = Date.now();
+    await db.runAsync('UPDATE assistant_messages SET at = ?, body = ? WHERE id = ?', at, JSON.stringify(body), replyId);
+    return { sent, pending: { ...body, id: replyId, at } };
   });
 }
 
@@ -50,7 +65,7 @@ export async function updateChatReply(scope: ChatScope, message: AssistantMessag
     // What the answer spent so far goes to the cost record, which "Nova" keeps.
     if (body.cost) await db.runAsync(`INSERT INTO assistant_costs (profile, account, message_id, at, model, total)
       SELECT profile, account, id, at, ?, ? FROM assistant_messages WHERE ${chatWhere} AND id = ?
-      ON CONFLICT(profile, account, message_id) DO UPDATE SET model = excluded.model, total = excluded.total`,
+      ON CONFLICT(profile, account, message_id) DO UPDATE SET at = excluded.at, model = excluded.model, total = excluded.total`,
     body.cost.model, body.cost.total ?? body.cost.known ?? null, scope.profile, scope.account, id);
   });
 }
@@ -70,18 +85,21 @@ export async function chatContext(scope: ChatScope, through: number) {
   return { recent: rows.map(chatMessage), memory: memory ?? { summary: '', through: 0 } };
 }
 
-/** What the conversation has cost so far, and how many answers came without a price from the provider. */
-export async function chatCost(scope: ChatScope) {
+/**
+ * What the conversation has cost so far, and how many answers lack a price: the provider did not say it, or the app closed in the
+ * middle of them. `writing` is the answer on its way now, whose price is still to come.
+ */
+export async function chatCost(scope: ChatScope, writing = 0) {
   const row = await (await database()).getFirstAsync<{ total: number | null; unknown: number | null }>(`SELECT
     sum(coalesce(json_extract(body, '$.cost.total'), json_extract(body, '$.cost.known'))) AS total,
-    sum(json_type(body, '$.cost') IS NOT NULL AND json_type(body, '$.cost.total') = 'null') AS unknown
-    FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
+    sum(coalesce(json_extract(body, '$.status') = 'pending' AND id <> ? OR json_type(body, '$.cost.total') = 'null', 0)) AS unknown
+    FROM assistant_messages WHERE ${chatWhere}`, writing, scope.profile, scope.account);
   return { total: row?.total ?? 0, unknown: row?.unknown ?? 0 };
 }
 
 /** Every answer's cost on this phone, also of conversations already cleared, for the cost control. Whether a price is missing is only in the message. */
 export async function assistantCostRecord(scope: ChatScope): Promise<CostRecord[]> {
-  return (await database()).getAllAsync<CostRecord>(`SELECT at, model, total, coalesce((SELECT json_type(body, '$.cost.total') = 'null'
+  return (await database()).getAllAsync<CostRecord>(`SELECT at, model, total, coalesce((SELECT json_type(body, '$.cost.total') = 'null' OR json_extract(body, '$.status') = 'pending'
     FROM assistant_messages WHERE id = message_id), 0) AS partial FROM assistant_costs WHERE ${chatWhere} ORDER BY at`,
     scope.profile, scope.account);
 }
@@ -92,10 +110,25 @@ export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
       WHERE assistant_memory.through_id < excluded.through_id`, scope.profile, scope.account, memory.summary, memory.through);
 }
 
-/** The files every message of this phone uses, of all profiles. */
+type DraftMessage = Omit<ChatDraft, 'cards'>;
+/** Waits for the writes before it, so it never misses the last thing typed. */
+export async function readChatDraft(scope: ChatScope): Promise<ChatDraft> {
+  const row = await write(db => db.getFirstAsync<{ message: string | null; cards: string | null }>(
+    `SELECT message, cards FROM assistant_drafts WHERE ${chatWhere}`, scope.profile, scope.account));
+  return { ...emptyDraft, ...(row?.message ? JSON.parse(row.message) as DraftMessage : {}), cards: row?.cards ? JSON.parse(row.cards) as Record<number, CardDraft> : {} };
+}
+
+export async function saveChatDraft(scope: ChatScope, { cards, ...message }: ChatDraft) {
+  await runWrite(`INSERT INTO assistant_drafts (profile, account, message, cards) VALUES (?, ?, ?, ?)
+    ON CONFLICT(profile, account) DO UPDATE SET message = excluded.message, cards = excluded.cards`,
+  scope.profile, scope.account, message.text || message.attachments.length ? JSON.stringify(message) : null, JSON.stringify(cards));
+}
+
+/** The files every message of this phone uses, sent or still being written, of all profiles. */
 export async function attachmentsInUse() {
   const rows = await (await database()).getAllAsync<{ key: string }>(`SELECT DISTINCT json_extract(item.value, '$.key') AS key
-    FROM assistant_messages, json_each(assistant_messages.body, '$.attachments') item`);
+    FROM assistant_messages, json_each(assistant_messages.body, '$.attachments') item
+    UNION SELECT json_extract(item.value, '$.key') FROM assistant_drafts, json_each(assistant_drafts.message, '$.attachments') item`);
   return new Set(rows.map(row => row.key));
 }
 
@@ -105,6 +138,7 @@ export async function clearAssistantChat(scope: ChatScope) {
       AND json_array_length(body, '$.attachments') > 0`, scope.profile, scope.account);
     await db.runAsync(`DELETE FROM assistant_messages WHERE ${chatWhere}`, scope.profile, scope.account);
     await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere}`, scope.profile, scope.account);
+    await db.runAsync(`UPDATE assistant_drafts SET cards = NULL WHERE ${chatWhere}`, scope.profile, scope.account);
     return files.flatMap(({ body }) => (JSON.parse(body) as UserMessage).attachments) as Attachment[];
   });
 }

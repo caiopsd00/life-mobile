@@ -118,7 +118,7 @@ export function systemPrompt(now: DateTime) {
     'Em pedidos em massa (por exemplo, um print com vários despertadores do app de relógio ou uma lista de eventos), leia todos os itens dos anexos e proponha todos numa única chamada. Copie nome, horário, dias e se está ligado; não invente o que não aparece. Antes de criar, procure duplicatas com search e avise se já existirem.',
     'Preencha null nos campos não informados: o Life completa com os padrões do usuário (agenda preferencial, duração, alertas, som, soneca, aumento gradual). Dia inteiro só se pedido. E-mails de convidados ficam só no Life e não geram convites.',
     'Nada é salvo nem enviado ao Google Agenda antes da aprovação. Nunca diga que algo foi criado, alterado ou excluído: diga que a proposta aguarda aprovação. Se uma ferramenta devolver problemas, corrija e reenvie só os itens com problema, ou pergunte ao usuário o dado que falta.',
-    'Em agendas Google com envio, o Life muda título, local, descrição, data, horário, repetição, alertas e cor dos eventos, e tudo isso também muda no Google Agenda; em séries do Google, data, horário e repetição mudam pelo editor. Em agendas Google sem envio, só alertas, status, cor e modalidade, que ficam no Life. Despertadores avulsos usam as ferramentas de despertador; o despertador de um compromisso usa wake e alarmOffset.',
+    'Em agendas Google com envio, o Life muda título, local, descrição, data, horário, repetição, alertas e cor dos eventos, e tudo isso também muda no Google Agenda; em séries do Google, data e horário de um dia só mudam com edit_event, e um dia só sai com delete_event (escopo this); a data, o horário e a repetição da série toda mudam na Agenda do Life, e excluir a série toda também. Em agendas Google sem envio, só alertas, status, cor e modalidade, que ficam no Life. Despertadores avulsos usam as ferramentas de despertador; o despertador de um compromisso usa wake e alarmOffset.',
     'Ao responder perguntas sobre a agenda, cite horários e nomes reais encontrados; use listas para vários itens. Responda por completo, sem encher: nada da sua resposta é cortado.',
     'Economize tokens sem perder dados. Consulte de forma dirigida: filtre por período, agenda, tipo, horário, dia ou texto em vez de listar tudo, e use o menor período que responda à pergunta. Peça descrições (withDescription) só quando forem necessárias. Quando um resultado vier em páginas (nextOffset ou page), busque a página seguinte só se precisar dela. Reaproveite o que já consultou nesta resposta e o que está na conversa em vez de repetir a busca. Faça consultas independentes na mesma etapa. Numa proposta, não repita no texto a lista que o cartão de aprovação já mostra: resuma o que muda.',
     inputNotes,
@@ -174,7 +174,7 @@ async function addToBatch(draft: Draft, agenda: AgendaTools | undefined, tool: B
   } catch (error) {
     const outcome = error instanceof ActionValidation ? refused(error.code, error.message)
       : refused('TOOL_RUNTIME', 'O Life falhou ao preparar a proposta. Nada foi alterado.');
-    draft.blocked.push(...refusedTakes(tool, args, String(outcome.message)));
+    draft.blocked.push(...refusedTakes(args, String(outcome.message)));
     return outcome;
   }
 }
@@ -239,6 +239,7 @@ export async function answerChat({ respond, encode, summary, recent, eventId, no
       outcome = output;
       trace(output);
     }
+    if (kind.type === 'single' && !outcome.ok) draft.blocked.push(...refusedTakes(args, traces[traces.length - 1].output.message));
     return { ok: outcome.ok, reply: reply(JSON.stringify(outcome)) };
   };
 
@@ -252,6 +253,7 @@ export async function answerChat({ respond, encode, summary, recent, eventId, no
       meter.calls.push(step.usage);
       meter.model = step.model || meter.model;
       meter.provider = step.provider || meter.provider;
+      await saveTrace?.({ cost: turnCost(meter) });
     }
     if (step.reasoning) reasoning.push(step.reasoning);
     text = step.text;

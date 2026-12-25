@@ -35,8 +35,9 @@ export {
 } from './googleCreations';
 export { cancelGoogleCreation } from './googleUndo';
 export {
-  readChatPage, startChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, attachmentsInUse, clearAssistantChat,
+  readChatPage, startChatTurn, restartChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, clearAssistantChat,
 } from './assistantChat';
-export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction } from './assistantActions';
+export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction, googleDeletionToConfirm, confirmGoogleDeletion } from './assistantActions';
+export { undoApproval } from './assistantUndo';
 export { resolveAssistantBatch } from './assistantBatch';
 export { loadAssistantRecords } from './assistantRows';

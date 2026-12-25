@@ -1,6 +1,6 @@
 import { withoutOrganizer } from '../googleCalendar/rights';
 import { onClock, type Entry } from '../model';
-import type { AssistantAction } from './actions';
+import type { AssistantAction, DraftReview } from './actions';
 import type { BatchProposal } from './batch';
 
 /**
@@ -54,9 +54,24 @@ export function addUsage(total: Usage, step: Usage | undefined): Usage {
     cost: total.cost === null || step.cost === null ? null : total.cost + step.cost,
   };
 }
+/** What an answer asked again cost, with what the tries before it had already spent. */
+export function joinCosts(before: MessageCost | undefined, now: MessageCost): MessageCost {
+  if (!before) return now;
+  type Price = { total: number | null; known?: number };
+  const join = (a: Price, b: Price) => {
+    const known = (a.total ?? a.known ?? 0) + (b.total ?? b.known ?? 0);
+    return a.total === null || b.total === null ? { total: null, known: known || undefined } : { total: known, known: undefined };
+  };
+  const summaries = [before.compaction, now.compaction].filter(item => item !== undefined);
+  const summary = summaries.map(({ cost, known }): Price => ({ total: cost, known })).reduce(join, { total: 0 });
+  return { ...now, steps: before.steps + now.steps, usage: addUsage(before.usage, now.usage), ...join(before, now),
+    ...(summaries.length ? { compaction: { ...summaries[summaries.length - 1], cost: summary.total, known: summary.known } } : {}) };
+}
 export type AssistantMessage = {
   role: 'assistant'; text: string; status: 'pending' | 'complete' | 'error';
   reasoning?: string; traces?: ToolTrace[]; proposal?: Proposal; action?: AssistantAction; batch?: BatchProposal; error?: string;
+  /** What the provider or Android said about the error, in its own words. */
+  errorDetail?: string;
   cost?: MessageCost;
 };
 export function pendingAssistantAction(message: AssistantMessage): AssistantAction | undefined {
@@ -67,6 +82,14 @@ export function pendingAssistantAction(message: AssistantMessage): AssistantActi
 
 export type Message = UserMessage | AssistantMessage;
 export type ChatMessage = Message & { id: number; at: number };
+/** An answer that failed or was interrupted can be asked again, unless something it proposed was already decided. */
+export const canAskAgain = (message: Message) => message.role === 'assistant' && message.status !== 'complete'
+  && (message.action?.state ?? message.batch?.state ?? 'pending') === 'pending';
+/** What the user chose in a card and did not decide yet: the items unmarked in a batch, or a proposal changed in the editor. */
+export type CardDraft = { unmarked?: number[]; review?: DraftReview };
+/** The message being written and the cards touched, by message. */
+export type ChatDraft = { text: string; dictated?: boolean; attachments: Attachment[]; cards: Record<number, CardDraft> };
+export const emptyDraft: ChatDraft = { text: '', attachments: [], cards: {} };
 export type ChatMemory = { summary: string; through: number };
 
 export function explainToolFailure(trace: ToolTrace): { code?: ToolFailureCode; message: string } | undefined {
@@ -97,7 +120,7 @@ export function contextText(message: Message): string {
   ].join(' ') : '';
   const action = message.action;
   const actionStatus = action ? `Estado da ação no Life: ${{
-    pending: 'aguardando confirmação', confirmed: 'confirmada e executada', denied: 'negada pelo usuário',
+    pending: 'aguardando confirmação', confirmed: 'confirmada e executada', denied: 'negada pelo usuário', undone: 'executada e depois desfeita pelo usuário',
   }[action.state]}.` : '';
   const batch = message.batch;
   const batchStatus = batch ? [`Proposta em lote no Life: ${{
@@ -106,7 +129,7 @@ export function contextText(message: Message): string {
     const saved = item.entry ?? item.before;
     const entry = saved && onClock(saved);
     const label = `${{ create: 'criar', edit: 'editar', delete: 'excluir' }[item.operation]} ${entry ? `“${entry.title}” ${entry.startDay} ${entry.startTime}` : item.targetId ?? ''}`;
-    const state = item.problem ? `bloqueado: ${withoutOrganizer(item.problem)}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}` }[item.outcome.state] : '';
+    const state = item.problem ? `bloqueado: ${withoutOrganizer(item.problem)}` : item.outcome ? { applied: 'aplicado', skipped: 'não aprovado', failed: `falhou: ${item.outcome.message}`, undone: 'aplicado e depois desfeito pelo usuário' }[item.outcome.state] : '';
     return `- ${label}${state ? ` (${state})` : ''}`;
   })].join('\n') : '';
   const failures = message.traces?.flatMap(trace => {

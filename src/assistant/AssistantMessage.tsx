@@ -3,22 +3,27 @@ import { memo, useEffect, useState } from 'react';
 import { Animated, Easing, Image, Pressable, Text, View } from 'react-native';
 import type { Calendar, Entry } from '../model';
 import { Button, Card, ErrorLabel, Icon, ModalCard, Txt, s, useTheme } from '../ui';
-import { AssistantActionCard, type DraftReview } from './AssistantActionCard';
+import { AssistantActionCard } from './AssistantActionCard';
 import { AssistantBatchCard } from './AssistantBatchCard';
 import type { Approval } from './actions';
 import { attachmentUri } from './attachments';
 import {
-  explainToolFailure, pendingAssistantAction, type Attachment, type ChatMessage, type MessageCost, type Proposal, type ToolTrace,
+  explainToolFailure, pendingAssistantAction, type Attachment, type CardDraft, type ChatMessage, type MessageCost, type Proposal, type ToolTrace,
 } from './history';
+import { undoReach } from './undo';
 import { effortLabel, shortModel, type Effort } from './models';
 import { formatCost } from './prices';
 
 /** One message of the conversation: the user's text and attachments, or the assistant's answer with its details and proposals. */
-export const ChatBubble = memo(function ChatBubble({ message, working, disabled, calendars, showImage, viewEvent, decideAction, decideBatch, review, updateReview }: {
+export const ChatBubble = memo(function ChatBubble({ message, working, disabled, calendars, showImage, viewEvent, decideAction, decideBatch, draft, changeCard, askAgain, undo }: {
   message: ChatMessage; working?: string; disabled: boolean; calendars: Calendar[]; showImage: (photos: Attachment[], index: number) => void;
   viewEvent: (entry: Entry) => void; decideAction: (message: ChatMessage, approval: Approval | null) => void;
   decideBatch: (message: ChatMessage, approved: number[] | null) => void;
-  review?: DraftReview; updateReview: (id: number, review?: DraftReview) => void;
+  /** What was chosen in this message's card and not decided yet. */
+  draft?: CardDraft; changeCard: (id: number, draft: CardDraft) => void;
+  undo: (message: ChatMessage) => void;
+  /** Asks the same message again, while this is the last answer and it did not come. */
+  askAgain?: (message: ChatMessage) => void;
 }) {
   const t = useTheme();
   const [expanded, setExpanded] = useState(false);
@@ -27,10 +32,11 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
   const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
   const openTime = () => setShowTime(true);
   const interrupted = !fromUser && message.status === 'pending' && !working;
-  const details = !fromUser && !!(message.reasoning || message.traces?.length || message.cost || message.text && (message.error || interrupted));
+  const details = !fromUser && !!(message.reasoning || message.traces?.length || message.cost || message.errorDetail || message.text && (message.error || interrupted));
   const info = fromUser ? undefined : working ?? (!message.text
     ? message.error ?? (interrupted ? 'Resposta interrompida.' : undefined)
     : undefined);
+  const reach = fromUser ? { back: 0, text: undefined } : undoReach(message);
   const action = fromUser ? undefined : message.action ?? pendingAssistantAction(message);
   const photos = fromUser ? message.attachments.filter(file => file.kind === 'image') : [];
 
@@ -63,16 +69,23 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
         {message.traces?.map((trace, index) => <ToolLog key={`${trace.name}:${index}`} trace={trace} />)}
         {!!message.cost && <Txt muted size={12}>{costDetails(message.cost)}</Txt>}
         {!!message.text && <ErrorLabel message={message.error} />}
+        {!!message.errorDetail && <Txt muted size={12}>Aviso técnico: {message.errorDetail}</Txt>}
         {!!message.text && interrupted && <Txt muted size={13}>Resposta interrompida.</Txt>}
       </>}
       {!!action && <AssistantActionCard action={action} calendars={calendars} disabled={disabled}
-        confirm={approval => decideAction(message, approval)} deny={() => decideAction(message, null)} viewEvent={viewEvent} review={review}
-        updateReview={next => updateReview(message.id, next)} />}
-      {/* A new card once the answer ends: what the model corrected on the way comes marked like the rest. */}
-      {!!message.batch && <AssistantBatchCard key={working ? 'preparing' : 'ready'} messageId={message.id} batch={message.batch} disabled={disabled || !!working}
+        confirm={approval => decideAction(message, approval)} deny={() => decideAction(message, null)} viewEvent={viewEvent} review={draft?.review}
+        updateReview={review => changeCard(message.id, { ...draft, review })} />}
+      {!!message.batch && <AssistantBatchCard batch={message.batch} calendars={calendars} disabled={disabled || !!working}
+        unmarked={draft?.unmarked} unmark={unmarked => changeCard(message.id, { ...draft, unmarked })}
         approve={indexes => decideBatch(message, indexes)} deny={() => decideBatch(message, null)} />}
+      {!!(reach.back || reach.text) && <View style={{ gap: 6 }}>
+        {!!reach.text && <Txt size={12} muted>{reach.text}</Txt>}
+        {!!reach.back && <Button title="Desfazer" icon="arrow-undo-outline" variant="secondary" disabled={disabled} onPress={() => undo(message)} />}
+      </View>}
       {!action && !!message.proposal && <ProposalCard proposal={message.proposal} viewEvent={viewEvent} />}
-      {!!message.cost && !working && <Txt muted size={11}>{costLine(message.cost)}</Txt>}
+      {askAgain && !working && <Button title="Tentar de novo" icon="refresh" variant="secondary" disabled={disabled} onPress={() => askAgain(message)}
+        style={{ alignSelf: 'flex-start' }} />}
+      {!!message.cost && !working && <Txt muted size={11}>{costLine(message.cost, interrupted)}</Txt>}
     </>}
     {showTime && <ModalCard title={author} icon="time-outline" close={() => setShowTime(false)}>
       <Txt muted>{DateTime.fromMillis(message.at).toFormat("dd/MM/yyyy 'às' HH:mm")}</Txt>
@@ -160,8 +173,8 @@ const failureLabels = {
 const thousands = (value: number) => String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 const effortName = (effort: string | null) => effort ? effortLabel[effort as Effort] ?? effort : 'padrão do modelo';
 /** Under each answer: what it cost, which model answered and at which reasoning level. */
-function costLine(cost: MessageCost) {
-  const price = cost.total !== null ? formatCost(cost.total) : cost.known ? `${formatCost(cost.known)} · parcial` : 'Custo indisponível';
+function costLine(cost: MessageCost, interrupted: boolean) {
+  const price = cost.total !== null ? `${formatCost(cost.total)}${interrupted ? ' · parcial' : ''}` : cost.known ? `${formatCost(cost.known)} · parcial` : 'Custo indisponível';
   return [price, shortModel(cost.model), effortName(cost.effort)].join(' · ');
 }
 /** In the details: tokens, cache, reasoning, calls and the summary of older messages. */

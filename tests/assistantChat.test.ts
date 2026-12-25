@@ -111,6 +111,15 @@ it('não propõe excluir o despertador avulso enquanto o compromisso que ficaria
   // A call refused as a whole holds the deletion too, until it comes corrected.
   expect(await propose([take({ campo: 1 }), remove])).toEqual([['sair', false], ['consulta', false]]);
   expect(await propose([take({ campo: 1 }), remove], [take()])).toEqual([['sair', true], ['consulta', true]]);
+  // The same when it is not even valid JSON, has the alarms in another form, or came through the tool of a single commitment.
+  const broken = (text: string, name = 'update_events') => ({ id: 'a', name, arguments: text });
+  for (const refused of [broken('{"items":[{"id":"consulta","alarms":[{"copyFrom":"sair","offset":60}]}'),
+    broken('{"items":[{"id":"consulta","alarms":{"copyFrom":"sair","offset":60}}]}'), broken('{"items":"[{\\"id\\":\\"consulta\\",\\"alarms\\":[{\\"copyFrom\\": \\"sair\\"}]}]"}'),
+    broken('{"targetTitle":"Consulta","alarms":[{"copyFrom":"sair","offset":60}]}', 'edit_event')]) {
+    expect((await propose([refused, remove]))?.[0]).toEqual(['sair', false]);
+    expect((await propose([refused, remove], [{ id: 'e', name: 'create_events', arguments: JSON.stringify({ items: [{ ...args, wake: true }] }) }]))?.[0]).toEqual(['sair', false]);
+    expect((await propose([refused, remove], [take()]))?.[0]).toEqual(['sair', true]);
+  }
   // With nothing left to approve and no text from the model, the answer still says so.
   const respond = vi.fn<Respond>().mockResolvedValueOnce(calling(blocked)).mockResolvedValueOnce(calling(remove));
   expect(await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(records) }))
@@ -207,10 +216,10 @@ it('lê o streaming: texto, raciocínio visível, chamadas em partes e o custo d
 
 it('recusa o streaming com erro do provedor, cortado pelo limite ou terminado antes do fim', async () => {
   await expect(readChatStream(stream(frame({ error: { code: 502, message: 'Provider disconnected' }, choices: [{ delta: { content: '' }, finish_reason: 'error' }] }))))
-    .rejects.toThrow(/falhou no meio da resposta \(Provider disconnected\)/);
+    .rejects.toMatchObject({ message: expect.stringMatching(/falhou no meio da resposta/), detail: 'Provider disconnected' });
   // Cut by size, it waits for the price that comes last and says that asking again would end the same way.
   const cut = readChatStream(stream(delta({ content: 'Parte' }, 'length') + frame({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 4, cost: 0.5 } }) + 'data: [DONE]\n\n'));
   await expect(cut).rejects.toMatchObject({ message: expect.stringMatching(/limite de tamanho/), usage: { cost: 0.5 }, repeatable: false });
-  await expect(readChatStream(stream(delta({ content: 'Parte' })))).rejects.toThrow(/antes da resposta completa/);
+  await expect(readChatStream(stream(delta({ content: 'Parte' })))).rejects.toThrow('A conexão caiu no meio da resposta. Sua mensagem está guardada.');
   await expect(readChatStream(stream('data: {"choices": [\n\n'))).rejects.toThrow(/incompleta/);
 });

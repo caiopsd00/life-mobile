@@ -160,6 +160,12 @@ const migrations: Migration[] = [
     await db.execAsync(`ALTER TABLE google_sources ADD COLUMN missing_since INTEGER;
       UPDATE google_sources SET sync_token = NULL;`);
   },
+  // 20
+  async db => {
+    // What the user is writing to the Assistant and the choices in its cards, for when Android closes the app.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_drafts (
+      profile TEXT NOT NULL, account TEXT NOT NULL, message TEXT, cards TEXT, PRIMARY KEY (profile, account));`);
+  },
 ];
 
 /** The database already went through a newer Life, and this one does not know what it would be writing over. */

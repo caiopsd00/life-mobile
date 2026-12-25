@@ -2,7 +2,8 @@ import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
 import { freeTime, searchAgenda } from '../src/assistant/agendaRead';
 import { batchSummary, batchToolOutput, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
-import { readChoice, saveChoice } from '../src/assistant/batchChoice';
+import { detailRows } from '../src/assistant/entryText';
+import { conflictAlert, conflictDays, loadBusy, proposalAlerts, proposedChange, type Proposed } from '../src/assistant/proposalAlerts';
 import { creationDefaults } from '../src/settings/creationDefaults';
 import { freshEntry, type Calendar, type Entry } from '../src/model';
 
@@ -83,10 +84,10 @@ describe('consultas do Assistente', () => {
     ] };
     const { results } = await searchAgenda({ kind: 'event', toDay: '2027-03-10' }, data, now);
     expect(results.map(item => [item.id, item.day, item.start, item.endDay ?? item.day, item.status, item.google])).toEqual([
-      ['aula', '2027-03-02', '22:00', '2027-03-02', undefined, expect.stringContaining('editor do Life')],
+      ['aula', '2027-03-02', '22:00', '2027-03-02', undefined, expect.stringContaining('edit_event')],
       ['voo', '2027-03-03', '22:30', '2027-03-04', undefined, undefined],
       ['leitura', '2027-03-05', '10:00', '2027-03-05', undefined, expect.stringContaining('só no Google Agenda')],
-      ['aula', '2027-03-09', '22:00', '2027-03-09', 'done', expect.stringContaining('editor do Life')],
+      ['aula', '2027-03-09', '22:00', '2027-03-09', 'done', expect.stringContaining('edit_event')],
     ]);
   });
 
@@ -121,7 +122,7 @@ describe('propostas em lote', () => {
       { id: 'novo-1', alarmOffset: 30, text: 'Preparar a reunião', sound: 'silent', snooze: 5, ringMinutes: 2, vibrate: false },
       { id: 'kept', alarmOffset: 15, text: 'Entrar na call', sound: 'default', rampSeconds: 45 },
     ] });
-    expect(item.changes).toContain('Despertadores: 15 min antes → 30 min antes "Preparar a reunião"; 15 min antes "Entrar na call"');
+    expect(item.changes).toContain('Despertadores: Nenhum → 30 min antes "Preparar a reunião"; 15 min antes "Entrar na call"');
     const [off] = prepareBatch('update_events', { items: [{ id: 'google', alarms: [] }] }, context({ google: item.entry! }));
     expect(off.entry?.mode).not.toBe('alarm');
   });
@@ -164,7 +165,7 @@ describe('propostas em lote', () => {
       context({ acordar: before }));
     expect(item).toMatchObject({ operation: 'edit', targetRevision: 3, entry: { title: 'Acordar', startTime: '06:00', rampSeconds: 60,
       alarmPause: { startDay: '2027-03-10', endDay: '2027-03-12' } } });
-    expect(item.changes).toEqual(expect.arrayContaining(['Hora inicial: 06:30 → 06:00', 'Aumento gradual (s): — → 60', 'Pausa: — → 2027-03-10 a 2027-03-12']));
+    expect(item.changes).toEqual(expect.arrayContaining(['Hora inicial: 06:30 → 06:00', 'Aumento gradual: Desligado → 1 min', 'Pausa: Sem pausa → Pausa de 10/03/2027 a 12/03/2027 · 3 dias']));
     expect(item.changes).toHaveLength(3);
   });
 
@@ -226,6 +227,65 @@ describe('propostas em lote', () => {
     expect(update(synced, { allDay: true }).entry).toMatchObject({ allDay: true, offsets: [1440] });
   });
 
+  it('mostra a mudança com os nomes, as datas e as durações do resto do app, e diz quando nada muda', () => {
+    const dentista = event('dentista', 'Dentista', '2027-03-02', '10:00', '11:00', { mode: 'alarm', alarmOffset: 90 });
+    const ask = (changes: Record<string, unknown>, entry = dentista) => prepareBatch('update_events', { items: [{ id: entry.id, ...changes }] }, context({ [entry.id]: entry }))[0];
+    expect(ask({ startDay: '2027-03-04', frequency: 'weekly', weekdays: [4], until: '2027-04-01', color: '#60a5fa', visibility: 'private', attendance: 'online',
+      busy: false, notificationOffsets: [0, 1440], alarmOffset: 0 }).changes).toEqual([
+      'Início: 02/03/2027 → 04/03/2027', 'Repetição: Não se repete → Toda semana: quinta, até 01/04/2027', 'Modalidade: Presencial → Online',
+      'Disponibilidade: Ocupado → Livre', 'Visibilidade: Padrão → Privado', 'Cor: Da agenda → Azul',
+      'Notificar: Sem notificação → no horário, 1 d antes', 'Despertadores: 1 h 30 min antes → no horário']);
+    expect(ask({ status: 'pending' }).problem).toBe('Nada mudaria neste compromisso.');
+    // The same alarm at the same time, ringing in another way.
+    const own = { ...dentista, alarms: [{ id: 'um', alarmOffset: 90, alarmTime: '09:00', sound: 'default' as const, vibrate: true, snooze: 10, ringMinutes: 5, rampSeconds: 45, alarmNoticeOffset: 120 }] };
+    expect(ask({ alarms: [{ offset: 90, snooze: 75, sound: 'silent' }] }, own).changes).toEqual([
+      'Despertador 1 h 30 min antes: Alerta padrão, Soneca 10 min → Sem som, Soneca 1 h 15 min']);
+  });
+
+  it('mostra nos detalhes tudo o que vai ser gravado', () => {
+    const [item] = prepareBatch('create_events', { items: [{ title: 'Oficina', startDay: '2027-03-05', startTime: '09:00', endTime: '10:00', location: 'Sala 1',
+      description: 'Levar caderno', guests: 'ana@exemplo.com, beto@exemplo.com', frequency: 'weekly', weekdays: [5], notificationOffsets: [10], wake: true, alarmOffset: 30 }] }, context());
+    expect(Object.fromEntries(detailRows(item.entry!, calendars, now))).toMatchObject({ Agenda: 'Pessoal', Local: 'Sala 1', Descrição: 'Levar caderno',
+      Participantes: 'ana@exemplo.com, beto@exemplo.com', Repetição: 'Toda semana: sexta', Notificar: '10 min antes', Status: 'Pendente',
+      Despertador: expect.stringMatching(/^30 min antes · Alerta padrão · Vibra · Soneca/) });
+  });
+
+  it('avisa no cartão o que já passou, o que não vai tocar, os participantes e o conflito de horário', async () => {
+    const alertsOf = (item: Proposed) => proposalAlerts(item, calendars, now);
+    const [past, late, off, once] = [
+      ...prepareBatch('create_events', { items: [{ title: 'Ontem', startDay: '2027-02-28', startTime: '10:00', wake: false },
+        { title: 'Logo', startDay: '2027-03-01', startTime: '09:20', wake: true, alarmOffset: 30, guests: 'ana@exemplo.com' }] }, context()),
+      ...prepareBatch('create_alarms', { items: [{ title: 'Desligado', startTime: '07:00', weekdays: [1], enabled: false }] }, context()),
+      { operation: 'edit' as const, kind: 'alarm' as const, before: alarm('velho', 'Velho', '08:00', []), entry: alarm('velho', 'Velho 2', '08:00', []) }];
+    expect(alertsOf(past)).toEqual(['Esta data já passou.']);
+    expect(alertsOf(late)).toEqual(['A hora do despertador já passou: 30 min antes.', '1 participante: fica só no Life, sem convite por e-mail.']);
+    expect(alertsOf(off)).toEqual(['Despertador desligado: não vai tocar.']);
+    expect(alertsOf(once)).toEqual(['Este horário já passou: não vai tocar.']);
+    const invited = event('google', 'Reunião', '2027-03-02', '10:00', '11:00', { calendarId: 'trabalho', googleSource: 'g1', mode: 'alarm', alarmOffset: 15,
+      googleDetails: { attendees: [{ email: 'ana@exemplo.com' }, { email: 'eu@exemplo.com', organizer: true }] } as Entry['googleDetails'] });
+    expect(alertsOf({ operation: 'edit', before: invited, entry: { ...invited, title: 'Outra', mode: 'silent' }, google: true, targetId: 'google' })).toEqual([
+      'O despertador deste compromisso deixa de tocar.', '1 participante no Google: ninguém recebe e-mail desta mudança.']);
+
+    const agenda = [event('dentista', 'Dentista', '2027-03-05', '09:30', '10:30'), event('livre', 'Livre', '2027-03-05', '09:00', '10:00', { busy: false }),
+      event('aula', 'Aula', '2027-02-05', '09:45', '10:15', { frequency: 'weekly' })];
+    const items = prepareBatch('create_events', { items: [{ title: 'Um', startDay: '2027-03-05', startTime: '09:00', endTime: '10:00' },
+      { title: 'Dois', startDay: '2027-03-05', startTime: '09:50', endTime: '09:55' }] }, context()) as Proposed[];
+    const conflicts = async (list: Proposed[], chosen: number[]) => {
+      const busy = await loadBusy(conflictDays(list, now), calendars, async () => agenda);
+      return list.map((_, index) => conflictAlert(index, list, new Set(chosen), busy, now));
+    };
+    expect(await conflicts(items, [0, 1])).toEqual(['Mesmo horário de “Dentista”, 05/03 das 09:30 às 10:30, e de mais 2.', 'Mesmo horário de “Um”, 05/03 das 09:00 às 10:00, e de mais 2.']);
+    // Left out, the other proposal takes no time; and what a chosen one moves away no longer does.
+    const moved: Proposed = { operation: 'edit', targetId: 'dentista', before: agenda[0], entry: { ...agenda[0]!, startTime: '15:00', endTime: '16:00' } };
+    expect((await conflicts([items[0]!, moved], [0]))[0]).toMatch(/“Dentista”.*mais 1/);
+    expect(await conflicts([items[0]!, moved], [0, 1])).toEqual(['Mesmo horário de “Aula”, 05/03 das 09:45 às 10:15.', undefined]);
+    // One day of a series does not meet itself; another day of it still counts.
+    const day = { ...agenda[2]!, startDay: '2027-03-05', endDay: '2027-03-05' };
+    const only = (startDay: string) => [proposedChange('edit', { ...day, startDay, endDay: startDay, startTime: '10:10', endTime: '10:20' }, { entry: agenda[2]!, detail: day }, true)];
+    expect(await conflicts(only('2027-03-05'), [0])).toEqual(['Mesmo horário de “Dentista”, 05/03 das 09:30 às 10:30.']);
+    expect(await conflicts(only('2027-03-12'), [0])).toEqual(['Mesmo horário de “Aula”, 12/03 das 09:45 às 10:15.']);
+  });
+
   it('protege eventos do Google, ids desconhecidos e repetidos', () => {
     const synced = event('google', 'Reunião', '2027-03-02', '10:00', '11:00', { calendarId: 'trabalho', googleSource: 'g1' });
     const items = prepareBatch('update_events', { items: [
@@ -235,7 +295,7 @@ describe('propostas em lote', () => {
     expect(items[1].problem).toMatch(/repetido/);
     expect(items[2].problem).toMatch(/Não encontrei/);
     const allowed = prepareBatch('update_events', { items: [{ id: 'google', status: 'done' }] }, context({ google: synced }));
-    expect(allowed[0]).toMatchObject({ operation: 'edit', changes: ['Status: — → done'] });
+    expect(allowed[0]).toMatchObject({ operation: 'edit', changes: ['Status: Pendente → Finalizado'] });
     expect(allowed[0]).not.toHaveProperty('google');
     // Notifications and Google's colors of a Google event go to Google after the approval; other colors are refused.
     const sent = prepareBatch('update_events', { items: [{ id: 'google', notificationOffsets: [15] }] }, context({ google: synced }));
@@ -247,7 +307,7 @@ describe('propostas em lote', () => {
     // Of a divided series, only the start Google knows: another one would go there as a change of date.
     const part = { ...series, icalSchedule: 'BEGIN:VEVENT\nDTSTART:20270302T100000\nRRULE:FREQ=DAILY\nEND:VEVENT', recurrenceRange: { from: +DateTime.fromISO('2027-03-08T10:00', { zone }) } };
     expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'Outro nome' }] }, context({ google: part }))[0].entry).toMatchObject({ startDay: '2027-03-02' });
-    expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: series }))[0].problem).toMatch(/editor/);
+    expect(prepareBatch('update_events', { items: [{ id: 'google', startTime: '15:00' }] }, context({ google: series }))[0].problem).toMatch(/um dia de cada vez/);
     const readOnly = { ...synced, calendarId: 'feriados' };
     expect(prepareBatch('update_events', { items: [{ id: 'google', title: 'X' }] }, context({ google: readOnly }))[0].problem).toMatch(/não recebe alterações/);
     // An invitation the organizer did not open to changes keeps its time, as in Google Agenda; notifications still change.
@@ -262,13 +322,6 @@ describe('propostas em lote', () => {
     expect(prepareBatch('update_events', { items: [{ id: 'google', color: '#cae211' }] }, context({ google: synced }))[0].problem)
       .toMatch(/cores do Google Agenda/);
     expect(prepareBatch('delete_records', { ids: ['google'] }, context({ google: synced }))[0].problem).toMatch(/Google Agenda/);
-  });
-
-  it('lembra o que foi desmarcado em cada proposta quando o cartão volta à tela', () => {
-    expect([...readChoice(1, [0, 2, 3])]).toEqual([0, 2, 3]);
-    saveChoice(1, [0, 2, 3], new Set([0, 3]));
-    expect([...readChoice(1, [0, 2, 3])]).toEqual([0, 3]);
-    expect([...readChoice(2, [0, 1])]).toEqual([0, 1]);
   });
 
   it('recusa entradas fora do formato antes de preparar qualquer item', () => {

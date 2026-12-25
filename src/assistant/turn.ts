@@ -1,7 +1,8 @@
 import { updateChatReply } from '../storage';
 import { errorMessage } from '../shared/text';
 import { requestChat } from './request';
-import { type AssistantMessage, type ChatMessage, type ChatScope, photoCount } from './history';
+import { type AssistantMessage, type ChatMessage, type ChatScope, joinCosts, photoCount } from './history';
+import { AnswerError } from './stream';
 
 /** A connection with no sign of life for this long is dropped; a long answer that keeps streaming is never cut. */
 const silentLimit = 180_000;
@@ -27,8 +28,10 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
   const listen = (ms = silentLimit) => { clearTimeout(silence); silence = setTimeout(() => { gaveUp = !job.signal.aborted; job.abort(); }, ms); };
   /** Back to the last saved step: what had arrived after it will come again. */
   const drop = (stage: string) => { clearFrame(); text = ''; show.reply(reply); show.stage(stage); };
+  /** Asked again, the answer keeps what the tries before it cost. */
+  const add = (update: Partial<AssistantMessage>) => { reply = { ...reply, ...update, ...(update.cost ? { cost: joinCosts(pending.cost, update.cost) } : {}) }; };
   const save = async (update: Partial<AssistantMessage>) => {
-    reply = { ...reply, ...update };
+    add(update);
     await updateChatReply(scope, reply);
   };
   const checkStopped = () => { if (job.signal.aborted) throw new Error('Envio interrompido.'); };
@@ -41,7 +44,7 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
       if (progress.stage === 'step') { drop('Analisando os resultados…'); return; }
       show.stage(progress.stage === 'tool' ? progress.label ?? 'Preparando a proposta…' : progress.stage === 'reasoning' ? 'Pensando…' : 'Respondendo…');
       if (progress.update) {
-        reply = { ...reply, ...progress.update };
+        add(progress.update);
         reasoning = '';
         show.reply(reply);
       }
@@ -60,7 +63,8 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
     clearFrame();
     await save({ status: 'error', error: gaveUp ? 'O modelo ficou 3 minutos sem mandar nada e a resposta foi encerrada. Tente de novo.'
       : job.signal.aborted ? 'Resposta interrompida. Você pode continuar a conversa.'
-      : errorMessage(error, 'Não foi possível concluir esta ação.') });
+      : errorMessage(error, 'Não foi possível concluir esta ação.'),
+    ...(!job.signal.aborted && error instanceof AnswerError && error.detail ? { errorDetail: error.detail } : {}) });
   } finally {
     clearTimeout(silence);
   }

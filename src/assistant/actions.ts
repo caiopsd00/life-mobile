@@ -2,8 +2,8 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import {
   attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, freshEntry, isTime, maxAlarmAdvance, maxNotificationAdvance,
-  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, onClock, sameDays, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
-  type Calendar, type Entry, type EventAlarm,
+  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, occurrenceStatusKey, onClock, sameDays, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
+  type Calendar, type Entry, type EventAlarm, type Occurrence,
 } from '../model';
 import { saveAlarmEdits } from '../alarms/alarmEdits';
 import { isWorkspaceAccount } from '../googleCalendar/create';
@@ -11,7 +11,10 @@ import { civil, dayDiff } from '../model/dates';
 import { guestEmails, isGuestEmail } from '../model/guests';
 import { occurrenceDraft, partStart, recurringOccurrence, type RecurringScope } from '../model/recurringEvents';
 import { searchKey } from '../shared/text';
+import { dayText } from './entryText';
 import { day, optional } from './fields';
+import { sendsToGoogle, withGoogleDayNotices } from './googleRules';
+import type { RecordChange } from './undo';
 
 const clock = z.string().refine(isTime, 'Informe um horário válido em HH:mm.');
 const title = z.string().trim().min(1).max(140);
@@ -99,12 +102,18 @@ export type Selector = z.infer<typeof selectorObject>;
 export type Category = 'event' | 'alarm';
 export type Operation = 'create' | 'edit' | 'delete' | 'view';
 export type ActionSpec = { kind: Category; operation: Operation; selector: Selector; changes?: Fields; scope?: RecurringScope; entry?: Entry };
-export type ActionResult = { message: string; entries?: Entry[]; hasMore?: boolean };
-export type AssistantAction = ActionSpec & { state: 'pending' | 'confirmed' | 'denied'; result?: ActionResult };
+export type ActionResult = { message: string; entries?: Entry[]; hasMore?: boolean; toGoogle?: boolean };
+export type AssistantAction = ActionSpec & { state: 'pending' | 'confirmed' | 'denied' | 'undone'; result?: ActionResult;
+  /** What the approval changed, while it can be undone. */
+  undo?: RecordChange[] };
 export type Target = { entry: Entry; detail: Entry; revision: number; occurrenceDay?: string; occurrenceKey?: string; day: string; time: string; calendar?: string };
 export type ProposalEdit = { entry: Entry; keepImportedRepeat: boolean };
+/** A proposal as the user left it in the editor, for the record and the occurrences it was made for. */
+export type DraftReview = { target: string; edit: ProposalEdit; targetId?: string; scope?: RecurringScope };
 export type Approval = { calendarId?: string; targetId?: string; targetRevision?: number; parentRevision?: number;
-  scope?: RecurringScope; occurrenceDay?: string; occurrenceKey?: string; editSnapshot?: string; edited?: ProposalEdit };
+  scope?: RecurringScope; occurrenceDay?: string; occurrenceKey?: string; editSnapshot?: string; edited?: ProposalEdit;
+  /** Whether Google e-mails the guests about it. */
+  notify?: boolean };
 
 export class ActionValidation extends Error {
   readonly missing: string[];
@@ -128,7 +137,7 @@ export const operationLabel = { create: 'Criar', edit: 'Editar', delete: 'Exclui
 
 export function presentSelection(selector: Selector) {
   return [selector.targetTitle, selector.targetDay && (selector.throughDay && selector.throughDay !== selector.targetDay
-    ? `${selector.targetDay} a ${selector.throughDay}` : selector.targetDay), selector.targetTime, selector.targetCalendar].filter(Boolean).join(' · ');
+    ? `${dayText(selector.targetDay)} a ${dayText(selector.throughDay)}` : dayText(selector.targetDay)), selector.targetTime, selector.targetCalendar].filter(Boolean).join(' · ');
 }
 
 function subset<T extends z.ZodRawShape>(shape: T, input: Record<string, unknown>) {
@@ -321,11 +330,20 @@ export function targetOccurrences(entry: Entry, selector: Selector): { day: stri
 export const proposedOccurrence = (series: Entry, { occurrenceDay, occurrenceKey }: Approval) =>
   occurrenceDay ? recurringOccurrence(series, occurrenceDay, occurrenceKey) : partStart(series);
 
+/** The status of one day, out of the ones its series keeps by day: alone, the day has its own. */
+function ownStatus({ status, occurrenceStatuses }: Entry, occurrence: Occurrence): Pick<Entry, 'status' | 'occurrenceStatuses'> {
+  const { [occurrenceStatusKey(occurrence) ?? '']: marked, ...others } = occurrenceStatuses ?? {};
+  return marked ? { status: marked, occurrenceStatuses: others } : { status, occurrenceStatuses };
+}
+
 export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | undefined, approval: Approval, now: DateTime, calendar?: Calendar) {
   const changes = action.changes ?? {};
   if (action.kind === 'alarm') return patchAlarm(target, changes, now);
   const occurrence = parent ? undefined : proposedOccurrence(target, approval);
-  return patchOpened(target, occurrenceDraft(target, occurrence, parent), changes, now, calendar, approval.scope === 'this');
+  const drawn = occurrenceDraft(target, occurrence, parent);
+  const opened = occurrence && approval.scope === 'this' ? { ...drawn, ...ownStatus(target, occurrence) } : drawn;
+  const next = patchOpened(target, opened, changes, now, calendar, approval.scope === 'this');
+  return target.googleSource && sendsToGoogle(calendar) && (!opened.allDay || changes.notificationOffsets != null) ? withGoogleDayNotices(next, calendar) : next;
 }
 
 /**

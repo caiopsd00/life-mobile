@@ -171,7 +171,9 @@ it('manda todo o histórico desde o último resumo, soma o custo e separa o hist
   const spent = await storage.chatCost(scope);
   expect(spent.total).toBeCloseTo(0.003);
   expect(spent.unknown).toBe(1);
-  expect(await storage.chatCost(other)).toEqual({ total: 0, unknown: 0 });
+  // Interrupted before it said anything, its price is not known; still being written, it is only to come.
+  expect(await storage.chatCost(other)).toEqual({ total: 0, unknown: 1 });
+  expect(await storage.chatCost(other, (await storage.readChatPage(other)).messages[0].id)).toEqual({ total: 0, unknown: 0 });
   await storage.clearAssistantChat(scope);
   expect(await storage.chatCost(scope)).toEqual({ total: 0, unknown: 0 });
   expect((await storage.readChatPage(scope)).messages).toEqual([]);

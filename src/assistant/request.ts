@@ -2,6 +2,7 @@ import { fetch } from 'expo/fetch';
 import { DateTime } from 'luxon';
 import { randomUUID } from 'expo-crypto';
 import { creationDefaults } from '../settings/creationDefaults';
+import { errorMessage } from '../shared/text';
 import {
   chatContext, loadAssistantRecords, loadDisplaySettings, loadEntriesBetween, loadOverview, loadStandaloneAlarms, saveChatMemory,
 } from '../storage';
@@ -20,24 +21,29 @@ import { readApiKey } from './keys';
 import { shortModel } from './models';
 import { openRouterUrl } from './openrouter';
 import { readSettings, type ModelChoice } from './settings';
-import { InterruptedAnswer, readChatStream } from './stream';
+import { AnswerError, InterruptedAnswer, readChatStream, savedMessage } from './stream';
 
-class ResponseError extends Error {
-  constructor(message: string, readonly status = 0) { super(message); }
+class ResponseError extends AnswerError {
+  readonly status: number;
+  constructor(status: number, message: string, detail?: string) {
+    super(message, detail);
+    this.status = status;
+  }
 }
 
 async function responseError(response: Response, model: string, zdr: boolean) {
   const payload = await response.json().catch(() => undefined) as { error?: { message?: unknown } } | undefined;
-  const detail = typeof payload?.error?.message === 'string' && payload.error.message ? payload.error.message : '';
+  const { status } = response;
   const name = shortModel(model);
-  const message = response.status === 401 ? 'O OpenRouter recusou a chave. Confira a chave nas configurações do Assistente.'
-    : response.status === 402 ? 'Acabaram os créditos do OpenRouter ou o limite desta chave. Adicione créditos ou aumente o limite da chave no site.'
-    : response.status === 403 ? `O provedor bloqueou este pedido pela moderação${detail ? `: ${detail}` : '.'}`
-    : response.status === 404 ? `Nenhum provedor atende o ${name}${zdr ? ' com retenção zero (ZDR)' : ''} agora. Escolha outro modelo${zdr ? ' ou desligue a exigência de ZDR' : ''}.`
-    : response.status === 429 ? 'O OpenRouter ou o provedor limitou o uso agora. Tente de novo em instantes.'
-    : response.status === 400 ? `O ${name} recusou o formato do pedido${detail ? `: ${detail}` : '.'}`
-    : 'Não foi possível concluir a resposta pelo OpenRouter.';
-  return new ResponseError(message, response.status);
+  const message = status === 401 ? 'O OpenRouter recusou a chave. Confira a chave nas configurações do Assistente.'
+    : status === 402 ? 'Acabaram os créditos do OpenRouter ou o limite desta chave. Adicione créditos ou aumente o limite da chave no site.'
+    : status === 403 ? `O provedor do ${name} bloqueou este pedido. Escreva de outro jeito ou escolha outro modelo.`
+    : status === 404 ? `Nenhum provedor atende o ${name}${zdr ? ' com retenção zero (ZDR)' : ''} agora. Escolha outro modelo${zdr ? ' ou desligue a exigência de ZDR' : ''}.`
+    : status === 413 ? `Os anexos ficaram grandes demais para o ${name}. Envie menos fotos ou arquivos de cada vez.`
+    : status === 429 ? 'O OpenRouter ou o provedor limitou o uso agora. Tente de novo em instantes.'
+    : status === 400 ? `O ${name} não aceitou este pedido. Tente de novo ou escolha outro modelo.`
+    : `O OpenRouter está com problemas agora. ${savedMessage} Tente de novo em instantes.`;
+  return new ResponseError(status, message, typeof payload?.error?.message === 'string' ? payload.error.message : undefined);
 }
 
 /** The request as OpenRouter takes it: the chosen model and level, the zero-retention requirement and the cache marker. */
@@ -54,7 +60,7 @@ function requestBody(choice: ModelChoice, zdr: boolean, request: Request) {
 }
 
 /** Android's words for a connection that never opened: the request did not go out, so it cost nothing. */
-const neverSent = (error: unknown) => /unable to resolve host|failed to connect/i.test(String(error));
+const neverSent = (error: unknown) => /unable to resolve host|failed to connect|network is unreachable/i.test(String(error));
 
 /** What happens to a request on the way: a second try, anything that arrives, and what an answer spent without finishing. */
 type Watch = { retry: () => void; data: () => void; wasted: (usage?: Usage) => void };
@@ -68,10 +74,11 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
     }).catch((error: unknown) => {
       // Stopped or dropped before the first sign of life: the provider may have charged it.
       if (!neverSent(error)) watch.wasted();
-      throw error;
+      if (signal.aborted) throw error;
+      throw new AnswerError(`Sem conexão. ${savedMessage}`, errorMessage(error, String(error)));
     });
     if (!response.ok) throw await responseError(response, choice.id, zdr);
-    if (!response.body) throw new Error('O OpenRouter não retornou o fluxo da resposta.');
+    if (!response.body) throw new AnswerError(`O OpenRouter não respondeu. ${savedMessage}`);
     watch.data();
     try { return await readChatStream(response.body, onDelta, watch.data); }
     catch (error) {
@@ -143,8 +150,13 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
   onProgress: (event: ChatProgress) => void, saveTrace: (message: Partial<AssistantMessage>) => Promise<void>, onData: () => void = () => undefined) {
   const [key, settings] = await Promise.all([readApiKey(scope.profile), readSettings(scope.profile)]);
   if (!key) throw new Error('Cadastre a chave do OpenRouter nas configurações do Assistente.');
-  const watch = { retry: () => onProgress({ stage: 'retry' }), data: onData };
   const meter: Meter = { model: settings.chat.id, effort: settings.chat.effort, calls: [] };
+  /** What was paid until here goes to the record at once: the app can close before the answer ends. */
+  const saveCost = async () => {
+    const cost = turnCost(meter);
+    if (cost) await saveTrace({ cost });
+  };
+  const watch = { retry: () => { void saveCost().catch(() => undefined); onProgress({ stage: 'retry' }); }, data: onData };
   const respond = responder(settings.chat, key, settings.zdr, signal, { ...watch, wasted: usage => meter.calls.push(usage) });
   /** The summary's price adds up every try; one without a price leaves it unknown. */
   const paySummary = (usage: Usage | undefined, failed: boolean) => {
@@ -157,6 +169,7 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
   const summarize: Respond = async request => {
     const step = await askSummary(request);
     paySummary(step.usage, !step.text);
+    await saveCost();
     return step;
   };
   const context = await chatContext(scope, userMessageId);
@@ -182,9 +195,8 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
     return await answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress, meter,
       saveTrace, agenda: agendaTools });
   } catch (error) {
-    // Stopped, refused or broken on the way: what was paid until here goes to the record.
-    const cost = turnCost(meter);
-    if (cost) await saveTrace({ cost });
+    // Stopped, refused or broken on the way.
+    await saveCost();
     throw error;
   }
 }

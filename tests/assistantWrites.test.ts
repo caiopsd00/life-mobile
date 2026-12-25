@@ -17,6 +17,9 @@ import { creationDefaults } from '../src/settings/creationDefaults';
 
 vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
 vi.mock('expo-file-system', () => import('../server/phone/files'));
+/** The files a cleaning would keep, as asked when the conversation opens. */
+const kept = vi.hoisted(() => ({ files: [] as string[] }));
+vi.mock('../src/assistant/attachments', () => ({ removeLostAttachments: async (inUse: () => Promise<Set<string>>) => { kept.files = [...await inUse()].sort(); } }));
 
 const zone = 'America/Sao_Paulo';
 const scope = { profile: 'teste', account: 'openrouter' };
@@ -25,17 +28,17 @@ const folders: string[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2027-03-01T06:00:00-03:00') }); });
 afterEach(() => { vi.useRealTimers(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
 
-async function life() {
+/** Opens the Life, new or, as after Android closed it, on what `folder` already has. */
+async function life(folder = mkdtempSync(join(tmpdir(), 'life-assistente-'))) {
   vi.resetModules();
-  const folder = mkdtempSync(join(tmpdir(), 'life-assistente-'));
-  folders.push(folder);
+  if (!folders.includes(folder)) folders.push(folder);
   (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(folder);
   const storage = await import('../src/storage');
   await storage.saveCalendar(local);
   let made = 0;
   const records = async (...ids: string[]) => storage.loadAssistantRecords(ids);
   return {
-    storage, records,
+    storage, records, folder,
     /** The proposals the model asks for, as the chat prepares them. */
     async prepare(...asks: [BatchTool, Record<string, unknown>][]) {
       const { calendars } = await storage.loadOverview();
@@ -45,7 +48,7 @@ async function life() {
       const items = asks.flatMap(([tool, input]) => prepareBatch(tool, input, context));
       const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
       await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'complete', text: 'Proposta', batch: { state: 'pending', items } });
-      return { items, async approve(indexes = items.map((_, index) => index)) {
+      return { items, id: pending.id, async approve(indexes = items.map((_, index) => index)) {
         const { batch } = await storage.resolveAssistantBatch(scope, pending.id, indexes) as unknown as { batch: { items: BatchItem[] } };
         return batch.items.map(item => item.outcome);
       } };
@@ -104,7 +107,7 @@ it.each(['no lote', 'na proposta de um compromisso'])('muda a parte nova de uma 
   const changes = { startDay: '2027-03-15', frequency: 'weekly', weekdays: [1, 3] } as const;
   if (way === 'no lote') {
     const { items, approve } = await prepare(['update_events', { items: [{ id: 'nova', ...changes }] }]);
-    expect(items[0]!.changes).toContain('Início: 2027-03-08 → 2027-03-15');
+    expect(items[0]!.changes).toContain('Início: 08/03/2027 → 15/03/2027');
     expect(await approve()).toMatchObject([{ state: 'applied' }]);
   } else expect(await approveProposal(storage, 'all', { targetTitle: 'Nova', ...changes })).toMatchObject({ startDay: '2027-03-15' });
   expect((await agenda()).slice(6)).toEqual(['07/03 07:00', '15/03 07:00', '17/03 07:00', '22/03 07:00']);
@@ -192,6 +195,148 @@ it('guarda o que já se sabe do custo quando falta o preço de uma chamada', asy
   expect(await storage.chatCost(scope)).toEqual({ total: 0.9, unknown: 1 });
   await storage.clearAssistantChat(scope);
   expect(await storage.assistantCostRecord(scope)).toMatchObject([{ total: 0.9 }]);
+});
+
+it('pergunta de novo a mesma mensagem, sem duplicar nada, e guarda o que já foi pago', async () => {
+  const { storage } = await life();
+  const { sent, pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+  // The app closed in the middle: what is known of the cost stays, marked as incomplete.
+  const cost = { model: 'm', effort: null, steps: 1, usage: { ...emptyUsage, cost: 0.2 }, total: 0.2 };
+  await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'pending', text: '', cost });
+  expect(await storage.chatCost(scope)).toEqual({ total: 0.2, unknown: 1 });
+  expect(await storage.assistantCostRecord(scope)).toMatchObject([{ total: 0.2, partial: 1 }]);
+  await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'error', text: '', error: 'Sem conexão.', cost });
+  vi.setSystemTime(new Date('2027-03-01T09:00:00-03:00'));
+  const again = await storage.restartChatTurn(scope, pending.id);
+  expect(again).toMatchObject({ sent, pending: { id: pending.id, status: 'pending', text: '', cost } });
+  expect((await storage.readChatPage(scope)).messages).toEqual([again.pending, sent]);
+  // A proposal already decided is never made again.
+  await storage.updateChatReply(scope, { ...again.pending, status: 'error', batch: { state: 'pending', items: [] } });
+  await storage.resolveAssistantBatch(scope, pending.id, null);
+  await expect(storage.restartChatTurn(scope, pending.id)).rejects.toThrow(/já foi respondida/);
+});
+
+it('traz de volta, depois de o Android fechar o app, o texto, as fotos e o que foi desmarcado, e a mensagem enviada sai do rascunho', async () => {
+  const photo = { kind: 'image' as const, key: 'foto.jpg', name: 'foto.jpg', mime: 'image/jpeg', size: 10 };
+  const first = await life();
+  let drafts = await import('../src/assistant/chatDraft');
+  await drafts.openDraft(scope);
+  void drafts.changeDraft(scope, draft => ({ ...draft, text: 'Marca a con' }));
+  void drafts.changeDraft(scope, draft => ({ ...draft, cards: { 7: { unmarked: [1] } } }));
+  await drafts.changeDraft(scope, draft => ({ ...draft, text: 'Marca a consulta', attachments: [photo] }));
+
+  const { storage } = await life(first.folder);
+  drafts = await import('../src/assistant/chatDraft');
+  await drafts.openDraft(scope);
+  expect(kept.files).toEqual(['foto.jpg']);
+  expect(drafts.chatDraft(scope)).toEqual({ text: 'Marca a consulta', attachments: [photo], cards: { 7: { unmarked: [1] } } });
+  await storage.startChatTurn(scope, { role: 'user', text: 'Marca a consulta', attachments: [photo] });
+  expect(await storage.readChatDraft(scope)).toEqual({ text: '', attachments: [], cards: { 7: { unmarked: [1] } } });
+  await storage.clearAssistantChat(scope);
+  expect((await storage.readChatDraft(scope)).cards).toEqual({});
+});
+
+it('segue com a resposta fora da tela e marca a que terminou sem ele ver', async () => {
+  const { storage } = await life();
+  const { liveAnswer, currentMessage, runAnswer, watchAnswers } = await import('../src/assistant/liveAnswers');
+  const turn = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
+  const leave = watchAnswers(scope.profile);
+  let finish = () => {};
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  let stopped = false;
+  const running = runAnswer(scope, turn, async (_scope, { pending }, job, show) => {
+    show.stage('Respondendo…');
+    show.reply({ ...pending, text: 'Mar' });
+    await waiting;
+    stopped = job.signal.aborted;
+    show.reply({ ...pending, status: 'complete', text: 'Marquei.' });
+  });
+  leave();
+  expect(liveAnswer(scope.profile)).toMatchObject({ running: { stage: 'Respondendo…' } });
+  expect(currentMessage(turn.pending, liveAnswer(scope.profile))).toMatchObject({ status: 'pending', text: 'Mar' });
+  finish();
+  await running;
+  expect(stopped).toBe(false);
+  expect(liveAnswer(scope.profile)).toMatchObject({ running: undefined, unseen: true });
+  // A page read before the end shows it finished; what was decided after it stays.
+  expect(currentMessage(turn.pending, liveAnswer(scope.profile))).toMatchObject({ status: 'complete', text: 'Marquei.' });
+  const decided = { ...turn.pending, status: 'complete' as const, text: 'Marquei.', batch: { state: 'confirmed' as const, items: [] } };
+  expect(currentMessage(decided, liveAnswer(scope.profile))).toBe(decided);
+  // The next answer does not take this one off the open conversation.
+  const next = await storage.startChatTurn(scope, { role: 'user', text: 'Outro', attachments: [] });
+  await runAnswer(scope, next, async (_scope, { pending }, _job, show) => { show.reply({ ...pending, status: 'complete', text: 'Pronto.' }); });
+  expect([next.pending, turn.pending].map(message => currentMessage(message, liveAnswer(scope.profile)))).toMatchObject([{ text: 'Pronto.' }, { text: 'Marquei.' }]);
+  watchAnswers(scope.profile);
+  expect(liveAnswer(scope.profile).unseen).toBe(false);
+});
+
+it('desfaz o que foi aprovado e devolve o estado exato, sem mexer no que mudou depois', async () => {
+  const { storage, prepare, records } = await life();
+  const bell = { id: 'sino', alarmOffset: 45, alarmTime: '09:00', sound: 'silent' as const, vibrate: false, snooze: 7, text: 'Sair', alarmGroup: 'Rua', alarmSkipDay: '2027-03-08' };
+  const before = [
+    event('aula', '2027-03-08', '10:00', '11:00', { frequency: 'weekly', recurrenceRange: { excluded: ['2027-03-15'] }, mode: 'alarm', alarms: [bell] }),
+    event('extra', '2027-03-16', '15:00', '16:00', { icalParentId: 'aula', recurrenceId: '2027-03-15' }),
+    event('dentista', '2027-03-09', '08:00', '09:00', { mode: 'alarm', alarms: [bell] }), alarm('avulso', '2027-03-09', '07:00'), event('livre', '2027-03-10', '08:00', '09:00')];
+  for (const entry of before) await storage.saveEntry(entry);
+  const { id, approve } = await prepare(
+    ['create_events', { items: [{ title: 'Nova', startDay: '2027-03-11', startTime: '10:00' }] }],
+    ['update_events', { items: [{ id: 'aula', startDay: '2027-03-10', startTime: '18:00' }, { id: 'dentista', alarms: [{ offset: 10, copyFrom: 'avulso' }] }, { id: 'livre', title: 'Ocupado' }] }],
+    ['delete_records', { ids: ['avulso'] }]);
+  expect((await approve()).map(outcome => outcome?.state)).toEqual(Array(5).fill('applied'));
+  // Changed again after the approval, this one is left as it is.
+  const later = { ...(await records('livre')).get('livre')!.entry, location: 'Sala 2' };
+  await storage.saveEntry(later);
+  expect(await storage.undoApproval(scope, id)).toMatchObject({ batch: { result: expect.stringMatching(/^Desfeito\..*1 item mudou depois da aprovação e ficou como está\.$/),
+    items: [{ outcome: { state: 'undone' } }, { outcome: { state: 'undone' } }, { outcome: { state: 'undone' } }, { outcome: { state: 'applied', kept: true } }, { outcome: { state: 'undone' } }] } });
+  const now = await records(...before.map(entry => entry.id), 'novo-1');
+  expect([...now.values()].map(({ entry }) => entry).sort((a, b) => a.id.localeCompare(b.id)))
+    .toEqual([...before.slice(0, 4), later].sort((a, b) => a.id.localeCompare(b.id)));
+  await expect(storage.undoApproval(scope, id)).rejects.toThrow(/Não há mais o que desfazer/);
+});
+
+it.each(['this', 'following', 'all'] as const)('desfaz a mudança de parte de uma série feita pelo cartão de um registro: %s', async reach => {
+  const { storage, records, agenda } = await life();
+  const { tookOver, takeMovedSeries } = await import('../src/shared/takenOver');
+  const weekly = event('aula', '2027-03-01', '10:00', '11:00', { frequency: 'weekly' });
+  await storage.saveEntry(weekly);
+  const shown = await agenda();
+  await approveProposal(storage, reach, { targetTitle: 'aula', targetDay: '2027-03-08', startTime: '18:00' });
+  expect(await agenda()).not.toEqual(shown);
+  const [{ id }] = (await storage.readChatPage(scope)).messages;
+  const undone = await storage.undoApproval(scope, id);
+  expect(undone).toMatchObject({ action: { state: 'undone', result: { message: 'Desfeito. Voltou a como estava antes da aprovação.' } } });
+  expect(undone).not.toHaveProperty('action.undo');
+  expect((await records('aula')).get('aula')!.entry).toEqual(weekly);
+  expect(await agenda()).toEqual(shown);
+  // The ring that waits for the part that no longer exists goes back to the series.
+  expect(tookOver('aula', `mudado-${id}`)).toBe(reach !== 'all');
+  expect(takeMovedSeries().size).toBe(0);
+});
+
+it('troca o status de um dia que a série já tinha marcado, sem mexer no dos outros', async () => {
+  const { storage, records } = await life();
+  const marks = { '2027-03-08': 'inProgress' as const, '2027-03-15': 'done' as const };
+  await storage.saveEntry(event('aula', '2027-03-01', '10:00', '11:00', { frequency: 'weekly', occurrenceStatuses: marks }));
+  expect(await approveProposal(storage, 'this', { targetTitle: 'aula', targetDay: '2027-03-08', status: 'done' })).toMatchObject({ status: 'done' });
+  const [{ id }] = (await storage.readChatPage(scope)).messages;
+  expect((await records(`mudado-${id}`)).get(`mudado-${id}`)!.entry.status).toBe('done');
+  expect((await records('aula')).get('aula')!.entry.occurrenceStatuses).toMatchObject({ '2027-03-15': 'done' });
+});
+
+it('devolve na hora a soneca do item que não foi gravado, e no Desfazer a dos que voltaram', async () => {
+  const { storage, prepare } = await life();
+  const { bringRingsBack, editsOf, keepingRings } = await import('../src/assistant/undo');
+  for (const id of ['fica', 'muda', 'sai']) await storage.saveEntry(alarm(id, '2027-03-09', '07:00'));
+  const { id, items } = await prepare(['update_alarms', { items: [{ id: 'fica', startTime: '08:00' }, { id: 'muda', startTime: '08:00' }] }], ['delete_records', { ids: ['sai'] }]);
+  await storage.saveEntry({ ...alarm('fica', '2027-03-09', '07:00'), title: 'Outro nome' });
+  const back: string[] = [];
+  const editing = vi.fn(async ([{ before }]: { before: Entry }[], edit: (wake: () => Promise<void>) => Promise<void>) => { await edit(async () => undefined); return async () => { back.push(before.id); }; });
+  const edits = editsOf({ batch: { state: 'pending', items } }, [0, 1, 2]);
+  const approved = await keepingRings(edits, editing, () => storage.resolveAssistantBatch(scope, id, [0, 1, 2]));
+  expect(approved).toMatchObject({ batch: { items: [{ outcome: { state: 'failed' } }, { outcome: { state: 'applied' } }, { outcome: { state: 'applied' } }] } });
+  expect(back).toEqual(['fica']);
+  await bringRingsBack(await storage.undoApproval(scope, id));
+  expect(back.sort()).toEqual(['fica', 'muda', 'sai']);
 });
 
 it('liga o despertador de uma série do Google também no dia que o Google guarda à parte', async () => {

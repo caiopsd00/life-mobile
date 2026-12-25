@@ -35,6 +35,7 @@ import { alarmActions } from './alarms/alarmActions';
 import { willRing } from './alarms/alarmEdits';
 import { quickAlarm } from './alarms/quickAlarm';
 import { waitLabel } from './alarms/alarmLabels';
+import { useUnseenAnswer } from './assistant/liveAnswers';
 import { calendarDefaults, creationDefaults, newCommitment } from './settings/creationDefaults';
 import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme, type IconName } from './ui';
 import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
@@ -389,6 +390,7 @@ function Workspace({ account, accountChanged, leave }: {
   };
 
   const assistantVisible = page === 'assistant' && !covered;
+  const answerUnseen = useUnseenAnswer(account.id);
   const assistantKeyboard = useKeyboardVisible(assistantVisible);
   const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
   const heading = review.session ? reviewTitles[review.session.screen] : !editor ? page === 'airDomo' ? panelAreas[airDomoArea].name : nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
@@ -524,7 +526,7 @@ function Workspace({ account, accountChanged, leave }: {
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
             open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} />}
-          {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars}
+          {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars} editingRings={alarmListActions.editingRings}
             eventSaved={async () => {
               void plan.send(await readLocal());
               // Commitments the assistant saved in a Google agenda wait in the outbox.
@@ -546,9 +548,12 @@ function Workspace({ account, accountChanged, leave }: {
         {!assistantKeyboard && <View accessibilityRole="tablist"
           style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           {primary.map(p => <Pressable key={p} accessibilityRole="tab" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
+            accessibilityLabel={p === 'assistant' && answerUnseen ? `${nav[p].short}, há uma resposta nova` : nav[p].short}
             android_ripple={{ color: t.tint, borderless: true, radius: 36 }}
             style={{ flex: 1, minHeight: 57, paddingVertical: 5, gap: 3, justifyContent: 'center', alignItems: 'center' }}>
-            <View style={{ minWidth: 56, alignItems: 'center', paddingVertical: 3, borderRadius: 14, backgroundColor: page === p ? t.tint : 'transparent' }}><Icon name={nav[p].icon} size={22} color={page === p ? t.accent : t.muted} /></View>
+            <View style={{ minWidth: 56, alignItems: 'center', paddingVertical: 3, borderRadius: 14, backgroundColor: page === p ? t.tint : 'transparent' }}><Icon name={nav[p].icon} size={22} color={page === p ? t.accent : t.muted} />
+              {p === 'assistant' && answerUnseen && <View style={{ position: 'absolute', top: 1, right: 12, width: 11, height: 11, borderRadius: 6,
+                backgroundColor: t.accent, borderWidth: 2, borderColor: t.surface }} />}</View>
             <Txt size={11} bold={page === p} color={page === p ? t.accent : t.muted}>{nav[p].short}</Txt>
           </Pressable>)}
         </View>}

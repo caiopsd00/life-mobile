@@ -124,7 +124,7 @@ it('repete uma vez quando o streaming cai ou o servidor falha, com a mesma requi
   expect(bodies()[0]).toEqual(bodies()[1]);
   mocks.fetch.mockReset();
   mocks.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockRejectedValueOnce(new Error('Segunda falha'));
-  await expect(request()).rejects.toThrow('Segunda falha');
+  await expect(request()).rejects.toMatchObject({ message: 'Sem conexão. Sua mensagem está guardada.', detail: 'Segunda falha' });
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
 });
 
@@ -240,6 +240,32 @@ it('espera enquanto chega qualquer coisa, mesmo só a proposta sendo escrita, e 
     mocks.fetch.mockImplementationOnce(slowly(writing, 10));
     expect(await turn(12, job)).toMatchObject({ status: 'error', error: expect.stringMatching(/^Resposta interrompida/), cost: { total: null } });
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it('grava o que cada etapa custou assim que ela termina, antes da próxima, e soma o que as tentativas anteriores gastaram', async () => {
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+  try {
+    const recorded = () => mocks.save.mock.calls.at(-1)?.[1].cost;
+    const before: unknown[] = [];
+    const noting = (response: () => Response) => async () => { before.push(recorded()); return response(); };
+    mocks.context.mockResolvedValue({ recent: [...long, input], memory: { summary: '', through: 0 } });
+    mocks.fetch.mockImplementationOnce(noting(() => answer('Resumo', 0.4))).mockImplementationOnce(noting(() => toolCall('search', '{}')))
+      .mockImplementationOnce(noting(() => new Response(delta({ content: 'Parte' })))).mockImplementationOnce(noting(() => answer('Pronto', 0.1)));
+    const pending = { role: 'assistant' as const, text: '', status: 'pending' as const, id: 5, at: 1 };
+    await answerTurn(scope, { sent: input, pending }, new AbortController(), { reply: vi.fn(), stage: vi.fn() });
+    expect(before).toMatchObject([undefined, { total: 0.4 }, { total: 0.402 }, { total: null, known: 0.402, steps: 2 }]);
+    const first = recorded();
+    // Asked again without internet, and then with it.
+    const offline = new Error('fetch failed: Unable to resolve host "openrouter.ai"');
+    mocks.context.mockResolvedValue({ recent: [input], memory: { summary: '', through: 0 } });
+    mocks.fetch.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline);
+    await answerTurn(scope, { sent: input, pending: { ...pending, cost: first } }, new AbortController(), { reply: vi.fn(), stage: vi.fn() });
+    expect(mocks.save.mock.calls.at(-1)![1]).toMatchObject({ status: 'error', error: 'Sem conexão. Sua mensagem está guardada.', errorDetail: offline.message, cost: first });
+    mocks.fetch.mockResolvedValueOnce(answer('Resposta', 0.25));
+    await answerTurn(scope, { sent: input, pending: { ...pending, cost: { ...first, total: 0.5, known: undefined, usage: { ...first.usage, cost: 0.5 } } } }, new AbortController(), { reply: vi.fn(), stage: vi.fn() });
+    expect(mocks.save.mock.calls.at(-1)![1]).toMatchObject({ status: 'complete', text: 'Resposta', cost: { steps: first.steps + 1, total: 0.75, usage: { cost: 0.75 } } });
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it('desiste da tentativa adicional se o usuário cancelar', async () => {

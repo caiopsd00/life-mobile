@@ -1,24 +1,27 @@
-import { randomUUID } from 'expo-crypto';
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import { restoreSavedAlarm, restoreSavedAlarms } from '../alarms/alarms';
 import { alarmSource, eventAlarms, type Calendar, type Entry } from '../model';
 import {
-  assistantCostRecord, attachmentsInUse, chatCost, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, readChatPage, startChatTurn,
+  assistantCostRecord, chatCost, clearAssistantChat, loadAssistantRecords, resolveAssistantBatch, readChatPage, restartChatTurn, startChatTurn, undoApproval,
 } from '../storage';
 import { errorMessage } from '../shared/text';
 import { useStableCallback } from '../shared/useStableCallback';
 import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme } from '../ui';
-import type { DraftReview } from './AssistantActionCard';
 import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from './actions';
-import { attachmentUri, pickDocuments, pickPhotos, removeAttachment, removeLostAttachments } from './attachments';
-import { pendingAssistantAction, type Attachment, type ChatMessage, type ChatScope } from './history';
+import type { AlarmActions } from '../alarms/alarmActions';
+import { approveAction } from './approveAction';
+import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './attachments';
+import { changeDraft, chatDraft, openDraft, useChatDraft } from './chatDraft';
+import { canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from './history';
 import { readApiKey, removeApiKey } from './keys';
 import { effortLabel, shortModel } from './models';
 import { openRouterAccount } from './openrouter';
+import { currentMessage, liveAnswer, runAnswer, useLiveAnswer, watchAnswers } from './liveAnswers';
 import { formatCost } from './prices';
 import { answerTurn } from './turn';
+import { bringRingsBack, editsOf, keepingRings } from './undo';
 import { useDictation } from './useDictation';
 import { readSettings, saveSettings, type AssistantSettings } from './settings';
 import { CostControl } from './AssistantCosts';
@@ -26,7 +29,9 @@ import { AssistantSettingsModal, KeySetup } from './AssistantSettings';
 import { limitBlockMessage, limitStatuses, readLimits } from './limits';
 import { ChatBubble } from './AssistantMessage';
 
-type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void };
+type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void;
+  /** Makes an edit keeping how the rings it takes away come back. */
+  editingRings: AlarmActions['editingRings'] };
 
 /** An alarm changed by an approval is on again, also for a ring dismissed in its notification. */
 async function restoreChangedAlarms(message: ChatMessage) {
@@ -72,46 +77,43 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
 }
 
 const messageOf = (error: unknown) => errorMessage(error, 'Não foi possível concluir esta ação.');
+/** Dictated words go after what was already written. */
+const joined = (text: string, said: string) => [text.trimEnd(), said].filter(Boolean).join(' ');
 const newFirst = (data: ChatMessage[], message: ChatMessage) => {
   const index = data.findIndex(item => item.id === message.id);
   if (index < 0) return [message, ...data];
   return data.map(item => item.id === message.id ? message : item);
 };
 
-function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings, settingsOpen }: ChatProps & {
+function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings, openSettings, settingsOpen }: ChatProps & {
   scope: ChatScope; settings: AssistantSettings; openSettings: () => void; settingsOpen: boolean;
 }) {
   const t = useTheme();
   const [messages, setMessages] = useState<ChatMessage[]>();
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [text, setText] = useState('');
-  const [draftFiles, setDraftFiles] = useState<Attachment[]>([]);
-  const [reviews, setReviews] = useState<Record<number, DraftReview>>({});
-  const [spoken, setSpoken] = useState(false);
-  const speech = useDictation();
+  const live = useLiveAnswer(scope.profile);
+  const draft = useChatDraft(scope) ?? emptyDraft;
+  const { text, attachments } = draft;
+  const write = (change: Partial<ChatDraft>) => changeDraft(scope, current => ({ ...current, ...change }));
+  const speech = useDictation(heard => changeDraft(scope, current => ({ ...current, text: joined(current.text, heard), dictated: true })));
   const [busy, setBusy] = useState<'send' | 'pick' | 'save' | 'clear'>();
-  const [workingId, setWorkingId] = useState<number>();
-  const [stage, setStage] = useState('Preparando contexto…');
   const [error, setError] = useState<string>();
   const [clear, setClear] = useState(false);
   const [viewer, setViewer] = useState<{ photos: Attachment[]; index: number }>();
   const [preparing, setPreparing] = useState<{ done: number; total: number }>();
   const [spent, setSpent] = useState<{ total: number; unknown: number }>();
   const [showCosts, setShowCosts] = useState(false);
-  const files = useRef<Attachment[]>([]);
   const alive = useRef(false);
   const pending = useRef(false);
-  const operation = useRef<AbortController>(null);
   const history = useRef<FlatList<ChatMessage>>(null);
   const pageLoading = useRef(false);
   const { profile, account } = scope;
 
-  const readCost = () => void chatCost({ profile, account }).then(cost => { if (alive.current) setSpent(cost); }, () => undefined);
+  const readCost = () => void chatCost({ profile, account }, liveAnswer(profile).running?.reply.id).then(cost => { if (alive.current) setSpent(cost); }, () => undefined);
   const reload = () => {
     setError(undefined);
-    readCost();
-    void readChatPage({ profile, account }).then(page => {
+    void Promise.all([readChatPage({ profile, account }), openDraft({ profile, account })]).then(([page]) => {
       if (!alive.current) return;
       setMessages(page.messages); setHasMore(page.hasMore);
     }).catch(error => { if (alive.current) setError(messageOf(error)); });
@@ -120,14 +122,14 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
   useEffect(() => {
     alive.current = true;
     reload();
-    void removeLostAttachments(attachmentsInUse).catch(() => undefined);
-    return () => {
-      alive.current = false;
-      operation.current?.abort();
-      files.current.forEach(removeAttachment);
-      files.current = [];
-    };
+    const leave = watchAnswers(profile);
+    return () => { alive.current = false; leave(); };
   }, [profile, account]);
+  const answeringId = live.running?.reply.id;
+  useEffect(readCost, [profile, account, answeringId]);
+  // Coming back while a message was being saved finds its answer on the way and not yet on the page.
+  const missing = answeringId !== undefined && !!messages && !messages.some(message => message.id === answeringId);
+  useEffect(() => { if (missing) reload(); }, [missing]);
 
   const loadOlder = async () => {
     const before = messages?.at(-1)?.id;
@@ -145,7 +147,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
   };
 
   const run = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
-    if (pending.current || speech.recording) return;
+    if (pending.current || liveAnswer(profile).running || speech.recording) return;
     pending.current = true;
     setBusy(kind); setError(undefined);
     try { await work(); }
@@ -157,107 +159,119 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
     if (alive.current) setMessages(current => newFirst(current ?? [], message));
   };
 
+  /** The usage limits are checked before asking; an answer under way is never cut. */
+  const checkLimits = async () => {
+    const [limits, record] = await Promise.all([readLimits(profile), assistantCostRecord(scope)]);
+    const blocked = limitBlockMessage(limitStatuses(record, limits, Date.now()), Date.now());
+    if (blocked) throw new Error(blocked);
+  };
+
   const send = (spokenText?: string) => {
     const body = (spokenText ?? text).trim();
-    if (!messages || (body === '' && !draftFiles.length)) return;
+    if (!messages || (body === '' && !attachments.length)) return;
     // What was dictated stays in the field until it goes out, so a limit or a failure never loses it.
-    if (spokenText !== undefined) { setText(body); setSpoken(true); }
+    if (spokenText !== undefined) void write({ text: body, dictated: true });
     Keyboard.dismiss();
     void run('send', async () => {
-      // The usage limits are checked before sending; an answer under way is never cut.
-      const [limits, record] = await Promise.all([readLimits(profile), assistantCostRecord(scope)]);
-      const blocked = limitBlockMessage(limitStatuses(record, limits, Date.now()), Date.now());
-      if (blocked) throw new Error(blocked);
-      const attachments = files.current;
-      files.current = [];
-      const job = new AbortController();
-      operation.current = job;
-      try {
-        const turn = await startChatTurn(scope, { role: 'user', text: body, attachments, ...(spoken || spokenText !== undefined ? { dictated: true } : {}) })
-          .catch((error: unknown) => {
-            if (alive.current) files.current = attachments;
-            else attachments.forEach(removeAttachment);
-            throw error;
-          });
-        if (alive.current) {
-          setText(''); setSpoken(false); setDraftFiles([]); setStage('Preparando contexto…'); setWorkingId(turn.pending.id);
-          setMessages(previous => [turn.pending, turn.sent, ...(previous ?? [])]);
-          requestAnimationFrame(() => history.current?.scrollToOffset({ offset: 0, animated: true }));
-        }
-        await answerTurn(scope, turn, job, { reply: publish, stage: label => { if (alive.current) setStage(label); } });
-      } finally {
-        operation.current = null;
-        if (alive.current) setWorkingId(undefined);
-        readCost();
+      await checkLimits();
+      const { attachments, dictated } = chatDraft(scope)!;
+      const turn = await startChatTurn(scope, { role: 'user', text: body, attachments, ...(dictated ? { dictated } : {}) });
+      void write({ text: '', dictated: undefined, attachments: [] });
+      if (alive.current) {
+        setMessages(previous => [turn.pending, turn.sent, ...(previous ?? [])]);
+        requestAnimationFrame(() => history.current?.scrollToOffset({ offset: 0, animated: true }));
       }
+      await runAnswer(scope, turn, answerTurn);
     });
   };
+
+  const askAgain = (message: ChatMessage) => void run('send', async () => {
+    await checkLimits();
+    const turn = await restartChatTurn(scope, message.id);
+    dropCard(message.id);
+    publish(turn.pending);
+    await runAnswer(scope, turn, answerTurn);
+  });
 
   const selectFiles = (kind: Attachment['kind']) => void run('pick', async () => {
     try {
       const picked = kind === 'image'
         ? await pickPhotos((done, total) => { if (alive.current) setPreparing({ done, total }); })
-        : await pickDocuments(files.current);
-      if (!alive.current) { picked.forEach(removeAttachment); return; }
-      files.current = [...files.current, ...picked];
-      setDraftFiles(files.current);
+        : await pickDocuments(attachments);
+      await changeDraft(scope, current => ({ ...current, attachments: [...current.attachments, ...picked] }));
     } finally {
       if (alive.current) setPreparing(undefined);
     }
   });
 
   const dictate = async () => {
-    if (pending.current) return;
+    if (pending.current || liveAnswer(profile).running) return;
     setError(undefined);
     Keyboard.dismiss();
     try {
       const said = await speech.listen();
       if (!said) return;
-      const combined = [text.trimEnd(), said.text].filter(Boolean).join(' ');
+      const combined = joined(text, said.text);
       if (said.send) send(combined);
-      else { setText(combined); setSpoken(true); }
+      else void write({ text: combined, dictated: true });
     } catch (error) { if (alive.current) setError(messageOf(error)); }
   };
 
-  const updateReview = (id: number, review?: DraftReview) => setReviews(current => {
-    if (review) return { ...current, [id]: review };
-    if (!current[id]) return current;
-    const next = { ...current };
-    delete next[id];
-    return next;
-  });
+  const changeCard = (id: number, card: CardDraft) => void changeDraft(scope, current => ({ ...current, cards: { ...current.cards, [id]: card } }));
+  const dropCard = (id: number) => {
+    if (chatDraft(scope)?.cards[id]) void changeDraft(scope, ({ cards: { [id]: _decided, ...cards }, ...current }) => ({ ...current, cards }));
+  };
+
+  const settle = (resolved: ChatMessage) => { publish(resolved); dropCard(resolved.id); };
 
   const decideAction = (message: ChatMessage, approval: Approval | null) => {
     const action = message.role === 'assistant' ? pendingAssistantAction(message) : undefined;
     if (!action) return;
     Keyboard.dismiss();
     void run('save', async () => {
-      const resolved = await resolveAssistantAction(scope, message.id, approval, randomUUID());
-      publish(resolved);
-      updateReview(message.id);
-      await restoreChangedAlarms(resolved);
-      if (approval && action.operation !== 'view') await eventSaved();
+      const id = approval?.targetId;
+      const target = id && action.operation !== 'view' ? (await loadAssistantRecords([id])).get(id)?.entry : undefined;
+      await keepingRings(editsOf({ action }, [0], target, approval ?? undefined), editingRings, async () => {
+        const resolved = await approveAction(scope, message.id, approval);
+        settle(resolved);
+        await restoreChangedAlarms(resolved);
+        if (approval && action.operation !== 'view') await eventSaved();
+        return resolved;
+      });
     });
   };
 
   const decideBatch = (message: ChatMessage, approved: number[] | null) => {
     if (message.role !== 'assistant' || message.batch?.state !== 'pending') return;
     Keyboard.dismiss();
-    void run('save', async () => {
+    const { batch } = message;
+    void run('save', async () => { await keepingRings(editsOf({ batch }, approved ?? []), editingRings, async () => {
       const resolved = await resolveAssistantBatch(scope, message.id, approved);
-      publish(resolved);
+      settle(resolved);
       await restoreChangedAlarms(resolved);
       if (approved && resolved.role === 'assistant' && resolved.batch?.items.some(item => item.outcome?.state === 'applied')) await eventSaved();
-    });
+      return resolved;
+    }); });
   };
+
+  const undo = (message: ChatMessage) => void run('save', async () => {
+    const undone = await undoApproval(scope, message.id);
+    publish(undone);
+    await eventSaved();
+    await bringRingsBack(undone);
+  });
 
   // Stable identities let every bubble but the one being streamed skip rendering on each frame of an answer.
   const showImage = useStableCallback((photos: Attachment[], index: number) => setViewer({ photos, index }));
   const stableDecideAction = useStableCallback(decideAction);
   const stableDecideBatch = useStableCallback(decideBatch);
-  const stableUpdateReview = useStableCallback(updateReview);
+  const stableChangeCard = useStableCallback(changeCard);
+  const stableUndo = useStableCallback(undo);
+  const stableAskAgain = useStableCallback(askAgain);
 
-  const locked = !!busy || speech.recording;
+  const answering = busy === 'send' || !!live.running;
+  const blocked = !!busy || answering;
+  const locked = blocked || speech.recording;
   const modelEffort = settings.chat.effort ? effortLabel[settings.chat.effort] : 'Padrão do modelo';
   return <View style={s.screen}>
     <View style={[s.between, { gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderColor: t.border }]}>
@@ -291,25 +305,30 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, openSettings,
         contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled" initialNumToRender={12}
         ListFooterComponent={hasMore ? <Button title="Ver mensagens anteriores" variant="secondary" busy={loadingMore}
           onPress={() => void loadOlder()} /> : undefined}
-        renderItem={({ item }) => <ChatBubble message={item} working={workingId === item.id ? stage : undefined}
-          disabled={locked} calendars={calendars} showImage={showImage} viewEvent={viewEvent}
-          review={reviews[item.id]} updateReview={stableUpdateReview} decideAction={stableDecideAction} decideBatch={stableDecideBatch} />} />}
-    {!!messages && <AssistantComposer text={text} files={draftFiles} error={error} sending={busy === 'send'}
-      disabled={!!busy || settingsOpen} recording={speech.recording} speechSupported={speech.supported}
-      onText={value => { setText(value); if (!value.trim()) setSpoken(false); }}
+        renderItem={({ item, index }) => {
+          const message = currentMessage(item, live);
+          return <ChatBubble message={message} working={answeringId === item.id ? live.running!.stage : undefined}
+            disabled={locked} calendars={calendars} showImage={showImage} viewEvent={viewEvent}
+            askAgain={index === 0 && canAskAgain(message) ? stableAskAgain : undefined}
+            draft={draft.cards[item.id]} changeCard={stableChangeCard} undo={stableUndo} decideAction={stableDecideAction} decideBatch={stableDecideBatch} />;
+        }} />}
+    {!!messages && <AssistantComposer text={text} files={attachments} error={error} sending={answering}
+      disabled={blocked || settingsOpen || !messages} recording={speech.recording} speechSupported={speech.supported}
+      onText={value => void write(value.trim() ? { text: value } : { text: value, dictated: undefined })}
       attach={selectFiles} preparing={preparing} remove={removed => {
         const keys = new Set(removed.map(file => file.key));
-        files.current = files.current.filter(item => !keys.has(item.key));
-        setDraftFiles(files.current); removed.forEach(removeAttachment);
+        void changeDraft(scope, current => ({ ...current, attachments: current.attachments.filter(item => !keys.has(item.key)) }))
+          .then(() => removed.forEach(removeAttachment));
       }}
       heard={speech.heard} level={speech.level} dictate={() => { if (speech.recording) speech.finish(false); else void dictate(); }}
       sendDictation={() => speech.finish(true)} cancelDictation={speech.cancel}
-      send={() => send()} stop={() => operation.current?.abort()} />}
+      send={() => send()} stop={() => live.running?.stop()} />}
     {clear && <ConfirmDialog title="Começar uma nova conversa?" confirmLabel="Apagar e começar" danger icon="create-outline"
       description="O histórico, os anexos e o resumo desta conversa serão apagados do aparelho. Eventos já salvos continuam na agenda."
       close={() => setClear(false)} confirm={() => void run('clear', async () => {
         (await clearAssistantChat(scope)).forEach(removeAttachment);
-        setMessages([]); setHasMore(false); setReviews({}); setSpent({ total: 0, unknown: 0 });
+        void write({ cards: {} });
+        setMessages([]); setHasMore(false); setSpent({ total: 0, unknown: 0 });
       })} />}
     {showCosts && <CostControl scope={scope} close={() => setShowCosts(false)} />}
     {viewer && <PhotoViewer {...viewer} move={index => setViewer({ ...viewer, index })} close={() => setViewer(undefined)} />}
