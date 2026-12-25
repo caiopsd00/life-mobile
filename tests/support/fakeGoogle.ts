@@ -135,11 +135,16 @@ export class FakeGoogle {
       this.calendars.set(info.id, { info, events: new Map() });
       return Response.json(info);
     }
-    const [, whole] = /^\/(?:users\/me\/calendarList|calendars)\/([^/]+)$/.exec(path) ?? [];
+    // Whoever only reaches the agendas they made is refused here even for one of them, though Google documents otherwise.
+    if (path.startsWith('/users/me/calendarList/')) return refusal(401, 'authError');
+    const [, whole] = /^\/calendars\/([^/]+)$/.exec(path) ?? [];
     if (whole) {
       const { info } = this.calendars.get(whole) ?? {};
       if (method === 'DELETE' && this.calendars.delete(whole)) return new Response(null, { status: 204 });
-      return info ? Response.json(info) : refusal(404, 'notFound');
+      if (!info) return refusal(404, 'notFound');
+      // What the agenda is to each account, as its role, is only in the list.
+      const { accessRole: _role, defaultReminders: _reminders, backgroundColor: _color, ...agenda } = info;
+      return Response.json(agenda);
     }
     const [, calendarId, eventId, extra] = /^\/calendars\/([^/]+)\/events(?:\/([^/]+))?(?:\/(move|instances))?$/.exec(path) ?? [];
     const calendar = this.calendars.get(calendarId);

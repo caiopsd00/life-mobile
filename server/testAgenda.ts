@@ -11,9 +11,10 @@ export const onlyInAgenda = (fetcher: typeof fetch, id: string): typeof fetch =>
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
   const path = url.href.startsWith(`${root}/`) ? url.pathname.slice(new URL(root).pathname.length) : '';
   if (method === 'GET' && path === '/users/me/calendarList') {
-    // This authorization cannot list the agendas of the account, only tell about its own.
-    const response = await fetcher(`${root}${path}/${encodeURIComponent(id)}`, init);
-    return response.ok ? Response.json({ items: [await response.json()] }) : response;
+    // Google refuses the list to this authorization, even for the agenda made with it and whatever its documentation says. It does
+    // tell about the agenda by itself, which belongs to the account that made it.
+    const response = await fetcher(`${root}${agendaPath(id)}`, init);
+    return response.ok ? Response.json({ items: [{ ...await response.json() as object, accessRole: 'owner' }] }) : response;
   }
   const events = `${agendaPath(id)}/events`;
   const inside = path === events || path.startsWith(`${events}/`) && !path.endsWith('/move');
@@ -45,8 +46,7 @@ export function testAgenda(accessToken: string, fetcher: typeof fetch = fetch) {
   return {
     create: async () => (await call<{ id: string }>('POST', '/calendars', { summary: testAgendaName, timeZone: 'America/Sao_Paulo',
       description: 'Agenda criada pelo servidor do Life só para testar a escrita. Pode apagar quando o teste terminar.' })).id,
-    /** Whether it is among the agendas of the account, which is where the Life finds it. */
-    exists: async (id: string) => !!await call<object | null>('GET', `/users/me/calendarList/${encodeURIComponent(id)}`, undefined, null),
+    exists: async (id: string) => !!await call<object | null>('GET', agendaPath(id), undefined, null),
     remove: (id: string) => call<object | undefined>('DELETE', agendaPath(id), undefined, {}),
     /** The events as they are kept, a series as one. */
     kept: (id: string) => list(id, { singleEvents: 'false' }),

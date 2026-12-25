@@ -57,7 +57,6 @@ function answer(method: string, { pathname, searchParams }: URL, account: string
     agendas[account].push({ ...created, etag: 'v1', iCalUID: `${created.id}@google.com`, status: 'confirmed' });
     return agendas[account].at(-1)!;
   }
-  if (pathname.endsWith('/calendarList/primary')) return { id: account };
   if (pathname.endsWith('/calendarList')) return { items: [{ id: account, summary: 'Agenda', primary: true, accessRole: 'owner', backgroundColor: '#123456', timeZone: 'America/Sao_Paulo' }] };
   return { items: searchParams.has('syncToken') ? [] : agendas[account], nextSyncToken: 'marca' };
 }
@@ -564,8 +563,8 @@ it('keeps the test inside its own agenda, without inviting or telling anyone', a
   for (const [url, init] of refused) await expect(inside(url, init), url).rejects.toThrow('Neste teste');
   expect(reached).toEqual([]);
   await inside(`${mine}/a?sendUpdates=none`, quiet);
-  expect(await (await inside(`${root}/users/me/calendarList?showHidden=true`)).json()).toEqual({ items: [{ id: 'teste' }] });
-  expect(reached).toEqual([`PATCH ${mine}/a?sendUpdates=none`, `GET ${root}/users/me/calendarList/teste%40group`]);
+  expect(await (await inside(`${root}/users/me/calendarList?showHidden=true`)).json()).toEqual({ items: [{ id: 'teste', accessRole: 'owner' }] });
+  expect(reached).toEqual([`PATCH ${mine}/a?sendUpdates=none`, `GET ${root}/calendars/teste%40group`]);
 });
 
 it('runs one action at a time on the phone, whichever screen asks, and keeps its failure until the next one', async () => {

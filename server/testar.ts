@@ -24,7 +24,7 @@ const id = before && await google.exists(before) ? before : await google.create(
 // Noted at once: this is how it is found again, to be used or deleted.
 agendas.use(id);
 const wait = () => new Promise(resolve => setTimeout(resolve, pause));
-// Google may take a moment to have a new one among the agendas of the account.
+// Google may take a moment to have a new one.
 for (let time = 0; time < 10 && !await google.exists(id); time++) await wait();
 // What the round before left there.
 for (const { id: event, status, recurringEventId } of await google.kept(id)) if (status !== 'cancelled' && !recurringEventId) await google.drop(id, event);
