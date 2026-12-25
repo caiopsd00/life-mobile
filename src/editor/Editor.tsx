@@ -43,6 +43,7 @@ import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
 import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, statusOrAlarms, switchAllDay } from './decisions';
 import { copyToSave } from './duplicateEntry';
+import { DescriptionLinks } from './DescriptionLinks';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
@@ -605,6 +606,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     {isEvent && shows('location', 'description', 'meeting', 'guests', 'privacy') && <Section title="Detalhes">
       {shows('location') && <Field label="Local" value={draft.location} editable={!fieldsLocked} onChangeText={v => update('location', v)} />}
       {shows('description') && <Field label="Descrição" value={draft.description} editable={!fieldsLocked} multiline onChangeText={v => update('description', v)} />}
+      {!review && <DescriptionLinks description={original.description} except={draft.meeting.trim()} />}
       {shows('meeting') && <>
       {meetLink && <Button title="Abrir Google Meet" icon="videocam-outline" variant="secondary"
         onPress={() => void Linking.openURL(meetLink).catch(() => setError('Não foi possível abrir o Google Meet.'))} />}

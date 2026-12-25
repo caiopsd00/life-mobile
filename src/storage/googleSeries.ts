@@ -1,7 +1,9 @@
 import type * as SQLite from 'expo-sqlite';
 import type { GoogleDate, GoogleEvent, GoogleReminder } from '../googleCalendar/types';
-import type { GoogleCreateBody } from '../googleCalendar/create';
+import { carriedAsIs, type GoogleCreateBody } from '../googleCalendar/create';
+import { googleDescription } from '../googleCalendar/description';
 import { guestEmails } from '../model/guests';
+import { googleVideoLink } from '../googleCalendar/meet';
 import { googleTiming } from '../googleCalendar/projection';
 import { assertOrganizes, googleEditBlock } from '../googleCalendar/rights';
 import { continuedFrom, endedBefore, excludedLines, googleInstanceId, googleOccurrenceEntryId, movedRule, startAt } from '../googleCalendar/recurring';
@@ -191,22 +193,23 @@ async function continuedRule({ db, series, remote }: OpenSeries, cut: Recurrence
 
 /**
  * What the new part of a split series keeps from Google, as Google Agenda does: guests (not invited again), the video
- * call, attachments, visibility and availability. A partial guest list is not copied, so nobody is dropped by mistake.
+ * call, attachments, visibility and availability, its type and what other apps wrote in it. A partial guest list is not
+ * copied, so nobody is dropped by mistake.
  */
 function carriedOver(event: GoogleEvent, shown: Pick<GoogleEvent, 'attendees' | 'attendeesOmitted' | 'guestsCanModify' | 'guestsCanInviteOthers' | 'guestsCanSeeOtherGuests'>,
   edited: Entry): Partial<GoogleCreateBody> {
   // Guests changed in this edit go to the new part; they are e-mailed only if the user chose to.
   const chosen = withGuestChange(shown.attendees, guestChange(shown.attendees, guestEmails(edited.googleGuests ?? googleGuestEmails(shown.attendees).join(',')),
     edited.optionalGuests ?? optionalGuestEmails(shown.attendees)));
-  const attendees = shown.attendeesOmitted ? [] : chosen.flatMap(({ email, displayName, optional, resource, responseStatus, comment }) =>
-    email ? [{ email, displayName, optional, resource, responseStatus, comment }] : []);
-  const { conferenceSolution, entryPoints } = event.conferenceData ?? {};
+  const attendees = shown.attendeesOmitted ? [] : chosen.flatMap(({ email, displayName, optional, resource, responseStatus, comment, additionalGuests }) =>
+    email ? [{ email, displayName, optional, resource, responseStatus, comment, additionalGuests }] : []);
   const attachments = event.attachments?.filter(item => item.fileUrl);
   return {
     ...(attendees.length ? { attendees, ...(edited.googleNotify ? {} : { quietGuests: true as const }) } : {}),
-    // A call removed in this edit stays out.
-    ...(edited.meeting && conferenceSolution?.key?.type && entryPoints?.length ? { conferenceData: { conferenceSolution, entryPoints } } : {}),
+    // The Life shows only a video call; one by phone was not taken out by leaving that empty.
+    ...carriedAsIs(event, !!edited.meeting || !googleVideoLink(event), edited.allDay),
     ...(attachments?.length ? { attachments } : {}),
+    description: googleDescription(edited.description, event.description, edited.googleDetails?.description),
     // Availability and visibility as the edit leaves them; Google's "confidential" has no other form in the Life.
     visibility: event.visibility === 'confidential' && edited.visibility === 'private' ? 'confidential' : edited.visibility,
     transparency: edited.busy ? 'opaque' : 'transparent',

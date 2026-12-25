@@ -7,7 +7,7 @@ type Page<T> = { items?: T[]; nextPageToken?: string; nextSyncToken?: string };
 
 const apiRoot = 'https://www.googleapis.com/calendar/v3';
 const calendarFields = 'nextPageToken,items(id,summary,summaryOverride,timeZone,accessRole,backgroundColor,primary,defaultReminders(method,minutes),conferenceProperties(allowedConferenceSolutionTypes))';
-const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties(autoDeclineMode),htmlLink,colorId,organizer(email,displayName,self),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,self,optional,resource,responseStatus,comment),attendeesOmitted,guestsCanModify,locked,guestsCanInviteOthers,guestsCanSeeOtherGuests,hangoutLink,conferenceData(createRequest(status),conferenceSolution(key),entryPoints(entryPointType,uri,label)),attachments(fileUrl,title,mimeType),extendedProperties(private)';
+const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties,focusTimeProperties,workingLocationProperties,source,anyoneCanAddSelf,htmlLink,colorId,organizer(email,displayName,self),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,self,optional,resource,responseStatus,comment,additionalGuests),attendeesOmitted,guestsCanModify,locked,guestsCanInviteOthers,guestsCanSeeOtherGuests,hangoutLink,conferenceData(createRequest(status),conferenceSolution,entryPoints,conferenceId,signature,notes),attachments(fileUrl,title,mimeType),extendedProperties';
 const eventFields = `nextPageToken,nextSyncToken,items(${eventProperties})`;
 
 async function httpError(response: Response) {
@@ -67,7 +67,8 @@ export async function listGoogleChanges(token: string, calendarId: string, previ
     try {
       return { ...await list<GoogleEvent>(token, path, { ...parameters, syncToken: previousToken }, true), full: false };
     } catch (error) {
-      if (!googleRefused(error, 410)) throw error;
+      // 410 is an old cursor and 400 one Google does not recognize: either way, only the whole agenda gives another.
+      if (!googleRefused(error, 400, 410)) throw error;
     }
   }
   return { ...await list<GoogleEvent>(token, path, parameters, true), full: true };

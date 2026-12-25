@@ -11,10 +11,10 @@ import type { Overview } from './calendars';
 import { database } from './connection';
 import { parseEntry } from './entryRows';
 
-export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; continues: number | null; revision: number };
+export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; blocked: number | null; continues: number | null; revision: number };
 
 /** What a row says of a new event still on its way to Google (`o`, its outbox row): `continues` when it is the new part of a split series. */
-export const pendingColumns = `o.attempted, o.problem, CASE WHEN o.entry_id IS NOT NULL THEN EXISTS (SELECT 1 FROM entries s, json_each(s.body, '$.googlePush.after') part
+export const pendingColumns = `o.attempted, o.problem, o.blocked, CASE WHEN o.entry_id IS NOT NULL THEN EXISTS (SELECT 1 FROM entries s, json_each(s.body, '$.googlePush.after') part
   WHERE json_type(s.body, '$.googlePush') = 'object' AND part.value = e.id) END AS continues`;
 
 // Every write to an entry or its Google outbox row gets a new change revision
@@ -22,16 +22,16 @@ export const pendingColumns = `o.attempted, o.problem, CASE WHEN o.entry_id IS N
 // Reusing the same Entry object also keeps the per-entry occurrence and alert caches.
 const entrySelect = `SELECT e.id, e.rowid, e.body, ${pendingColumns}, coalesce(ch.revision, 0) AS revision FROM entries e
   LEFT JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
-const decoded = new Map<string, Pick<EntryRow, 'revision' | 'attempted' | 'problem' | 'continues'> & { entry: Entry }>();
+const decoded = new Map<string, Pick<EntryRow, 'revision' | 'attempted' | 'problem' | 'blocked' | 'continues'> & { entry: Entry }>();
 const decodedLimit = 4096;
 export function decodeEntry(row: EntryRow) {
   let cached = decoded.get(row.id);
-  const { revision, attempted, problem, continues } = row;
-  if (cached?.revision !== revision || cached.attempted !== attempted || cached.problem !== problem || cached.continues !== continues
+  const { revision, attempted, problem, blocked, continues } = row;
+  if (cached?.revision !== revision || cached.attempted !== attempted || cached.problem !== problem || cached.blocked !== blocked || cached.continues !== continues
     || atPhoneZone(cached.entry) !== cached.entry) {
     const entry = parseEntry(row.body);
-    if (attempted !== null) entry.googlePending = { attempted: !!attempted, problem, ...(continues ? { continues: true } : {}) };
-    cached = { revision, attempted, problem, continues, entry };
+    if (attempted !== null) entry.googlePending = { attempted: !!attempted, problem, ...(blocked ? { blocked: true } : {}), ...(continues ? { continues: true } : {}) };
+    cached = { revision, attempted, problem, blocked, continues, entry };
   }
   decoded.delete(row.id);
   decoded.set(row.id, cached);

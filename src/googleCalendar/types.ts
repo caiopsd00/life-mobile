@@ -4,19 +4,24 @@ export type GoogleDate = { date?: string; dateTime?: string; timeZone?: string }
 export type GoogleReminder = { method?: string; minutes?: number };
 export type GoogleAttendee = {
   email?: string; displayName?: string; organizer?: boolean; self?: boolean; optional?: boolean; resource?: boolean; responseStatus?: string; comment?: string;
+  /** How many people the guest brings along. */
+  additionalGuests?: number;
 };
 export type GoogleAttachment = { fileUrl?: string; title?: string; mimeType?: string };
 export type GooglePerson = { email?: string; displayName?: string; self?: boolean };
 export type ConferenceData = {
   createRequest?: { requestId?: string; conferenceSolutionKey?: { type: string }; status?: { statusCode?: string } };
-  conferenceSolution?: { key?: { type?: string } };
-  entryPoints?: { entryPointType?: string; uri?: string; label?: string }[];
+  conferenceSolution?: { key?: { type?: string }; name?: string; iconUri?: string };
+  entryPoints?: { entryPointType?: string; uri?: string; label?: string; pin?: string; accessCode?: string; meetingCode?: string; passcode?: string; password?: string }[];
+  conferenceId?: string; signature?: string; notes?: string;
 };
 export type GoogleEvent = {
   id: string; etag?: string; iCalUID?: string; status?: string; recurringEventId?: string; originalStartTime?: GoogleDate;
   summary?: string; description?: string; location?: string; start?: GoogleDate; end?: GoogleDate;
   recurrence?: string[]; visibility?: string; transparency?: string; eventType?: string;
-  outOfOfficeProperties?: { autoDeclineMode?: string };
+  outOfOfficeProperties?: { autoDeclineMode?: string; declineMessage?: string };
+  /** What Google keeps for these types of event; the Life only carries it along. */
+  focusTimeProperties?: object; workingLocationProperties?: object;
   conferenceData?: ConferenceData;
   htmlLink?: string; colorId?: string; organizer?: GooglePerson; creator?: GooglePerson;
   reminders?: { useDefault?: boolean; overrides?: GoogleReminder[] };
@@ -24,7 +29,11 @@ export type GoogleEvent = {
   guestsCanModify?: boolean; guestsCanInviteOthers?: boolean; guestsCanSeeOtherGuests?: boolean;
   /** A copy whose title, description, place, date, time and repetition no one can change. */
   locked?: boolean;
-  extendedProperties?: { private?: { lifeCreation?: string; vidaCreation?: string } };
+  /** The page the event was made from. */
+  source?: { url?: string; title?: string };
+  anyoneCanAddSelf?: boolean;
+  /** What other apps keep in the event, besides the Life's own mark on the ones it created. */
+  extendedProperties?: { private?: { lifeCreation?: string; vidaCreation?: string; [name: string]: string | undefined }; shared?: Record<string, string> };
 };
 export type GoogleCalendar = {
   id: string; summary?: string; summaryOverride?: string; timeZone?: string; accessRole?: string; backgroundColor?: string; primary?: boolean;
@@ -40,6 +49,8 @@ export type GoogleEventDetails = Pick<GoogleEvent, 'attendees' | 'attendeesOmitt
   color?: string;
   colorId?: string;
   conference?: NonNullable<GoogleEvent['conferenceData']>['entryPoints'];
+  /** The description with Google's formatting, when it has any: the entry itself has only the text. */
+  description?: string;
 };
 
 export type GoogleReminders = { useDefault: boolean; overrides?: GoogleReminder[] };

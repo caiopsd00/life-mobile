@@ -89,6 +89,12 @@ type SyncRun = {
   colors: (credential: Credential) => ReturnType<typeof listGoogleEventColors>;
 };
 
+/**
+ * How long an agenda has to be out of its account's list before its copy leaves the phone. Google can leave it out by mistake,
+ * and the alarms and the status the user gave its events exist only in the Life.
+ */
+const goneAfter = 60 * 60_000;
+
 /** The authorizations just given on screen are used as they are, without asking Android again. */
 async function synchronize(granted: { read?: Credential; write?: Credential } = {}): Promise<GoogleSyncResult> {
   if (!googleCalendarAvailable) return noResult;
@@ -119,12 +125,16 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
     }
     if (writer) await sendToAgenda(run, calendar, writer, writeCredentials);
   }
-  // An incomplete or offline account listing must not purge existing local copies.
-  if (everyAccount) {
-    for (const source of sources) {
-      if (!source.email || run.readers.has(source.id) || !run.checked.has(source.email)) continue;
-      await db.retireGoogleSource(source);
-      run.changed = true;
+  for (const source of sources) {
+    if (run.readers.has(source.id)) {
+      if (source.missingSince) await db.noteGoogleSourceMissing(source.id, null);
+    // An incomplete or offline account listing must not purge existing local copies.
+    } else if (everyAccount && source.email && run.checked.has(source.email)) {
+      if (!source.missingSince) await db.noteGoogleSourceMissing(source.id, Date.now());
+      else if (Date.now() - source.missingSince >= goneAfter) {
+        await db.retireGoogleSource(source);
+        run.changed = true;
+      }
     }
   }
   for (const { email } of accounts) {
@@ -172,8 +182,8 @@ async function settleMoves(run: SyncRun) {
   for (const move of await db.listGoogleMoves()) {
     const access = run.readers.get(move.destination);
     try {
-      // An agenda that no account has any more cannot have it either.
-      if (!access && run.checked.size < run.accounts.length) throw new Error();
+      // An agenda that no account has any more cannot have it either, once that is sure.
+      if (!access && (run.checked.size < run.accounts.length || run.previous.get(move.destination)?.email)) throw new Error();
       if (access && await googleAgendaHas(access.credential.accessToken, move.destination, move.eventId)) await db.finishGoogleMove(move);
       else await db.forgetGoogleMove(move.entryId);
       run.changed = true;
@@ -204,12 +214,8 @@ async function readAgenda(run: SyncRun, access: Access) {
       if (primaryEmail !== (previous?.primaryEmail ?? undefined)) run.changed = true;
     }
   } catch (error) {
-    if (googleRefused(error, 404) && previous?.email === credential.email && run.accounts.length === 1) {
-      await db.retireGoogleSource(previous);
-      run.changed = true;
-    } else {
-      run.problems.set(credential.email, errorText(error));
-    }
+    // Even "not found": the account's list has just shown this agenda, and only that list tells when it is gone.
+    run.problems.set(credential.email, errorText(error));
   }
 }
 
@@ -309,7 +315,8 @@ function creationWait({ body, inviteEmail }: CreateJob, writer: Access): { probl
   if (body.eventType === 'outOfOffice' && !workspacePrimary(writer)) {
     return { problem: 'O bloqueio aguarda autorização na agenda principal da conta de trabalho.' };
   }
-  if (body.conferenceData && !allowsGoogleMeet(writer.calendar)) {
+  // Only a new video call needs Meet; the new part of a split series takes the call it already has.
+  if (body.conferenceData?.createRequest && !allowsGoogleMeet(writer.calendar)) {
     return { problem: 'Esta agenda não permite criar Google Meet. Confira a conta ou interrompa o envio.', notify: true };
   }
 }

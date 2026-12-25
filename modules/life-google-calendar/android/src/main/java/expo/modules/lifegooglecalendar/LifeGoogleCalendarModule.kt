@@ -7,14 +7,17 @@ import android.os.Handler
 import android.os.Looper
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.TimeUnit
 
 class LifeGoogleCalendarModule : Module() {
     private data class Operation(val promise: Promise, val interactive: Boolean, var email: String? = null, val scope: String = CALENDAR_SCOPE)
@@ -57,6 +60,19 @@ class LifeGoogleCalendarModule : Module() {
                 }
             }
             authorizeAccount(email, interactive, scope, promise)
+        }.runOnQueue(Queues.MAIN)
+
+        // Google Play services keeps giving the same token until it expires, even after Google cancels it.
+        AsyncFunction("forgetToken") { token: String, promise: Promise ->
+            val context = appContext.reactContext
+            if (context == null) {
+                promise.resolve(null)
+                return@AsyncFunction
+            }
+            val request = ClearTokenRequest.builder().setToken(token).build()
+            Tasks.withTimeout(Identity.getAuthorizationClient(context).clearToken(request), 10, TimeUnit.SECONDS)
+                .addOnSuccessListener { promise.resolve(null) }
+                .addOnFailureListener { error -> promise.reject("ERR_GOOGLE_AUTH", "Não foi possível renovar a autorização do Google.", error) }
         }.runOnQueue(Queues.MAIN)
 
         OnActivityResult { activity, (request, result, data) ->

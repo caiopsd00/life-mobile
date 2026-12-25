@@ -1,6 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 import type { GoogleEvent, GooglePush, GooglePushJob, GoogleReminder } from '../googleCalendar/types';
 import { changedCreation, type GoogleCreateBody, type GoogleCreationLink } from '../googleCalendar/create';
+import { googleDescription } from '../googleCalendar/description';
 import { keepLocalGooglePreferences, projectGoogleCalendar } from '../googleCalendar/projection';
 import { googleInstanceId, googleOccurrenceEntryId, movedRule } from '../googleCalendar/recurring';
 import { googleEditBlock } from '../googleCalendar/rights';
@@ -64,7 +65,7 @@ export async function writeGoogleEntry(db: SQLite.SQLiteDatabase, e: Entry) {
     const schedule = googleSchedule(entry, entry.allDay && entry.kind !== 'away');
     // The new part of a Google series keeps Google's own rule, which the Life has no other form for.
     const recurrence = entry.icalSeries ? movedRule(request.recurrence ?? [], request.start!, schedule.start) : schedule.recurrence;
-    const body = withCurrentSyncFields({ ...request, summary: entry.title, description: entry.description, location: entry.location,
+    const body = withCurrentSyncFields({ ...request, summary: entry.title, description: googleDescription(entry.description, request.description), location: entry.location,
       visibility: request.visibility === 'confidential' && entry.visibility === 'private' ? 'confidential' : entry.visibility,
       transparency: entry.kind === 'away' || entry.busy ? 'opaque' : 'transparent', start: schedule.start, end: schedule.end, recurrence },
     { ...entry, googleAlertOverride: false });

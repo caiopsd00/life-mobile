@@ -1,6 +1,7 @@
 import ICAL from 'ical.js';
 import { DateTime, IANAZone } from 'luxon';
 import { skipsDay } from './alarmSettings';
+import { shiftWallTime } from './dates';
 import type { Entry, Occurrence, RecurrencePoint } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
@@ -206,10 +207,12 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
     const originalEnd = icalDate(end, dateZone);
     const duration = event.component.getFirstPropertyValue('duration') as ICAL.Duration | null;
     const allDaySpan = start.isDate ? Math.round(originalEnd.diff(originalStart, 'days').days) : 0;
-    const elapsed = +originalEnd - +originalStart;
-    // Calendar-day durations can cross a UTC offset change. Keep a margin
+    // On the clock of the event: one that goes through a clock change still ends at its own time, as in Google Agenda.
+    const onClock = (time: DateTime) => +time.setZone(originalStart.zone).setZone('UTC', { keepLocalTime: true });
+    const span = onClock(originalEnd) - onClock(originalStart);
+    // Either length can cross a UTC offset change. Keep a margin
     // when skipping historical starts, then use the exact end for overlap.
-    const lookback = duration ? Math.max(0, duration.toSeconds()) * 1000 + 172_800_000 : Math.max(60_000, elapsed);
+    const lookback = duration ? Math.max(0, duration.toSeconds()) * 1000 + 172_800_000 : Math.max(0, span) + 86_400_000;
     const firstInstant = +from - lookback;
     const firstDay = civilKey(from.minus({ days: allDaySpan }));
     const stop = before && (!to || +before < +to) ? before.setZone(dateZone) : to;
@@ -223,7 +226,7 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
       if (skipsDay(entry.skipDay, day)) return;
       let endsAt = overrideEnd ? icalDate(overrideEnd, dateZone) : time.isDate ? startsAt.plus({ days: allDaySpan }) :
         duration ? startsAt.plus({ weeks: duration.weeks, days: duration.days, hours: duration.hours, minutes: duration.minutes, seconds: duration.seconds }) :
-          startsAt.plus({ milliseconds: elapsed });
+          shiftWallTime(startsAt, span);
       // Give an instantaneous timed event a visible marker on the grid.
       if (+endsAt === +startsAt) endsAt = startsAt.plus({ minutes: 1 });
       if (endsAt.isValid && +endsAt > +from && +endsAt > +startsAt) {

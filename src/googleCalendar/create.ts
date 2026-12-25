@@ -5,12 +5,12 @@ import { guestEmails, isGuestEmail } from '../model/guests';
 import { googleMeetRequest } from './meet';
 import type { GoogleEvent, GoogleEventFields, GooglePush, GoogleReminders } from './types';
 import { googleSchedule } from './schedule';
-import { emailKey, googleColorId, googleCreateReminders, googleGuestEmails, googleWhen, optionalGuestEmails, permissionFields } from './update';
+import { definedOnly, emailKey, googleColorId, googleCreateReminders, googleGuestEmails, googleWhen, optionalGuestEmails, permissionFields } from './update';
 
 /** What can still change in the Life in an event on its way to Google. */
 export const creationFields = ['summary', 'description', 'location', 'start', 'end', 'recurrence', 'visibility', 'transparency', 'reminders', 'colorId', 'attendees'] as const;
 type CreationField = typeof creationFields[number];
-export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; extendedProperties: { private: { lifeCreation: string } | { vidaCreation: string } };
+export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; extendedProperties: NonNullable<GoogleEvent['extendedProperties']>;
   /** Guests carried over from a series split in the Life are not notified again; this stays in the Life. */
   quietGuests?: true;
   /** What changed after a try whose answer may have got lost: Google can already have the event as it was. This stays in the Life. */
@@ -68,6 +68,27 @@ export function googleCreateBody(entry: Entry, addMeet = false, sendInvites = fa
     // An event takes its notifications to Google, so both apps alert at the same times. An out-of-office
     // block is sent as before, without reminders, and keeps its alerts in the Life.
     reminders: away ? { useDefault: false } : googleCreateReminders(entry), extendedProperties: { private: { lifeCreation: id } },
+  };
+}
+
+/** The types of event Google also takes in a new one; a birthday, or an event Gmail made, goes on as an ordinary one. */
+const specialTypes = ['outOfOffice', 'focusTime', 'workingLocation'];
+
+/** What the new part of a split series keeps as it is in Google, though the Life does not edit it: its type, its call and what other apps wrote in it. A call removed in the same edit stays out. */
+export function carriedAsIs(event: GoogleEvent, keepsCall: boolean, allDay: boolean): Partial<GoogleCreateBody> {
+  const { status, eventType = '', outOfOfficeProperties, focusTimeProperties, workingLocationProperties, source, anyoneCanAddSelf } = event;
+  const { createRequest: _request, ...call } = event.conferenceData ?? {};
+  // The mark says which event the Life created, and the new part gets its own.
+  const { lifeCreation: _life, vidaCreation: _vida, ...others } = event.extendedProperties?.private ?? {};
+  const { shared } = event.extendedProperties ?? {};
+  // Google has no focus time for a whole day.
+  const special = specialTypes.includes(eventType) && !(allDay && eventType === 'focusTime');
+  return {
+    ...(special ? definedOnly({ eventType, focusTimeProperties, workingLocationProperties }) : {}),
+    ...(eventType === 'outOfOffice' ? { outOfOfficeProperties: { autoDeclineMode: 'declineNone', ...outOfOfficeProperties } } : {}),
+    ...(keepsCall && call.conferenceSolution?.key?.type && call.entryPoints?.length ? { conferenceData: call } : {}),
+    ...(status === 'tentative' ? { status } : {}), ...(source?.url ? { source } : {}), ...(anyoneCanAddSelf ? { anyoneCanAddSelf } : {}),
+    extendedProperties: { private: others, ...(shared ? { shared } : {}) },
   };
 }
 

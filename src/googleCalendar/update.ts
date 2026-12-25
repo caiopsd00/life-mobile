@@ -6,6 +6,7 @@ import { guestEmails } from '../model/guests';
 import type {
   GoogleAttendee, GoogleDate, GoogleEvent, GoogleEventFields, GoogleGuestChange, GooglePush, GooglePushJob, GoogleReminder, GoogleReminders, GoogleWhen,
 } from './types';
+import { googleDescription } from './description';
 import { movedRule } from './recurring';
 import { googleSchedule } from './schedule';
 
@@ -319,6 +320,7 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
   // Title, description, location, date, time and repetition: the entry shows them now and Google gets them next.
   const fields = googleFieldChanges(prior, { ...prior, ...editableGoogleFields(next) }, next.googleSingle);
   if (fields && target.blocked) throw new Error(target.blocked);
+  if (fields?.description !== undefined) fields.description = googleDescription(fields.description, next.googleDescription, prior.googleDetails?.description);
   if (fields) {
     const rule = pending.fields?.recurrence ?? target.remote?.recurrence ?? [];
     const start = pending.fields?.start ?? target.remote?.start;
@@ -467,7 +469,8 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
     ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
-  return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}) };
+  return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
+    ...(details?.description ? { googleDescription: details.description } : {}) };
 }
 
 /**

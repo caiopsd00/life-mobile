@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
+import { sendingLabel } from '../src/agenda/agendaView';
 import type { Calendar, Entry } from '../src/model';
 import type { RecurringScope } from '../src/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
@@ -10,12 +11,13 @@ import { at, FakeGoogle, zone } from './support/fakeGoogle';
 /** From what is done on a screen of the Life to what Google Agenda shows, and back, with the real storage and sync. */
 
 const me = 'eu@exemplo.com';
-/** Android's alarms, only where a case speaks of them. */
-const phone = vi.hoisted(() => ({ alarms: null as object | null }));
+/** Android's alarms, only where a case speaks of them, and the Google tokens it keeps: the same one until it is told to forget it. */
+const phone = vi.hoisted(() => ({ alarms: null as object | null, tokens: 1 }));
 vi.mock('expo', () => {
-  const ask = async (email: string) => ({ email, accessToken: `teste:${email}` });
+  const ask = async (email: string) => ({ email, accessToken: `teste:${email}:${phone.tokens}` });
   return { requireOptionalNativeModule: (name: string) => name === 'LifeGoogleCalendar'
-    ? { connect: async () => null, authorize: ask, authorizeProfile: ask, authorizeCreate: ask, authorizePeople: ask } : name === 'LifeAlarms' ? phone.alarms : null };
+    ? { connect: async () => null, authorize: ask, authorizeProfile: ask, authorizeCreate: ask, authorizePeople: ask,
+      forgetToken: async (token: string) => { if (token.endsWith(`:${phone.tokens}`)) phone.tokens++; } } : name === 'LifeAlarms' ? phone.alarms : null };
 });
 vi.mock('expo-crypto', () => import('node:crypto'));
 vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
@@ -24,7 +26,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsy
 
 // Each case opens the app again on a database of its own.
 const folders: string[] = [];
-afterEach(() => { phone.alarms = null; vi.useRealTimers(); vi.unstubAllGlobals(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+afterEach(() => { phone.alarms = null; phone.tokens = 1; vi.useRealTimers(); vi.unstubAllGlobals(); for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
 
 async function life(google: FakeGoogle, accounts = [me]) {
   vi.resetModules();
@@ -1020,5 +1022,192 @@ it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando
     }
     await app.settled();
     vi.useRealTimers();
+  }
+});
+
+it('volta a ler o Google assim que ele aceita a conta de novo, sem repetir o acesso que ele cancelou antes da hora', async () => {
+  const google = new FakeGoogle({ id: me });
+  const app = await life(google);
+  google.put(me, single('2035-03-06', 'Consulta'));
+  const problem = async () => (await app.storage.listGoogleAccounts())[0]!.problem;
+  google.fail({ status: 401, reason: 'authError' }, () => phone.tokens === 1);
+  await app.sync.syncGoogleCalendars();
+  expect(await problem()).toBe('Autorize novamente esta conta do Google no Life.');
+  await app.sync.syncGoogleCalendars();
+  expect(await problem()).toBeNull();
+  expect(await app.shows('2035-03-01', '2035-03-31')).toEqual(['2035-03-06 10:00 Consulta']);
+});
+
+it('só tira do celular a agenda que sumiu da lista do Google por mais de uma hora, e nunca por um "não existe" passageiro', async () => {
+  const team = 'equipe@exemplo.com';
+  const google = new FakeGoogle({ id: me }, { id: team });
+  google.put(team, single('2035-03-06', 'Plantão'));
+  const app = await life(google);
+  const shift = await app.find('Plantão');
+  await app.screen.save({ ...app.model.changeEntryAlert(shift, undefined, 'alarm', true), alarms: [app.model.newEventAlarm('primary', { alarmOffset: 30 })], status: 'done' }, shift);
+  await app.settled();
+  const kept = await app.find('Plantão');
+  const syncAt = async (minutes: number) => {
+    vi.setSystemTime(new Date(+start + minutes * 60_000));
+    await app.sync.syncGoogleCalendars();
+    return app.find('Plantão');
+  };
+  const start = new Date();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const found = google.fail({ status: 404, reason: 'notFound' }, item => item.path === `/calendars/${team}/events`);
+  for (const minutes of [0, 2, 90]) expect(await syncAt(minutes)).toEqual(kept);
+  found();
+  const listed = (yes: boolean) => { google.calendar(team).accounts = yes ? undefined : []; };
+  listed(false);
+  for (const minutes of [100, 102]) expect(await syncAt(minutes)).toEqual(kept);
+  // Back in the list, what was missing before no longer counts.
+  listed(true);
+  await syncAt(104);
+  listed(false);
+  for (const minutes of [170, 229]) expect(await syncAt(minutes)).toEqual(kept);
+  expect(await syncAt(231)).toBeUndefined();
+  expect((await app.storage.loadOverview()).calendars.map(item => item.googleSource)).toEqual([me]);
+});
+
+it('espera a agenda de destino voltar para a lista do Google antes de decidir onde ficou o evento que mudava para ela', async () => {
+  const team = 'equipe@exemplo.com';
+  const google = new FakeGoogle({ id: me }, { id: team });
+  google.put(me, single('2035-03-06', 'Plantão'));
+  const app = await life(google);
+  const shift = await app.find('Plantão');
+  await app.screen.save({ ...app.model.changeEntryAlert(shift, undefined, 'alarm', true), alarms: [app.model.newEventAlarm('primary', { alarmOffset: 30 })] }, shift);
+  await app.settled();
+  // It moved, but neither the answer nor the check after it reached the phone.
+  const online = google.fail('lost', item => item.path.includes('/events/plantão'));
+  await expect(app.screen.moveCalendar(shift.id, app.calendars.find(item => item.googleSource === team)!.id)).rejects.toThrow('não confirmou');
+  google.calendar(team).accounts = [];
+  await app.settled();
+  online();
+  google.calendar(team).accounts = undefined;
+  await app.sync.syncGoogleCalendars();
+  expect(await app.shows('2035-03-01', '2035-03-31')).toEqual(['2035-03-06 10:00 Plantão']);
+  expect(await app.alarms('2035-03-01T00:00')).toEqual(['2035-03-06 09:30']);
+});
+
+it('"este e os seguintes" leva para a parte nova os acompanhantes, o que outros apps guardam no evento e o tipo especial', async () => {
+  const google = new FakeGoogle({ id: me });
+  const kept = {
+    attendees: [guests[0]!, { ...guests[1]!, additionalGuests: 2 }], source: { url: 'https://exemplo.com/pedido/1', title: 'Pedido 1' },
+    conferenceData: { conferenceId: 'abc', conferenceSolution: { key: { type: 'addOn' }, name: 'Chamada' }, entryPoints: [{ entryPointType: 'video', uri: 'https://chamada.exemplo.com/abc', passcode: '123' }] },
+  };
+  const others = { private: { agendador: 'visita-7' }, shared: { projeto: 'horta' } };
+  google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO', 'Visita'), ...kept, extendedProperties: { ...others, private: { ...others.private, lifeCreation: 'visita' } } });
+  const focus = { eventType: 'focusTime', focusTimeProperties: { autoDeclineMode: 'declineOnlyNewConflictingInvitations', chatStatus: 'doNotDisturb' } };
+  // The Life shows no link for a call only by phone, and Google has no focus time for a whole day.
+  const byPhone = { conferenceData: { conferenceSolution: { key: { type: 'addOn' } }, entryPoints: [{ entryPointType: 'phone', uri: 'tel:+550000000000' }] } };
+  google.put(me, { ...series('2035-03-06', 'FREQ=WEEKLY;BYDAY=TU', 'Foco'), ...focus, ...byPhone });
+  google.put(me, { ...series('2035-04-04', 'FREQ=WEEKLY;BYDAY=WE', 'Escrita'), ...focus });
+  const app = await life(google);
+  // Google only gives what is asked for.
+  const { fields } = google.requests.find(item => item.path.endsWith('/events'))!.query;
+  for (const name of [/additionalGuests/, /extendedProperties(?!\()/, /focusTimeProperties/, /source/]) expect(fields).toMatch(name);
+  const online = google.fail('offline', written);
+  for (const [title, day, edit] of [['Visita', '2035-03-12'], ['Foco', '2035-03-13'], ['Escrita', '2035-04-11', { allDay: true }]] as const) {
+    await app.change(await app.find(title), day, 'following', { startTime: '15:00', endTime: '16:00', ...edit });
+  }
+  await app.settled();
+  // Its call goes along as it is: no link is being asked for.
+  expect((await app.entries()).flatMap(entry => entry.googlePending ? [entry.googleMeetStatus] : [])).toEqual([undefined, undefined, undefined]);
+  online();
+  google.requests.length = 0;
+  await app.sync.syncGoogleCalendars();
+  const [visit, focused, whole] = ['Visita', 'Foco', 'Escrita'].map(title => google.writes().filter(sent('POST')).map(item => item.body as { id: string; summary: string }).find(item => item.summary === title));
+  expect(google.event(me, visit!.id)).toMatchObject({ ...kept, attendees: [{ email: me }, { email: 'colega@exemplo.com', additionalGuests: 2 }], extendedProperties: { ...others, private: { agendador: 'visita-7', lifeCreation: visit!.id } } });
+  expect(google.event(me, focused!.id)).toMatchObject({ ...focus, ...byPhone });
+  expect([google.event(me, whole!.id)!.start, google.event(me, whole!.id)!.eventType]).toEqual([{ date: '2035-04-11' }, undefined]);
+  expect(await app.shows('2035-03-01', '2035-03-15')).toEqual(['2035-03-05 10:00 Visita', '2035-03-06 10:00 Foco', '2035-03-12 15:00 Visita', '2035-03-13 15:00 Foco']);
+});
+
+it('diz na Agenda o que ainda não chegou ao Google, também de uma mudança ou de um fim de série, e o que ele recusou', async () => {
+  const google = new FakeGoogle({ id: me });
+  google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'));
+  google.put(me, { ...single('2035-03-19', 'Praia'), id: 'treino_20350319T130000Z', recurringEventId: 'treino', originalStartTime: at('2035-03-19', '10:00') });
+  google.put(me, series('2035-03-06', 'FREQ=WEEKLY;BYDAY=TU', 'Aula'));
+  google.put(me, single('2035-03-07', 'Consulta'));
+  const app = await life(google);
+  const labels = async () => Object.fromEntries((await app.entries()).map(entry => [entry.title, sendingLabel(entry)]));
+  const nothing = { Treino: undefined, Aula: undefined, Consulta: undefined };
+  expect(await labels()).toEqual({ ...nothing, Praia: undefined });
+  // The series ended in Google, but the occurrence changed apart is still there.
+  const halfway = google.fail('offline', sent('DELETE'));
+  await app.change(await app.find('Treino'), '2035-03-12', 'following');
+  halfway();
+  const offline = google.fail('offline', written);
+  await app.change(await app.find('Aula'), '2035-03-13', 'following', { title: 'Aula nova' });
+  const visit = await app.find('Consulta');
+  await app.screen.save({ ...visit, title: 'Retorno' }, visit);
+  await app.settled();
+  expect(await labels()).toEqual({ Treino: 'Envio pendente', Aula: 'Envio pendente', 'Aula nova': 'Envio pendente', Retorno: 'Envio pendente' });
+  offline();
+  const refusing = google.fail({ status: 400, reason: 'invalid' }, item => written(item) && !item.path.includes('/treino'));
+  await app.sync.syncGoogleCalendars();
+  expect(await labels()).toEqual({ Treino: undefined, Aula: 'Envio pendente', 'Aula nova': 'Envio recusado', Retorno: 'Envio recusado' });
+  refusing();
+  for (const title of ['Aula nova', 'Retorno']) await app.screen.cancelPublish((await app.find(title)).id);
+  await app.sync.syncGoogleCalendars();
+  expect(await labels()).toEqual(nothing);
+});
+
+it('mostra limpa a descrição formatada do Google, e só a reescreve lá quando ela muda', async () => {
+  const google = new FakeGoogle({ id: me });
+  const formatted = 'Levar:<br><ul><li><b>Rede</b></li><li><a href="https://exemplo.com/mapa">mapa</a></li></ul>';
+  const clean = 'Levar:\n• Rede\n• mapa (https://exemplo.com/mapa)';
+  const common = 'R&D: se a < b, avisar <equipe@exemplo.com>';
+  google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), description: formatted });
+  google.put(me, { ...single('2035-03-06', 'Consulta'), description: common });
+  const app = await life(google);
+  const text = async (title: string) => google.event(me, (await app.find(title)).googleEventId!)!.description;
+  const visit = await app.find('Consulta');
+  expect([(await app.find('Treino')).description, visit.description]).toEqual([clean, common]);
+
+  // Another field, and a split, leave the formatting as it is.
+  await app.change(await app.find('Treino'), '2035-03-05', 'all', { title: 'Praia' });
+  await app.settled();
+  expect(google.writes().at(-1)!.body).toEqual({ summary: 'Praia' });
+  await app.change(await app.find('Praia'), '2035-03-19', 'following', { title: 'Praia nova' });
+  await app.settled();
+  expect([await text('Praia'), await text('Praia nova'), await text('Consulta')]).toEqual([formatted, formatted, common]);
+
+  // Undoing a change gives the formatting back, on its way or already in Google.
+  for (const sentFirst of [false, true]) {
+    const before = await app.find('Praia nova');
+    const edited = { ...before, description: `${clean}\nÁgua` };
+    const online = sentFirst ? () => undefined : google.fail('offline', written);
+    await app.screen.save(edited, before);
+    await app.settled();
+    expect(await text('Praia nova')).toBe(sentFirst ? edited.description : formatted);
+    await app.screen.undoEdit(before, edited);
+    online();
+    await app.sync.syncGoogleCalendars();
+    expect(await text('Praia nova')).toBe(formatted);
+    expect((await app.find('Praia nova')).description).toBe(clean);
+  }
+});
+
+it('desfaz a edição que tirou a videochamada, e só ela não volta se o Google já a tirou', async () => {
+  for (const arrived of [true, false]) {
+    const google = new FakeGoogle({ id: me });
+    const link = 'https://meet.google.com/abc-defg-hij';
+    google.put(me, { ...single('2035-03-06', 'Conversa'), location: 'Sala 1', conferenceData: { conferenceSolution: { key: { type: 'hangoutsMeet' } }, entryPoints: [{ entryPointType: 'video', uri: link }] } });
+    const app = await life(google);
+    const before = await app.find('Conversa');
+    expect(before.meeting).toBe(link);
+    const edited = { ...before, title: 'Conversa rápida', location: '', meeting: '' };
+    const online = arrived ? () => undefined : google.fail('offline', written);
+    await app.screen.save(edited, before);
+    await app.settled();
+    expect(await app.screen.undoEdit(before, edited)).toBe(arrived);
+    const back = { title: 'Conversa', location: 'Sala 1', meeting: arrived ? '' : link };
+    expect(await app.find('Conversa')).toMatchObject(back);
+    online();
+    await app.settled();
+    await app.sync.syncGoogleCalendars();
+    expect(await app.find('Conversa')).toMatchObject(back);
+    expect(google.event(me, 'conversa')).toMatchObject({ summary: 'Conversa', location: 'Sala 1' });
   }
 });

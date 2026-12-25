@@ -58,16 +58,19 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     save,
     changeSeries,
     moveCalendar,
-    /** Takes an edit back: the record returns to how it was before it, in the agenda it was in. */
+    /** Takes an edit back: the record returns to how it was before it, in the agenda it was in. True when all but its video call did: Google does not give one back. */
     async undoEdit(before: Entry, edited: Entry) {
       const google = !!(before.googleSource || before.googlePending);
       if (before.googleSource && before.calendarId && edited.calendarId !== before.calendarId) await moveCalendar(before.id, before.calendarId, edited.googleNotify);
-      let current: Entry | undefined;
+      let callGone = false;
       await write(async () => {
-        if (google) current = (await db.loadEntryContext(before.id)).entry;
-        await save(current ? withoutEdit(current, before, edited) : before, edited);
+        const current = google ? (await db.loadEntryContext(before.id)).entry : undefined;
+        // Still waiting to go, the removal only stops.
+        callGone = !!current?.googleSource && !!before.meeting && !edited.meeting && current.googlePush?.fields?.conferenceData !== null;
+        const back = current ? withoutEdit(current, before, edited) : before;
+        await save(callGone ? { ...back, meeting: current!.meeting } : back, edited);
       });
-      if (current && before.meeting && !edited.meeting && current.googlePush?.fields?.conferenceData !== null) throw new Error('O Google não devolve uma videochamada que já saiu do evento.');
+      return callGone;
     },
     /** A Google event is deleted in Google first; any other record only in the Life. */
     remove: (entry: Entry, notify?: boolean, decoration?: RemovedDecoration) => write(async () => {

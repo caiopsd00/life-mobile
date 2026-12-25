@@ -24,7 +24,7 @@ export { googleMeetTarget } from './googleAccess';
 export { changeRecurringEvent } from './recurringWrites';
 export { queueGoogleCreation, queueGoogleSeries } from './localSeries';
 export {
-  listGoogleAccounts, connectGoogleAccount, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
+  listGoogleAccounts, connectGoogleAccount, noteGoogleSourceMissing, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
   readGoogleEventFamilies, readGoogleEvents, saveGoogleSource, retireGoogleSource, advanceGoogleSource, setGoogleWritePermission,
   setGoogleWriteDestination, type GoogleConnection, type GoogleSource,
 } from './googleSources';

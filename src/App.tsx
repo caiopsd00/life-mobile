@@ -446,8 +446,10 @@ function Workspace({ account, accountChanged, leave }: {
         leftTimeline(current, e, editor.occurrenceStatus);
         // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
         if (before) notifyAlarm({ text: alarm ? `Despertador alterado${switchedOn ? ' e ligado' : ''}` : 'Compromisso alterado', undo: async () => {
-          await (alarm ? write(() => records.save(before, e)) : records.undoEdit(before, e));
+          const callGone = !alarm && await records.undoEdit(before, e);
+          if (alarm) await write(() => records.save(before, e));
           await bringRingsBack();
+          if (callGone) notifyAlarm({ text: 'Desfeito. Só a videochamada não volta.' });
         } });
         else if (alarm) notifyAlarm({ text: 'Alarme salvo', undo: () => write(() => db.deleteEntry(e.id)) });
       }}

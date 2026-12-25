@@ -100,7 +100,7 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   const entry = freshEntry('original', calendar.id, '2027-01-01');
   await storage.saveEntry(entry);
   const writer = opened.connections[0];
-  writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; PRAGMA user_version = 10;');
+  writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
   vi.resetModules();
   storage = await import('../src/storage');
   const { entries } = await snapshotForTest(storage);

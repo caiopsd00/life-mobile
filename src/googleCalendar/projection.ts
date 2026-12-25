@@ -4,6 +4,7 @@ import { calendarEventId, readCalendarComponents } from '../model/calendarImport
 import { isIcalZone } from '../model/icalSchedule';
 import { maxNotificationAdvance, type Entry } from '../model';
 import { uiSlice } from '../shared/uiSlice';
+import { plainDescription } from './description';
 import { isLifeCreation, type GoogleCreationLink } from './create';
 import { googleMeetStatus, googleVideoLink } from './meet';
 import type { GoogleCalendar, GoogleDate, GoogleEvent, GoogleEventDetails } from './types';
@@ -99,7 +100,7 @@ function eventComponent(event: GoogleEvent, byId: Map<string, GoogleEvent>, cale
   addDate(component, 'dtstart', event.start, eventZone, mode);
   if (event.end) addDate(component, 'dtend', event.end, eventZone, mode);
   addText(component, 'summary', event.summary);
-  addText(component, 'description', event.description);
+  addText(component, 'description', plainDescription(event.description ?? ''));
   addText(component, 'location', event.location);
   addText(component, 'x-google-conference', googleVideoLink(event));
   addText(component, 'attach', event.attachments?.[0]?.fileUrl);
@@ -138,7 +139,8 @@ export function googleEventDetails(event: GoogleEvent, calendar: Pick<GoogleCale
     guestsCanSeeOtherGuests: event.guestsCanSeeOtherGuests ?? master?.guestsCanSeeOtherGuests,
     ...(event.locked ?? master?.locked ? { locked: true } : {}),
     colorId, ...(color && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}),
-    conference: event.conferenceData?.entryPoints ?? master?.conferenceData?.entryPoints,
+    conference: (event.conferenceData?.entryPoints ?? master?.conferenceData?.entryPoints)?.map(({ entryPointType, uri, label }) => ({ entryPointType, uri, label })),
+    ...(event.description && plainDescription(event.description) !== event.description ? { description: event.description } : {}),
   };
 }
 

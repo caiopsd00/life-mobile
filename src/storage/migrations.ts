@@ -153,6 +153,13 @@ const migrations: Migration[] = [
     // Every sync asks each agenda for its changes that wait for Google: almost always none, among thousands of events.
     await db.execAsync(`CREATE INDEX IF NOT EXISTS entries_google_push ON entries (json_extract(body, '$.googleSource')) WHERE json_type(body, '$.googlePush') = 'object';`);
   },
+  // 19
+  async db => {
+    // Since when an agenda is out of its account's list, for the Life to be sure before it drops the copy. And every event is
+    // read again: its description as text, and what the new part of a split series takes along.
+    await db.execAsync(`ALTER TABLE google_sources ADD COLUMN missing_since INTEGER;
+      UPDATE google_sources SET sync_token = NULL;`);
+  },
 ];
 
 /** The database already went through a newer Life, and this one does not know what it would be writing over. */

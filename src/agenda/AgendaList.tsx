@@ -6,6 +6,7 @@ import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
 import type { AgendaSelection } from './agendaSelection';
+import { sendingLabel } from './agendaView';
 import { agendaListReader, agendaListSections, agendaListWindow, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
 import { agendaRange } from './agendaQueries';
 
@@ -220,7 +221,8 @@ function ListRow({ row, open }: { row: AgendaListRow; open: OpenRow }) {
     end.toFormat('yyyy-MM-dd') === row.day ? end.toFormat('HH:mm') : '24:00'];
   const response = inviteResponse(item.entry.googleDetails);
   const done = isFinished(item);
-  const details = [response && response !== 'accepted' ? responseLabels[response].replace(/^./, c => c.toUpperCase()) : '', item.calendar?.name ?? 'Sem agenda', item.entry.location, item.entry.googlePending && 'Envio pendente'].filter(Boolean).join(' · ');
+  const details = [response && response !== 'accepted' ? responseLabels[response].replace(/^./, c => c.toUpperCase()) : '', sendingLabel(item.entry),
+    item.calendar?.name ?? 'Sem agenda', item.entry.location].filter(Boolean).join(' · ');
   return <Pressable accessibilityRole="button" accessibilityLabel={`${item.entry.title}, ${time.join(' ')}${done ? ', finalizado' : ''}`}
     onPress={event => open(row, event)}>
     <Card style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 10 }}>

@@ -12,7 +12,9 @@ import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
 import { pointMs } from './seriesPoints';
 
 export type GoogleConnection = { email: string; syncedAt: number | null; problem: string | null; canCreate: number; contactsEnabled: number; directoryEnabled: number };
-export type GoogleSource = { id: string; email: string; rank: number; token: string | null; writeEmail?: string | null; primaryEmail?: string | null; defaults?: GoogleReminder[] };
+export type GoogleSource = { id: string; email: string; rank: number; token: string | null; writeEmail?: string | null; primaryEmail?: string | null; defaults?: GoogleReminder[];
+  /** Since when the account's list of agendas comes without it. */
+  missingSince?: number | null };
 
 export async function listGoogleAccounts() {
   return (await database()).getAllAsync<GoogleConnection>('SELECT email, synced_at AS syncedAt, problem, can_create AS canCreate, contacts_enabled AS contactsEnabled, directory_enabled AS directoryEnabled FROM google_accounts ORDER BY email');
@@ -35,7 +37,7 @@ export async function disconnectGoogleAccount(email: string) {
 export async function listGoogleSources(): Promise<GoogleSource[]> {
   const rows = await (await database()).getAllAsync<Omit<GoogleSource, 'defaults'> & { reminderDefaults: string | null }>(
     `SELECT id, account_email AS email, rank, sync_token AS token, write_email AS writeEmail,
-      primary_account_email AS primaryEmail, reminder_defaults AS reminderDefaults FROM google_sources`);
+      primary_account_email AS primaryEmail, reminder_defaults AS reminderDefaults, missing_since AS missingSince FROM google_sources`);
   return rows.map(({ reminderDefaults, ...row }) => ({
     ...row, defaults: reminderDefaults ? JSON.parse(reminderDefaults) as GoogleReminder[] : undefined,
   }));
@@ -185,6 +187,11 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
       for (const event of snapshot.events) await raw.executeAsync(source.id, event.id, JSON.stringify(event));
     } finally { await raw.finalizeAsync(); }
   });
+}
+
+/** Notes since when an agenda is out of its account's list; null once it is there again. */
+export async function noteGoogleSourceMissing(id: string, since: number | null) {
+  await runWrite('UPDATE google_sources SET missing_since = ? WHERE id = ?', since, id);
 }
 
 export async function retireGoogleSource(source: GoogleSource) {

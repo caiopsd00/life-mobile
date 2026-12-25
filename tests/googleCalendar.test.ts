@@ -1,5 +1,7 @@
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
+import { textLinks } from '../src/shared/text';
+import { plainDescription } from '../src/googleCalendar/description';
 import { parseCalendarFile } from '../src/model/calendarImport';
 import { listGoogleChanges } from '../src/googleCalendar/api';
 import type { GoogleEvent } from '../src/googleCalendar/types';
@@ -27,9 +29,9 @@ const single: GoogleEvent = { id: 'single', iCalUID: 'single@example.com', start
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('paginates calendar changes and starts a complete sync after an expired cursor', async () => {
+it.each([410, 400])('paginates calendar changes and starts a complete sync after a cursor Google refuses (%s)', async status => {
   const fetch = vi.fn()
-    .mockResolvedValueOnce(new Response(null, { status: 410 }))
+    .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(Response.json({ items: [single], nextPageToken: 'page2' }))
     .mockResolvedValueOnce(Response.json({ items: [master], nextSyncToken: 'new-token' }));
   vi.stubGlobal('fetch', fetch);
@@ -44,6 +46,13 @@ it('paginates calendar changes and starts a complete sync after an expired curso
     expect(url.searchParams.get('showDeleted')).toBe('true');
     expect(url.searchParams.has('timeMin')).toBe(false);
   }
+});
+
+it('desiste na leitura completa se o Google também a recusa, sem insistir', async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 400 }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(listGoogleChanges('fixture-not-a-token', calendar.id, 'invalid')).rejects.toThrow('não respondeu');
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('keeps the cursor unchanged if a later page fails', async () => {
@@ -127,4 +136,28 @@ it('sincroniza todos os avisos de tela, os detalhes de participantes e múltiplo
     .toMatchObject({ mode: 'alarm', notifyWithAlarm: true, offsets: [1440] });
   expect(keepLocalGooglePreferences(inherited, { ...entry, googleDetails: undefined, mode: 'silent', offsets: [], notificationTime: undefined }).offsets)
     .toEqual([1440]);
+});
+
+it('termina na hora marcada quando atravessa a virada do horário de verão, também se a série começou nela', () => {
+  const night = (day: string, next: string, offsets: [string, string]): GoogleEvent => ({ id: 'plantao', summary: 'Plantão', recurrence: ['RRULE:FREQ=DAILY;COUNT=3'],
+    start: { dateTime: `${day}T22:00:00${offsets[0]}`, timeZone: calendar.timeZone }, end: { dateTime: `${next}T06:00:00${offsets[1]}`, timeZone: calendar.timeZone } });
+  const nights = (event: GoogleEvent, from: string) => occurrences(projectGoogleCalendar(calendar, [event]).entries[0]!, DateTime.fromISO(from), DateTime.fromISO(from).plus({ days: 7 }))
+    .map(({ start, end }) => `${start.setZone(calendar.timeZone).toFormat('dd HH:mm')}-${end.setZone(calendar.timeZone).toFormat('dd HH:mm')}`);
+  // New York goes ahead in the early hours of March 8 and back in those of November 1.
+  expect(nights(night('2026-03-06', '2026-03-07', ['-05:00', '-05:00']), '2026-03-05')).toEqual(['06 22:00-07 06:00', '07 22:00-08 06:00', '08 22:00-09 06:00']);
+  expect(nights(night('2026-10-31', '2026-11-01', ['-04:00', '-05:00']), '2026-10-30')).toEqual(['31 22:00-01 06:00', '01 22:00-02 06:00', '02 22:00-03 06:00']);
+});
+
+it.each([
+  ['<p>Um</p>\n<p>Dois <i>juntos</i></p>\n<ol>\n<li>a</li>\n<li><p>b</p><ul><li>c</li></ul></li>\n</ol>Fim', 'Um\nDois juntos\n1. a\n2. b\n  • c\nFim'],
+  ['Um<br class="x">Dois<img src="https://exemplo.com/a.png"><section>Três</section>', 'Um\nDois\nTrês'],
+  ['Mesa &lt;2&gt;&nbsp;&amp; caf&eacute; &#39;novo&#39;<br><br><br>Até', 'Mesa <2> & café \'novo\'\n\nAté'],
+  ['<a href="https://www.google.com/url?q=https://exemplo.com/a%3Fb%3D1&amp;sa=D">Mapa</a>, <a href="https://exemplo.com/">exemplo.com</a>, <a href="mailto:eu@exemplo.com">eu@exemplo.com</a>',
+    'Mapa (https://exemplo.com/a?b=1), https://exemplo.com/, eu@exemplo.com'],
+  ...['a<b e c>d', 'R&D; 3 < 4 > 2', 'Eu <eu@exemplo.com>', 'use <b> no título', 'https://exemplo.com/?a=1&lt=2', ' duas\n\n\n\nlinhas '].map(text => [text, text]),
+])('lê a descrição do Google como texto: %s', (description, text) => expect(plainDescription(description)).toBe(text));
+
+it('acha os links escritos numa descrição', () => {
+  expect(textLinks('Mapa (https://exemplo.com/a?b=1), veja https://exemplo.com/wiki/Rio_(cidade). Cidade (https://exemplo.com/wiki/Lagos_(cidade)). [https://exemplo.com/c] E de novo: https://exemplo.com/a?b=1!'))
+    .toEqual(['https://exemplo.com/a?b=1', 'https://exemplo.com/wiki/Rio_(cidade)', 'https://exemplo.com/wiki/Lagos_(cidade)', 'https://exemplo.com/c']);
 });

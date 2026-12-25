@@ -23,7 +23,9 @@ export async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: E
   schedule?: Partial<GoogleCreateBody>;
 } = {}) {
   // A series continued from a Google series keeps Google's own rule and starts at the chosen occurrence.
-  const body = { ...googleCreateBody(entry, addMeet, sendInvites), ...schedule };
+  const request = googleCreateBody(entry, addMeet, sendInvites);
+  const { extendedProperties: kept } = schedule ?? {};
+  const body: GoogleCreateBody = { ...request, ...schedule, extendedProperties: { ...kept, private: { ...kept?.private, ...request.extendedProperties.private } } };
   const source = await transaction.getFirstAsync<{ id: string; primaryEmail: string | null; writeEmail: string; meetSupported: number }>(
     `SELECT g.id, g.primary_account_email AS primaryEmail, a.email AS writeEmail, g.meet_supported AS meetSupported ${writableGoogleCalendar}`,
     entry.calendarId);
@@ -38,7 +40,7 @@ export async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: E
     throw new Error('A conta de envio mudou. Reabra o compromisso e confirme o envio dos convites.');
   }
   // The notifications go with the event, so afterwards they follow Google; an out-of-office block keeps them in the Life.
-  const local = { ...entry, googleAlertOverride: entry.kind === 'away', ...(body.conferenceData ? { googleMeetStatus: 'pending' as const } : {}) };
+  const local = { ...entry, googleAlertOverride: entry.kind === 'away', ...(body.conferenceData?.createRequest ? { googleMeetStatus: 'pending' as const } : {}) };
   // A commitment kept only in the Life inside a Google agenda becomes this creation; a Google event never does.
   if (!await saveLocalEntry(transaction, local)) throw changedInSync();
   // Stopped before after a try with no answer: Google may have it as it was then.

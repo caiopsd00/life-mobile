@@ -1,4 +1,5 @@
 import { requireOptionalNativeModule } from 'expo';
+import { whenTokenRefused } from './http';
 import type { PeopleSource } from './people';
 
 /** The connected Google accounts on this phone: what each one authorized, and the order in which the Life talks to Google. */
@@ -11,8 +12,11 @@ const native = requireOptionalNativeModule<{
   authorizeProfile(email: string): Promise<Credential | null>;
   authorizeCreate(email: string, interactive: boolean): Promise<Credential | null>;
   authorizePeople(email: string, source: PeopleSource, interactive: boolean): Promise<Credential | null>;
+  /** Android keeps a token for up to an hour, even one Google has already cancelled. */
+  forgetToken(token: string): Promise<void>;
 }>('LifeGoogleCalendar');
 export const googleCalendarAvailable = native !== null;
+if (native) whenTokenRefused(async token => native.forgetToken(token));
 
 function serialQueue() {
   let tail = Promise.resolve();

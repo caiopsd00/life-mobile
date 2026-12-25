@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   setGoogleWriteDestination: vi.fn(), listGoogleCreateJobs: vi.fn(),
   authorizeCreate: vi.fn(), createGoogleEvent: vi.fn(), startGoogleCreation: vi.fn(), completeGoogleCreation: vi.fn(), noteGoogleCreationProblem: vi.fn(),
   listGooglePushJobs: vi.fn(), patchGoogleEvent: vi.fn(), completeGooglePush: vi.fn(), noteGooglePushProblem: vi.fn(), refusedByGoogle: vi.fn(),
-  listGoogleMoves: vi.fn(),
+  listGoogleMoves: vi.fn(), noteGoogleSourceMissing: vi.fn(),
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
@@ -25,6 +25,7 @@ vi.mock('../src/storage', () => ({
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
   listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
   refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
+  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
 }));
 vi.mock('../src/googleCalendar/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/googleCalendar/api')>(),

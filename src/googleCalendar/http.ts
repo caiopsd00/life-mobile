@@ -27,6 +27,10 @@ export const googleRefused = (error: unknown, ...statuses: number[]) =>
 /** Whether a failure is not about the request itself, so the next ones would fail too: no internet, no authorization or a usage limit. */
 export const googleUnavailable = (error: unknown) => !(error instanceof GoogleCalendarHttpError) || error.limited || error.status === 401;
 
+let forgetToken: (token: string) => Promise<unknown> = async () => undefined;
+/** Where the tokens come from says how to drop one that Google no longer takes: until then, Android would give the same one again. */
+export const whenTokenRefused = (forget: typeof forgetToken) => { forgetToken = forget; };
+
 export type GoogleCall = { method?: string; headers?: Record<string, string>; body?: string; redirect?: RequestRedirect; timeout?: number; signal?: AbortSignal };
 
 /** Calls Google and reads the answer, both within the time limit; `signal` gives up earlier. */
@@ -38,9 +42,11 @@ export async function callGoogle<T>(token: string, url: string, read: (response:
   signal?.addEventListener('abort', abort);
   if (signal?.aborted) abort();
   try {
-    return await read(await fetch(url, {
+    const response = await fetch(url, {
       ...init, method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...headers }, signal: controller.signal,
-    }));
+    });
+    if (response.status === 401) await forgetToken(token).catch(() => undefined);
+    return await read(response);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);

@@ -41,6 +41,12 @@ function rangeProjector(eligible: (entry: Entry) => AgendaEntry | undefined, fro
   };
 }
 
+/** What a commitment still has to send to Google: itself, when new, or a change of it. */
+export function sendingLabel({ googlePending, googlePush }: Entry) {
+  const waiting = googlePending ?? googlePush;
+  return waiting && (waiting.blocked ? 'Envio recusado' : 'Envio pendente');
+}
+
 /** Left on today, the Agenda goes on to the new day when the day turns; another chosen day stays. */
 export const dayOnReturn = (shown: string, lastToday: string, today: string) => shown === lastToday ? today : shown;
 
