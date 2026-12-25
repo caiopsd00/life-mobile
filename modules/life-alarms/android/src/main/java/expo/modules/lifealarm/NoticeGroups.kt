@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
@@ -19,6 +20,8 @@ internal object NoticeGroups {
     private const val SUMMARY_ID = 2
     /** Far more than Android takes to remove a notification from the screen. */
     private const val LEAVING = 60_000L
+    /** When a notification leaves the screen by itself, kept in it. */
+    private const val UNTIL = "life.until"
     /** When each notification was canceled: Android still lists it for a moment, and its group would look occupied. */
     private val canceled = HashMap<String, Long>()
 
@@ -39,16 +42,19 @@ internal object NoticeGroups {
 
     /**
      * Puts a notification in its group, ordered by its time [at] and, at the same time, by the [original] one; dismissing it lets the group drop its summary once empty.
-     * A [quiet] one only completes the group: it makes no sound.
+     * A [quiet] one only completes the group: it makes no sound. [until]: when it leaves the screen by itself.
      */
-    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean, original: Long = at): Notification.Builder {
+    fun join(context: Context, builder: Notification.Builder, group: NoticeGroup, at: Long, quiet: Boolean, original: Long = at, until: Long? = null): Notification.Builder {
+        if (until != null && Build.VERSION.SDK_INT >= 26) {
+            builder.setTimeoutAfter(noticeLeft(until, System.currentTimeMillis())).addExtras(Bundle().apply { putLong(UNTIL, until) })
+        }
         if (quiet && Build.VERSION.SDK_INT >= 26) builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
         // The text already shows the time of the ring or the event; the notification time only orders the group (see sync).
         val key = listOf(at, original).joinToString(":") { it.toString().padStart(15, '0') }
         // Without the list of notifications this one still goes out; sync then puts the group in order.
         val nearer = runCatching { posted(context).map { it.notification } }.getOrDefault(emptyList())
             .filter { it.group == group.key && (it.flags and Notification.FLAG_GROUP_SUMMARY) == 0 && (it.sortKey ?: "") < key }
-        builder.setWhen(noticeTime(nearer.map { it.`when` }, System.currentTimeMillis())).setShowWhen(false)
+        builder.setWhen(noticeTime(nearer.map { it.`when` }, group.newest(System.currentTimeMillis()))).setShowWhen(false)
         return builder.setGroup(group.key).setSortKey(key).setOnlyAlertOnce(quiet)
             .setDeleteIntent(cleanup(context))
     }
@@ -62,6 +68,8 @@ internal object NoticeGroups {
      */
     @Synchronized fun sync(context: Context) {
         val manager = AlarmSystem.notify(context)
+        // The same moment for every group: each one takes some milliseconds to go out, and a later one would be the newest.
+        val now = System.currentTimeMillis()
         try {
             val posted = posted(context)
             for (group in NoticeGroup.entries) {
@@ -72,12 +80,12 @@ internal object NoticeGroups {
                     continue
                 }
                 val ordered = children.sortedWith(compareBy<StatusBarNotification> { it.notification.sortKey ?: "" }.thenByDescending { it.notification.`when` })
-                for ((index, time) in noticeRankTimes(ordered.map { it.notification.`when` }, System.currentTimeMillis())) {
+                for ((index, time) in noticeRankTimes(ordered.map { it.notification.`when` }, group.newest(now))) {
                     val child = ordered[index]
                     val again = Notification.Builder.recoverBuilder(context, child.notification).setWhen(time).setShowWhen(false).setOnlyAlertOnce(true)
-                    // Android counts the time on screen from here again, and the notice would outlive its alarm.
-                    if (Build.VERSION.SDK_INT >= 26 && child.notification.timeoutAfter > 0)
-                        noticeLeft(child.notification.sortKey, System.currentTimeMillis())?.let(again::setTimeoutAfter)
+                    // Android counts the time on screen from here again, and the notice would outlive its alarm or its event.
+                    val until = child.notification.extras.getLong(UNTIL)
+                    if (Build.VERSION.SDK_INT >= 26 && until > 0L) again.setTimeoutAfter(noticeLeft(until, System.currentTimeMillis()))
                     manager.notify(child.tag, child.id, again.build())
                 }
                 @Suppress("DEPRECATION")
@@ -85,8 +93,7 @@ internal object NoticeGroups {
                     Notification.Builder(context, children.first().notification.channelId)
                         .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 } else Notification.Builder(context)
-                // Android puts the group with the newest summary on top.
-                val summary = builder.setWhen(System.currentTimeMillis() - group.ordinal).setShowWhen(false)
+                val summary = builder.setWhen(group.newest(now)).setShowWhen(false)
                     .setSmallIcon(R.drawable.life_notification)
                     .setContentTitle(group.title).setSubText(group.title)
                     .setGroup(group.key).setGroupSummary(true).setOnlyAlertOnce(true).setAutoCancel(true)

@@ -92,8 +92,7 @@ internal object AlarmNotices {
         val id = job.getString("id")
         val at = job.getLong("at")
         val now = System.currentTimeMillis()
-        val remaining = at - now
-        if (remaining <= 0) return
+        if (at <= now) return
         val manager = AlarmSystem.notify(context)
         val snoozed = job.optBoolean("snoozed")
         val postponed = job.has(POSTPONED)
@@ -103,9 +102,9 @@ internal object AlarmNotices {
             else if (case != null) "Volta às ${DateFormat.getTimeFormat(context).format(Date(at))} até você resolver no painel"
             else alarmNoticeText(at, snoozed, postponed, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context))
         @Suppress("DEPRECATION")
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, REMINDER)).setTimeoutAfter(remaining)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, REMINDER))
             else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
-        val notification = NoticeGroups.join(context, builder, alarmGroup(at, now), at, quiet, originalTime(job))
+        val notification = NoticeGroups.join(context, builder, alarmGroup(at, now), at, quiet, originalTime(job), until = at)
             .setSmallIcon(R.drawable.life_notification)
             .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
             .setContentTitle(title(job)).setContentText(text)
@@ -128,9 +127,10 @@ internal object AlarmNotices {
 
     /**
      * After "Soneca All" on the ringing notification: the sound already stopped, and the notice offers only longer snoozes
-     * for the whole queue, which returns at [at]. [jobs]: the snoozed alarms, with their titles.
+     * for the whole queue, which returns at [at]. [jobs]: the snoozed alarms, with their titles. A [quiet] one only takes the
+     * place of the one that was there, and [always] goes out even if the one on screen says the same.
      */
-    fun showQueueNotice(context: Context, at: Long, jobs: List<JSONObject>, update: Boolean = false) {
+    fun showQueueNotice(context: Context, at: Long, jobs: List<JSONObject>, quiet: Boolean, always: Boolean) {
         val manager = AlarmSystem.notify(context)
         val remaining = at - System.currentTimeMillis()
         if (jobs.isEmpty() || remaining <= 0 || !manager.areNotificationsEnabled()) return
@@ -140,7 +140,7 @@ internal object AlarmNotices {
             val title = if (jobs.size == 1) "1 despertador em soneca" else "${jobs.size} despertadores em soneca"
             val text = "${if (jobs.size == 1) "Volta" else "Voltam"} às $clock · ${names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty()}${names.last()}"
             // Each save in the app comes by here: only one that says something else is shown again.
-            if (update && queueOnScreen(context)?.let {
+            if (quiet && !always && queueOnScreen(context)?.let {
                     it.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title && it.getCharSequence(Notification.EXTRA_TEXT)?.toString() == text
                 } == true) return
             @Suppress("DEPRECATION")
@@ -150,9 +150,13 @@ internal object AlarmNotices {
                 .setLargeIcon(Icon.createWithResource(context, context.applicationInfo.icon))
                 .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setOnlyAlertOnce(update).setAutoCancel(true).setContentIntent(AlarmSystem.launch(context))
+                .setOnlyAlertOnce(quiet).setAutoCancel(true).setContentIntent(AlarmSystem.launch(context))
                 .addExtras(android.os.Bundle().apply { putLong(QUEUE_AT, at) })
-                .apply { for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at)).build()) }
+                .apply {
+                    for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", extendAction(context, minutes, at)).build())
+                    // Back on screen, it would open over what the user is doing.
+                    if (quiet && Build.VERSION.SDK_INT >= 26) setGroup(QUEUE_TAG).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+                }
                 .build()
             manager.notify(QUEUE_TAG, ID, notice)
         } catch (error: RuntimeException) {

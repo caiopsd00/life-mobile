@@ -15,6 +15,8 @@ import android.provider.Settings
 
 /** What the alerts need from Android: the notification channels, the permissions and the way into the app. */
 internal object AlarmSystem {
+    /** How many times the phone started. */
+    fun starts(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
     fun unlocked(c: Context) = c.getSystemService(UserManager::class.java).isUserUnlocked
 
     fun launch(c: Context): PendingIntent? = c.packageManager.getLaunchIntentForPackage(c.packageName)?.let {

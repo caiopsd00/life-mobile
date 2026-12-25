@@ -29,6 +29,7 @@ import kotlin.math.roundToInt
 /** The alarm screen, over the lock screen: the time, the name and the slider that snoozes or turns the alarm off. */
 class RingActivity : Activity() {
     private lateinit var title: TextView
+    private lateinit var missed: TextView
     private lateinit var queueBadge: TextView
     private lateinit var slider: AlarmSlider
     private lateinit var pull: PullSlider
@@ -60,6 +61,8 @@ class RingActivity : Activity() {
             if (hasWindowFocus()) recordFocus(alarm)
             title.text = alarm.title
             title.visibility = if (alarm.title.isBlank()) View.GONE else View.VISIBLE
+            missed.text = missedText(this, alarm)
+            missed.visibility = if (alarm.missedAt == null) View.GONE else View.VISIBLE
             val waiting = runCatching { AlarmQueue.queued(this) }.getOrDefault(1) - 1
             queueBadge.text = "+$waiting na fila"
             queueBadge.contentDescription = if (waiting == 1) "Mais 1 despertador na fila" else "Mais $waiting despertadores na fila"
@@ -157,6 +160,14 @@ class RingActivity : Activity() {
             setTextColor(Color.rgb(236, 238, 240))
             setPadding(0, dp(40), 0, 0)
         }
+        // An alarm that could not ring in its time, as with the phone off: the clock above does not say when it was due.
+        missed = TextView(this).apply {
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(RingColors.LIME)
+            setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
+        }
         // Other alarms waiting behind this one: in the logo's lime, so a queue is never missed.
         queueBadge = TextView(this).apply {
             textSize = 18f
@@ -176,6 +187,7 @@ class RingActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(time, LinearLayout.LayoutParams(-1, -2))
             addView(title, LinearLayout.LayoutParams(-1, -2))
+            addView(missed, LinearLayout.LayoutParams(-1, -2))
             addView(queueBadge, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         }
         val root = LinearLayout(this).apply {

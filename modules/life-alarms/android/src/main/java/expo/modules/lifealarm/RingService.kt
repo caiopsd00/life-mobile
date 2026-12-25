@@ -83,7 +83,7 @@ class RingService : Service() {
         // Without the panel there is nowhere to solve its case: it waits another turn in silence.
         fun passes(alarm: RingingAlarm) = alarm.job.getLong(RING_UNTIL) <= System.currentTimeMillis() || domoAlarm(alarm.job) && AirDomoWatch.unreachable(this)
         while (next != null && passes(next)) {
-            AlarmQueue.finish(this, next.job, snooze = true)?.let { record(next) }
+            AlarmQueue.finish(this, next.job, snooze = true, byUser = false)?.let { record(next) }
             next = AlarmQueue.next(this)
         }
         if (next == null) {
@@ -192,9 +192,8 @@ class RingService : Service() {
         // The panel's alarm takes no longer snooze: its own notice speaks for it.
         val back = finished.filter { turn -> turn.snoozed?.let { !domoAlarm(it) } == true }
         val at = back.minOfOrNull { it.snoozed!!.getLong("at") }
-        if (fromNotification && current == null && at != null) {
-            AlarmNotices.showQueueNotice(this, at, back.filter { it.snoozed?.getLong("at") == at }.mapNotNull { it.job })
-        }
+        if (fromNotification && current == null && at != null) runCatching { AlarmQueue.announceQueue(this, at) }
+            .onFailure { Log.w(LOG_TAG, "Não foi possível mostrar o aviso da fila em soneca.", it) }
     }
 
     /** [byUser]: the user snoozed or dismissed it, as opposed to the ring time running out. */
@@ -202,7 +201,7 @@ class RingService : Service() {
         // Silence first, so the sound stops the moment the user acts.
         stopSignals()
         val finished = try {
-            AlarmQueue.finish(this, alarm.job, snooze = snoozed, chosen = chosen)
+            AlarmQueue.finish(this, alarm.job, snooze = snoozed, chosen = chosen, byUser = byUser)
         } catch (error: RuntimeException) {
             Log.e(LOG_TAG, "Não foi possível concluir o disparo. A fila será recuperada.", error)
             return leave()

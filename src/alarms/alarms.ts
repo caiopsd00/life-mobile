@@ -4,14 +4,15 @@ import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
   alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, eventStatus, heldRing, ringKeptApart,
-  notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type EventAlarm, type AlarmPauseWindow, type QuickAlarm,
+  notifiesPhone, occurrences, occurrenceStatusKey, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, reminderDetails, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type EventAlarm, type AlarmPauseWindow, type QuickAlarm, type ReminderDetails,
 } from '../model';
 import { creationDefaults } from '../settings/creationDefaults';
 import { keepAlarmEntries, loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
-import { takeMovedSeries, tookOver } from '../shared/takenOver';
+import { goesOnIn, takeMovedSeries, tookOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';
 import { snoozesBySource, type Snooze } from './alarmList';
+import type { Dismissal } from './dismissals';
 
 export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
 export type AlarmDiagnostics = {
@@ -56,7 +57,7 @@ export const alarms = requireOptionalNativeModule<{
   cancelSnooze: (source: string) => Promise<boolean>;
   dispensed: () => { source: string; at: number }[];
   /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
-  dismissals: () => { source: string; at: number; dismissedAt: number; how: string }[];
+  dismissals: () => Dismissal[];
   restoreDispensed: (source: string) => Promise<void>;
   /** Alarms created with the buttons of event notifications, not yet saved in the agenda. */
   quickAlarms: () => QuickAlarmRequest[];
@@ -68,6 +69,8 @@ export const alarms = requireOptionalNativeModule<{
   /** The same, only the first time after each installation of the APK. */
   restoreEventNoticesOnce: () => Promise<void>;
   removeEventNotices: (tags: string[]) => Promise<void>;
+  /** The events (`EventNotice[]`) of the notifications on screen as they are now: what changed in them shows in silence. */
+  updateEventNotices: (events: string) => Promise<void>;
   /** The source of the alarm whose notification the user tapped, once for each tap. */
   takeOpenedAlarm: () => string | null;
 }>('LifeAlarms');
@@ -165,25 +168,40 @@ async function saveQuickAlarms(defaults: AlarmDefaults, now: DateTime) {
   return saved;
 }
 
-/** Whether the event still has an open occurrence that starts at this moment. */
-function startsAt(entry: Entry | undefined, start: number) {
-  if (!entry?.enabled) return false;
+/** The event of a notification on screen, by its `tag`, as an alert of the plan has it. */
+type EventNotice = Pick<AlertJob, 'id' | 'source' | 'title'> & { tag: string; reminder: ReminderDetails };
+
+/** The open occurrence of the event that starts at this moment. */
+function openAt(entry: Entry | undefined, start: number) {
+  if (!entry?.enabled) return;
   // A whole day is a date: before a trip, the plan took its midnight in another zone, nearer to this day than to the next.
   const apart = entry.allDay ? 12 * 3_600_000 : 0;
   const near = (sign: number) => DateTime.fromMillis(start + sign * (apart + 60_000));
-  return occurrences(entry, near(-1), near(1)).some(item => Math.abs(+item.start - start) <= apart
+  return occurrences(entry, near(-1), near(1)).find(item => Math.abs(+item.start - start) <= apart
     && !entry.completed.includes(item.day) && eventStatus(entry, occurrenceStatusKey(item)) !== 'done');
 }
 
-/** Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without notifications. */
-async function removeStaleNotices(native: NonNullable<typeof alarms>, calendarById: Map<string, Calendar>) {
+/** Whether `item` has occurrences that were of the record `id`: kept apart from it, or in the series that goes on from it. */
+const cameFrom = (item: Entry, id: string) => tookOver(item.id, id) || item.icalParentId === id;
+
+/**
+ * Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without
+ * notifications, and gives the others the name and the end their event has now, also when only that occurrence changed.
+ */
+async function followNotices(native: NonNullable<typeof alarms>, calendarById: Map<string, Calendar>, entries: Entry[]) {
   const stale: string[] = [];
+  const current: EventNotice[] = [];
   for (const { tag, source, start } of await native.eventNotices()) {
-    const { entry } = await loadEntryContext(source);
+    const { entry: own } = await loadEntryContext(source);
+    const entry = openAt(own, start) ? own : entries.find(item => cameFrom(item, source) && openAt(item, start));
+    const item = openAt(entry, start);
     const calendar = calendarById.get(entry?.calendarId ?? '');
-    if (!startsAt(entry, start) || (calendar && !calendarNotifies(calendar))) stale.push(tag);
+    if (!entry || !item || (calendar && !calendarNotifies(calendar))) stale.push(tag);
+    // The start goes as the notification knows it: a whole day read in another zone is still the same notification.
+    else current.push({ tag, id: `${item.key}:0`, source: entry.id, title: entry.title, reminder: { ...reminderDetails(entry, calendar, item), start } });
   }
   if (stale.length) await native.removeEventNotices(stale);
+  if (current.length) await native.updateEventNotices(JSON.stringify(current));
 }
 
 export function configureAlerts() {
@@ -265,8 +283,10 @@ export function configureAlerts() {
       const own = entry && alarmOn(entry);
       const kept = entry && own && heldRing(entry, own, at, asked);
       if (kept) return { ...kept, groupSnooze };
-      for (const item of withAlarm) {
-        const alarm = tookOver(item.id, entryId) || item.icalParentId === entryId ? alarmOn(item) : undefined;
+      // First who is known to have taken it over: two series divided at the same moment look alike in their records.
+      const heirs = [(item: Entry) => cameFrom(item, entryId), (item: Entry) => !!entry && goesOnIn(entry, item)];
+      for (const isHeir of heirs) for (const item of withAlarm) {
+        const alarm = isHeir(item) ? alarmOn(item) : undefined;
         const ring = alarm && (item.icalParentId !== entryId ? heldRing(item, alarm, at, asked) : entry && ringKeptApart(entry, item, alarm, at, asked));
         if (!ring) continue;
         signatures[ring.source] ??= offSignature(item, alarm);
@@ -283,12 +303,17 @@ export function configureAlerts() {
       const ring = ringNow(source, at);
       if (typeof ring === 'object') held[`${source}@${at}`] = ring;
     }
+    // What was turned off, also today and already past, is listed under the alarm it is of now.
+    for (const { source, original } of native.dismissals()) {
+      const ring = !wentAway(source) && ringNow(source, original, true);
+      if (ring && ring.source !== source) held[`${source}@${original}`] ??= ring;
+    }
     jobs.sort((a, b) => a.at - b.at);
     const status = await native.replacePlan(JSON.stringify(jobs), JSON.stringify(signatures), JSON.stringify(pauses), +now, replenishAt ?? 0, JSON.stringify(held));
     // From here on the plan just sent rings them, so Android drops its own copies.
     if (fromNotifications.length) await native.acknowledgeQuickAlarms(fromNotifications);
     // The alerts are already armed: a notification left on screen is not a failure of the plan.
-    await removeStaleNotices(native, calendarById).catch(() => undefined);
+    await followNotices(native, calendarById, entries).catch(() => undefined);
     return status;
   });
   queue = update.catch(() => null);

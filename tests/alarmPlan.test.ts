@@ -5,9 +5,11 @@ import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../sr
 import { builtInDefaults } from '../src/settings/creationDefaults';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
-  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), dispensed: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn() }));
+  acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), dispensed: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn(),
+  updateNotices: vi.fn(), dismissals: vi.fn(() => [] as unknown[]) }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
-  quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices }) }));
+  quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices,
+  updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals }) }));
 vi.mock('../src/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
   loadEntryContext: mocks.context, saveEntry: mocks.save,
@@ -107,6 +109,12 @@ it('a ocorrência que se separa da série leva a soneca, o toque deslocado e a d
   };
   const { jobs, held } = await verdicts(series, apart, next);
   expect(held).toMatchObject({ [`aula@${today}`]: { source: 'sala-2', title: 'Aula na sala 2', at: today }, [`aula@${tomorrow}`]: { source: 'amanha', at: tomorrow } });
+  // One turned off today, already past, is told apart only for "Desativados" to name it after its alarm of now.
+  mocks.held.mockReturnValue([]);
+  mocks.dismissals.mockReturnValue([{ source: 'aula', original: today, at: today }, { source: 'sala-2', original: today, at: today }]);
+  expect((await verdicts(series, apart, next)).held).toMatchObject({ [`aula@${today}`]: { source: 'sala-2' }, [`aula@${tomorrow}`]: { source: 'amanha' } });
+  mocks.dismissals.mockReturnValue([]);
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
   // Android knows the dismissed one by the very identity the plan gives it.
   expect(jobs.find((job: { source: string }) => job.source === 'amanha').id).toBe(held[`aula@${tomorrow}`].id);
   // Moved, without the alarm, with it off, or another day of the series brought to that time: it is no longer that ring.
@@ -115,6 +123,58 @@ it('a ocorrência que se separa da série leva a soneca, o toque deslocado e a d
   }
   mocks.held.mockReturnValue([]);
   mocks.dispensed.mockReturnValue([]);
+});
+
+it('dividida a série e fechado o Life antes do plano, a soneca vai para a parte nova pelo que os registros dizem', async () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string, time: string) => DateTime.fromISO(`${day}T${time}`, { zone }).toMillis();
+  vi.useFakeTimers({ now: at('2027-01-07', '07:05'), toFake: ['Date'] });
+  const series = { ...freshEntry('aula', null, '2027-01-04'), title: 'Aula', zone, startTime: '07:30', endTime: '08:30', mode: 'alarm' as const, alarmOffset: 30, frequency: 'daily' as const };
+  const occurrence = recurringOccurrence(series, '2027-01-07')!;
+  const divided = (edited: object) => planRecurringChange({ series, original: series, occurrence, scope: 'following', newId: 'natacao',
+    edited: { ...occurrenceDraft(series, occurrence), title: 'Natação', ...edited } }, []).updates;
+  const today = at('2027-01-07', '07:00');
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
+  mocks.display.mockResolvedValue(undefined);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const verdict = async (entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return JSON.parse(mocks.replacePlan.mock.lastCall![5])[`aula@${today}`]; };
+  const [ended, next] = divided({});
+  expect(await verdict([ended, next])).toMatchObject({ source: 'natacao', title: 'Natação' });
+  // On its way to Google, the new part is a series of its own, and the old one still says which it is.
+  const { recurrenceRange: _range, ...sent } = { ...next, startDay: '2027-01-07', endDay: '2027-01-07' };
+  expect(await verdict([{ ...ended, googlePush: { after: ['natacao'] } }, sent])).toMatchObject({ source: 'natacao' });
+  // Another series at the same time, or a new part that begins on another day, does not have that ring.
+  expect([await verdict([ended, sent]), await verdict(divided({ startDay: '2027-01-08', endDay: '2027-01-08' }))]).toEqual([false, false]);
+  // With the Life still open, the part it knows of comes before one of another series divided at the same moment.
+  const { takeOver } = await import('../src/shared/takenOver');
+  takeOver('natacao', ['aula']);
+  expect(await verdict([{ ...next, id: 'pilates', title: 'Pilates' }, ended, next])).toMatchObject({ source: 'natacao' });
+  mocks.held.mockReturnValue([]);
+});
+
+it('compromisso Finalizado não avisa, não toca e solta a soneca dele, só naquele dia da série', async () => {
+  const zone = 'America/Sao_Paulo';
+  const at = (day: string) => DateTime.fromISO(`${day}T07:00`, { zone }).toMillis();
+  vi.useFakeTimers({ now: at('2027-01-07') + 300_000, toFake: ['Date'] });
+  const series = { ...freshEntry('aula', null, '2027-01-04'), zone, startTime: '07:30', endTime: '08:30', mode: 'alarm' as const, notifyWithAlarm: true, alarmOffset: 30, alarmNoticeOffset: null, frequency: 'daily' as const };
+  const today = at('2027-01-07');
+  mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
+  mocks.display.mockResolvedValue(undefined);
+  const { configureAlerts } = await import('../src/alarms/alarms');
+  const plan = async (entry: unknown) => {
+    mocks.entries.mockResolvedValue([entry]);
+    await configureAlerts();
+    const [jobs, , , , , held] = mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value);
+    return { days: (mode: string) => jobs.filter((job: { mode: string }) => job.mode === mode).map((job: { at: number }) => DateTime.fromMillis(job.at, { zone }).toISODate()), waits: !!held[`aula@${today}`] };
+  };
+  const done = await plan({ ...series, occurrenceStatuses: { '2027-01-07': 'done', '2027-01-08': 'done' } });
+  expect([done.waits, done.days('alarm')[0], done.days('notification')[0]]).toEqual([false, '2027-01-09', '2027-01-09']);
+  const doing = await plan({ ...series, occurrenceStatuses: { '2027-01-07': 'inProgress' } });
+  expect([doing.waits, doing.days('alarm')[0]]).toEqual([true, '2027-01-08']);
+  // The whole of an endless series: only the day marked otherwise, and the search ends.
+  const whole = await plan({ ...series, status: 'done', occurrenceStatuses: { '2027-01-10': 'pending' } });
+  expect([whole.waits, whole.days('alarm'), (await plan({ ...series, status: 'done' })).days('alarm')]).toEqual([false, ['2027-01-10'], []]);
+  mocks.held.mockReturnValue([]);
 });
 
 it('manda ao Android a identidade do despertador desligado que toca mais uma vez hoje, e ela muda com ele', async () => {
@@ -220,6 +280,18 @@ it('tira da barra só a notificação de evento excluído, concluído, finalizad
   const { configureAlerts } = await import('../src/alarms/alarms');
   await configureAlerts();
   expect(mocks.removeNotices.mock.calls).toEqual([[['movido', 'excluido', 'concluido', 'finalizado', 'dia finalizado']]]);
+  // The ones that stay go to Android with the name and the end of now.
+  const updated = () => JSON.parse(mocks.updateNotices.mock.lastCall![0]);
+  expect(updated().map(({ tag }: { tag: string }) => tag)).toEqual(['renomeado', 'amanha', 'aniversario', 'em andamento']);
+  expect(updated()[0]).toMatchObject({ source: 'renomeado', title: 'Outro nome', reminder: { start: +at(8, 9), end: +at(8, 9) + 1_800_000 } });
+  // Changed only on its day, the occurrence takes the notification of the series.
+  const start = +at(8, 9);
+  saved.set('serie', { ...daily, recurrenceRange: { excluded: [start] } } as typeof daily);
+  mocks.entries.mockResolvedValue([{ ...event('a-parte', '09'), title: 'Só hoje', icalParentId: 'serie', recurrenceId: start }]);
+  mocks.notices.mockResolvedValue([notice('serie', at(8, 9), 'amanha')]);
+  await configureAlerts();
+  expect(updated()).toMatchObject([{ tag: 'amanha', source: 'a-parte', title: 'Só hoje' }]);
+  expect(mocks.removeNotices).toHaveBeenCalledTimes(1);
 });
 
 it('avisa do dia inteiro pelo relógio do aparelho, mesmo numa agenda de outro fuso, e só tira o aviso da barra quando o dia muda', async () => {

@@ -125,6 +125,17 @@ fun main() {
         AlarmTurns(JSONObject(encode().toString())).run { undoDismissal("near", 15 * minute, 6 * minute) != null && named(15 * minute) == both } &&
         move("third", 15 * minute, 75 * minute, 6 * minute) && named(15 * minute).isEmpty() &&
         move("third", 75 * minute, 15 * minute, 6 * minute) && named(15 * minute) == setOf("third") })
+    // Closed only because all of them left, the notice is back with "Desfazer", as it is after a restart, even with the app ended in
+    // between; the one the user closed is not, until then.
+    fun AlarmTurns.reopened() = AlarmTurns(JSONObject(encode().toString()))
+    fun QueueNotice?.names() = this?.rings?.map { it.getString("source") }?.toSet()
+    val noticed = group.reopened()
+    check(noticed.followQueue(null, 6 * minute, dropped = true).names().isNullOrEmpty() && noticed.followQueue(15 * minute, 6 * minute).names() == both)
+    check(noticed.followQueue(null, 6 * minute) == null && noticed.reopened().followQueue(null, 6 * minute, dropped = true).run { names() == both && this?.at == 15 * minute })
+    for (id in both) check(noticed.dismissWaiting(id, 15 * minute, 6 * minute))
+    check(noticed.followQueue(15 * minute, 6 * minute)?.run { rings.isEmpty() && changed } == true && noticed.followQueue(null, 6 * minute)?.changed == false)
+    val again15 = noticed.reopened().apply { check(undoDismissal("near", 15 * minute, 6 * minute) != null) }.followQueue(null, 6 * minute)
+    check(again15.names() == setOf("near") && again15?.back == true)
     // On the notification of one alarm, it moves alone, even with another returning at the same time.
     check(AlarmTurns(JSONObject(group.encode().toString())).run { move("near", 15 * minute, 75 * minute, 6 * minute) &&
         snoozes(6 * minute).map { it.getString("source") to it.getLong("at") }.toSet() ==
@@ -289,6 +300,12 @@ fun main() {
     check(off.dismissPending("pill", 7 * hour, snoozed = false, now = 6 * hour))
     apartNow(off, 6 * hour + minute, 0)
     check(off.jobs.none { it.getString("source") == "day0" } && off.restoreDispensed("day0", 6 * hour + minute))
+    // Dismissed in the app before its day was apart, it is listed under the alarm it is of now, and "Desfazer" still finds it.
+    val listed = AlarmTurns()
+    listed.replace(fresh(), laterSources, JSONObject(), 0L, 0L)
+    check(listed.dismissWaiting("pill", 7 * hour, 6 * hour))
+    apartNow(listed, 6 * hour + minute, 0)
+    check(listed.dismissals().single().getString("source") == "day0" && listed.undoDismissal("pill", 7 * hour, 6 * hour + 2 * minute) != null)
     // The one that rings keeps the name its screen knows, also through its snooze, until the next plan.
     val ringingApart = AlarmTurns()
     ringingApart.replace(fresh(), laterSources, JSONObject(), 0L, 0L)
@@ -388,6 +405,60 @@ fun main() {
     check(!cut.collect(ALARM, back, ringing = false) && !cut.collect(ALARM, 13 * hour, ringing = true) && cut.waiting(ALARM).size == 3)
     check(cut.collect(ALARM, back + 1, ringing = false) && cut.waiting(ALARM).single().let(::domoAlarm))
     println("Celular desligado, reiniciado e próximo horário a armar OK")
+    // Off from 6:30 to 11:00, with alarms armed since 6:00: all of them ring, one after the other, also the snooze and the moved one, and
+    // before the first unlock. Not what was dismissed. Each says when it was due until it is handled.
+    val morningAlarms = listOf(alarm("nap", 6 * hour + minute), alarm("pill", 7 * hour), alarm("gym", 7 * hour + 40 * minute), alarm("skip", 8 * hour),
+        alarm("bus", 8 * hour + 5 * minute), alarm("noon", 12 * hour))
+    val morningSources = JSONObject().apply { for (job in morningAlarms) put(job.getString("source"), "v1") }
+    fun armedAtSix(accepted: Boolean = true) = AlarmTurns().apply {
+        followClock(1L, 1, 2 * hour, 6 * hour)
+        armed(accepted, 6 * hour)
+        replace(morningAlarms, morningSources, JSONObject(), 6 * hour, 0L)
+        collect(ALARM, 6 * hour + minute)
+        check(finish(checkNotNull(selectAlarm(6 * hour + minute)), 6 * hour + minute, snooze = true, chosen = 45) != null)
+        check(dismissPending("skip", 8 * hour, snoozed = false, now = 6 * hour + 2 * minute) && move("bus", 8 * hour + 5 * minute, 9 * hour, 6 * hour + 2 * minute))
+    }
+    val eleven = 11 * hour
+    /** The queue after the phone is on again at 11:00, in its second start unless told. */
+    fun AlarmTurns.onAgain(start: Int = 2, sinceStart: Long = minute, installation: Long = 1L) = AlarmTurns(JSONObject(encode().toString())).apply {
+        followClock(installation, start, sinceStart, eleven)
+        armed(true, eleven)
+    }
+    fun AlarmTurns.rings(now: Long = eleven): List<String> { collect(ALARM, now, ringing = false); return waiting(ALARM).map { it.getString("source") } }
+    val missed = armedAtSix().onAgain()
+    check(missed.nextDue(ALARM, eleven, unlocked = false) == 6 * hour + 46 * minute)
+    // A plan that arrives before they ring keeps them, but not the one deleted or finished meanwhile.
+    val everySource = JSONObject(morningSources.toString())
+    fun replanned(sources: JSONObject, verdicts: JSONObject = JSONObject()) = AlarmTurns(JSONObject(missed.encode().toString()))
+        .apply { replace(morningAlarms.takeLast(1), sources, JSONObject(), eleven, 0L, verdicts) }.rings()
+    check(replanned(everySource) == listOf("nap", "pill", "gym", "bus") && replanned(everySource, JSONObject().put("gym@${7 * hour + 40 * minute}", false)) == listOf("nap", "pill", "bus"))
+    check(missed.rings() == listOf("nap", "pill", "gym", "bus") && missed.nextDue(ALARM, eleven) == 12 * hour)
+    val late1 = checkNotNull(missed.selectAlarm(eleven))
+    check(RingingAlarm(late1).missedAt == 6 * hour + 46 * minute && missed.finish(late1, eleven + minute, snooze = true)?.snoozed?.has(MISSED) == false)
+    val late2 = checkNotNull(missed.selectAlarm(eleven + minute))
+    check(missed.presented(late2) && missed.finish(late2, eleven + 2 * minute, snooze = false) != null && missed.dismissals().first().getLong("at") == eleven + minute)
+    // Off again in the middle of that queue: the one that rang and the ones behind it start over.
+    check(missed.presented(checkNotNull(missed.selectAlarm(eleven + 2 * minute))))
+    val twice = AlarmTurns(JSONObject(missed.encode().toString())).apply { followClock(1L, 3, minute, 15 * hour) }
+    check(twice.rings(15 * hour) == listOf("gym", "bus", "nap", "noon") && twice.waiting(ALARM).all { it.has(MISSED) && !it.has(RING_UNTIL) })
+    // Nothing old rings when Android was not armed, after installing over a Life that did not know it, on another phone, or with the
+    // clock moved by hand; with the clock behind after the battery died, and corrected later, it does.
+    check(armedAtSix(accepted = false).onAgain().rings().isEmpty() && armedAtSix().onAgain(installation = 2L).rings().isEmpty())
+    check(AlarmTurns(armedAtSix().encode().apply { remove("armedSince"); remove("clock") }).onAgain().rings().isEmpty())
+    check(armedAtSix().onAgain(start = 1, sinceStart = 2 * hour + 10 * minute).rings().isEmpty())
+    check(armedAtSix().onAgain(start = 1, sinceStart = 7 * hour).rings().size == 4)
+    // A clock moved is told, to be saved before the next restart. A start Android did not count yet is still another start.
+    check(armedAtSix().run { !followClock(1L, 1, 2 * hour + 10 * minute, 6 * hour + 10 * minute) && followClock(1L, 1, 2 * hour + 11 * minute, eleven) })
+    check(armedAtSix().onAgain(start = 1).rings().size == 4)
+    // With nobody there, it goes on saying when it was due after its own snooze, until the user handles it.
+    val nobody = armedAtSix().onAgain()
+    nobody.rings()
+    val unseen = checkNotNull(nobody.finish(checkNotNull(nobody.selectAlarm(eleven)), eleven + 5 * minute, snooze = true, byUser = false)?.snoozed)
+    nobody.collect(ALARM, unseen.getLong("at") + 2 * minute)
+    val seen = nobody.waiting(ALARM).single { it.getString("source") == "nap" }
+    check(RingingAlarm(seen).missedAt == 6 * hour + 46 * minute && nobody.finish(seen, 12 * hour, snooze = true)?.snoozed?.has(MISSED) == false)
+    check(armedAtSix().apply { followClock(1L, 2, minute, hour); followClock(1L, 2, 2 * minute, eleven) }.rings().size == 4)
+    println("Todos os despertadores perdidos tocam OK")
     // Postponed alarms leave the upcoming ones and wait in order.
     val bundles = AlarmTurns()
     val bundleSources = JSONObject().put("late", "v1").put("soon", "v1").put("far", "v1").put("meeting", "v1").put("holiday", "v1")
@@ -487,9 +558,14 @@ fun main() {
         check(noticeRankTimes(after, clock).isEmpty())
     }
     check(noticeTime(emptyList(), clock) == clock && noticeTime(listOf(clock - 5, clock - 9), clock) == clock - 10 && noticeTime(listOf(old), clock) == clock)
-    // Posted again, a notice stays only until its alarm rings: Android counts its time from that moment.
-    val sorted = listOf(clock + 5 * minute, clock).joinToString(":") { it.toString().padStart(15, '0') }
-    check(noticeLeft(sorted, clock) == 5 * minute && noticeLeft(sorted, clock + hour) == 1L && noticeLeft(null, clock) == null && noticeLeft("", clock) == null)
+    // Everything of a group is older than the summary of the one above it, also one that arrives a moment later.
+    for ((above, below) in NoticeGroup.entries.zipWithNext()) {
+        check(noticeTime(emptyList(), below.newest(clock + 500)) < above.newest(clock) && noticeRankTimes(listOf(clock), below.newest(clock)).getValue(0) < above.newest(clock))
+    }
+    // Posted again, a notice stays only until its alarm rings or its event ends: Android counts its time from that moment.
+    check(noticeLeft(clock + 5 * minute, clock) == 5 * minute && noticeLeft(clock, clock + hour) == 1L)
+    fun lasting(start: Long, end: Long) = eventNoticeEnd(JSONObject().put("reminder", JSONObject().put("start", start).put("end", end)))
+    check(lasting(clock, clock + 2 * hour) == clock + 2 * hour && lasting(clock, clock) == clock + hour && eventNoticeEnd(JSONObject()) == null)
     println("Grupos de notificações completos OK")
     // Event notification buttons: create, show as existing, ring natively, and hand over to the app's plan.
     val day = 10 * hour
@@ -570,6 +646,15 @@ fun main() {
     check(notice("2026-12-11 07:00", snoozed = false, postponed = false) == "11/12 · 07:00")
     check(notice("2026-12-10 12:10", snoozed = true, postponed = false) == "Até 12:10")
     check(notice("2026-12-10 13:00", snoozed = true, postponed = true) == "Deslocado para 13:00")
+    fun due(at: String) = missedText(checkNotNull(full.parse(at)).time, stamp, format("HH:mm"), format("dd/MM"))
+    check(listOf(due("2026-12-10 07:00"), due("2026-12-09 23:10"), due("2026-12-08 07:00")) ==
+        listOf("Era para tocar às 07:00", "Era para tocar ontem às 23:10", "Era para tocar em 08/12 às 07:00"))
+    check(sinceText(checkNotNull(full.parse("2026-12-09 23:10")).time, stamp, format("HH:mm"), format("dd/MM")) == "desde ontem, 23:10")
+    // The notification of an event takes its new name, or the occurrence that left the series; without anything new it stays as it is.
+    val shown = JSONObject().put("id", "aula:1:notification:30").put("source", "aula").put("title", "Aula").put("snooze", 5).put("reminder", timed("2026-12-10 16:00", "2026-12-10 17:00"))
+    fun told(id: String, source: String, title: String) = JSONObject().put("id", "$id:0").put("source", source).put("title", title).put("reminder", timed("2026-12-10 16:00", "2026-12-10 17:00"))
+    check(eventNow(shown, told("aula:1", "aula", "Aula")) == null)
+    check(eventNow(shown, told("sala:1", "sala", "Sala 2"))?.run { getString("title") == "Sala 2" && getInt("snooze") == 5 && eventTag(this) != eventTag(shown) } == true)
     println("Horários e datas de lembretes OK")
     // The Air Domo panel: one alarm for all that waits, which the app's plan, the volume keys and the other alarms leave alone.
     val domo = AlarmTurns()
@@ -604,26 +689,39 @@ fun main() {
     check(unheard.domo(DOMO_PAYMENT, 30 * minute) != null && unheard.domo(DOMO_PAYMENT, 31 * minute) == null)
     check(unheard.ringDomo(DOMO_PAYMENT, 31 * minute).getLong("at") == 31 * minute && unheard.jobs.size == 1 && unheard.nextDue(ALARM, 31 * minute) == 31 * minute)
     check(domo.endDomo(DOMO_APPROVE) && domo.jobs.none(::domoAlarm) && domo.selectAlarm(400_000L) == null && domo.dismissals().isEmpty())
-    val waiting = checkNotNull(AirDomoWatch.parse("""{"items":[{"id":"a","name":"Maria Air Domo 16-18/12","reason":"r","text":"t","title":"Resposta pronta","sound":"aprovar"},{"id":"b","name":"Bia","sound":"outro"},{"name":"sem id"}]}"""))
+    val waiting = checkNotNull(AirDomoWatch.parse("""{"items":[{"id":"a","name":"Maria Air Domo 16-18/12","reason":"r","text":"t","title":"Resposta pronta","sound":"aprovar"},{"id":"b","name":"Bia","sound":"outro"},{"name":"sem id"}]}""")).items
     check(waiting.map { it.sound } == listOf(DOMO_APPROVE, AttentionItem.NOTICE))
     check(domoTitle(waiting.take(1)) == "Resposta pronta · Maria" && domoTitle(waiting) == "Air Domo · 2 esperam você")
     // Only the panel's own empty list ends the alarms: another answer counts as none, and so does one that never finishes.
-    check(AirDomoWatch.parse("""{"items":[]}""") == emptyList<AttentionItem>() && listOf("{}", """{"ok":true}""", """{"items":null}""").all { AirDomoWatch.parse(it) == null })
+    check(AirDomoWatch.parse("""{"items":[]}""") == PanelAnswer(emptyList()) && listOf("{}", """{"ok":true}""", """{"items":null}""").all { AirDomoWatch.parse(it) == null })
     ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { panel ->
         fun answer(text: String) = panel.accept().apply {
             getInputStream().bufferedReader().run { while (!readLine().isNullOrEmpty()) Unit }
             getOutputStream().write("HTTP/1.1 200 OK\r\n$text".toByteArray())
         }
         thread(isDaemon = true) { runCatching {
-            answer("Connection: close\r\n\r\n{\"items\":[]}").close()
+            answer("Connection: close\r\n\r\n{\"items\":[],\"askAt\":1800000000000}").close()
             val slow = answer("X-Slow: ").getOutputStream()
             while (true) { slow.write(120); Thread.sleep(50) }
         } }
         val address = "http://127.0.0.1:${panel.localPort}"
-        check(AirDomoWatch.ask(address) == emptyList<AttentionItem>())
+        check(AirDomoWatch.ask(address) == PanelAnswer(emptyList(), askAt = 1_800_000_000_000L))
         val began = System.nanoTime()
         check(AirDomoWatch.ask(address, limit = 500L) == null && System.nanoTime() - began < 5_000_000_000L)
     }
+    check(AirDomoWatch.parse("""{"items":[],"askAt":null}""") == PanelAnswer(emptyList()) && AirDomoWatch.parse("""{"items":[],"askAt":"logo"}""")?.askAt == null)
+    check(AirDomoWatch.closed(listOf("air-domo:a", "air-domo:z", "air-domo-contact", "life-alarm-queue"), waiting) == listOf("air-domo:z"))
+    // The panel can bring the next question forward, but never delay it, nor make the phone ask more than once a minute for it.
+    fun next(askAt: Long?, hinted: Long = 0L, beforeReturn: Long = 0L) = AirDomoWatch.nextAsk(day, 5 * minute, askAt, hinted, beforeReturn)
+    check(next(null) == (day + 5 * minute to false) && next(day + 2 * minute) == (day + 2 * minute to true) && next(day + 20_000L) == (day + 20_000L to true))
+    check(next(day + 9 * minute).first == day + 5 * minute && next(day + 2 * minute, beforeReturn = day + minute) == (day + minute to false))
+    check(next(day - minute).first == day + minute && next(day + 20_000L, hinted = day).first == day + minute && next(5L).first == day + 5 * minute)
+    // The same time over and over: a few questions, a minute apart, and then the usual turn.
+    val repeated = generateSequence(day + minute) { now -> AirDomoWatch.nextAsk(now, 5 * minute, day, now, 0L).first }.take(8).zipWithNext { a, b -> b - a }.toList()
+    check(repeated.all { it >= minute } && repeated.last() == 5 * minute)
+    // One failure, or a phone that just started, is no loss of contact.
+    check(!AirDomoWatch.outOfTouch(day - 5 * minute, 1, hour, day) && AirDomoWatch.outOfTouch(day - 5 * minute, 2, hour, day))
+    check(!AirDomoWatch.outOfTouch(day - 4 * minute, 3, hour, day) && !AirDomoWatch.outOfTouch(day - 8 * hour, 3, minute, day))
     println("Despertador do Air Domo OK")
     println("Fila persistente: recuperação, ordem, soneca, deduplicação e lembretes em lote OK")
 }

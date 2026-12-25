@@ -113,7 +113,7 @@ export type Entry = AlarmSettings & GoogleEditChoices & {
   googleLocalDetails?: { guests: string; meeting: string; attachment: string };
 };
 export type Occurrence = { entry: Entry; day: string; start: DateTime; end: DateTime; key: string; recurrencePoint?: RecurrencePoint };
-type ReminderDetails = {
+export type ReminderDetails = {
   calendar?: string;
   start: number;
   end: number;

@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { alarmSource, alarmTitle, type Entry, type EventAlarm, eventAlarms } from '../model';
 
-/** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. */
-export type Dismissal = { source: string; at: number; dismissedAt: number; how: string };
+/** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. `original`: the ring's own time. */
+export type Dismissal = { source: string; at: number; original: number; dismissedAt: number; how: string };
 export type DismissedCard = Dismissal & { key: string; title: string; when: string; detail: string; entry?: Entry; alarm?: EventAlarm };
 const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada' };
 

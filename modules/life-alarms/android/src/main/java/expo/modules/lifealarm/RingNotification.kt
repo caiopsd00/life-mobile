@@ -9,8 +9,10 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.format.DateFormat
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import java.util.Date
 
 private const val RING_GROUP = "life.group.ringing"
 
@@ -24,6 +26,10 @@ private fun withQueue(title: String, waiting: Int): CharSequence {
         setSpan(StyleSpan(Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 }
+
+/** When the alarm that rings only now was due, for the screen and the notification. */
+internal fun missedText(context: Context, alarm: RingingAlarm): String? =
+    alarm.missedAt?.let { missedText(it, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context)) }
 
 /**
  * The notification of the alarm that rings: it opens the alarm screen and has the same actions, for when the screen did not
@@ -52,7 +58,8 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
     val actions = if (case != null) listOf("Abrir caso" to case) else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
         "Desativar" to service(DISMISS))
     // Three buttons leave no room for the length, so the text carries it.
-    val text = if (case != null) "Toca até você resolver no painel" else "Soneca de ${snoozeLength(standard)}"
+    val text = if (case != null) "Toca até você resolver no painel"
+        else listOfNotNull(missedText(context, alarm), "Soneca de ${snoozeLength(standard)}").joinToString(" · ")
     @Suppress("DEPRECATION")
     fun base(): Notification.Builder {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM))

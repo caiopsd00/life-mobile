@@ -2,9 +2,9 @@ import { DateTime } from 'luxon';
 import { findImportedOccurrences } from './icalSchedule';
 import { alarmPauseWindow, alarmRamp, alarmSource, alarmTitle, defaultRingMinutes, eventAlarms, isAlarmPaused, primaryAlarm, skipsDay } from './alarmSettings';
 import { civil, dayKey, recurrenceInstant, zoned } from './dates';
-import { effectiveMode, notificationClock, notifiesPhone } from './entries';
+import { effectiveMode, eventStatus, notificationClock, notifiesPhone, occurrenceStatusKey } from './entries';
 import { drawnPoint, entryOccurrences, localOccurrences } from './recurrence';
-import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence } from './types';
+import type { AlarmPauseWindow, AlertJob, Calendar, Entry, EventAlarm, Occurrence, ReminderDetails } from './types';
 
 export function standaloneWeekdays(entry: Entry) {
   if (entry.frequency === 'daily') return [1, 2, 3, 4, 5, 6, 7];
@@ -64,6 +64,16 @@ function* upcomingOccurrences(entry: Entry, from: DateTime, to: DateTime | undef
 /** Where the days and times of an entry's alerts count. A whole day is the same date everywhere: they follow the phone, as in Google Agenda. */
 export const alertZone = (entry: Entry, now: DateTime) => entry.allDay ? now.zoneName ?? entry.zone : entry.zone;
 
+/**
+ * After this moment nothing of the entry is still to be done. A series marked "Finalizado" as a whole only goes on in the days
+ * marked otherwise: the search for its next alert would never end.
+ */
+function finishedAfter({ status, occurrenceStatuses = {} }: Entry) {
+  if (status !== 'done') return Infinity;
+  const open = Object.keys(occurrenceStatuses).filter(key => occurrenceStatuses[key] !== 'done').map(key => /^\d+$/.test(key) ? Number(key) : +civil(key));
+  return Math.max(...open) + 2 * 86_400_000;
+}
+
 function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: number,
   limit: number, pause?: AlarmPauseWindow, extraLead = 0, skipDay?: string) {
   const advance = (offset + extraLead) * 60_000;
@@ -71,7 +81,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   const after = isAlarmPaused(pause, +now) ? (pause?.endBefore ?? Infinity) - 1 : +now;
   // With no end date there is no valid time after the pause starts. Bound the
   // recurrence search itself so it never scans a series indefinitely.
-  const before = pause && pause.endBefore === undefined ? (pause.startAt ?? -Infinity) - lead : Infinity;
+  const before = Math.min(pause && pause.endBefore === undefined ? (pause.startAt ?? -Infinity) - lead : Infinity, finishedAfter(entry));
   if (after >= before) return;
   const zone = alertZone(entry, now);
   const from = DateTime.fromMillis(after + advance, { zone });
@@ -80,7 +90,7 @@ function* upcomingFirings(entry: Entry, now: DateTime, clock: string, offset: nu
   const accept = (item: Occurrence) => {
     const at = timeOf(item);
     return at > after && at < before && !isAlarmPaused(pause, at) && !isAlarmPaused(pause, at + lead)
-      && !entry.completed.includes(item.day) && !skipsDay(skipDay, item.day);
+      && !entry.completed.includes(item.day) && eventStatus(entry, occurrenceStatusKey(item)) !== 'done' && !skipsDay(skipDay, item.day);
   };
   for (const item of upcomingOccurrences(entry, entry.allDay ? from.startOf('day') : from,
     entry.allDay ? until?.plus({ days: 1 }) : until, accept, limit)) {
@@ -188,6 +198,12 @@ export function reminderCalendarLabel(calendar?: Calendar) {
   return calendar?.googlePrimaryAccount || calendar?.name || undefined;
 }
 
+/** What the notification of an occurrence says besides its name. */
+export const reminderDetails = (entry: Entry, calendar: Calendar | undefined, item: Occurrence): ReminderDetails => ({
+  calendar: reminderCalendarLabel(calendar), start: +item.start, end: +item.end,
+  allDay: entry.allDay ? { first: dayKey(item.start), last: dayKey(item.end.minus({ days: 1 })) } : undefined,
+});
+
 export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: DateTime): { jobs: AlertJob[]; replenishAt?: number } {
   let replenishAt: number | undefined;
   const horizon = +now + reminderHorizon;
@@ -220,10 +236,7 @@ export function planEntryAlerts(e: Entry, calendar: Calendar | undefined, now: D
   const notifications: AlertJob[] = !notifiesPhone(e, calendar) ? [] : offsets.flatMap(offset =>
     reserve(upcomingFirings(e, now, notificationClock(e), offset, limit), horizon).map(({ at, key, item }) => ({
       ...settings, id: mode === 'notification' ? `${key}:${offset}` : `${key}:notification:${offset}`, at, mode: 'notification',
-      reminder: {
-        calendar: reminderCalendarLabel(calendar), start: +item.start, end: +item.end,
-        allDay: e.allDay ? { first: dayKey(item.start), last: dayKey(item.end.minus({ days: 1 })) } : undefined,
-      },
+      reminder: reminderDetails(e, calendar, item),
     })));
   const alarms = mode !== 'alarm' ? [] : eventAlarms(e).flatMap(alarm => {
     if (alarm.alarmEnabled === false) return [];
