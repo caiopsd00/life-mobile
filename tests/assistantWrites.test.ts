@@ -64,7 +64,7 @@ const alarm = (id: string, day: string, time: string): Entry =>
   ({ ...freshEntry(id, null, day, 'alarm'), zone, title: id, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, frequency: 'none' });
 
 /** Approves the proposal of one commitment as its card shows it, with `edit` changed in "Editar proposta". Gives what the card showed. */
-const approveProposal = async (storage: Awaited<ReturnType<typeof life>>['storage'], reach: 'this' | 'all', input: Record<string, unknown>, edit?: Partial<Entry>) => {
+const approveProposal = async (storage: Awaited<ReturnType<typeof life>>['storage'], reach: 'this' | 'following' | 'all', input: Record<string, unknown>, edit?: Partial<Entry>) => {
   const now = DateTime.local({ zone });
   const action = makeAction('event', 'edit', { ...input, recurrenceScope: reach }, 'sem uso', now);
   const { pending } = await storage.startChatTurn(scope, { role: 'user', text: 'Pedido', attachments: [] });
@@ -130,6 +130,13 @@ it.each(['no lote', 'na proposta de um compromisso', 'na proposta editada'])('mu
   expect(await agenda()).toEqual(['01/03 09:00', '02/03 09:00', '03/03 09:00', '04/03 09:00']);
   await ask({ startDay: '2027-03-08' });
   expect(await agenda()).toEqual(['08/03 09:00', '09/03 09:00', '10/03 09:00', '11/03 09:00']);
+});
+
+it('com outra repetição, a série termina no dia em que terminava, mesmo mudando também de dia', async () => {
+  const { storage, agenda } = await life();
+  await storage.saveEntry(event('curso', '2027-03-01', '07:00', '08:00', { frequency: 'weekly', weekdays: [1, 3], until: '2027-03-10' }));
+  await approveProposal(storage, 'following', { targetTitle: 'curso', targetDay: '2027-03-03', startDay: '2027-03-04', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5] });
+  expect(await agenda()).toEqual(['01/03 07:00', '04/03 07:00', '05/03 07:00', '08/03 07:00', '09/03 07:00', '10/03 07:00']);
 });
 
 it('não salva um despertador que já passou nem apaga o avulso que ia para um compromisso que não mudou', async () => {

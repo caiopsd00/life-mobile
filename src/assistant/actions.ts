@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { z } from 'zod';
 import {
   attendanceFor, changeEntryAlert, dayKey, defaultAlarmAdvance, defaultAlarmNotice, freshEntry, isTime, maxAlarmAdvance, maxNotificationAdvance,
-  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, onClock, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
+  maxRampSeconds, maxSnooze, newEventAlarm, occurrences, onClock, sameDays, scheduleStandaloneAlarm, skipAlsoDay, validateEntry, withCountedUntil,
   type Calendar, type Entry, type EventAlarm,
 } from '../model';
 import { isWorkspaceAccount } from '../googleCalendar/create';
@@ -326,13 +326,14 @@ export function previewEdit(action: ActionSpec, target: Entry, parent: Entry | u
 
 /**
  * The changes asked for, over an event as its editor opens it. A series that moves takes its end along, unless another one is
- * asked for: it does not limit where the series goes. One occurrence `alone` leaves it where it is.
+ * asked for: it does not limit where the series goes. On other days of the week, or for one occurrence `alone`, it stays.
  */
 export function patchOpened(stored: Entry, opened: Entry, changes: Fields, now: DateTime, calendar?: Calendar, alone = false): Entry {
   if (opened === stored) return patchEvent(stored, changes, now, calendar);
   const next = patchEvent(alone ? withoutLimits(opened) : { ...opened, until: '' }, changes, now, calendar);
   if (next.frequency === 'none') return next;
-  const moved = alone ? 0 : dayDiff(civil(next.startDay), civil(opened.startDay));
+  const days = dayDiff(civil(next.startDay), civil(opened.startDay));
+  const moved = !alone && sameDays(opened, next, days) ? days : 0;
   return { ...next, ...(alone && { monthlyWeek: opened.monthlyWeek }),
     until: next.until || changes.until != null || !opened.until ? next.until : dayKey(civil(opened.until).plus({ days: moved })) };
 }
