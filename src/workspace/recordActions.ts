@@ -88,9 +88,10 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     }),
     /**
      * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope. Gives what
-     * changed in a commitment that moved alone, for `undoEdit`.
+     * changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only
+     * moves if the user is `sure`: before that it gives how many they are.
      */
-    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) {
+    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure = false) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
       if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');
       const home = calendars.find(calendar => calendar.id === entry.calendarId);
@@ -105,7 +106,10 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       }
       const occurrence = parent ? undefined : recurringOccurrence(entry, item.day, item.statusKey);
       const edited = { ...shiftEntry(occurrenceDraft(entry, occurrence, parent), shift), ...told };
-      await changeSeries({ series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined });
+      const action = { series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined };
+      const days = sure ? 0 : await db.daysStartingOver(action);
+      if (days) return days;
+      await changeSeries(action);
     },
     /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
     async publish(entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) {

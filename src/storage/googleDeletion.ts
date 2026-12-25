@@ -99,12 +99,19 @@ export async function cancelStoredGoogleOccurrences(sourceId: string, eventIds: 
 export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent, cleaned = true) {
   await writeTransaction(async transaction => {
     const { sourceId, eventId, seriesId, seriesEventId, cut } = plan;
+    /** Google's own record of an occurrence deleted from a series, before a sync brings it. */
+    const cancel = (recurringEventId: string, point: RecurrencePoint) => saveGoogleEvent(transaction, sourceId, { id: eventId, recurringEventId, status: 'cancelled',
+      originalStartTime: typeof point === 'number' ? { dateTime: DateTime.fromMillis(point, { zone: 'utc' }).toISO()! } : { date: point } });
     if (plan.scope === 'event') {
+      const waiting = await transaction.getFirstAsync<{ series: string | null; point: RecurrencePoint | null }>(`SELECT json_extract(s.body, '$.googleEventId') AS series,
+        json_extract(e.body, '$.recurrenceId') AS point FROM entries e JOIN entries s ON s.id = json_extract(e.body, '$.icalParentId') WHERE e.id = ?`, plan.entryId);
       await deleteEntryRow(transaction, plan.entryId);
       await transaction.runAsync('DELETE FROM google_creations WHERE entry_id = ?', plan.entryId);
       const remote = await readGoogleEvent(transaction, sourceId, eventId);
       // An occurrence kept apart stays as cancelled, or the series would show it again.
       if (remote?.recurringEventId) await updateGoogleEvent(transaction, sourceId, { ...remote, status: 'cancelled' });
+      // So does one changed only in the Life so far, which Google never sent.
+      else if (!remote && waiting?.series && waiting.point !== null) await cancel(waiting.series, waiting.point);
       else await deleteGoogleEvent(transaction, sourceId, eventId);
       return;
     }
@@ -120,8 +127,7 @@ export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleE
     const series = parseEntry(row.body);
     if (plan.scope === 'this') {
       await updateEntryBody(transaction, withoutOccurrences(series, [cut!]));
-      const originalStartTime = typeof cut === 'number' ? { dateTime: DateTime.fromMillis(cut, { zone: 'utc' }).toISO()! } : { date: cut! };
-      await saveGoogleEvent(transaction, sourceId, { id: eventId, recurringEventId: seriesEventId, originalStartTime, status: 'cancelled' });
+      await cancel(seriesEventId!, cut!);
       return;
     }
     // This and following: the series ends before the occurrence, with the exceptions after it.

@@ -2,7 +2,7 @@ import ICAL from 'ical.js';
 import { DateTime, IANAZone } from 'luxon';
 import { skipsDay } from './alarmSettings';
 import { shiftWallTime } from './dates';
-import type { Entry, Occurrence, RecurrencePoint } from './index';
+import type { Entry, Frequency, Occurrence, RecurrencePoint } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
 // Checking a zone builds a date formatter each time, and drawing a series asks for the same few zones thousands of times.
@@ -133,6 +133,47 @@ export function leftOut(entry: Entry): RecurrencePoint[] {
     const { excludedDays, exclusions } = prepareSchedule(entry.icalSchedule, entry.zone);
     return [...excludedDays, ...[...exclusions].map(seconds => seconds * 1000)];
   } catch { return []; }
+}
+
+/** What a repetition says: as the Life keeps it in a commitment, also the one read from a Google series. */
+export type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until' | 'count' | 'monthlyWeek'>;
+const ruleFrequencies: Record<string, Frequency> = { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' };
+const ruleDays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+
+/** Where an imported or Google series ends, if its rule says so, also a rule the Life cannot say. */
+export function scheduleLimit(schedule = ''): Pick<RepeatValues, 'until' | 'count'> {
+  const value = (name: string) => new RegExp(`^RRULE:(?:.*;)?${name}=([^;\\s]+)`, 'm').exec(schedule)?.[1];
+  const [until, count] = [value('UNTIL'), value('COUNT')];
+  // A timed UNTIL is in UTC: in Brazil the last day can be the day before the one it writes.
+  return { count: count ? Number(count) : undefined, until: !until ? '' : until.endsWith('Z') ? DateTime.fromISO(until, { zone: 'utc' }).toLocal().toISODate() ?? ''
+    : `${until.slice(0, 4)}-${until.slice(4, 6)}-${until.slice(6, 8)}` };
+}
+
+/**
+ * The repetition of an imported or Google series, read from its RRULE, when the Life can say it in the same words.
+ * Anything it cannot (several rules, BYSETPOS, more than one day of the month…) gives undefined.
+ */
+export function scheduleRepeat(schedule: string | undefined): RepeatValues | undefined {
+  const rules = schedule?.match(/^RRULE:.*$/gm) ?? [];
+  if (rules.length !== 1) return;
+  const parts = new Map(rules[0].slice(6).trim().split(';').map(part => part.split('=') as [string, string]));
+  const frequency = ruleFrequencies[parts.get('FREQ') ?? ''];
+  const known = new Set(['FREQ', 'INTERVAL', 'BYDAY', 'COUNT', 'UNTIL', 'WKST', 'BYMONTHDAY', 'BYMONTH']);
+  if (!frequency || [...parts.keys()].some(key => !known.has(key))) return;
+  const interval = Number(parts.get('INTERVAL') ?? 1);
+  const byDay = parts.get('BYDAY')?.split(',') ?? [];
+  let weekdays: number[] = [];
+  let monthlyWeek: number | undefined;
+  if (frequency === 'weekly') {
+    weekdays = byDay.map(day => ruleDays.indexOf(day) + 1);
+    if (weekdays.some(day => day < 1)) return;
+  } else if (frequency === 'monthly' && byDay.length) {
+    const nth = /^(-?\d)([A-Z]{2})$/.exec(byDay[0]);
+    if (byDay.length !== 1 || !nth || parts.has('BYMONTHDAY')) return;
+    monthlyWeek = Number(nth[1]);
+  } else if (byDay.length) return;
+  if ((parts.get('BYMONTHDAY') ?? '').includes(',') || !Number.isInteger(interval) || interval < 1) return;
+  return { frequency, interval, weekdays, ...scheduleLimit(schedule), monthlyWeek };
 }
 
 type RuleCursor = { iterator: ICAL.RecurExpansion; from: number; recent: { key: number; time: ICAL.Time }[]; steps: number; done: boolean };

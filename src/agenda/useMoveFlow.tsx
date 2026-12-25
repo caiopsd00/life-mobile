@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { NotifyGuestsDialog } from '../editor/EditorDialogs';
+import { NotifyGuestsDialog, StartOverDialog } from '../editor/EditorDialogs';
 import { editingRights } from '../googleCalendar/rights';
 import { googleGuestEmails } from '../googleCalendar/update';
 import { type Entry, occurrenceStatusKey, repeats } from '../model';
@@ -11,8 +11,11 @@ import { Button, Chip, ErrorLabel, ModalCard, RadioRow, s } from '../ui';
 import type { Drop } from './DraggableCard';
 import type { ShownOccurrence } from './agendaView';
 
-/** Moves a dragged commitment by `shift` milliseconds; a series says which occurrences move. */
-export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean) => Promise<void>;
+/**
+ * Moves a dragged commitment by `shift` milliseconds; a series says which occurrences move. Without being `sure`, it moves nothing
+ * and gives how many days of the series would go back to being like the others, when there are any.
+ */
+export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure?: boolean) => Promise<number | void>;
 
 /** The guests Google would e-mail about moving a Google event: everyone but the account that sends. */
 const moveAudience = (item: ShownOccurrence) => !item.entry.googleSource ? [] : guestEmails(googleGuestEmails(item.entry.googleDetails?.attendees).join(','))
@@ -25,15 +28,17 @@ const moveAudience = (item: ShownOccurrence) => !item.entry.googleSource ? [] : 
 export function useMoveFlow(move: MoveEvent) {
   const [scopeFor, setScopeFor] = useState<{ drop: Drop; scope: RecurringScope }>();
   const [notifyFor, setNotifyFor] = useState<{ drop: Drop; scope?: RecurringScope }>();
+  const [startOver, setStartOver] = useState<{ days: number; move: () => void }>();
   const [error, setError] = useState<string>();
   const current = useRef(move);
   current.current = move;
-  const apply = useCallback((drop: Drop, scope?: RecurringScope, notify?: boolean) => {
+  const apply = useCallback((drop: Drop, scope?: RecurringScope, notify?: boolean, sure?: boolean) => {
     const { item, days, minutes } = drop;
     setError(undefined);
     if (notify === undefined && moveAudience(item).length) { setNotifyFor({ drop, scope }); return; }
     const shift = +item.start.toLocal().plus({ days, minutes }) - +item.start;
-    void current.current({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, shift, scope, notify)
+    void current.current({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, shift, scope, notify, sure)
+      .then(days => { if (days) setStartOver({ days, move: () => apply(drop, scope, notify, true) }); })
       .catch((failure: unknown) => setError(errorMessage(failure, 'Não foi possível mover o compromisso.')));
   }, []);
   const request = useCallback((drop: Drop) => {
@@ -53,6 +58,7 @@ export function useMoveFlow(move: MoveEvent) {
         <Button title="Mover" style={{ flex: 1 }} onPress={() => { setScopeFor(undefined); apply(scopeFor.drop, scopeFor.scope); }} />
       </View>
     </ModalCard>}
+    {startOver && <StartOverDialog days={startOver.days} move={startOver.move} close={() => setStartOver(undefined)} />}
     {notifyFor && <NotifyGuestsDialog about="O Google Agenda pode avisar os participantes sobre o novo horário." emails={moveAudience(notifyFor.drop.item)}
       close={() => setNotifyFor(undefined)} choose={notify => { setNotifyFor(undefined); apply(notifyFor.drop, notifyFor.scope, notify); }} />}
   </>;

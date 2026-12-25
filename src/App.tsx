@@ -312,13 +312,18 @@ function Workspace({ account, accountChanged, leave }: {
   const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued });
   /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
-  const moveWithUndo: MoveEvent = async (item, shift, scope, notify) => {
-    if (scope) { await records.moveTime(item, shift, scope, notify); notifyAlarm({ text: 'Compromisso movido' }); return; }
+  const moveWithUndo: MoveEvent = async (item, shift, scope, notify, sure) => {
+    if (scope) {
+      const days = await records.moveTime(item, shift, scope, notify, sure);
+      if (typeof days === 'number') return days;
+      notifyAlarm({ text: 'Compromisso movido' });
+      return;
+    }
     let moved: Awaited<ReturnType<typeof records.moveTime>>;
     const bringRingsBack = await alarmListActions.editingRings([{ before: item.entry, after: shiftEntry(item.entry, shift) }],
       async () => { moved = await records.moveTime(item, shift, undefined, notify); });
     notifyAlarm({ text: 'Compromisso movido', undo: async () => {
-      if (moved) await records.undoEdit(moved.before, moved.edited);
+      if (typeof moved === 'object') await records.undoEdit(moved.before, moved.edited);
       await bringRingsBack();
     } });
   };

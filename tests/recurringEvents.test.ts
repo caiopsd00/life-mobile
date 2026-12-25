@@ -44,6 +44,26 @@ describe('escopo de edição de eventos recorrentes', () => {
     expect(done.updates.filter(entry => entry.status === 'done').map(entry => entry.startDay)).toEqual(['2027-01-03']);
   });
 
+  it('"este evento até" a partir de um dia adiado ou antecipado pega os que a agenda mostra dele em diante, e nenhum anterior', () => {
+    const series = diary({ until: '2027-01-08' });
+    const moved = (day: string, to: string, id: string, base = series) => {
+      const occurrence = recurringOccurrence(base, day)!;
+      return change(base, { scope: 'this', occurrence, edited: { ...occurrenceDraft(base, occurrence), title: id, startDay: to, endDay: to, startTime: '14:00', endTime: '15:00' }, newId: id }).updates;
+    };
+    const left = (master: Entry, original: Entry, children: Entry[], untilDay: string) => {
+      const { updates, deletes } = planRecurringChange({ series: master, original, scope: 'until', untilDay }, children);
+      return projection([updates.find(entry => entry.id === 'series') ?? master, ...children.filter(entry => !deletes.includes(entry.id))]).map(([when]) => when);
+    };
+    const [late, putOff] = moved('2027-01-03', '2027-01-06', 'adiado');
+    expect(left(late, putOff, [putOff], '2027-01-07')).toEqual(['02 09:00', '04 09:00', '05 09:00', '06 09:00', '08 09:00']);
+    expect(left(late, putOff, [putOff], '2027-01-06')).toEqual(['02 09:00', '04 09:00', '05 09:00', '06 09:00', '07 09:00', '08 09:00']);
+    const [early, broughtForward] = moved('2027-01-07', '2027-01-04', 'antecipado');
+    expect(left(early, broughtForward, [broughtForward], '2027-01-06')).toEqual(['02 09:00', '03 09:00', '04 09:00', '08 09:00']);
+    // Aberto num dia da própria série, o que foi levado para antes dele também fica.
+    const fifth = recurringOccurrence(early, '2027-01-05')!;
+    expect(planRecurringChange({ series: early, original: early, occurrence: fifth, scope: 'until', untilDay: '2027-01-08' }, [broughtForward]).deletes).toEqual([]);
+  });
+
   it('move e renomeia só a ocorrência escolhida e também move seu alerta', () => {
     const series = diary({ mode: 'notification', offsets: [15] });
     const occurrence = recurringOccurrence(series, '2027-01-03')!;

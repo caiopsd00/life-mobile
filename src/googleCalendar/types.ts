@@ -74,6 +74,8 @@ export type GooglePush = { fields?: GoogleEventFields; reminders?: GoogleReminde
   notify?: boolean;
   /** The new parts of a series split in the Life: its end only goes to Google after they are there. */
   after?: string[];
+  /** An occurrence of a repetition that was taken back before Google was known to have it. */
+  orphan?: boolean;
   /** The agenda it was moving to when Google's answer got lost: the next sync looks for it there. */
   moving?: string };
 export type GooglePushJob = { entryId: string; eventId: string;

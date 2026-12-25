@@ -27,9 +27,11 @@ export function seriesGoesFirst({ googlePush, recurrenceShift, recurrenceRange }
   return newRule || !blocked && (!!Object.keys(others).length || !!reminders || colorId !== undefined || !!guests || !!recurrence && recurrenceRange?.before === undefined);
 }
 
-/** Whether the repetition chosen for the series, still on its way to Google, does not have the occurrence that started at this point. */
-export function newRuleLeavesOut(series: Entry, point: RecurrencePoint) {
-  if (series.recurrenceShift || !series.googlePush?.fields?.recurrence) return false;
-  const from = DateTime.fromMillis(pointMs(point)).minus({ days: 1 });
-  return !occurrences({ ...series, recurrenceRange: undefined }, from, from.plus({ days: 3 })).some(item => recurrencePointFor(item) === point);
+/** Whether the repetition of a series has the occurrence that started at this point, also one kept out of it. */
+export function repeatHas(series: Entry, point: RecurrencePoint) {
+  const from = DateTime.fromMillis(pointMs(drawnPoint(series, point))).minus({ days: 1 });
+  return occurrences({ ...series, recurrenceRange: undefined }, from, from.plus({ days: 3 })).some(item => recurrencePointFor(item) === point);
 }
+
+/** Whether the repetition chosen for the series, still on its way to Google, does not have the occurrence that started at this point. */
+export const newRuleLeavesOut = (series: Entry, point: RecurrencePoint) => !!series.googlePush?.fields?.recurrence && !repeatHas(series, point);

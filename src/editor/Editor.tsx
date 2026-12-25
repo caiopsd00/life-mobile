@@ -28,12 +28,12 @@ import { editImportedTiming } from '../model/icalSchedule';
 import {
   alarmPauseWindow, alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
-  type GuestPermissions, labels, lastDay, newEventAlarm, isAlarmPaused, nextAlarmFiring, occurrenceStatusKey, partDays, repeats, alarmToSave, standaloneWeekdays,
+  type GuestPermissions, labels, lastDay, newEventAlarm, isAlarmPaused, nextAlarmFiring, occurrenceStatusKey, repeats, alarmToSave, standaloneWeekdays,
   type RecurrencePoint, timelineTitleOptions, validateEntry, withCountedUntil,
 } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
 import type { ReviewField } from '../review/review';
-import { loadGuestSuggestions } from '../storage';
+import { daysStartingOver, loadGuestSuggestions } from '../storage';
 import { builtInDefaults, calendarDefaults, eventAlarmDefaults, switchDefaults } from '../settings/creationDefaults';
 import { saveError } from '../shared/text';
 import {
@@ -44,10 +44,10 @@ import { AdvanceList } from './AdvanceList';
 import { afterMove, type AllDayOffsets, changedByUser, leavesLife, momentText, openedDraft, startingScope, statusOrAlarms, switchAllDay } from './decisions';
 import { copyToSave } from './duplicateEntry';
 import { DescriptionLinks } from './DescriptionLinks';
-import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog } from './EditorDialogs';
+import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog, StartOverDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
-import { repeatSummary, seriesRepeat } from './repeatSummary';
+import { repeatSummary, seriesLimit, seriesRepeat } from './repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
 import type { MovedEvent } from '../workspace/recordActions';
@@ -128,6 +128,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
   const [inviteConfirmation, setInviteConfirmation] = useState<{ entry: Entry; sender: string; calendar: string; emails: string[] }>();
   const [keepImportedRepeat, setKeepImportedRepeat] = useState(proposal?.keepImportedRepeat ?? !!series.icalSeries);
   const [confirmation, setConfirmation] = useState<{ action: 'save' | 'delete'; scope: RecurringScope; entry?: Entry; untilDay?: string }>();
+  const [startOver, setStartOver] = useState<{ days: number; run: () => void }>();
   const { leave: close, dialog: discardDialog } = useUnsavedChanges({ saving: busy, close: closeEditor,
     what: original.kind === 'alarm' ? 'despertador' : 'compromisso',
     changed: () => changedByUser(edited, initial) || !!guestQuery.trim() });
@@ -387,7 +388,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     try { return !editReachesGoogle(baseline, entry, true); } catch { return false; }
   };
   const reviewScope = (entry?: Entry): RecurringScope => wholeSeriesOnly(entry) || !isOrganizer || !(selected || parent) ? 'all' : 'following';
-  const applyRecurring = async (choice = confirmation, notify?: boolean) => {
+  const applyRecurring = async (choice = confirmation, notify?: boolean, sure = false) => {
     if (!choice) return;
     const { scope, entry, action } = choice;
     setConfirmation(undefined); setError(undefined);
@@ -398,26 +399,33 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       setError(`A repetição não muda só ${scope === 'this' ? 'neste evento' : 'até uma data'}. Escolha Este e os eventos seguintes ou Todos os eventos.`);
       return;
     }
+    const change: RecurringAction = { series, original, occurrence: selected, scope, keepImportedRepeat, edited: entry };
+    if (action === 'save' && !sure && series.googleSource) {
+      setBusy(true);
+      try {
+        const days = await daysStartingOver(change);
+        if (days) { setStartOver({ days, run: () => void applyRecurring(choice, notify, true) }); return; }
+      } catch (e) { setError(saveError(e)); return; } finally { setBusy(false); }
+    }
     const asks = !review && (action === 'delete' ? notifyAudience(draft).length > 0 : !!entry && asksNotify(entry));
     if (asks && notify === undefined) {
-      setNotifyPrompt({ action, run: value => void applyRecurring(choice, value), occurrences: scope === 'until' ? rangeCount(choice) : undefined });
+      setNotifyPrompt({ action, run: value => void applyRecurring(choice, value, true), occurrences: scope === 'until' ? rangeCount(choice) : undefined });
       return;
     }
     setBusy(true);
     try {
-      const change: RecurringAction = { series, original, occurrence: selected, scope, keepImportedRepeat,
-        edited: entry && notify !== undefined ? { ...entry, googleNotify: notify } : entry,
+      const complete: RecurringAction = { ...change, edited: entry && notify !== undefined ? { ...entry, googleNotify: notify } : entry,
         newId: entry && scope !== 'all' ? randomUUID() : undefined, ...(action === 'delete' && notify ? { notify } : {}),
         ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) };
       // A series of the Life moves with the change itself; one of Google moves first, and the change goes to where it now is.
       const moved = movingSeries && managed && entry.calendarId ? await moveCalendar?.(series.id, entry.calendarId, !!notify, original.recurrenceId) : undefined;
-      await changeRecurring?.(moved ? afterMove(change, moved) : change, entry && inPlace(entry, scope));
+      await changeRecurring?.(moved ? afterMove(complete, moved) : complete, entry && inPlace(entry, scope));
       close();
     } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
-  // How many occurrences the series draws through the chosen day; exceptions already kept apart come on top.
+  // How many occurrences the series draws through the chosen day, with the opened one; the others already kept apart come on top.
   const rangeCount = (choice: NonNullable<typeof confirmation>) => {
-    try { return recurringRange({ series, original, occurrence: selected, scope: 'until', untilDay: choice.untilDay }, []).length; }
+    try { return recurringRange({ series, original, occurrence: selected, scope: 'until', untilDay: choice.untilDay }, parent ? [original] : []).length; }
     catch { return 0; }
   };
   const changesRepeat = () => !sameRule || (['frequency', 'interval', 'weekdays', 'until', 'count', 'monthlyWeek'] as const).some(key => JSON.stringify(edited[key]) !== JSON.stringify(initial[key]));
@@ -528,7 +536,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
         <View style={s.screen}><Txt muted>{draft.icalParentId ? `Ocorrência de uma série · ${seriesRepeatText}` : draft.icalSeries ? seriesRepeatText
           : repeatSummary(draft, draft.startDay)}</Txt></View>
       </View> :
-        <RepeatField entry={draft} partEnd={partDays(series).last} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, rule: seriesRule } : false} change={values => {
+        <RepeatField entry={draft} imported={series.icalSeries ? { selected: keepImportedRepeat, text: seriesRepeatText, limit: seriesLimit(series), rule: seriesRule } : false} change={values => {
           setKeepImportedRepeat(values === 'imported');
           set(d => ({ ...d, ...(values === 'imported' ? { frequency: series.frequency, interval: series.interval, weekdays: series.weekdays, until: series.until,
             count: series.count, monthlyWeek: series.monthlyWeek } : values) }));
@@ -699,6 +707,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
       if (invalid) setError(invalid);
       else finish(save?.({ ...original, alarmPause, skipDay: '' }));
     }} />}
+  {startOver && <StartOverDialog days={startOver.days} move={startOver.run} close={() => setStartOver(undefined)} />}
   {confirmation && <RecurringScopeDialog deleting={confirmation.action === 'delete'} what={oneAlarm ? 'despertador' : 'evento'}
     date={selected || parent ? occurrenceDraft(original, selected).startDay : undefined}
     notes={[...(confirmation.action === 'delete' && managed && !confirmation.entry ? ['Também exclui no Google Agenda.'] : []),

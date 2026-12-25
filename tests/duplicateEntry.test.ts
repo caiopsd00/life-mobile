@@ -52,6 +52,27 @@ it('a cópia de uma série encerrada diz o fim dela, e o que saiu da série cont
   expect(saved({ startDay: '2027-02-19', endDay: '2027-02-19', until: '' })).toEqual(['19/02 10:00', '26/02 10:00']);
 });
 
+it('o que saiu da série continua fora da cópia, também a de uma série do Google e a levada para outro dia', () => {
+  const days = (series: Entry, fields: Partial<Entry> = {}) => {
+    const copy = duplicateEntry(series, 'copia');
+    const entry = copyToSave(copy, { ...copy, ...fields });
+    return occurrences(entry, DateTime.fromISO('2027-01-01', { zone: entry.zone }), DateTime.fromISO('2027-06-01', { zone: entry.zone })).slice(0, 3).map(({ start }) => start.toFormat('dd/MM'));
+  };
+  const without = (day: string, data: Partial<Entry>) => {
+    const series = event(data);
+    return planRecurringChange({ series, original: series, occurrence: recurringOccurrence(series, day), scope: 'this' }, []).updates[0]!;
+  };
+  const google = event({ icalSeries: true, icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20270108T100000\nRRULE:FREQ=WEEKLY;BYDAY=FR\nEXDATE:20270115T100000\nEND:VEVENT\nEND:VCALENDAR' });
+  expect(days(google)).toEqual(['08/01', '22/01', '29/01']);
+  const saturday = { startDay: '2027-01-09', endDay: '2027-01-09' };
+  expect(days(without('2027-01-15', { frequency: 'weekly' }), saturday)).toEqual(['09/01', '23/01', '30/01']);
+  // Begun on the day that was out, or on the one it goes to, the copy has the day chosen for it.
+  expect(days(google, { startDay: '2027-01-15', endDay: '2027-01-15' })).toEqual(['15/01', '22/01', '29/01']);
+  expect(days(without('2027-01-15', { frequency: 'weekly' }), { startDay: '2027-01-16', endDay: '2027-01-16' })).toEqual(['16/01', '23/01', '30/01']);
+  expect(days(without('2027-02-08', { frequency: 'monthly' }), saturday)).toEqual(['09/01', '09/03', '09/04']);
+  expect(days(without('2027-02-12', { frequency: 'monthly', monthlyWeek: 2 }), saturday)).toEqual(['09/01', '13/03', '10/04']);
+});
+
 it('duplica os despertadores sem o dia dispensado no original', () => {
   const skipped = { alarmSkipDay: '2027-01-08' };
   const alarms = [newEventAlarm('primeiro', { ...skipped, alarmOffset: 60 }), newEventAlarm('segundo', { alarmOffset: 30 })];

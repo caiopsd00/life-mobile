@@ -9,7 +9,8 @@ import { dropStrandedOccurrences } from './eventActions';
 import { GoogleCalendarHttpError, googleRefused, googleUnavailable } from './http';
 import { forgetPeople } from './peopleSearch';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
-import type { GoogleCalendar } from './types';
+import type { GoogleCalendar, GoogleEvent } from './types';
+import { hasGoogleFields } from './update';
 
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
 const noResult: GoogleSyncResult = { changed: false, accounts: 0, problems: 0 };
@@ -209,6 +210,7 @@ async function readAgenda(run: SyncRun, access: Access) {
     if (delta.full || delta.items.length || defaultsChanged) {
       await saveChanges(run, access, source, delta, defaultsChanged);
       run.changed = true;
+      if (await noteLandedMoves(calendar.id, delta.items)) await readAgain(run, access);
     } else {
       await db.advanceGoogleSource(source);
       if (primaryEmail !== (previous?.primaryEmail ?? undefined)) run.changed = true;
@@ -217,6 +219,30 @@ async function readAgenda(run: SyncRun, access: Access) {
     // Even "not found": the account's list has just shown this agenda, and only that list tells when it is gone.
     run.problems.set(credential.email, errorText(error));
   }
+}
+
+/** Reads an agenda once more, from where this same sync has just left it. */
+async function readAgain(run: SyncRun, access: Access) {
+  const { id } = access.calendar;
+  const source = (await db.listGoogleSources()).find(item => item.id === id);
+  if (source) run.previous.set(id, source);
+  await readAgenda(run, access);
+}
+
+/**
+ * A series whose move reached Google without an answer: it is there already, and until it is sent again the Life would hide the
+ * days Google started over. Returns whether they have to be read.
+ */
+async function noteLandedMoves(calendarId: string, events: GoogleEvent[]) {
+  let startedOver = false;
+  for (const job of await db.listGooglePushJobs(calendarId)) {
+    const event = events.find(({ id }) => id === job.eventId);
+    if (!event?.recurrence?.length || !job.body.start || !hasGoogleFields(event, job.body)) continue;
+    // With days left after its end, it goes again, and they are cleaned then.
+    if ((await db.strandedGoogleExceptions(calendarId, event)).length) continue;
+    startedOver = await db.completeGooglePush(calendarId, job, event) || startedOver;
+  }
+  return startedOver;
 }
 
 /** Projects the events that changed, with the rest of their series, and replaces them in the Life. */
@@ -246,6 +272,7 @@ async function saveChanges(run: SyncRun, { calendar, credential }: Access, sourc
 /** Sends to one agenda what the user created and changed in the Life. */
 async function sendToAgenda(run: SyncRun, calendar: GoogleCalendar, writer: Access, credentials: Map<string, Credential>) {
   const { email } = writer.credential;
+  await db.releaseLostOccurrences(calendar.id);
   const creations = await db.listGoogleCreateJobs(calendar.id);
   if (creations.length || (await db.listGooglePushJobs(calendar.id)).length) {
     try {
@@ -283,9 +310,7 @@ async function sendChanges(run: SyncRun, calendarId: string, credential: Credent
   // Google has started over the days that were changed or deleted on their own: until they are read, the Life would draw them twice.
   const reader = run.readers.get(calendarId);
   if (!run.moved.delete(calendarId) || !reader) return;
-  const source = (await db.listGoogleSources()).find(item => item.id === calendarId);
-  if (source) run.previous.set(calendarId, source);
-  await readAgenda(run, reader);
+  await readAgain(run, reader);
 }
 
 const refusedText = { creation: 'Há um evento do Life que não pôde ser enviado.', change: 'Há uma alteração do Life que o Google não aceitou.' };

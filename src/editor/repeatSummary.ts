@@ -1,17 +1,33 @@
 import { DateTime } from 'luxon';
-import { type Entry, type Frequency, partDays } from '../model';
+import { type Entry, type Frequency, monthlyWeekOptions, partDays } from '../model';
+import { type RepeatValues, scheduleLimit, scheduleRepeat } from '../model/icalSchedule';
 
-/** What a repetition says: as the Life keeps it in a commitment, also the one read from a Google series. */
-export type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until' | 'count' | 'monthlyWeek'>;
+/** Where a repetition ends, in the words of its fields. */
+export type RepeatLimit = Pick<RepeatValues, 'until' | 'count'>;
 export type RepeatEnd = 'never' | 'date' | 'count';
 export type Custom = RepeatValues & { ends: RepeatEnd };
 export const simpleRepeat = (frequency: Frequency, change: Partial<RepeatValues> = {}): RepeatValues =>
   ({ frequency, interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, ...change });
 
-/** Where "Personalizar…" starts: the rule in use, with every weekday it has, also when it came from Google. */
-export function customStart(rule: RepeatValues | undefined, weekday: number): Custom {
-  if (!rule || rule.frequency === 'none') return { ...simpleRepeat('weekly', { weekdays: [weekday] }), ends: 'never' };
-  return { ...rule, weekdays: rule.frequency === 'weekly' && !rule.weekdays.length ? [weekday] : rule.weekdays, ends: rule.count ? 'count' : rule.until ? 'date' : 'never' };
+/** The usual repetitions for a start date, as Google Agenda lists them. The end the commitment has stays in each: only "Personalizar…" takes it out. */
+export function readyRepeats(startDay: string, { until, count }: RepeatLimit): { id: string; values: RepeatValues }[] {
+  const end: RepeatLimit = count ? { until: '', count } : { until, count: undefined };
+  return [
+    { id: 'none', values: simpleRepeat('none') },
+    { id: 'daily', values: simpleRepeat('daily', end) },
+    { id: 'weekly', values: simpleRepeat('weekly', end) },
+    { id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5], ...end }) },
+    { id: 'monthly', values: simpleRepeat('monthly', end) },
+    ...monthlyWeekOptions(startDay).slice(0, 1).map(week => ({ id: 'monthlyWeek', values: simpleRepeat('monthly', { monthlyWeek: week, ...end }) })),
+    { id: 'yearly', values: simpleRepeat('yearly', end) },
+  ];
+}
+
+/** Where "Personalizar…" starts: the rule in use, with every weekday it has, also when it came from Google, and the end the commitment has. */
+export function customStart(rule: RepeatValues | undefined, weekday: number, limit: RepeatLimit = rule ?? { until: '' }): Custom {
+  const ends = limit.count ? 'count' : limit.until ? 'date' : 'never';
+  if (!rule || rule.frequency === 'none') return { ...simpleRepeat('weekly', { weekdays: [weekday], until: limit.until, count: limit.count }), ends };
+  return { ...rule, weekdays: rule.frequency === 'weekly' && !rule.weekdays.length ? [weekday] : rule.weekdays, ends };
 }
 
 const dayNames = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
@@ -50,52 +66,26 @@ export function repeatRuleText({ frequency, interval, weekdays, monthlyWeek }: R
   }
 }
 
+/** The end of a repetition in words, if it has one: "10 vezes", "até 31/03/2027". */
+export function repeatLimitText({ until, count }: RepeatLimit) {
+  if (count) return count === 1 ? '1 vez' : `${count} vezes`;
+  return until && `até ${DateTime.fromISO(until).toFormat('dd/MM/yyyy')}`;
+}
+
 /** The whole repetition, as the field shows it: the rule and, if it has one, its end. */
-export function repeatSummary(values: RepeatValues, startDay: string) {
-  const rule = repeatRuleText(values, startDay);
-  if (values.frequency === 'none') return rule;
-  if (values.count) return `${rule}, ${values.count === 1 ? '1 vez' : `${values.count} vezes`}`;
-  return values.until ? `${rule}, até ${DateTime.fromISO(values.until).toFormat('dd/MM/yyyy')}` : rule;
-}
-
-const ruleFrequencies: Record<string, Frequency> = { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' };
-const ruleDays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
-
-/**
- * The repetition of an imported or Google series, read from its RRULE, when the Life can say it in the same words.
- * Anything it cannot (several rules, BYSETPOS, more than one day of the month…) gives undefined.
- */
-export function scheduleRepeat(schedule: string | undefined): RepeatValues | undefined {
-  const rules = schedule?.match(/^RRULE:.*$/gm) ?? [];
-  if (rules.length !== 1) return;
-  const parts = new Map(rules[0].slice(6).trim().split(';').map(part => part.split('=') as [string, string]));
-  const frequency = ruleFrequencies[parts.get('FREQ') ?? ''];
-  const known = new Set(['FREQ', 'INTERVAL', 'BYDAY', 'COUNT', 'UNTIL', 'WKST', 'BYMONTHDAY', 'BYMONTH']);
-  if (!frequency || [...parts.keys()].some(key => !known.has(key))) return;
-  const interval = Number(parts.get('INTERVAL') ?? 1);
-  const count = parts.has('COUNT') ? Number(parts.get('COUNT')) : undefined;
-  const untilText = parts.get('UNTIL');
-  // A timed UNTIL is in UTC: in Brazil the last day can be the day before the one it writes.
-  const until = !untilText ? '' : untilText.endsWith('Z') ? DateTime.fromISO(untilText, { zone: 'utc' }).toLocal().toISODate() ?? ''
-    : `${untilText.slice(0, 4)}-${untilText.slice(4, 6)}-${untilText.slice(6, 8)}`;
-  const byDay = parts.get('BYDAY')?.split(',') ?? [];
-  let weekdays: number[] = [];
-  let monthlyWeek: number | undefined;
-  if (frequency === 'weekly') {
-    weekdays = byDay.map(day => ruleDays.indexOf(day) + 1);
-    if (weekdays.some(day => day < 1)) return;
-  } else if (frequency === 'monthly' && byDay.length) {
-    const nth = /^(-?\d)([A-Z]{2})$/.exec(byDay[0]);
-    if (byDay.length !== 1 || !nth || parts.has('BYMONTHDAY')) return;
-    monthlyWeek = Number(nth[1]);
-  } else if (byDay.length) return;
-  if ((parts.get('BYMONTHDAY') ?? '').includes(',') || !Number.isInteger(interval) || interval < 1) return;
-  return { frequency, interval, weekdays, until, count, monthlyWeek };
-}
+export const repeatSummary = (values: RepeatValues, startDay: string) =>
+  [repeatRuleText(values, startDay), values.frequency !== 'none' && repeatLimitText(values)].filter(Boolean).join(', ');
 
 /** The repetition of an imported or Google series, up to where this part of it goes: a divided one ends there before Google says so. */
 export function seriesRepeat(series: Entry): RepeatValues | undefined {
   const rule = scheduleRepeat(series.icalSchedule);
   const { last } = partDays(series);
   return rule && last && (!rule.until || last < rule.until) ? { ...rule, count: undefined, until: last } : rule;
+}
+
+/** Where a series that came with its own rule ends, also when the Life cannot say the rest of it. */
+export function seriesLimit(series: Entry): RepeatLimit {
+  const { last } = partDays(series);
+  const limit = scheduleLimit(series.icalSchedule);
+  return seriesRepeat(series) ?? (last && (!limit.until || last < limit.until) ? { until: last, count: undefined } : limit);
 }

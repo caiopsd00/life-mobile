@@ -44,6 +44,7 @@ const timeText = (value: DateTime) => value.toFormat('HH:mm');
 const wallStart = (entry: Entry) => wallDate(entry.startDay, entry.allDay ? '00:00' : entry.startTime);
 const wallEnd = (entry: Entry) => entry.allDay ? midnight(entry.endDay).plus({ days: 1 }) : wallDate(entry.endDay, entry.endTime);
 const calendarDate = (day: string, elapsed: number) => dayKey(midnight(day).plus({ days: elapsed }));
+const shownStart = (entry: Entry) => entry.allDay ? +DateTime.fromISO(entry.startDay) : +DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone });
 const pointTime = (point: RecurrencePoint) => typeof point === 'number' ? point : +midnight(point);
 const occurrenceFields = new Set(['id', 'calendarId', 'startDay', 'endDay', 'startTime', 'endTime', 'zone', 'allDay',
   'frequency', 'interval', 'weekdays', 'until', 'count', 'monthlyWeek', 'status', 'occurrenceStatuses']);
@@ -275,22 +276,23 @@ export type RangeItem = { point: RecurrencePoint; draft: Entry; occurrence?: Occ
 export function recurringRange(action: RecurringAction, children: Entry[]): RangeItem[] {
   const { series, original, occurrence, untilDay } = action;
   const child = series.id !== original.id;
-  const cut = child ? childPoint(original) : occurrence && recurrencePointFor(occurrence);
-  if (cut === undefined) throw new Error('Abra a ocorrência a partir da qual quer alterar a série.');
-  const firstDay = occurrenceDraft(original, occurrence, child ? series : undefined).startDay;
+  if (!child && !occurrence) throw new Error('Abra a ocorrência a partir da qual quer alterar a série.');
+  const opened = occurrenceDraft(original, occurrence, child ? series : undefined);
   if (!untilDay) throw new Error('Escolha até que dia vale a mudança.');
-  if (untilDay < firstDay) throw new Error('Escolha um dia igual ou depois desta ocorrência.');
+  if (untilDay < opened.startDay) throw new Error('Escolha um dia igual ou depois desta ocorrência.');
   const zone = series.allDay ? DateTime.local().zone : series.zone;
-  const from = DateTime.fromISO(firstDay, { zone }).minus({ days: 1 });
+  const from = DateTime.fromISO(opened.startDay, { zone }).minus({ days: 1 });
   const to = DateTime.fromISO(untilDay, { zone }).plus({ days: 1 });
-  const after = (point: RecurrencePoint) => pointTime(point) >= pointTime(cut);
+  // Where the agenda shows each one, and not where its series had it: one put off comes after days that were later than it.
+  const first = child ? shownStart(original) : +occurrence!.start;
   const taken = new Set(children.map(entry => pointTime(childPoint(entry))));
   const drawn = occurrences(series, from, to).flatMap(item => {
     const point = recurrencePointFor(item);
-    return after(point) && item.day <= untilDay && !taken.has(pointTime(point)) ? [{ point, occurrence: item, draft: occurrenceDraft(series, item) }] : [];
+    return +item.start >= first && item.day <= untilDay && !taken.has(pointTime(point)) ? [{ point, occurrence: item, draft: occurrenceDraft(series, item) }] : [];
   });
-  const kept = children.flatMap(entry => after(childPoint(entry)) && entry.startDay <= untilDay ? [{ point: childPoint(entry), child: entry, draft: entry }] : []);
-  return [...drawn, ...kept].sort((a, b) => pointTime(a.point) - pointTime(b.point));
+  const kept = children.flatMap(entry => entry.id === original.id || shownStart(entry) >= first && entry.startDay <= untilDay
+    ? [{ point: childPoint(entry), child: entry, draft: entry }] : []);
+  return [...drawn, ...kept].sort((a, b) => shownStart(a.draft) - shownStart(b.draft));
 }
 
 // What each occurrence keeps as its own: its date, its place in the series, its status and its link to Google.

@@ -19,6 +19,7 @@ export {
   type GoogleDeletion,
 } from './googleDeletion';
 export { seriesGoesFirst } from './seriesPoints';
+export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
 export { changeRecurringEvent } from './recurringWrites';

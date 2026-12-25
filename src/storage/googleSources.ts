@@ -1,8 +1,11 @@
+import type * as SQLite from 'expo-sqlite';
 import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
+import { DateTime } from 'luxon';
 import { creationEdits, type GoogleCreateBody, isLifeCreation } from '../googleCalendar/create';
 import type { PeopleSource } from '../googleCalendar/people';
-import type { Calendar, Entry, RecurrencePoint, SavedDefaults } from '../model';
+import { type Calendar, type Entry, nextOccurrence, type RecurrencePoint, type SavedDefaults } from '../model';
 import { calendarDefaults, creationDefaults } from '../settings/creationDefaults';
+import { takeOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow } from './entryRows';
@@ -94,6 +97,28 @@ async function parseGoogleRows(rows: { body: string }[]) {
   return events;
 }
 
+/** Google's name for the part of a series that an organizer changed "from here on": the series it was, and the moment it was divided at. */
+const dividedId = /^(.+?)_R(?:.*_R)?(\d{8}(?:T\d{6})?)$/;
+
+/**
+ * The series that a new one goes on from, when its organizer divided it in Google. Only one that Google itself named as its source
+ * and that ends where the new one begins: with any doubt the new series comes as any other.
+ */
+async function dividedFrom(db: SQLite.SQLiteDatabase, entry: Entry, projected: Map<string, Entry>) {
+  const [, root, stamp] = dividedId.exec(entry.googleEventId ?? '') ?? [];
+  if (!root || !stamp || !entry.icalSeries) return;
+  const cut = stamp.includes('T') ? DateTime.fromISO(stamp, { zone: 'utc' }) : DateTime.fromISO(stamp);
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM entries WHERE json_extract(body, '$.googleSource') = ? AND id <> ?
+    AND json_extract(body, '$.icalParentId') IS NULL AND (json_extract(body, '$.googleEventId') = ? OR substr(json_extract(body, '$.googleEventId'), 1, ?) = ?)`,
+  entry.googleSource!, entry.id, root, root.length + 2, `${root}_R`);
+  const start = ({ allDay, startDay, startTime, zone }: Entry) => +(allDay ? DateTime.fromISO(startDay) : DateTime.fromISO(`${startDay}T${startTime}`, { zone }));
+  // As Google has it now: one that ends in this same sync can still be saved whole.
+  const [last] = rows.map(row => JSON.parse(row.body) as Entry).map(series => ({ series, now: projected.get(series.id) ?? series }))
+    .filter(({ now }) => now.icalSeries && start(now) < +cut).sort((a, b) => start(b.now) - start(a.now));
+  if (!last || nextOccurrence({ ...last.now, recurrenceRange: undefined }, cut)) return;
+  return { series: last.series, sameStart: start(entry) === +cut };
+}
+
 export async function saveGoogleSource(source: GoogleSource, calendar: Calendar, snapshot?: {
   events: GoogleEvent[]; entries: Entry[]; removedEvents?: string[]; removedEntryIds?: string[];
 }) {
@@ -142,6 +167,17 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
       ...cancelled.flatMap(({ recurringEventId, originalStartTime: at }) => recurringEventId === series.googleEventId && (at?.date || at?.dateTime)
         ? [at.date ?? Date.parse(at.dateTime!)] : []),
     ];
+    const projectedById = new Map(snapshot.entries.map(entry => [entry.id, entry]));
+    /** The new series that go on from one the Life had, with its settings. */
+    const continued = new Map<string, Entry>();
+    const adoptDivided = async (entry: Entry) => {
+      const from = followed ? await dividedFrom(transaction, entry, projectedById) : undefined;
+      if (!from) return;
+      const next = { ...adoptGoogleEntry(entry, undefined, from.series), includeInTimeline: from.series.includeInTimeline };
+      if (from.sameStart) takeOver(next.id, [from.series.id]);
+      // At another time or on another day, what was dismissed is not there any more.
+      continued.set(next.id, from.sameStart ? next : { ...next, alarmSkipDay: '', alarms: next.alarms?.map(alarm => ({ ...alarm, alarmSkipDay: '' })) });
+    };
     const write = await transaction.prepareAsync(`INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET calendar_id = excluded.calendar_id, body = excluded.body
       WHERE entries.body <> excluded.body OR entries.calendar_id <> excluded.calendar_id`);
@@ -155,7 +191,8 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
         const existingById = new Map(existingEntries.map(row => [row.id, { body: row.body, entry: JSON.parse(row.body) as Entry }]));
         for (const entry of chunk) {
           const saved = existingById.get(entry.id);
-          const series = entry.icalParentId ? existingById.get(entry.icalParentId)?.entry : undefined;
+          if (!saved) await adoptDivided(entry);
+          const series = entry.icalParentId ? existingById.get(entry.icalParentId)?.entry ?? continued.get(entry.icalParentId) : undefined;
           // Its series already ends before it in the Life, and in Google as soon as that change arrives.
           const end = series?.googlePush?.fields?.recurrence && series.recurrenceRange?.before;
           if (end !== undefined && entry.recurrenceId !== undefined && pointMs(entry.recurrenceId) >= pointMs(end)) {
@@ -165,7 +202,7 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
           const request = entry.googleCreated ? requests.get(entry.id) : undefined;
           const prior = saved && (request ? { ...saved.entry, googlePush: creationEdits(request) } : saved.entry);
           const { start, recurrence } = prior?.googlePush?.fields ?? {};
-          const next = withoutOccurrences(adoptGoogleEntry(entry, prior, prior ? undefined : series, defaults),
+          const next = withoutOccurrences(continued.get(entry.id) ?? adoptGoogleEntry(entry, prior, prior ? undefined : series, defaults),
             [...(apart.get(entry.id) ?? []), ...(start || recurrence ? keptApart(entry) : [])]);
           const body = JSON.stringify(next);
           if (body !== saved?.body) await write.executeAsync(next.id, next.calendarId, body);

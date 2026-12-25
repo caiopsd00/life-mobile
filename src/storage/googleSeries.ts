@@ -12,17 +12,20 @@ import {
   editableGoogleFields, editReachesGoogle, effectiveReminders, googleColor, googleFieldChanges, googleGuestEmails, googleGuestPermissions, guestChange,
   optionalGuestEmails, permissionFields, stageGoogleEdit, withGuestChange, withSeriesPreferences,
 } from '../googleCalendar/update';
-import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor } from '../model';
+import { type Entry, eventStatus, type Occurrence, occurrenceStatusKey, type RecurrencePoint, recurrencePointFor, repeats, sameDays } from '../model';
+import { civil, dayDiff } from '../model/dates';
 import { settleEdit, startsElsewhere, withRingsBack } from '../model/edits';
+import { scheduleRepeat } from '../model/icalSchedule';
 import { keepsDays, maxRangeOccurrences, occurrenceDraft, planRecurringChange, rangeEdit, type RecurringAction, recurringRange } from '../model/recurringEvents';
 import { moveDays, takeOver } from '../shared/takenOver';
+import { database, writeTransaction } from './connection';
 import { deleteEntryRow, readSeries, sameRecord, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { queueCreation } from './googleCreations';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync, storedGoogleEvent } from './googleEventRows';
-import { withoutOccurrences } from './googleWaiting';
-import { drawnPoint, googleStartMs, pointMs, rulesAhead, startsSeries } from './seriesPoints';
+import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
+import { drawnPoint, googleStartMs, newRuleLeavesOut, pointMs, repeatHas, rulesAhead, startsSeries } from './seriesPoints';
 
 /** A Google series open for a change, checked against what the screen showed. */
 type OpenSeries = {
@@ -62,6 +65,34 @@ export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: Recu
   }
   assertOrganizes(open.remote, [open.sender, series.googleSource]);
   return splitSeries(open, cut);
+}
+
+/**
+ * How many days changed or deleted on their own would go back to being like the others: Google starts them over when the whole
+ * series goes to another time or day. The ones that still wait in the Life go after it, and stay as they are.
+ */
+export async function daysStartingOver(action: RecurringAction) {
+  const { series, original, occurrence, scope, edited } = action;
+  const cut = original.id !== series.id ? original.recurrenceId : occurrence && recurrencePointFor(occurrence);
+  if (!series.googleSource || !edited || scope !== 'all' && !(scope === 'following' && cut !== undefined && startsSeries(series, cut))) return 0;
+  const db = await database();
+  const { remote } = await storedGoogleEvent(db, series.googleSource, series.googleEventId);
+  const next = remote && planRecurringChange({ ...action, scope: 'all', newId: undefined }, []).updates.find(entry => entry.id === series.id);
+  if (!next || !repeats(next)) return 0;
+  const start = ({ allDay, startDay, startTime, zone }: Pick<Entry, 'allDay' | 'startDay' | 'startTime' | 'zone'>) => [startDay, ...(allDay ? [] : [startTime, zone])].join();
+  // Already on its way there, or back to where Google has it.
+  if (start(next) === start(series)) return 0;
+  const timing = googleTiming(remote, series.zone);
+  if (start(next) === start(timing)) return 0;
+  const apart = await db.getAllAsync<{ status: string; at: string | null }>(`SELECT json_extract(body, '$.status') AS status, json_extract(body, '$.originalStartTime') AS at
+    FROM google_events WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`, series.googleSource, remote.id);
+  return apart.filter(({ status, at }) => {
+    if (status !== 'cancelled') return true;
+    // One deleted after the end of a series cut short does not come back.
+    const when = JSON.parse(at ?? 'null') as GoogleDate | null;
+    const point = when?.date ?? googleStartMs(when ?? undefined);
+    return point !== undefined && repeatHas({ ...series, ...timing, recurrenceShift: undefined }, point);
+  }).length;
 }
 
 async function openSeries(db: SQLite.SQLiteDatabase, action: RecurringAction): Promise<OpenSeries> {
@@ -161,21 +192,70 @@ async function splitSeries(open: OpenSeries, cut: RecurrencePoint) {
 
 /** The part of a split series from the occurrence on: a new Google series, created by the Life. */
 async function queueContinuation(open: OpenSeries, next: Entry, cut: RecurrencePoint) {
-  const { db, series, edited, remote, defaults, sender } = open;
-  const { googleSource: _source, googleEventId: _event, googleDetails: _details, googlePush: _push, googleCreated: _created,
-    googleMeetStatus: _meet, icalParentId: _parent, recurrenceId: _point, ...creation } = next;
+  const { series, edited } = open;
   const { start, end, recurrence: ownRule = [] } = googleSchedule({ ...next, ...occurrenceDates(edited) });
-  // A repetition chosen now starts over; otherwise the plan keeps the reach of the old one, which goes on from the cut.
-  const recurrence = next.recurrenceRange ? await continuedRule(open, cut, start) : ownRule;
+  // A repetition chosen now starts over, unless it only ends elsewhere; otherwise the plan keeps the reach of the old one, which goes on from the cut.
+  const recurrence = next.recurrenceRange ? await continuedRule(open, cut, start)
+    : onlyEndsElsewhere(open, next) ? [...ownRule, ...(await continuedRule(open, cut, start)).filter(line => /^EXDATE/i.test(line))] : ownRule;
   // The series as the Life shows it, with what it still has to send.
-  const shown = series.googleDetails ?? { ...remote, reminders: effectiveReminders(remote.reminders, defaults) };
-  // The new part keeps the series' Google color, unless another one was chosen now.
+  await queueFromSeries(open, series, edited, { ...next, ...(next.recurrenceRange || recurrence.length > 1 ? googleTiming({ start, end, recurrence }, series.zone) : {}) },
+    { start, end, recurrence });
+}
+
+/** A new Google event made of part of a series, with what it keeps from the `source` it was shown with. */
+async function queueFromSeries({ db, remote, defaults, sender }: Pick<OpenSeries, 'db' | 'remote' | 'defaults' | 'sender'>, source: Entry, edited: Entry, entry: Entry,
+  schedule: Partial<GoogleCreateBody> = {}) {
+  const { googleSource: _source, googleEventId: _event, googleDetails: _details, googlePush: _push, googleCreated: _created,
+    googleMeetStatus: _meet, icalParentId: _parent, recurrenceId: _point, ...creation } = entry;
+  const shown = source.googleDetails ?? { ...remote, reminders: effectiveReminders(remote.reminders, defaults) };
+  // It keeps the series' Google color, unless another one was chosen now.
   const colorId = edited.googleColorChoice !== undefined ? edited.googleColorChoice ?? undefined : shown.colorId;
   // Google's e-mail reminders go on too, unless the edit chose others.
   const emailReminders = creation.emailReminders ?? shown.reminders.flatMap(item => item.method === 'email' && item.minutes !== undefined ? [item.minutes] : []);
-  await queueCreation(db, { ...creation, ...(next.recurrenceRange ? googleTiming({ start, end, recurrence }, series.zone) : {}),
-    recurrenceRange: undefined, recurrenceShift: undefined, color: googleColor(colorId) ?? creation.color, googleAlertOverride: false, emailReminders },
-  { inviteEmail: sender, schedule: { start, end, recurrence, ...(colorId ? { colorId } : {}), ...carriedOver(remote, shown, edited) } });
+  await queueCreation(db, { ...creation, recurrenceRange: undefined, recurrenceShift: undefined, color: googleColor(colorId) ?? creation.color,
+    googleAlertOverride: false, emailReminders },
+  { inviteEmail: sender, schedule: { ...schedule, ...(colorId ? { colorId } : {}), ...carriedOver(remote, shown, edited) } });
+}
+
+/**
+ * An occurrence changed on its own that the new repetition does not have, or that existed only in one replaced, or taken back, before Google
+ * got it: Google would never find it. It goes as an event of its own, equal to what the Life shows.
+ */
+export async function releaseLostOccurrences(sourceId: string) {
+  if (!(await waitingOccurrences(await database(), sourceId)).length) return;
+  await writeTransaction(async db => {
+    const access = await googleWriteAccess(db, sourceId);
+    if (!access) return;
+    const read = async (id: string) => {
+      const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
+      return row ? JSON.parse(row.body) as Entry : undefined;
+    };
+    for (const { id, seriesId, point } of await waitingOccurrences(db, sourceId)) {
+      const [series, lost] = [await read(seriesId), await read(id)];
+      if (!series || !lost || !(lost.googlePush?.orphan ? !repeatHas(series, point) : newRuleLeavesOut(series, point))) continue;
+      const { remote } = await storedGoogleEvent(db, sourceId, series.googleEventId);
+      if (!remote) continue;
+      // Still in the repetition Google has, it goes there as a day of the series, unless the series also moves: Google would start it over.
+      const { fields, blocked } = series.googlePush ?? {};
+      const moves = !blocked && !!fields?.start && googleStartMs(fields.start) !== googleStartMs(remote.start);
+      if (!moves && repeatHas({ ...series, ...googleTiming(remote, series.zone), recurrenceShift: undefined }, point)) continue;
+      const own = { ...lost, id: `${id}-${Date.now()}` };
+      try { await queueFromSeries({ db, remote, defaults: access.defaults, sender: access.email }, lost, { ...lost, googleNotify: lost.googlePush?.notify }, own); }
+      // One that cannot go as an event stays in the Life, and does not hold back the rest of the agenda.
+      catch { continue; }
+      await deleteEntryRow(db, id);
+      takeOver(own.id, [id]);
+    }
+  });
+}
+
+/** Whether the repetition chosen for the new part has the days the series already had. */
+function onlyEndsElsewhere(open: OpenSeries, next: Entry) {
+  const { series, edited } = open;
+  const rule = scheduleRepeat(series.icalSchedule);
+  const moved = dayDiff(civil(edited.startDay), civil(shownOccurrence(open).startDay))
+    + (series.recurrenceShift ? dayDiff(civil(series.startDay), civil(series.recurrenceShift.dates.startDay)) : 0);
+  return !!rule && sameDays({ ...series, ...rule }, next, moved);
 }
 
 /** The rules of a series for its new part, which now starts at `start`. The days deleted from it after the cut stay out. */

@@ -503,6 +503,14 @@ export function pushBody({ fields, reminders, colorId, guests }: GooglePush, att
       : guests ? { attendees: withGuestChange(attendees, guests) } : {}) };
 }
 
+/** Whether an event of Google already is as this change leaves it. */
+export const hasGoogleFields = (event: GoogleEvent, body: GooglePushJob['body']) => Object.entries(body).every(([key, value]) => {
+  const own = event[key as keyof GoogleEvent];
+  if (key !== 'start' && key !== 'end') return JSON.stringify(own ?? null) === JSON.stringify(value ?? null);
+  const [a, b] = [own, value] as GoogleWhen[];
+  return b.dateTime ? !!a?.dateTime && Date.parse(a.dateTime) === Date.parse(b.dateTime) && a.timeZone === b.timeZone : !!b.date && a?.date === b.date;
+});
+
 /** The reminders and color a creation in the outbox takes to Google, from the entry as it is now. */
 export function withCurrentSyncFields<T extends { reminders: GoogleReminders; colorId?: string }>(body: T, entry: Entry): T {
   if (entry.kind === 'away') return body;
