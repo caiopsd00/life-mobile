@@ -1,4 +1,4 @@
-import { errorMessage } from '../shared/text';
+import { technicalText } from '../shared/text';
 import type { Usage } from './history';
 
 export type ResponseDelta = { kind: 'reasoning' | 'text'; delta: string };
@@ -149,7 +149,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
       const chunk = await reader.read().catch((error: unknown) => {
         if (finished) return { done: true as const, value: undefined };
         // The connection fell, or the user stopped: what was spent so far is still spent.
-        throw new InterruptedAnswer(droppedConnection, result.usage, true, errorMessage(error, String(error)));
+        throw new InterruptedAnswer(droppedConnection, result.usage, true, technicalText(error));
       });
       if (chunk.done) break;
       onData?.();

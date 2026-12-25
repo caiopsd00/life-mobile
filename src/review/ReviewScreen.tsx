@@ -1,9 +1,10 @@
 import { View } from 'react-native';
 import { restoreSavedAlarms } from '../alarms/alarms';
 import { EntryEditor } from '../editor/Editor';
+import { editorBack } from '../editor/editorBack';
 import type { Calendar, CreationDefaults } from '../model';
 import type { EntryContext } from '../storage';
-import { Button, Card, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
+import { Button, Card, Chip, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
 import type { LocalQuery } from '../shared/useLocalQuery';
 import type { RecordActions } from '../workspace/recordActions';
 import { ReviewSetup } from './ReviewSetup';
@@ -24,12 +25,15 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
     <ErrorLabel message="Não consegui carregar a revisão." />
     <Button title="Tentar novamente" onPress={() => { retryAlarms(); review.retry(); }} />
   </View>;
-  if (!session.fields || !session.items) return <ReviewSetup alarms={alarms} items={session.items ?? undefined} initial={review.choices} start={review.choose} />;
+  if (!session.fields || !session.items) return <ReviewSetup alarms={alarms} items={session.items ?? undefined} initial={review.choices} paused={session.paused} start={review.choose} />;
   const total = session.items.length;
   if (!item) return <>
     <View style={[s.screen, s.body]}><Card><Txt bold>Revisão concluída</Txt>
       <Txt muted>{total === 1 ? 'Você passou pelo único item.' : `Você passou pelos ${total} itens.`}</Txt></Card></View>
-    <FormActions><Button title="Fechar revisão" onPress={review.close} /></FormActions>
+    <FormActions>
+      <Button title="Anterior" icon="chevron-back" variant="secondary" onPress={review.previous} />
+      <Button title="Fechar revisão" onPress={review.close} />
+    </FormActions>
   </>;
   const entry = context.value?.entry;
   const parent = context.value?.parent;
@@ -39,7 +43,11 @@ export function ReviewScreen({ review, context, records, write, calendars, revis
         <Txt bold size={18} lines={2}>{item.title.trim() || 'Sem título'}</Txt>
         <Txt muted size={14}>{item.when}</Txt>
       </View>
-      <Txt muted size={13}>{session.index + 1} de {total}</Txt>
+      <View style={{ alignItems: 'flex-end', gap: 6 }}>
+        <Txt muted size={13}>{session.index + 1} de {total}</Txt>
+        {/* The open editor answers first: it may have something to save. */}
+        {session.index > 0 && <Chip text="Anterior" onPress={() => { if (!editorBack.current?.(review.previous)) review.previous(); }} />}
+      </View>
     </View>
     {!context.value ? <LoadState error={context.error} retry={context.retry} /> : entry ?
       <EntryEditor key={`${session.index}:${item.id}`} defaults={defaults} original={entry} parent={parent} calendars={calendars} revision={revision} existing

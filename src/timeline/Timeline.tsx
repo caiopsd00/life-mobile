@@ -9,6 +9,7 @@ import { loadTimelineCandidates } from '../storage';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import type { AgendaSelection } from '../agenda/agendaSelection';
 import { agendaEntryFilter } from '../agenda/agendaView';
+import { washLook } from '../agenda/cardColors';
 import { draggable } from '../agenda/AgendaDay';
 import { DraggableCard, type DragControl } from '../agenda/DraggableCard';
 import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
@@ -274,11 +275,12 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
               const externalLabel = barWidth < 108 && left + barWidth + 75 < width;
               const { leftFrom, rightUntil } = offscreenRanges(left + 1, barWidth, viewport);
               const openItem = () => open(item.entry, item.day, key);
+              const wash = washLook(item.color, 0.27, t);
               const barStyle = { marginLeft: left + 1, width: barWidth, minHeight: Math.max(26, rowHeight - 26), justifyContent: 'center' as const, paddingHorizontal: 5,
-                backgroundColor: `${item.color}45`, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 };
+                backgroundColor: wash.fill, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 };
               const barText = (moved?: string) => !externalLabel || moved ? <>
-                <Txt size={12} bold lines={1}>{title}</Txt>
-                {(moved || barWidth >= 108) && <Txt size={10} muted lines={1}>{moved ?? status}</Txt>}
+                <Txt size={12} bold lines={1} color={wash.text}>{title}</Txt>
+                {(moved || barWidth >= 108) && <Txt size={10} color={wash.soft} lines={1}>{moved ?? status}</Txt>}
               </> : null;
               const canDrag = drag && draggable(item, scale === 'days');
               return <Pressable onPress={event => tapRow(event, left + 1, barWidth, openItem)} accessibilityRole="button" accessibilityLabel={`${title}, ${status}`}

@@ -38,6 +38,7 @@ export function useUnsavedChanges({ saving, changed, close, what }: {
   }, [ask]);
   const dialog = asking && <ConfirmDialog title="Descartar alterações?" description={`As mudanças feitas neste ${what} não foram salvas.`}
     confirmLabel="Descartar" cancelLabel="Continuar editando" danger icon="create-outline"
-    close={() => setAsking(undefined)} confirm={() => { close(); asking.next?.(); }} />;
+    // The screen that was waiting takes the place of the editor; closing it first would count, in a review, as going on to the next item.
+    close={() => setAsking(undefined)} confirm={asking.next ?? close} />;
   return { leave, ask, dialog };
 }

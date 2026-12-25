@@ -1057,3 +1057,16 @@ it('em viagem, o despertador avulso toca na hora de onde o celular está, sem mu
     expect(await rings()).toEqual([['acordar', '08 07:00'], ['reuniao', '08 13:00']]);
   } finally { Settings.defaultZone = home; }
 });
+
+it('guarda a revisão deixada no meio de cada tela, até ela acabar, também com o app fechado', async () => {
+  let storage = await setup();
+  const progress = { fields: ['title' as const], seen: ['a:', 'b:'], origins: { c: 'b' } };
+  await storage.saveReviewProgress('agenda', { ...progress, seen: ['a:'] });
+  await storage.saveReviewProgress('agenda', progress);
+  await storage.saveReviewProgress('alarms', progress);
+  vi.resetModules();
+  storage = await import('../src/storage');
+  expect(await storage.loadReviewProgress('agenda')).toEqual(progress);
+  await storage.saveReviewProgress('agenda');
+  expect(await Promise.all((['agenda', 'timeline', 'alarms'] as const).map(storage.loadReviewProgress))).toEqual([undefined, undefined, progress]);
+});

@@ -2,7 +2,7 @@ import { fetch } from 'expo/fetch';
 import { DateTime } from 'luxon';
 import { randomUUID } from 'expo-crypto';
 import { creationDefaults } from '../settings/creationDefaults';
-import { errorMessage } from '../shared/text';
+import { technicalText } from '../shared/text';
 import {
   chatContext, loadAssistantRecords, loadDisplaySettings, loadEntriesBetween, loadOverview, loadStandaloneAlarms, saveChatMemory,
 } from '../storage';
@@ -75,7 +75,7 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
       // Stopped or dropped before the first sign of life: the provider may have charged it.
       if (!neverSent(error)) watch.wasted();
       if (signal.aborted) throw error;
-      throw new AnswerError(`Sem conexão. ${savedMessage}`, errorMessage(error, String(error)));
+      throw new AnswerError(`Sem conexão. ${savedMessage}`, technicalText(error));
     });
     if (!response.ok) throw await responseError(response, choice.id, zdr);
     if (!response.body) throw new AnswerError(`O OpenRouter não respondeu. ${savedMessage}`);

@@ -10,6 +10,7 @@ import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import type { Calendar, Entry, RecurrencePoint } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
+import { ownMessage } from '../shared/text';
 import * as db from '../storage';
 
 export type MovedEvent = { event: Entry; apart?: Entry };
@@ -83,7 +84,7 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       try { await (entry.googleSource ? removeGoogleEvent(entry.id, undefined, notify) : db.deleteEntry(entry.id)); }
       catch (error) {
         if (!leaves) throw error;
-        throw new Error(`O valor já saiu do faturamento, mas a decoração continua na agenda. Exclua de novo. ${error instanceof Error ? error.message : ''}`.trim());
+        throw new Error(`O valor já saiu do faturamento, mas a decoração continua na agenda. Exclua de novo. ${ownMessage(error) ?? ''}`.trim());
       }
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) tellStays(decoration);

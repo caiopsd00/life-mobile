@@ -172,6 +172,11 @@ const migrations: Migration[] = [
     await db.execAsync(`CREATE TABLE IF NOT EXISTS decoration_removals (code TEXT PRIMARY KEY NOT NULL, source_id TEXT NOT NULL, event_id TEXT NOT NULL,
       title TEXT NOT NULL, day TEXT NOT NULL, confirmed INTEGER NOT NULL);`);
   },
+  // 22
+  async db => {
+    // The review left halfway in each screen.
+    await db.execAsync('CREATE TABLE IF NOT EXISTS review_progress (screen TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);');
+  },
 ];
 
 export const databaseVersion = migrations.length;

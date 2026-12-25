@@ -16,10 +16,10 @@ export function AllDayBar({ bar: { item, first, last }, columnWidth, gutter, top
 }) {
   const t = useTheme();
   const response = inviteResponse(item.entry.googleDetails);
-  const colors = cardLook(item.color, t.background, light, response);
   const icon = ambientIcon(item);
   const title = item.entry.title || '(Sem título)';
   const done = isFinished(item);
+  const colors = cardLook(item.color, t.background, light, response, done);
   const start = localTime(item.start);
   const extraDays = last - first;
   // The title follows the scroll, so it stays readable when the bar began before the days on screen.
@@ -31,7 +31,7 @@ export function AllDayBar({ bar: { item, first, last }, columnWidth, gutter, top
   const width = (extraDays + 1) * columnWidth - 4;
   return <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${when}${done ? ', finalizado' : ''}${response ? `, ${responseLabels[response]}` : ''}`} onPress={() => open(item)}
     style={{ position: 'absolute', top, left: gutter + first * columnWidth + 2, width, height,
-      justifyContent: 'center', borderRadius: 5, overflow: 'hidden', backgroundColor: colors.fill, opacity: done ? 0.5 : 1,
+      justifyContent: 'center', borderRadius: 5, overflow: 'hidden', backgroundColor: colors.fill,
       ...(colors.border ? { borderWidth: 1.5, borderColor: colors.border } : {}) }}>
     {colors.stripes && <Stripes color={colors.stripes} width={width} height={height} />}
     <Animated.View style={{ width: daysOnScreen * columnWidth - 4, paddingHorizontal: padding, transform: [{ translateX: follow }] }}>

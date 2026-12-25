@@ -4,6 +4,7 @@ import { ScrollView, View } from 'react-native';
 import { requireAgendaRead } from '../googleCalendar/sync';
 import type { Calendar, CreationDefaults, Entry } from '../model';
 import { calendarDefaults } from '../settings/creationDefaults';
+import { errorMessage } from '../shared/text';
 import * as db from '../storage';
 import { Button, ChoiceField, ErrorLabel, RadioRow, s, Section, Txt } from '../ui';
 import { readDomoCalendar, saveDomoCalendar } from './addressStore';
@@ -69,7 +70,7 @@ export function ReservationSync({ address, source, calendars, general, publish, 
       setMoves([]);
       setStep({ at: 'review', plan, problems });
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
+      setError(errorMessage(problem, 'Não consegui comparar com a agenda.'));
       setStep({ at: 'start' });
     }
   };
@@ -96,7 +97,7 @@ export function ReservationSync({ address, source, calendars, general, publish, 
     } catch (problem) {
       // What already went in is registered, so it does not come again.
       if (registration && done < work.length && keys.length) await markMapped(address, source.run, keys).catch(() => undefined);
-      setError(`${done === work.length ? 'A agenda está certa, mas não consegui avisar o painel. Toque em Confirmar no painel.' : `Apliquei ${done} de ${work.length}.`} ${problem instanceof Error ? problem.message : String(problem)}`);
+      setError(`${done === work.length ? 'A agenda está certa, mas não consegui avisar o painel. Toque em Confirmar no painel.' : `Apliquei ${done} de ${work.length}.`} ${errorMessage(problem, 'Não consegui concluir.')}`);
       setStep({ at: 'review', plan: planLeft(plan, new Set(work.slice(0, done).map(item => item.key))), problems: [] });
     }
   };

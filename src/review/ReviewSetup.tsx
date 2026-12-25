@@ -1,18 +1,26 @@
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import { Button, Card, FormActions, Icon, SettingsGroup, Txt, s, useTheme } from '../ui';
-import { alarmReviewFields, eventReviewFields, reviewable, type ReviewField, type ReviewItem } from './review';
+import { alarmReviewFields, eventReviewFields, resumeReviewQueue, reviewable, type ReviewField, type ReviewItem, type ReviewProgress } from './review';
 
 /** First step of a review: what to see and edit in each item. Only these fields show up along the queue. */
-export function ReviewSetup({ alarms, items, initial, start }: {
+export function ReviewSetup({ alarms, items, initial, paused, start }: {
   alarms: boolean;
   /** Undefined while the queue loads. */
   items?: ReviewItem[];
-  initial: ReviewField[]; start: (fields: ReviewField[]) => void;
+  initial: ReviewField[];
+  /** The review left halfway here, which can go on. */
+  paused?: ReviewProgress;
+  start: (fields: ReviewField[], resumed?: ReviewProgress) => void;
 }) {
   const t = useTheme();
-  const [chosen, setChosen] = useState(initial);
-  const count = items?.filter(item => reviewable(item, chosen)).length ?? 0;
+  // Until touched, the marks follow the review left halfway, which is still being read when this opens.
+  const [marked, setMarked] = useState<ReviewField[]>();
+  const chosen = marked ?? initial;
+  const shown = items?.filter(item => reviewable(item, chosen)) ?? [];
+  const count = shown.length;
+  const left = paused && resumeReviewQueue(shown, paused);
+  const resumes = !!left && left.index > 0 && left.index < left.items.length;
   const [one, many] = alarms ? ['despertador', 'despertadores'] : ['compromisso', 'compromissos'];
   if (items && !items.length) return <View style={[s.screen, s.body]}><Card>
     <Txt bold>{`Nenhum ${one} para revisar`}</Txt>
@@ -27,7 +35,7 @@ export function ReviewSetup({ alarms, items, initial, start }: {
       <SettingsGroup>{(alarms ? alarmReviewFields : eventReviewFields).map(({ id, label, icon }) => {
         const checked = chosen.includes(id);
         return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked }} android_ripple={{ color: t.tint }}
-          onPress={() => setChosen(checked ? chosen.filter(item => item !== id) : [...chosen, id])}
+          onPress={() => setMarked(checked ? chosen.filter(item => item !== id) : [...chosen, id])}
           style={[s.row, { minHeight: 52, paddingHorizontal: 16, gap: 12 }]}>
           <Icon name={icon} size={21} color={t.accent} />
           <View style={s.screen}><Txt bold>{label}</Txt></View>
@@ -36,7 +44,9 @@ export function ReviewSetup({ alarms, items, initial, start }: {
       })}</SettingsGroup>
     </ScrollView>
     <FormActions>
-      {items ? <Button title={!chosen.length ? 'Marque o que quer ajustar' : `Revisar ${count} ${count === 1 ? one : many}`} disabled={!count} onPress={() => start(chosen)} />
+      {resumes && <Button title={`Continuar do ${left.index + 1}º de ${left.items.length}`} onPress={() => start(chosen, paused)} />}
+      {items ? <Button title={!chosen.length ? 'Marque o que quer ajustar' : resumes ? 'Começar do início' : `Revisar ${count} ${count === 1 ? one : many}`}
+        variant={resumes ? 'secondary' : 'primary'} disabled={!count} onPress={() => start(chosen)} />
         : <ActivityIndicator color={t.accent} />}
     </FormActions>
   </View>;

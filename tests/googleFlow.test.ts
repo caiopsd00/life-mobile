@@ -743,8 +743,8 @@ it('leva a ocorrência depois da mudança da série que ainda esperava, mesmo qu
   }
 });
 
-it('leva os dias seguidos mudados depois de a série diária mudar de dia, também quando o Google já tem o dia seguinte à parte', async () => {
-  for (const movedDays of ['startOver', 'goAlong'] as const) for (const kept of ['no', 'deleted', 'changed'] as const) {
+const daysMovedInARow = async (movedDays: FakeGoogle['movedDays']) => {
+  for (const kept of ['no', 'deleted', 'changed'] as const) {
     const google = new FakeGoogle({ id: me });
     google.movedDays = movedDays;
     google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=6'));
@@ -752,8 +752,11 @@ it('leva os dias seguidos mudados depois de a série diária mudar de dia, tamb�
     if (kept !== 'no') await app.change(await app.find('Treino'), '2035-03-08', 'this', kept === 'changed' ? { title: 'Prova', startTime: '12:00', endTime: '13:00' } : undefined);
     await app.settled();
     const online = google.fail('offline', writing);
+    // Each change waits for the sending that the one before started, which notes on the event why it could not go.
     await app.drag(await app.find('Treino'), '2035-03-05', 1, 'all');
+    await app.settled();
     await app.change(await app.find('Treino'), '2035-03-07', 'this', { title: 'Corrida' });
+    await app.settled();
     await app.change(await app.find('Treino'), '2035-03-08', 'this', { title: 'Natação', mode: 'alarm', alarmEnabled: true, alarmOffset: 30 });
     const drawn = await app.shows('2035-03-01', '2035-05-01');
     expect(drawn).toEqual(['06 10:00 Treino', '07 10:00 Corrida', '08 10:00 Natação', ...kept === 'changed' ? ['08 12:00 Prova'] : [],
@@ -767,7 +770,10 @@ it('leva os dias seguidos mudados depois de a série diária mudar de dia, tamb�
       '09 10:00 Treino', '10 10:00 Treino', '11 10:00 Treino'].map(line => `2035-03-${line}`));
     expect(await app.alarms('2035-03-01T00:00')).toEqual(['2035-03-08 09:30']);
   }
-});
+};
+// Two cases: together they take longer than one may on a busy computer.
+it('leva os dias seguidos mudados depois de a série diária mudar de dia, também quando o Google já tem o dia seguinte à parte', () => daysMovedInARow('startOver'));
+it('leva os dias seguidos mudados também quando o Google leva junto com a série o dia que ele já tinha à parte', () => daysMovedInARow('goAlong'));
 
 it('não perde o que mudou no dia que o Google já tinha à parte quando a série também muda de dia', async () => {
   for (const movedDays of ['startOver', 'goAlong'] as const) {

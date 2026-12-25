@@ -41,7 +41,7 @@ it('keeps each card of a crowded group readable and opens the rest from a button
 
 it('softens event colors and picks readable text', () => {
   expect(blendColor('#ffffff', '#000000', 0.5)).toBe('#808080');
-  expect(readableText('#cae211')).toBe('#14161a');
+  expect(readableText('#cae211')).toBe('#000000');
   expect(readableText('#1e3a8a')).toBe('#ffffff');
 });
 

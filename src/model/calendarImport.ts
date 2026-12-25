@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { strFromU8, unzipSync } from 'fflate';
 import ICAL from 'ical.js';
 import { DateTime } from 'luxon';
+import { ownMessage } from '../shared/text';
 import { icalDate, isIcalZone, resolveTime, serializeSchedule } from './icalSchedule';
 import { colors, dayKey, freshEntry, type Calendar, type Entry } from './index';
 
@@ -21,13 +22,16 @@ function unpackCalendarFile(name: string, bytes: Uint8Array) {
   if (!zipFile.test(name)) throw new Error('Selecione um arquivo .ics ou um ZIP de exportação do Google Agenda.');
   let size = 0;
   let count = 0;
-  const archive = unzipSync(bytes, { filter: file => {
+  const unpack = () => unzipSync(bytes, { filter: file => {
     if (!calendarFile.test(file.name) || file.name.startsWith('__MACOSX/') || basename(file.name).startsWith('._')) return false;
     size += file.compression === 0 ? file.size : file.originalSize;
     count++;
     if (size > maxCalendarFileSize || count > 256) throw new Error('ZIP muito grande. Selecione os arquivos .ics separadamente.');
     return true;
   } });
+  let archive: ReturnType<typeof unpack>;
+  try { archive = unpack(); }
+  catch (error) { throw ownMessage(error) ? error : new Error('Não consegui abrir este ZIP. Baixe-o de novo do Google Agenda e tente outra vez.'); }
   const files = Object.entries(archive);
   if (!files.length) throw new Error('O ZIP não contém arquivos .ics.');
   return files;

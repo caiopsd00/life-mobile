@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
+import { ownMessage } from '../src/shared/text.ts';
 import type { Comparison } from './compare.ts';
 import type { Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
@@ -51,7 +52,10 @@ export function googleReading(folder: string, copies: Copies, google: GoogleAcce
     accounts,
     state: (): Reading => ({ accounts: accounts(), running: !!running, problem, last: existsSync(comparisonPath) ? JSON.parse(readFileSync(comparisonPath, 'utf8')) as Comparison : undefined }),
     run() {
-      return running ??= read().catch((error: Error) => error.message).then(found => { problem = found || undefined; running = undefined; });
+      return running ??= read().catch((error: unknown) => {
+        console.error(error);
+        return ownMessage(error) ?? 'Não consegui ler o Google. Tente de novo.';
+      }).then(found => { problem = found || undefined; running = undefined; });
     },
   };
 }

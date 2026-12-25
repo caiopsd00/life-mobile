@@ -2,6 +2,7 @@ import { DateTime } from 'luxon';
 import { type ComponentRef, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, type GestureResponderEvent, type LayoutRectangle, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { dayKey, isFinished, occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
+import { useKeyboardTop } from '../shared/useKeyboardTop';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
@@ -100,6 +101,10 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const contentHeight = useRef(0);
   const frame = useRef<ComponentRef<typeof View>>(null);
   const frameTop = useRef(0);
+  const [frameBottom, setFrameBottom] = useState(0);
+  const keyboardTop = useKeyboardTop();
+  // The keyboard comes over the list instead of making it shorter: the end of it needs room to scroll out from under there.
+  const endRoom = Math.max(bottomRoom, keyboardTop === undefined ? 0 : frameBottom - keyboardTop + dayGap);
   const offset = useRef(0);
   const [headers] = useState(() => new Map<string, number>());
   const [scrolled] = useState(() => new Animated.Value(0));
@@ -122,19 +127,23 @@ export function AgendaList({ start, revision, calendars, selection, query, color
       if (day) pin(day);
     } }));
 
+  /** With nothing ahead, the last ones found stay in sight, also when the keyboard opens or the list gets shorter. */
+  const stayAtEnd = () => {
+    // Before the first page there is nothing ahead either, and the list would open at the end of it.
+    if (ready && !ahead.length && !touched.current) list.current?.scrollToEnd({ animated: false });
+  };
   const past = loading === 'past' || ends.past || +days.from < +DateTime.fromISO(opening);
-  // With little ahead, room below lets the opening day still reach the top of the screen. With nothing ahead, the last ones found stay in sight.
+  // With little ahead, room below lets the opening day still reach the top of the screen.
   const room = ahead.length ? height - bottomRoom - ahead.reduce((sum, section) => sum + dayGap + (measured(section) ?? 0), 0) : 0;
-  return <View ref={frame} style={[s.screen, { overflow: 'hidden' }]} onLayout={() => frame.current?.measureInWindow((_x, y) => { frameTop.current = y; })}>
-  <Animated.ScrollView ref={list} style={s.screen} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: bottomRoom, gap: dayGap }} keyboardShouldPersistTaps="handled"
+  return <View ref={frame} style={[s.screen, { overflow: 'hidden' }]} onLayout={() => frame.current?.measureInWindow((_x, y, _width, height) => {
+    frameTop.current = y;
+    setFrameBottom(y + height);
+  })}>
+  <Animated.ScrollView ref={list} style={s.screen} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: endRoom, gap: dayGap }} keyboardShouldPersistTaps="handled"
     // What it holds is a day, never the progress of the past above them: that one stays where it is while days come in below it.
     maintainVisibleContentPosition={ready ? { minIndexForVisible: past ? 1 : 0 } : undefined}
     onScroll={onScroll} scrollEventThrottle={16} onScrollBeginDrag={() => { touched.current = true; }}
-    onContentSizeChange={(_width, size) => {
-      contentHeight.current = size;
-      // Before the first page there is nothing ahead either, and the list would open at the end of it.
-      if (ready && !ahead.length && !touched.current) list.current?.scrollToEnd({ animated: false });
-    }}>
+    onLayout={stayAtEnd} onContentSizeChange={(_width, size) => { contentHeight.current = size; stayAtEnd(); }}>
     {past && <View key="past" collapsable={false} style={{ height: 28, justifyContent: 'center' }}>{loading === 'past' ? <ActivityIndicator color={t.accent} size="small" />
       : ends.past && sections.length ? <Txt muted size={12}>{query ? 'Nada mais encontrado antes.' : 'Nenhum compromisso antes.'}</Txt> : null}</View>}
     {sections.map((section, index) => <Fragment key={section.day}>

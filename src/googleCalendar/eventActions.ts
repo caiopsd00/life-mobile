@@ -1,4 +1,5 @@
 import type { RecurringAction } from '../model/recurringEvents';
+import { errorMessage } from '../shared/text';
 import * as db from '../storage';
 import { queue, writeCredential } from './access';
 import { addGoogleMeetConference, deleteGoogleEvent, googleAgendaHas, moveGoogleEvent, patchGoogleEvent } from './api';
@@ -53,7 +54,7 @@ export const removeGoogleEvent = (entryId: string, action?: RecurringAction, not
       if (googleRefused(error, 400, 403)) {
         throw new Error(`O Google recusou a exclusão. Confira a permissão de escrita desta agenda.${done}`);
       }
-      if (done && error instanceof Error) throw new Error(`${error.message}${done}`);
+      if (done) throw new Error(`${errorMessage(error, 'Não foi possível concluir a exclusão.')}${done}`);
       throw error;
     }
   }

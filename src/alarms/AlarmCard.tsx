@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, PanResponder, Pressable, Switch, Text, Vibration, View } from 'react-native';
+import { washLook } from '../agenda/cardColors';
 import type { Calendar } from '../model';
 import { Icon, s, Txt, useTheme } from '../ui';
 import { alarms } from './alarms';
@@ -69,6 +70,8 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
   const { entry, alarm, title } = card;
   const standalone = entry.kind === 'alarm';
   const color = entry.color || calendar?.color || t.accent;
+  // Off, the card has no color.
+  const look = on ? washLook(color, 0.19, t) : { fill: t.surface, text: t.muted, soft: t.muted };
   const offset = alarm.alarmOffset ?? 0;
   // Paused, it is on and says so; off, it says when it would ring, and how it repeats goes below.
   const header = card.pauseLabel ?? (on ? card.dayLabel : offLabel(card.offAt ?? card.nextAt, now));
@@ -93,12 +96,12 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
     onLongPress={() => { if (selecting || locked) return; Vibration.vibrate(15); act.select(card); }}
     android_ripple={{ color: `${color}55` }}
     style={{ borderRadius: 24, paddingHorizontal: 18, paddingVertical: 14, gap: 4, overflow: 'hidden', borderWidth: picked ? 2 : 1,
-      backgroundColor: on ? `${color}30` : t.surface, borderColor: picked ? t.accent : on ? `${color}99` : t.border }}>
+      backgroundColor: look.fill, borderColor: picked ? t.accent : on ? `${color}99` : t.border }}>
     <View style={[s.row, { minHeight: 28 }]}>
       {selecting && <Icon name={picked ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={picked ? t.accent : t.muted} />}
-      {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={on ? t.text : t.muted} />}
-      <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={on ? t.text : t.muted}>{header}</Txt></View>
-      <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} muted lines={1}>{title}</Txt></View>
+      {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={look.text} />}
+      <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={look.text}>{header}</Txt></View>
+      <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} color={look.soft} lines={1}>{title}</Txt></View>
       {!selecting && on && waitingRing(card) !== undefined && <View style={[s.row, { gap: 10 }]}>
         {!!alarms && <>
           <CardAction text={waiting ?? 'Deslocar'} disabled={busy} onPress={() => act.move(card)}
@@ -111,11 +114,11 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
       </View>}
     </View>
     <View style={s.between}>
-      <Text style={{ fontSize: 46, lineHeight: 54, color: on ? t.text : t.muted, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
+      <Text style={{ fontSize: 46, lineHeight: 54, color: look.text, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
       <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={selecting || busy || !card.canRing && !on}
         onValueChange={value => act.toggle(card, value)} trackColor={{ true: t.primary, false: t.border }}
         thumbColor={on ? t.switchThumb : undefined} />
     </View>
-    {!!details && <Txt muted size={12} lines={2}>{details}</Txt>}
+    {!!details && <Txt color={look.soft} size={12} lines={2}>{details}</Txt>}
   </Pressable></SwipeAlarm>;
 });

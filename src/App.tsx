@@ -29,6 +29,7 @@ import {
   colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
 } from './model';
 import * as db from './storage';
+import { errorMessage } from './shared/text';
 import { screenWatched } from './shared/uiSlice';
 import { useLocalQuery } from './shared/useLocalQuery';
 import { alarmActions } from './alarms/alarmActions';
@@ -81,7 +82,7 @@ type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
 const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
-const unreadable = 'Não foi possível ler o banco local.';
+const unreadable = 'Não consegui ler os dados deste celular.';
 
 export default function App() {
   const scheme = useColorScheme();
@@ -133,6 +134,7 @@ function Workspace({ account, accountChanged, leave }: {
   const agendaDay = useAgendaDay();
   const { followToday } = agendaDay;
   const [agendaVisited, setAgendaVisited] = useState(false);
+  const agendaBack = useRef<() => void>(undefined);
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
   const [drawer, setDrawer] = useState(false);
@@ -188,7 +190,7 @@ function Workspace({ account, accountChanged, leave }: {
     return next;
   }, []);
   const refresh = useCallback(() => {
-    void readLocal().catch(error => setError(error instanceof db.NewerDatabaseError ? error.message : unreadable));
+    void readLocal().catch(error => setError(errorMessage(error, unreadable)));
   }, [readLocal]);
   const plan = useAlertPlan(data, refresh);
   const google = useGoogleSync(refresh);
@@ -276,6 +278,7 @@ function Workspace({ account, accountChanged, leave }: {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawer) { setDrawer(false); return true; }
       if (covered) { leaveTop(); return true; }
+      if (page === 'agenda' && agendaBack.current) { agendaBack.current(); return true; }
       if (page === 'alarms' && alarmSelection.current) { alarmSelection.current(); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
       if (page === 'airDomo' && airDomoBack.current) { airDomoBack.current(); return true; }
@@ -507,7 +510,7 @@ function Workspace({ account, accountChanged, leave }: {
         }} />
       <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
-        onPress={() => { Keyboard.dismiss(); void readDisplay().then(() => setSettingsOpen(true), () => setError(unreadable)); }} />}
+        onPress={() => { Keyboard.dismiss(); void readDisplay().then(() => setSettingsOpen(true), error => setError(errorMessage(error, unreadable))); }} />}
       {!covered && page === 'airDomo' && !airDomoEditing && !airDomoAgenda && <>
         <IconButton icon="refresh" label="Recarregar painel" onPress={() => setAirDomoReload(value => value + 1)} />
         <IconButton icon="link-outline" label="Endereço do painel" onPress={() => setAirDomoEditing(true)} />
@@ -527,7 +530,7 @@ function Workspace({ account, accountChanged, leave }: {
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
             day={agendaDay.day} turn={agendaDay.turn} onDay={agendaDay.select} open={open} display={agendaView}
             changeDisplay={({ days, step }) => changeDisplay(current => ({ ...current, agenda: { ...current.agenda, days, step } }))}
-            add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} />}
+            add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} back={agendaBack} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
             filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo}
             changeZoom={zoom => changeDisplay(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}

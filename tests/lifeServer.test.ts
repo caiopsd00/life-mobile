@@ -449,10 +449,10 @@ it('runs one action at a time on the phone, whichever screen asks, and keeps its
   await runPhaseAction(1, copy);
   expect(copy).toHaveBeenCalledTimes(1);
   expect(currentPhaseRun()).toEqual({ busy: { phase: 1, label: 'Enviando 40%' } });
-  fail(new Error('A rede caiu.'));
+  fail(new Error('O servidor caiu.'));
   await first;
-  expect(currentPhaseRun()).toEqual({ problem: 'A rede caiu.' });
+  expect(currentPhaseRun()).toEqual({ problem: 'O servidor caiu.' });
   await runPhaseAction(2, async () => undefined);
   stop();
-  expect(seen).toEqual([{ busy: { phase: 1, label: 'Preparando…' } }, { busy: { phase: 1, label: 'Enviando 40%' } }, { problem: 'A rede caiu.' }, { busy: { phase: 2, label: 'Preparando…' } }, {}]);
+  expect(seen).toEqual([{ busy: { phase: 1, label: 'Preparando…' } }, { busy: { phase: 1, label: 'Enviando 40%' } }, { problem: 'O servidor caiu.' }, { busy: { phase: 2, label: 'Preparando…' } }, {}]);
 });

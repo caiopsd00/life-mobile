@@ -6,7 +6,7 @@ import { dayKey, isFinished } from '../model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
 import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';
-import { cardLook, inviteResponse } from './cardColors';
+import { cardLook, inviteResponse, washLook } from './cardColors';
 import { Stripes } from './Stripes';
 import type { ShownOccurrence } from './agendaView';
 
@@ -73,7 +73,9 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       const ambient = ambientIcon(item);
       const done = isFinished(item);
       const response = inviteResponse(item.entry.googleDetails);
-      const colors = cardLook(item.color, t.background, light, response);
+      const colors = cardLook(item.color, t.background, light, response, done);
+      const wash = ambient && washLook(item.color, done ? 0.09 : 0.18, t);
+      const { text, soft } = wash ?? { text: colors.text, soft: colors.text };
       const struck = done || colors.struck;
       const time = `${localTime(item.start)} – ${localTime(item.end)}`;
       // Narrow cards show only the start, as calendar apps do, instead of a cut-off range.
@@ -84,17 +86,17 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', finalizado' : ''}${response ? `, ${responseLabels[response]}` : ''}`} open={openEvent}
         drag={draggable(item) ? drag : undefined} stamp={stamp} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
           width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
-          paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding, opacity: done ? 0.5 : 1,
+          paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding,
           justifyContent: rows === 1 ? 'center' : 'flex-start',
-          ...(ambient ? { backgroundColor: `${item.color}2e`, borderLeftWidth: 3, borderColor: item.color }
+          ...(wash ? { backgroundColor: wash.fill, borderLeftWidth: 3, borderColor: done ? `${item.color}80` : item.color }
             : { backgroundColor: colors.fill, borderWidth: colors.border ? 1.5 : 1, borderColor: colors.border ?? t.background }) }}>
         {moved => <>
           {!ambient && colors.stripes && <Stripes color={colors.stripes} width={cardWidth - horizontalCardGap} height={cardHeight} />}
-          <Text numberOfLines={moved ? 1 : titleRows} style={{ color: ambient ? t.text : colors.text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
+          <Text numberOfLines={moved ? 1 : titleRows} style={{ color: text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
             includeFontPadding: false, textDecorationLine: struck ? 'line-through' : 'none' }}>
-            {ambient && <Icon name={ambient} size={11} color={t.text} />}{ambient ? ' ' : ''}{done ? '✓ ' : ''}{title}
+            {ambient && <Icon name={ambient} size={11} color={text} />}{ambient ? ' ' : ''}{done ? '✓ ' : ''}{title}
           </Text>
-          {(showTime || moved) && <Text numberOfLines={1} style={{ color: ambient ? t.muted : colors.text, opacity: ambient ? 1 : 0.85, fontSize: 11,
+          {(showTime || moved) && <Text numberOfLines={1} style={{ color: soft, fontSize: 11,
             lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal',
             textDecorationLine: colors.struck && !moved ? 'line-through' : 'none' }}>{moved ?? shownTime}</Text>}
         </>}
