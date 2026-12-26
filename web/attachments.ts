@@ -100,7 +100,8 @@ export const encodeAttachment: typeof phone.encodeAttachment = async attachment 
 export const followGivenFiles: typeof phone.followGivenFiles = take => {
   const give = (event: Event, files: File[]) => {
     event.preventDefault();
-    if (!document.querySelector('[aria-modal="true"]')) take((existing, progress) => takeFiles(files, existing, progress));
+    // Over the conversation there is another window, or the editor.
+    if (!document.querySelector('[aria-modal="true"], [role="region"]')) take((existing, progress) => takeFiles(files, existing, progress));
   };
   const paste = (event: ClipboardEvent) => {
     const files = [...event.clipboardData?.files ?? []];

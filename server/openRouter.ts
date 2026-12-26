@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { type KeyKind, keyMarks, openRouterUrl, passedOn } from '../core/protocol/openRouterPassage.ts';
 import { readBytes } from './bytes.ts';
 import { CopyError } from './copies.ts';
@@ -65,13 +66,8 @@ export function openRouterPassage(path: string, base = openRouterUrl) {
       response.writeHead(answer.status, { 'Content-Type': answer.headers.get('content-type') ?? 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', [passedOn]: '1' });
       // The first sign of life may take long after this.
       response.flushHeaders();
-      try {
-        for await (const piece of answer.body ?? []) if (!response.write(piece)) await new Promise<void>(resolve => { response.once('drain', resolve); response.once('close', resolve); });
-        response.end();
-      } catch {
-        // Cut in the middle: ended as if whole, the answer would be taken for complete.
-        response.destroy();
-      }
+      // Cut in the middle, the connection falls with it: ended as if whole, the answer would be taken for complete.
+      if (answer.body) await pipeline(answer.body, response).catch(() => undefined); else response.end();
     },
   };
 }

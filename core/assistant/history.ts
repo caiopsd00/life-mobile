@@ -23,7 +23,8 @@ const bytesPerFileToken = 25;
 export const documentTokens = (message: Message) => message.role !== 'user' ? 0 : message.attachments.reduce((total, { kind, mime, size }) =>
   kind === 'file' ? total + Math.ceil(size / (/^text\/|\/json$/.test(mime) ? charactersPerToken : bytesPerFileToken)) : total, 0);
 
-export type ChatScope = { profile: string; account: string };
+/** `tab`: the page it is seen from, on the computer. */
+export type ChatScope = { profile: string; account: string; tab?: string };
 export type Attachment = { key: string; name: string; mime: string; kind: 'image' | 'file'; size: number };
 export type ToolFailureCode = 'MISSING_FIELDS' | 'INVALID_INPUT' | 'INVALID_ACTION' | 'TOOL_RUNTIME';
 export type ToolTrace = { name: string; input: unknown; output: { ok: boolean; message: string; code?: ToolFailureCode; missing?: string[]; event?: {
@@ -70,7 +71,7 @@ export type AssistantMessage = {
   errorDetail?: string;
   cost?: MessageCost;
   /** While it is pending: who writes it, and until when it is taken as going on without another word from there. */
-  answering?: { place: Device['place']; until: number };
+  answering?: { place: Device['place']; tab?: string; until: number };
 };
 export function pendingAssistantAction(message: AssistantMessage): AssistantAction | undefined {
   if (message.action) return message.action.state === 'pending' ? message.action : undefined;
@@ -80,11 +81,11 @@ export function pendingAssistantAction(message: AssistantMessage): AssistantActi
 
 export type Message = UserMessage | AssistantMessage;
 export type ChatMessage = Message & { id: number; at: number };
-/** The answer is being written in the other device right now. In this one, whoever writes it knows. */
-export const answeredElsewhere = (message: Message) => message.role === 'assistant' && message.status === 'pending'
-  && !!message.answering && message.answering.place !== device.place && message.answering.until > Date.now();
+/** The answer is being written in the other device, or in another page of the computer, right now. Here, whoever writes it knows. */
+export const answeredElsewhere = (message: Message, tab = device.tab) => message.role === 'assistant' && message.status === 'pending'
+  && !!message.answering && (message.answering.place !== device.place || message.answering.tab !== tab) && message.answering.until > Date.now();
 /** An answer that failed or was interrupted can be asked again, unless something it proposed was already decided. */
-export const canAskAgain = (message: Message) => message.role === 'assistant' && message.status !== 'complete' && !answeredElsewhere(message)
+export const canAskAgain = (message: Message, tab = device.tab) => message.role === 'assistant' && message.status !== 'complete' && !answeredElsewhere(message, tab)
   && (message.action?.state ?? message.batch?.state ?? 'pending') === 'pending';
 /** What the user chose in a card and did not decide yet: the items unmarked in a batch, or a proposal changed in the editor. */
 export type CardDraft = { unmarked?: number[]; review?: DraftReview };

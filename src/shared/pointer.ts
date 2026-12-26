@@ -39,7 +39,7 @@ export const asButton = (open: () => void) => (onComputer ? {
 
 type Typed = { nativeEvent: { key: string; shiftKey?: boolean; isComposing?: boolean }; preventDefault: () => void };
 /** In a message, Enter sends it and Shift+Enter breaks the line. An accent still being composed takes the Enter to itself. */
-export const sendsWithEnter = (send: () => void) => (onComputer ? {
+export const sendsWithEnter = (send: () => void) => (withMouse ? {
   onKeyPress: (event: Typed) => {
     const { key, shiftKey, isComposing } = event.nativeEvent;
     if (key !== 'Enter' || shiftKey || isComposing) return;

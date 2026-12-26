@@ -9,6 +9,8 @@ import type { Database } from './storage/database';
 export type Device = {
   /** Where the user is when something of the Life runs here: what is done for the page on the computer is of the computer. */
   place: 'phone' | 'computer';
+  /** On the computer, which of the pages open this one is; the phone has only one Life open. */
+  tab?: string;
   newId: () => string;
   /** For answers that come in parts, as the Assistant's. */
   fetch: (url: string, init?: RequestInit) => Promise<Response>;

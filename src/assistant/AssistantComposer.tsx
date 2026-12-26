@@ -1,7 +1,7 @@
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { Button, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from '../ui';
-import { focusWhenFree, onComputer, sendsWithEnter } from '../shared/pointer';
+import { focusWhenFree, onComputer, sendsWithEnter, withMouse } from '../shared/pointer';
 import { attachmentUri } from './attachments';
 import { type Attachment } from '../../core/assistant/history';
 
@@ -24,7 +24,7 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
   const [focused, setFocused] = useState(false);
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   // On the computer the field is ready as the conversation opens, and again as an answer ends; on the phone it would bring the keyboard up.
-  useEffect(() => { if (onComputer && !disabled) focusWhenFree(input.current); }, [disabled]);
+  useEffect(() => { if (withMouse && !disabled) focusWhenFree(input.current); }, [disabled]);
   const canSend = !disabled && (!!text.trim() || files.length > 0);
   const photos = files.filter(file => file.kind === 'image');
   const documents = files.filter(file => file.kind === 'file');
@@ -70,7 +70,7 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
         <RoundControl icon="add" label="Adicionar foto ou arquivo" disabled={disabled}
           onPress={() => { Keyboard.dismiss(); setShowSources(true); }} filled />
         <TextInput ref={input} multiline value={text} {...sendsWithEnter(() => { if (canSend) send(); })} onChangeText={onText}
-          editable={!disabled} placeholder={onComputer ? 'Mensagem para o Assistente. Enter envia, Shift+Enter quebra a linha' : 'Mensagem para o Assistente'} placeholderTextColor={t.muted}
+          editable={!disabled} placeholder={withMouse ? 'Mensagem para o Assistente. Enter envia, Shift+Enter quebra a linha' : 'Mensagem para o Assistente'} placeholderTextColor={t.muted}
           accessibilityLabel="Mensagem para o Assistente" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           style={{ flex: 1, minHeight: 44, maxHeight: onComputer ? 240 : 112, fontSize: 15, paddingTop: 11, paddingBottom: 9,
             paddingHorizontal: 4, color: t.text, textAlignVertical: 'top' }} />

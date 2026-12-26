@@ -32,7 +32,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
   const fromUser = message.role === 'user';
   const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
   const openTime = () => setShowTime(true);
-  const elsewhere = answeredElsewhere(message) ? `Respondendo no ${device.place === 'phone' ? 'computador' : 'celular'}…` : undefined;
+  const elsewhere = answeredElsewhere(message) ? message.role === 'assistant' && message.answering?.place === device.place ? 'Respondendo em outra página do Life…' : `Respondendo no ${device.place === 'phone' ? 'computador' : 'celular'}…` : undefined;
   const interrupted = !fromUser && message.status === 'pending' && !working && !elsewhere;
   const details = !fromUser && !!(message.reasoning || message.traces?.length || message.cost || message.errorDetail || message.text && (message.error || interrupted));
   const info = fromUser ? undefined : working ?? elsewhere ?? (!message.text

@@ -4,11 +4,16 @@ import { encodeAttachment } from './attachments';
 import { askThrough, isOpenRouter, keepKey, keyKind, readMark } from './openRouter';
 import { phone } from './phone/told';
 
+/** The same while this page is open, also after it is loaded again. */
+const tab = sessionStorage.getItem('life.pagina') ?? crypto.randomUUID();
+sessionStorage.setItem('life.pagina', tab);
+
 const onlyOnPhone = async () => { throw new Error('Por enquanto, só pelo celular.'); };
 
 /** What the page gives the Life's rules. The database and Google are the server's: the page only asks it. */
 runOn({
   place: 'computer',
+  tab,
   newId: () => crypto.randomUUID(),
   fetch: (url, init) => isOpenRouter(url) ? askThrough(url, init) : fetch(url, init),
   choices: {

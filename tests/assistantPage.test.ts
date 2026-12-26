@@ -239,6 +239,14 @@ it('parada no meio, a resposta fica para tentar de novo; escrita no outro aparel
   expect(stopped).toMatchObject({ status: 'error', error: 'Resposta interrompida. Você pode continuar a conversa.' });
   expect(pc.history.canAskAgain(stopped)).toBe(true);
 
+  // Another page of the computer sees it going on, and cannot ask it again while it is.
+  const other = { ...scope, tab: 'outra' };
+  await pc.storage.startChatTurn(other, { role: 'user', text: 'De outra página', attachments: [] });
+  const [beside] = answers(await pc.storage.readChatPage(scope));
+  expect([pc.history.answeredElsewhere(beside), pc.history.canAskAgain(beside, other.tab)]).toEqual([true, true]);
+  await expect(pc.storage.restartChatTurn(scope, beside.id)).rejects.toThrow('já foi respondida');
+  await pc.storage.restartChatTurn(other, beside.id);
+
   await cell.talk();
   await cell.storage.startChatTurn(scope, { role: 'user', text: 'Do celular', attachments: [] });
   await cell.talk();

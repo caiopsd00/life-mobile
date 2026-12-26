@@ -5,6 +5,7 @@ import { alarmSource, eventAlarms, type Calendar, type Entry } from '../../core/
 import {
   assistantCostRecord, chatCost, clearAssistantChat, loadAssistantRecords, resolveAssistantBatch, readChatPage, restartChatTurn, startChatTurn, undoApproval,
 } from '../../core/storage';
+import { device } from '../../core/device';
 import { sameValue } from '../../core/model/joinEdits';
 import { errorMessage } from '../../core/shared/text';
 import { onComputer } from '../shared/pointer';
@@ -80,7 +81,7 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
     void saveSettings(profile, next, settings).catch(() => setError('Não consegui salvar a escolha do modelo.'));
   };
   return <View style={s.screen}>
-    <Chat key={profile} scope={{ profile, account: openRouterAccount }} settings={settings} {...chatProps}
+    <Chat key={profile} scope={{ profile, account: openRouterAccount, tab: device.tab }} settings={settings} {...chatProps}
       openSettings={() => setShowSettings(true)} settingsOpen={showSettings} />
     {showSettings && <AssistantSettingsModal profile={profile} account={openRouterAccount} settings={settings} change={change} close={() => setShowSettings(false)}
       removeKey={async () => { await removeApiKey(profile); setShowSettings(false); setHasKey(false); }} />}
