@@ -42,7 +42,7 @@ async function readAll() {
       const same = state.version === known?.state.version;
       const home = same ? undefined : await loadHome();
       // Read here for the rings that wait to be judged by the agenda as it is, whatever screen is open.
-      const entries = same || !state.editable ? phone.entries : await readEntries('alarms', ringingEntries(state));
+      const entries = same || !state.editable ? phone.entries : await readEntries('alarms', ringingEntries(state.device));
       // Something asked meanwhile may be missing in part of it.
       if (askedSoFar() !== before) continue;
       hearPhone(state);

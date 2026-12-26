@@ -112,7 +112,7 @@ export function freshEntry(id: string, calendarId: string | null, day: string, k
   const end = start.plus({ hours: 1 });
   return {
     id, calendarId, kind, title: '', startDay: sameDay, endDay: kind === 'alarm' ? sameDay : dayKey(end),
-    startTime: initial, endTime: end.toFormat('HH:mm'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo',
+    startTime: initial, endTime: end.toFormat('HH:mm'), zone: DateTime.local().zoneName ?? 'America/Sao_Paulo',
     allDay: false, frequency: 'none', interval: 1, weekdays: [], until: '',
     mode: kind === 'alarm' ? 'alarm' : 'inherit', offsets: [0], alarmTime: '09:00', enabled: true,
     sound: 'default', vibrate: true, snooze: 10, ringMinutes: defaultRingMinutes, skipDay: '', guests: '', meeting: '', location: '', description: '', attachment: '',

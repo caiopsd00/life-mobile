@@ -1,5 +1,4 @@
 import type { Snooze } from '../../core/alarms/alarmList';
-import type { AlarmSpot } from '../../core/alarms/phoneAlarms';
 import { ringAmong } from '../../core/alarms/plan';
 import { alarmOfSource, type Calendar, type Entry, entryAlerts } from '../../core/model';
 import type { AlarmOrder } from '../../core/protocol/alarmOrders';
@@ -37,13 +36,6 @@ export const wentAway = (source: string, plan: number) => moved.some(item => ite
 export const keeps = ({ source, original, again, zone }: Snooze) => !!ringAmong(phone.entries.filter(entry =>
   entryAlerts(entry, phone.calendars.find(({ id }) => id === entry.calendarId)).alarm), source, original, again, zone);
 
-/** The commitments of every ring the phone told of or that was asked for since: which of them still wait is only known with these at hand. */
-export function ringingEntries({ device, orders = [] }: Pick<ViewState, 'device' | 'orders'> = { device: phone.now, orders: phone.orders }) {
-  const { heldRings = [], dismissals = [] } = device?.alarms ?? {};
-  const asked = orders.flatMap((order): string[] => {
-    if (order.name === 'plan') return [];
-    if (order.name === 'expect') return order.args.map(({ source }) => source);
-    return [order.name === 'ringAgain' ? (JSON.parse(order.args[0]) as AlarmSpot).source : order.args[0]];
-  });
-  return [...new Set([...heldRings.map(({ source }) => source), ...dismissals.map(({ source }) => source), ...asked].map(source => alarmOfSource(source).entryId))];
-}
+/** The commitments of every ring the phone told of: which of them still wait is only known with these at hand. */
+export const ringingEntries = (device = phone.now) =>
+  [...new Set([...device?.alarms.heldRings ?? [], ...device?.alarms.dismissals ?? []].map(({ source }) => alarmOfSource(source).entryId))];

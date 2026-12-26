@@ -1,12 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DateTime } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AlarmNotice } from '../core/alarms/alarmActions';
+import type { EditorDraft } from '../core/editor/editorDraft';
 import type { Entry } from '../core/model';
+import { toWire } from '../core/protocol/wire';
 import type { RecurringScope } from '../core/model/recurringEvents';
 import { createLifeServer } from '../server/app';
 import type { GoogleAccess } from '../server/google';
@@ -30,6 +32,8 @@ const me = 'eu@exemplo.com';
 const work = 'projeto@group.calendar.google.com';
 const family = 'familia@group.calendar.google.com';
 const day = '2035-03-05';
+/** Where the phone is: far enough from midnight for what rings in a while to be still today, and not where the computer thinks it is. */
+const noon = () => { const ahead = 12 - DateTime.utc().hour; return `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`; };
 let folder: string;
 let google: FakeGoogle;
 let overHttp: Server;
@@ -38,16 +42,18 @@ let life: ReturnType<typeof keptLife>;
 let android: ReturnType<typeof fakeAndroid>;
 let kept: Map<string, string>;
 /** What the network does to a request of the page: `lost`, the answer does not come back. */
-let network: (path: string) => 'lost' | 'offline' | undefined;
+type Fate = 'lost' | 'offline' | undefined;
+let network: (action: string) => Fate | Promise<Fate>;
 /** Everything the page asked to be done, in the order it got to the server. */
 let arrived: string[];
 const listen = async (target: Server) => { await new Promise<void>(resolve => { target.listen(0, '127.0.0.1', resolve); }); return (target.address() as AddressInfo).port; };
 
 /** The way of the page to the server. */
 async function fromPage(path: string, init: RequestInit) {
-  const fate = network(path);
+  const action = path.slice('/api/vida/'.length);
+  const fate = await network(action);
   if (fate === 'offline') throw new TypeError('Failed to fetch');
-  if (path !== '/api/vida') arrived.push(path.slice('/api/vida/'.length));
+  if (action) arrived.push(action);
   const answer = await expoFetch.fetch(`https://life.teste${path}`, init as Parameters<typeof expoFetch.fetch>[1]);
   if (fate) throw new TypeError('Failed to fetch');
   return answer;
@@ -76,6 +82,7 @@ beforeEach(async () => {
   server = createLifeServer({ released: () => 5, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: {} as never,
     view: { state: async () => undefined } as never });
   phone.port = await listen(server);
+  Settings.defaultZone = noon();
   network = () => undefined;
   arrived = [];
   kept = new Map();
@@ -83,6 +90,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init) : google.fetch(url, init));
 });
 afterEach(async () => {
+  Settings.defaultZone = 'system';
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await life.close();
@@ -115,6 +123,7 @@ async function openPage() {
   vi.doMock('expo', () => import('../web/phone/expo'));
   vi.doMock('../core/storage', () => import('../web/storage'));
   for (const path of googleParts) vi.doMock(path, () => import('../web/google'));
+  Settings.defaultZone = 'system';
   await import('../web/device');
   const [page, storage, engine, { recordActions }, { recordEdits }, { alarmActions }, model, recurring, drafts, list, { device }] = [await import('../web/life'), await import('../web/storage'), await import('../web/google'),
     await import('../core/records/recordActions'), await import('../core/records/recordEdits'), await import('../core/alarms/alarmActions'), await import('../core/model'), await import('../core/model/recurringEvents'),
@@ -157,7 +166,7 @@ it('salva, muda de agenda, exclui e desfaz pela página, no Life e no Google, e 
   google.put(family, event('Almoço'));
   const cell = await openPhone();
   const pc = await openPage();
-  expect(pc.data().state.editable).toBe(true);
+  expect([pc.data().state.editable, DateTime.local().zoneName]).toEqual([true, noon()]);
   expect(pc.data().overview.calendars.map(({ name, keptByPhone }) => [name, !!keptByPhone]).sort()).toEqual([['Família', true], ['Pessoal', false], ['Projeto', false]]);
 
   const dentist = await pc.find('Dentista');
@@ -218,4 +227,202 @@ it('muda um dia, este e os seguintes e a série toda; o que se desfaz a tempo ne
   await pc.changeSeries(await pc.find('Aula'), '2035-03-05', 'this');
   expect(names(me).join()).toBe('Prova,Aula,Curso,Curso');
   expect(pc.notice()!.text).toContain('Isso não volta');
+}, 60_000);
+
+it('cria, adia, dispensa e desliga despertadores pela página, com Desfazer, e quem toca é o celular', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const time = DateTime.local().plus({ hours: 3 }).startOf('minute');
+  const [own, later] = [time.toMillis(), time.plus({ minutes: 10 }).toMillis()];
+  const ahead = () => android.ahead(own + 3_600_000).length;
+  const held = (native = pc.device.alarms!) => native.heldRings().map(({ at, postponedFrom }) => [at, postponedFrom]);
+  const clock: Entry = { ...pc.model.freshEntry('acordar', null, time.toISODate()!, 'alarm'), title: 'Acordar', startTime: time.toFormat('HH:mm'), endTime: time.toFormat('HH:mm'), alarmTime: time.toFormat('HH:mm') };
+  await pc.rules().edits.save(clock, clock, false);
+  await cell.deliver();
+  expect(ahead()).toBe(1);
+
+  // On screen at once, before the phone hears of it, and only once after it does.
+  await pc.rules().alarms.move([{ source: 'acordar', at: own, to: later, waiting: false }]);
+  expect([held(), held(android.native)]).toEqual([[[later, own]], []]);
+  expect((await pc.cards())[0]).toMatchObject({ snoozedUntil: later });
+  await cell.talk();
+  await pc.page.reload();
+  expect(held()).toEqual([[later, own]]);
+  await cell.deliver();
+  await pc.page.reload();
+  expect([held(), held(android.native), pc.data().state.orders]).toEqual([[[later, own]], [[later, own]], undefined]);
+
+  await pc.rules().alarms.dismiss(await pc.cards());
+  expect(held()).toEqual([]);
+  await cell.deliver();
+  expect(ahead()).toBe(0);
+  await pc.undo();
+  await cell.deliver();
+  expect(held(android.native)).toEqual([[later, own]]);
+
+  await pc.page.reload();
+  await pc.rules().alarms.setActive(await pc.cards(), false);
+  expect((await pc.find('Acordar')).enabled).toBe(false);
+  await cell.deliver();
+  expect(ahead()).toBe(0);
+  await pc.undo();
+  await cell.deliver();
+  await pc.page.reload();
+  expect([held(), held(android.native)]).toEqual([[[later, own]], [[later, own]]]);
+  // Opened again before the phone made its plan, the page knows which commitment that ring is of.
+  await pc.device.alarms!.askForPlan!();
+  const again = await openPage();
+  expect(held(again.device.alarms!)).toEqual([[later, own]]);
+}, 60_000);
+
+it('o toque adiado segue a parte nova da série, some com a série que mudou de dia e não some nas mudanças seguintes', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const today = DateTime.local().toISODate()!;
+  /** A series of every day, since three days ago, whose alarm rings as it starts. */
+  const daily = (id: string, time: DateTime): Entry => ({ ...pc.model.freshEntry(id, null, DateTime.local().minus({ days: 3 }).toISODate()!), title: id, startTime: time.toFormat('HH:mm'),
+    endDay: DateTime.local().minus({ days: 2 }).toISODate()!, endTime: '00:00', frequency: 'daily', mode: 'alarm', alarms: [{ ...pc.model.newEventAlarm('a0'), alarmOffset: 0 }] });
+  const held = (native = pc.device.alarms!) => native.heldRings().map(({ source, at }) => [source.split(':')[0], at]);
+  const both = async () => { await cell.deliver(); await pc.page.reload(); return [held(), held(android.native)]; };
+  const nextDay = async (title: string) => {
+    const series = await pc.find(title);
+    const on = series.startDay > today ? series.startDay : today;
+    await pc.changeSeries(series, on, 'all', { startDay: DateTime.fromISO(on).plus({ days: 1 }).toISODate()!, endDay: DateTime.fromISO(on).plus({ days: 2 }).toISODate()! });
+  };
+  const time = DateTime.local().plus({ minutes: 40 }).startOf('minute');
+  const [own, later] = [time.toMillis(), time.plus({ minutes: 10 }).toMillis()];
+  const aula = daily('Aula', time);
+  await pc.rules().edits.save(aula, aula, false);
+  await both();
+  const move = () => pc.rules().alarms.move([{ source: 'Aula:alarm:a0', at: own, to: later, waiting: false }]);
+  await move();
+  await both();
+
+  await pc.changeSeries(await pc.find('Aula'), today, 'following', { title: 'Curso' });
+  expect(held()).toHaveLength(1);
+  const { id: part } = await pc.find('Curso');
+  expect(await both()).toEqual([[[part, later]], [[part, later]]]);
+  // Undone, it is again of the series, also while the phone still says it is of the part that is gone.
+  await pc.undo();
+  expect(held()).toHaveLength(1);
+  expect(arrived).not.toContain('dismissAlarm');
+  expect(await both()).toEqual([[['Aula', later]], [['Aula', later]]]);
+
+  // Each day of it goes to the next one: the ring now at that time is the one of yesterday.
+  await nextDay('Aula');
+  expect(held()).toEqual([]);
+  expect(await both()).toEqual([[], []]);
+  // From then on a ring of that series is as any other.
+  await move();
+  expect(held()).toEqual([['Aula', later]]);
+  expect(await both()).toEqual([[['Aula', later]], [['Aula', later]]]);
+
+  const treino = daily('Treino', DateTime.local().minus({ minutes: 2 }));
+  await pc.rules().edits.save(treino, treino, false);
+  await nextDay('Treino');
+  const entry = await pc.find('Treino');
+  await pc.rules().alarms.ringAgain([{ entry, alarm: entry.alarms![0] }], later);
+  await both();
+  await pc.changeSeries(entry, DateTime.local().plus({ days: 1 }).toISODate()!, 'all', { title: 'Corrida' });
+  expect(held()).toContainEqual(['Treino', later]);
+  expect((await both())[1]).toContainEqual(['Treino', later]);
+  expect(arrived).not.toContain('dismissAlarm');
+}, 60_000);
+
+it('a resposta que se perde não repete a mudança, os pedidos seguem a ordem e uma falha não trava os próximos', async () => {
+  await openPhone();
+  const pc = await openPage();
+  const plans = async () => (await pc.storage.loadAlarmOrders()).filter(({ name }) => name === 'plan').length;
+  const once = (action: string, fate: Fate, meanwhile?: () => Promise<unknown>) => {
+    let left = true;
+    network = async path => { if (path !== action || !left) return; left = false; await meanwhile?.(); return fate; };
+  };
+  once('orderAlarm', 'lost');
+  await pc.storage.orderAlarm('plan', []);
+  expect([arrived.splice(0), await plans()]).toEqual([['orderAlarm', 'orderAlarm'], 1]);
+  once('orderAlarm', 'offline');
+  await pc.storage.orderAlarm('plan', []);
+  expect(await plans()).toBe(2);
+
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Um' };
+  const [, , read] = await Promise.all([pc.storage.saveEntry(entry), pc.storage.saveEntry({ ...entry, title: 'Dois' }, entry), pc.storage.loadEntryContext('nota')]);
+  expect(read.entry!.title).toBe('Dois');
+
+  // It changed elsewhere between the reading and the change: made again over how it is, nothing of the two is lost.
+  const now = read.entry!;
+  once('applyEdits', undefined, () => life.run('saveEntry', { id: 'de-fora', args: toWire([{ ...now, location: 'Sala 2' }, now]) }));
+  arrived = [];
+  const [edit] = await pc.storage.changeEntries(['nota', 'nota', 'nao-existe'], item => ({ ...item, title: `${item.title}!` }));
+  expect(arrived).toEqual(['applyEdits', 'applyEdits']);
+  expect([edit.after, await pc.find('Dois!')]).toEqual([expect.objectContaining({ location: 'Sala 2' }), expect.objectContaining({ location: 'Sala 2' })]);
+
+  // The server that begins again in the middle cannot tell whether it was done.
+  const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
+  await pc.page.reload();
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  network = action => action === 'deleteEntry' && arrived.at(-1) !== 'deleteEntry' ? 'lost' : undefined;
+  const removal = pc.rules().records.remove(edit.after!);
+  await until(() => arrived.at(-1) === 'deleteEntry');
+  await until(async () => !(await life.ask({ read: 'records', args: [['nota']] }) as { entries: unknown[] }).entries.length);
+  process.kill(central(), 'SIGKILL');
+  await expect(removal).rejects.toThrow('reiniciou no meio');
+  expect(await pc.titles()).toEqual([]);
+
+  network = action => action === 'saveEntry' ? 'offline' : undefined;
+  const lost = pc.storage.saveEntry(entry);
+  const plan = pc.storage.orderAlarm('plan', []);
+  await expect(lost).rejects.toThrow('pode não ter sido feita');
+  await plan;
+  expect(await pc.titles()).toEqual([]);
+}, 60_000);
+
+it('o rascunho fica no navegador até ser salvo, os Padrões valem nos dois aparelhos e o jeito de ver só aqui', async () => {
+  const cell = await openPhone();
+  let pc = await openPage();
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Nota' };
+  await pc.storage.saveEntry(entry);
+  const draft = (value: Entry, existing: boolean, title: string) => ({ type: 'entry', existing, value, changes: { initial: value, edited: { ...value, title } } }) as EditorDraft;
+  await pc.drafts.keepEditorDraft('perfil', draft(entry, true, 'Nota nova'));
+  pc = await openPage();
+  expect((await pc.drafts.openEditorDraft('perfil')).draft).toMatchObject({ existing: true, changes: { edited: { title: 'Nota nova' } } });
+  // Saved with the page closed before its editor was, it is not offered again; nor is one just created, or one deleted elsewhere.
+  await pc.drafts.leavingDraft('perfil', () => pc.storage.saveEntry({ ...entry, title: 'Nota nova' }, entry));
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: false });
+  const created = { ...entry, id: 'outra' };
+  await pc.drafts.keepEditorDraft('perfil', draft(created, false, 'Outra'));
+  await pc.drafts.leavingDraft('perfil', () => pc.storage.saveEntry(created));
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: false });
+  await pc.drafts.keepEditorDraft('perfil', draft(created, true, 'Mudou'));
+  await pc.storage.deleteEntry('outra');
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: true });
+  expect([...kept.keys()]).toEqual([]);
+
+  const before = (await cell.storage.loadDisplaySettings())?.timeline;
+  await pc.storage.changeDisplaySettings(current => ({ ...current, timeline: { ...current.timeline, statuses: ['done'] }, defaults: { ...current.defaults, event: { duration: 45 } } as typeof current.defaults }));
+  await cell.talk();
+  expect(await pc.storage.loadDisplaySettings()).toMatchObject({ timeline: { statuses: ['done'] }, defaults: { event: { duration: 45 } } });
+  expect(await cell.storage.loadDisplaySettings()).toMatchObject({ defaults: { event: { duration: 45 } } });
+  expect((await cell.storage.loadDisplaySettings())!.timeline.statuses).not.toEqual(['done']);
+  expect(before?.statuses).not.toEqual(['done']);
+}, 60_000);
+
+it('com tudo ainda no celular a página só mostra, e nada do que ela pedir muda o Life', async () => {
+  google.put(me, event('Aula', { recurrence: ['RRULE:FREQ=DAILY;COUNT=3'] }));
+  google.put(me, { ...event('Aula'), id: 'aula_20350306T130000Z', recurringEventId: 'aula', originalStartTime: at('2035-03-06', '10:00'), start: at('2035-03-06', '15:00'), end: at('2035-03-06', '16:00') });
+  const cell = await openPhone([]);
+  const pc = await openPage();
+  expect(pc.data().state).toMatchObject({ editable: false, phone: { live: true } });
+  expect(pc.data().overview.calendars.some(calendar => 'keptByPhone' in calendar)).toBe(false);
+  const pages = async (from: typeof cell.storage.reviewEntryPages) => { const found = []; for await (const page of from('2030-01-01')) found.push(...page.map(({ entry, seriesId }) => [entry.id, seriesId])); return found; };
+  const found = await pages(pc.storage.reviewEntryPages);
+  expect(found).toEqual(await pages(cell.storage.reviewEntryPages));
+  expect(new Set(found.map(([, series]) => series)).size).toBe(1);
+  const [series] = (await pc.entries()).filter(entry => !entry.icalParentId);
+  await expect(pc.rules().edits.save({ ...series, status: 'done' }, series, true)).rejects.toThrow('cuidado pelo celular');
+  await expect(pc.storage.saveDefaults({} as never)).rejects.toThrow('cuidado pelo celular');
+  await cell.talk();
+  expect((await cell.storage.loadEntryContext(series.id)).entry!.status).not.toBe('done');
 }, 60_000);
