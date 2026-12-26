@@ -103,13 +103,17 @@ function use(folder: string) {
 async function activate(folder: string, newest: number) {
   const { port, hosts, devices } = readConfig();
   const before = existsSync(inUse) ? realpathSync(inUse) : undefined;
-  const mirror = join(dataFolder, 'espelho');
-  const saved = join(home, 'espelho-antes');
-  const changes = existsSync(mirror) && readdirSync(mirror).some(line => existsSync(join(mirror, line, 'life.db')) && databaseVersion(join(mirror, line, 'life.db')) < newest);
-  if (changes) {
+  const saved = join(home, 'bancos-antes');
+  const older = (path: string) => existsSync(path) && databaseVersion(path) < newest;
+  /** What the version before could no longer read: the phone's database as it tells it, and the server's own. */
+  const changes = ['espelho', 'central'].filter(name => {
+    const place = join(dataFolder, name);
+    return existsSync(place) && ['.', ...readdirSync(place)].some(line => older(join(place, line, 'life.db')));
+  });
+  if (changes.length) {
     systemd('stop');
     rmSync(saved, { recursive: true, force: true });
-    cpSync(mirror, saved, { recursive: true, preserveTimestamps: true });
+    for (const name of changes) cpSync(join(dataFolder, name), join(saved, name), { recursive: true, preserveTimestamps: true });
   }
   const answers = () => until(({ status }) => status === 200, () => ask({ port, host: hosts[0], device: devices[0] }, 'GET', '/api/fases'));
   use(folder);
@@ -118,7 +122,7 @@ async function activate(folder: string, newest: number) {
   try { await answers(); } catch (error) {
     if (!before) throw error;
     systemd('stop');
-    if (changes) { rmSync(mirror, { recursive: true }); cpSync(saved, mirror, { recursive: true, preserveTimestamps: true }); }
+    for (const name of changes) { rmSync(join(dataFolder, name), { recursive: true }); cpSync(join(saved, name), join(dataFolder, name), { recursive: true, preserveTimestamps: true }); }
     use(before);
     install(before);
     systemd('restart');

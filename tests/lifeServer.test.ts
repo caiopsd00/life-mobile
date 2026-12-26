@@ -15,6 +15,7 @@ import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
 import { onlyInAgenda } from '../server/testAgenda';
+import { keptLife } from '../server/keptLife';
 import { phoneMirror } from '../server/mirror';
 import { lifeView } from '../server/viewing';
 import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../core/protocol/mirrorFormat';
@@ -40,6 +41,7 @@ let reading: ReturnType<typeof googleReading>;
 let writing: ReturnType<typeof writingTest>;
 let view: ReturnType<typeof lifeView>;
 let mirror: ReturnType<typeof phoneMirror>;
+let central: ReturnType<typeof keptLife>;
 
 const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
   start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
@@ -118,11 +120,12 @@ beforeEach(async () => {
   reading = googleReading(join(folder, 'leitura'), copies, access, mirror);
   writing = writingTest(join(folder, 'teste'), copies, access, { pause: 5, fetcher: written.fetch as typeof fetch });
   view = lifeView(reading.shown);
+  central = keptLife(join(folder, 'central'), access);
   const page = join(folder, 'pagina');
   mkdirSync(join(page, 'assets'), { recursive: true });
   writeFileSync(join(page, 'index.html'), '<title>Life</title>');
   writeFileSync(join(page, 'assets/life-1.js'), 'life()');
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, web: webPage(page, 'life.teste'),
+  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, life: central, web: webPage(page, 'life.teste'),
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
@@ -133,6 +136,7 @@ afterEach(async () => {
   await copies.deliverPending();
   await Promise.all([server, google].map(item => new Promise(resolve => item.close(resolve))));
   await mirror.close();
+  await central.close();
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -289,7 +293,7 @@ it('keeps the later steps locked, with nothing to press', () => {
   const releases = releaseStore(join(folder, 'fase.json'));
   expect(releases.read()).toBe(1);
   expect(describePhases(1, []).map(phase => [phase.state, phase.actions.length])).toEqual([['ready', 1], ['locked', 0], ['locked', 0], ['locked', 0]]);
-  expect(() => releases.save(5)).toThrow();
+  expect(() => releases.save(6)).toThrow();
   releases.save(2);
   expect(releases.read()).toBe(2);
 });
@@ -464,7 +468,7 @@ it('shows on the computer what the last reading left, without a way to change it
   expect(await state()).toMatchObject({ phone: { at: copies.list()[0].at }, google: { problem: expect.stringContaining('parou no meio') } });
   expect((await shown()).titles).toEqual(second.titles);
 
-  expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(500);
+  expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(400);
   expect((await call('POST', 'vida', '{}', { 'x-life': '' })).status).toBe(403);
 }, 30_000);
 

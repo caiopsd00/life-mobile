@@ -1,5 +1,5 @@
 import type { GoogleCreateBody } from './create';
-import { callGoogle, GoogleCalendarHttpError, googleRefused, type GoogleCall } from './http';
+import { callGoogle, GoogleCalendarHttpError, googleRefused, type GoogleCall, NotSent } from './http';
 import { googleMeetRequest, googleMeetStatus, googleVideoLink } from './meet';
 import type { ConferenceData, GoogleCalendar, GoogleEvent, GooglePushJob } from './types';
 
@@ -24,7 +24,7 @@ async function calendarCall<T>(token: string, path: string, offline: string, rea
       return read(response);
     }, options);
   } catch (error) {
-    if (error instanceof GoogleCalendarHttpError) throw error;
+    if (error instanceof GoogleCalendarHttpError || error instanceof NotSent) throw error;
     throw new Error(offline);
   }
 }

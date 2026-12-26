@@ -1,8 +1,11 @@
+/** What the server says to who asks for a step before its time. */
+export const notReleased = 'Esta fase ainda não foi liberada.';
+
 /** The steps of taking the Life to the server, as the server describes them to the phone. */
 export type PhaseState = 'locked' | 'ready' | 'running' | 'checking' | 'done' | 'failed';
 export type PhaseAction = {
-  /** `copy` and `restore` are done by the phone; `server` asks the server to do it; `open` opens a page of Google. */
-  kind: 'copy' | 'restore' | 'server' | 'open';
+  /** `copy` and `restore` are done by the phone, and so is choosing which side keeps each of the `agendas`; `server` asks the server to do it; `open` opens a page of Google. */
+  kind: 'copy' | 'restore' | 'agendas' | 'server' | 'open';
   label: string;
   /** Asked before going on. */
   confirm?: string;

@@ -14,7 +14,7 @@ export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
 export { loadDisplaySettings, changeDisplaySettings, saveDisplaySettings } from './displaySettings';
 export { loadReviewProgress, saveReviewProgress } from './reviewProgress';
 export { markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
-export { saveEntry, changeEntries, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
+export { saveEntry, changeEntries, applyEdits, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
 export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,
@@ -27,7 +27,7 @@ export { seriesGoesFirst } from './seriesPoints';
 export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
-export { accountUsedThere, agendasKeptHere, recordKeptHere } from './keptHere';
+export { accountUsedThere, agendasKeptHere, recordKeptHere, waitsForGoogle } from './keptHere';
 export { changeRecurringEvent, trackRecurringChange } from './recurringWrites';
 export { undoChanges, type RecordChange, type Undone } from './changeUndo';
 export { queueGoogleCreation, queueGoogleSeries } from './localSeries';

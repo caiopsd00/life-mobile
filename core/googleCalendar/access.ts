@@ -1,4 +1,5 @@
 import { device } from '../device';
+import { serialQueue } from '../shared/serialQueue';
 import { whenTokenRefused } from './http';
 import type { PeopleSource } from './people';
 
@@ -16,15 +17,6 @@ export type GoogleAccounts = {
   forgetToken(token: string): Promise<void>;
 };
 whenTokenRefused(async token => device.google?.forgetToken(token));
-
-function serialQueue() {
-  let tail = Promise.resolve();
-  return function queue<T>(operation: () => Promise<T>) {
-    const pending = tail.then(operation);
-    tail = pending.then(() => undefined, () => undefined);
-    return pending;
-  };
-}
 
 /** Syncs and changes in Google run one at a time, so none of them works on top of a half-done one. */
 export const queue = serialQueue();

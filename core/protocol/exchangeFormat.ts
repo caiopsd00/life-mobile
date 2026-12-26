@@ -1,4 +1,4 @@
-import type { MirrorKey, MirrorPhone, MirrorRow, MirrorTable, SharedTable } from './mirrorFormat';
+import type { MirrorKey, MirrorPhone, MirrorRange, MirrorRow, MirrorTable, SharedTable } from './mirrorFormat';
 
 /**
  * How the phone and the server go on with one Life between the two. Each part of it is kept by one of them alone: an agenda of
@@ -44,6 +44,10 @@ export type ExchangeAnswer = {
   /** The phone does not have what this server keeps: one of the two databases took the place of another. */
   apart?: boolean;
   accounts?: ServerAccount[];
+  /** The server stopped changing Google by itself, for changing too much at once. */
+  stopped?: boolean;
   /** It is time to compare the two whole databases. */
   check?: boolean;
 };
+/** Some rows of the phone, compared while the server has what the phone had at `cursor` and the phone what the server had at `seen`. */
+export type ExchangeRange = MirrorRange & { seen: { line: string; cursor: number } };

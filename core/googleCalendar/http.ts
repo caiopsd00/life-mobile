@@ -27,6 +27,9 @@ export const googleRefused = (error: unknown, ...statuses: number[]) =>
 /** Whether a failure is not about the request itself, so the next ones would fail too: no internet, no authorization or a usage limit. */
 export const googleUnavailable = (error: unknown) => !(error instanceof GoogleCalendarHttpError) || error.limited || error.status === 401;
 
+/** What kept a request from leaving here, in words for the user. It counts as Google out of reach. */
+export class NotSent extends Error {}
+
 let forgetToken: (token: string) => Promise<unknown> = async () => undefined;
 /** Where the tokens come from says how to drop one that Google no longer takes: until then, Android would give the same one again. */
 export const whenTokenRefused = (forget: typeof forgetToken) => { forgetToken = forget; };

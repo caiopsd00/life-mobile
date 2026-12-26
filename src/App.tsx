@@ -48,7 +48,7 @@ import { useEditorDraft } from './editor/useEditorDraft';
 import { recordEdits } from '../core/records/recordEdits';
 import { shiftEntry } from '../core/model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
-import { followWithServer } from './lifeServer/mirror';
+import { followWithServer } from './lifeServer/follow';
 import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';

@@ -1,0 +1,124 @@
+import { device } from '../../core/device';
+import { queue } from '../../core/googleCalendar/access';
+import { keepsBack, releaseSending } from '../../core/googleCalendar/sync';
+import { readPanelAddress } from '../../core/airDomo/address';
+import type { MirrorTable } from '../../core/protocol/mirrorFormat';
+import { mirrorTables } from '../../core/protocol/mirrorFormat';
+import type { LifeServer } from '../../core/protocol/serverActions';
+import { fromWire, toWire } from '../../core/protocol/wire';
+import { serialQueue } from '../../core/shared/serialQueue';
+import { passToServer, readExchange, readSeen, takeAnswer } from '../../core/storage/exchangePhone';
+import { compareAll } from './compare';
+import { largest, rowsAtOnce } from './mirror';
+import { phoneNow } from './phoneNow';
+import { compareParts, finishComparingParts, giveBack, runAction, sendExchange, serverAddress, Unreachable } from './serverApi';
+
+/** The phone and the server going on with one Life: what changed here goes, and what changed there comes. */
+
+/** Up to which change of this phone the server has, as it last said: the first request of each opening of the app only asks. */
+let cursor = -1;
+let toldPhone = '';
+const inTurn = serialQueue();
+/** The request that waits for the server to have something to tell: any other one takes its place. */
+let waiting: AbortController | undefined;
+
+const listeners = new Set<() => void>();
+/** Calls back each time something of the server came in; returns how to stop. */
+export function onServerNews(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+type Talked = {
+  /** The server wants the two compared. */
+  check?: boolean;
+  /** One of the two databases took the place of another, and nothing came. */
+  apart?: boolean;
+};
+
+async function goThrough(address: string, wait: number | undefined, signal: AbortSignal): Promise<Talked> {
+  let limit = rowsAtOnce;
+  for (let refused = 0; ;) {
+    // Taking back a change of a series has to find it still here.
+    const held = keepsBack();
+    const request = await readExchange(cursor, limit, held);
+    const phone = request.last ? await phoneNow() : undefined;
+    const now = JSON.stringify(phone);
+    if (phone && now !== toldPhone) request.phone = phone;
+    if (limit > 1 && JSON.stringify(request.changes).length > largest) { limit = Math.ceil(limit / 4); continue; }
+    const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
+    const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
+    const { left, changed } = await takeAnswer(answer);
+    if (changed) for (const listener of listeners) listener();
+    if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
+    cursor = answer.cursor;
+    if (answer.apart) return { apart: true };
+    if (answer.cursor !== request.to || !request.last) continue;
+    if (phone) toldPhone = now;
+    if (held && left || !left && !answer.more) return { check: answer.check };
+  }
+}
+
+/** Takes each side up to what the other has. `wait`: with nothing to tell, stays until the server has something, for up to this long. */
+export function talk(address: string, wait?: number): Promise<Talked> {
+  waiting?.abort();
+  const stop = new AbortController();
+  return inTurn(async () => {
+    if (wait) waiting = stop;
+    try { return await goThrough(address, wait, stop.signal); }
+    // Another one took its place, and says the same.
+    catch (error) { if (stop.signal.aborted) return {}; throw error; }
+    finally { if (waiting === stop) waiting = undefined; }
+  });
+}
+
+export async function compareWithServer(address: string) {
+  let line = '';
+  const rows = await compareAll(mirrorTables.filter((table): table is Exclude<MirrorTable, 'google_accounts'> => table !== 'google_accounts'), async () => {
+    await talk(address);
+    const { line: own, seen } = await readSeen();
+    line = own;
+    return { line, cursor, seen };
+  }, range => compareParts(address, range));
+  if (rows !== undefined) await finishComparingParts(address, line, rows);
+}
+
+const addressNow = async () => {
+  const address = serverAddress(await readPanelAddress());
+  if (!address) throw new Error('Abra primeiro o painel do Air Domo neste celular e salve o endereço. O Life usa o mesmo servidor.');
+  return address;
+};
+
+/** What the Life's rules ask of the server at once. */
+export const lifeServer: LifeServer = {
+  async run<T>(action: Parameters<LifeServer['run']>[0], ...args: unknown[]) {
+    const address = await addressNow();
+    // What is about to be done there counts on everything that was done here.
+    releaseSending();
+    await talk(address);
+    const request = { id: device.newId(), args: toWire(args) };
+    const ask = async () => fromWire(await runAction(address, action, request)) as T;
+    // The answer can get lost with the thing already done: asked again by the same id, it is only told what came of it.
+    try { return await ask().catch(error => { if (error instanceof Unreachable) return ask(); throw error; }); }
+    finally { await talk(address); }
+  },
+};
+
+/** Leaves these parts with the server, once everything is there and nothing talks to Google. */
+export const passParts = (parts: string[]) => queue(async () => {
+  const address = await addressNow();
+  for (let tries = 0; tries < 5; tries++) {
+    await talk(address);
+    if (!await passToServer(parts, cursor)) continue;
+    await talk(address);
+    return;
+  }
+  throw new Error('O Life estava mudando enquanto eu passava. Nada mudou de lugar. Tente de novo.');
+});
+/** Takes these parts back: the server lets go of them, and what it had comes along. */
+export async function takePartsBack(parts: string[]) {
+  const address = await addressNow();
+  await talk(address);
+  await giveBack(address, parts);
+  await talk(address);
+}

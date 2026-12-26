@@ -19,6 +19,10 @@ export async function recordKeptHere(id: string) {
   return row?.here !== 0;
 }
 
+/** Whether something waits to go to Google. */
+export const waitsForGoogle = async () =>
+  !!await (await database()).getFirstAsync("SELECT 1 FROM google_outbox WHERE NOT blocked UNION ALL SELECT 1 FROM entries WHERE json_type(body, '$.googlePush') = 'object' LIMIT 1");
+
 /** Whether the other side keeps an agenda that this account reads or writes. */
 export async function accountUsedThere(email: string) {
   const here = await agendasKeptHere();

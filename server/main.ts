@@ -4,6 +4,7 @@ import { createLifeServer } from './app.ts';
 import { dataFolder, readConfig, releasePath } from './config.ts';
 import { copiesStore } from './copies.ts';
 import { googleAccess } from './google.ts';
+import { keptLife } from './keptLife.ts';
 import { macCopies } from './mac.ts';
 import { phoneMirror } from './mirror.ts';
 import { releaseStore } from './phases.ts';
@@ -21,11 +22,14 @@ const mirror = phoneMirror(join(dataFolder, 'espelho'));
 const reading = googleReading(join(dataFolder, 'leitura'), copies, google, mirror, testAgendas(testFolder).all);
 const writing = writingTest(testFolder, copies, google);
 const view = lifeView(reading.shown);
+const life = keptLife(join(dataFolder, 'central'), google);
 const web = webPage(fileURLToPath(new URL('../web/dist', import.meta.url)), hosts[0]);
-createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, web }).listen(port, '127.0.0.1', () => console.log(`Servidor do Life na porta ${port}.`));
+createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, web }).listen(port, '127.0.0.1', () => console.log(`Servidor do Life na porta ${port}.`));
+/** From the last step on, the server keeps a Life of its own, which follows Google by itself. */
+const keeps = async () => released() >= 5 && await life.whole();
 // Opening the database takes a few seconds: done now, the page on the computer does not wait for it.
-view.state().catch(console.error);
+keeps().then(async kept => { if (!kept) await view.state(); }).catch(console.error);
 void copies.deliverPending();
 setInterval(() => void copies.deliverPending(), 15 * 60_000);
 // Only once the step is released, and only reading: it follows Google as it changes, as the server will have to do later.
-setInterval(() => { if (released() >= 2) void reading.run(); }, 10 * 60_000);
+setInterval(() => void keeps().then(kept => { if (released() >= 2 && !kept) void reading.run(); }, console.error), 10 * 60_000);

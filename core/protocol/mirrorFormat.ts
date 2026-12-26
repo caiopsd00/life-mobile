@@ -25,6 +25,8 @@ export type MirrorRow = Record<string, string | number | null>;
 /** What the phone keeps outside the database and its screens show. */
 export type MirrorPhone = {
   zone: string;
+  /** The company its build knows, whose account points to the work agenda. */
+  workspace?: { domain?: string; label?: string };
   preferences: Record<string, string>;
   alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: { source: string; at: number }[]; dismissals: Dismissal[]; reactivated: string[] };
 };
@@ -33,8 +35,8 @@ export type MirrorPhone = {
  * what it was before a copy took its place: with another one, the server starts over. `last`: nothing else was waiting.
  */
 export type MirrorBatch = { line: string; version: number; from: number; to: number; last: boolean; changes: [MirrorTable, MirrorKey, MirrorRow | null][]; phone?: MirrorPhone };
-/** `check`: it is time to compare the two whole databases. */
-export type MirrorAnswer = { cursor: number; check?: boolean };
+/** `check`: it is time to compare the two whole databases. `exchange`: from now on the two go on with one Life, as `exchangeFormat` tells. */
+export type MirrorAnswer = { cursor: number; check?: boolean; exchange?: boolean };
 
 /**
  * The rows of a table after a key and up to another one, compared by the hash of their content while the server has exactly what

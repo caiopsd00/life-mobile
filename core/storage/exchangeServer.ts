@@ -1,11 +1,11 @@
 import type { Database } from './database';
-import { type Asked, type ExchangeAnswer, type ExchangeRequest, lifePart, type PartSide } from '../protocol/exchangeFormat';
-import { type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide } from '../protocol/exchangeFormat';
+import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
 import { databaseVersion } from './migrations';
 import { changesAfter, lastChange, lineOf } from './mirrorChanges';
-import { putRow, readRow } from './rows';
+import { columnsOf, putRow, readRow } from './rows';
 import { dropRows, keeperOf, listSides, Refused, setSide } from './sides';
 
 /**
@@ -79,14 +79,18 @@ async function answerAsked(line: string, { id, rows }: Asked) {
   }
 }
 
-/** The phone puts back what it had changed: the rows of the change go to it as they are here. */
-const refuse = (line: string, { id, rows }: Asked, text: string) => writeTransaction(async db => {
-  await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) VALUES (?, ?, ?)', id, text, '[]');
-  await db.runAsync('UPDATE other_side SET asked = ? WHERE line = ?', id, line);
+/** These rows go to the phone again, as they are here. */
+async function tellRows(db: Database, rows: (readonly [SharedTable, MirrorKey, ...unknown[]])[]) {
   for (const [table, key] of rows) {
     await db.runAsync('DELETE FROM mirror_changes WHERE tbl = ? AND key = ?', table, JSON.stringify(key));
     await db.runAsync('INSERT INTO mirror_changes (tbl, key) VALUES (?, ?)', table, JSON.stringify(key));
   }
+}
+/** The phone puts back what it had changed. */
+const refuse = (line: string, { id, rows }: Asked, text: string) => writeTransaction(async db => {
+  await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) VALUES (?, ?, ?)', id, text, '[]');
+  await db.runAsync('UPDATE other_side SET asked = ? WHERE line = ?', id, line);
+  await tellRows(db, rows);
 });
 
 /** One that comes over a refused change needs no rule of its own: where it was thought over what is not so, it does not fit either. */
@@ -138,6 +142,37 @@ export function answerExchange(request: ExchangeRequest, keep?: () => Promise<un
   });
   turn = answer.catch(() => undefined);
   return answer;
+}
+
+/**
+ * Compares some rows of the phone with the ones here, by their hash. When the phone sends them, they differ: each one stays as who
+ * keeps it has it, and which ones they were comes out. Nothing is compared while either side has something to tell.
+ */
+export async function compareWithPhone({ line, cursor, seen, table, after, upto, columns, hash, rows }: ExchangeRange, digest: (text: string) => string): Promise<MirrorRangeAnswer & { different?: string[] }> {
+  const key = mirrored[table].join(', ');
+  const mark = `(${mirrored[table].map(() => '?').join(', ')})`;
+  const mine = await readBetweenWrites(async db => {
+    if ((await heard(db, line))?.cursor !== cursor || seen.line !== await lineOf(db) || seen.cursor !== await lastChange(db)) return;
+    const known = await columnsOf(db, table);
+    if (!columns.length || columns.some(column => !known.includes(column))) throw new Refused('O celular mandou uma parte que o servidor não conhece.');
+    return db.getAllAsync<MirrorRow>(`SELECT ${columns.join(', ')} FROM ${table} WHERE 1 ${after ? `AND (${key}) > ${mark}` : ''} ${upto ? `AND (${key}) <= ${mark}` : ''} ORDER BY ${key}`,
+      ...after ?? [], ...upto ?? []);
+  });
+  if (!mine) return { same: false, stale: true };
+  if (digest(rowsText(columns, mine)) === hash) return { same: true };
+  if (!rows) return { same: false };
+  const [here, there] = [mine, rows].map(side => new Map(side.map(row => [JSON.stringify(mirrored[table].map(column => row[column])), row])));
+  const wrong = [...new Set([...here.keys(), ...there.keys()])].filter(at => !here.has(at) || !there.has(at) || rowsText(columns, [here.get(at)!]) !== rowsText(columns, [there.get(at)!]));
+  const ours: [SharedTable, MirrorKey][] = [];
+  await writeReceived(async db => {
+    for (const at of wrong) {
+      const [own, theirs] = [here.get(at), there.get(at)];
+      const kept = table === 'google_accounts' || table === 'display_settings' ? [] : await Promise.all([own, theirs].map(row => row && keeperOf(db, table, row)));
+      if (kept.includes('server')) ours.push([table as SharedTable, JSON.parse(at) as MirrorKey]);
+      else await putRow(db, table, JSON.parse(at) as MirrorKey, theirs ?? null);
+    }
+  }, db => tellRows(db, ours));
+  return { same: false, different: wrong.map(at => `${table} ${at}: ${!here.has(at) ? 'só no celular' : !there.has(at) ? 'só no servidor' : 'diferente'}`) };
 }
 
 /** This database is the server's from now on. */

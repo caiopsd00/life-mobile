@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Phase } from '../core/protocol/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
+import type { LifePhase } from './life/life.ts';
 import type { MirrorState } from './mirror.ts';
 import type { Reading } from './reading.ts';
 import { testAgendaName } from './testAgenda.ts';
@@ -16,7 +17,7 @@ export function releaseStore(path: string) {
   return {
     read,
     save(released: number) {
-      if (!Number.isInteger(released) || released < 1 || released > 4) throw new Error('A fase vai de 1 a 4.');
+      if (!Number.isInteger(released) || released < 1 || released > steps.length) throw new Error(`A fase vai de 1 a ${steps.length}.`);
       writeFileSync(`${path}.novo`, JSON.stringify({ released }), { mode: 0o600 });
       renameSync(`${path}.novo`, path);
     },
@@ -28,7 +29,10 @@ const steps = [
   { title: 'Servidor lê o Google', text: 'O servidor só lê o Google Agenda, e eu comparo com o que está no Life. Não escreve nada.' },
   { title: 'Teste de escrita', text: 'O servidor cria, muda e exclui compromissos só numa agenda de teste, separada das suas.' },
   { title: 'Life pelo web', text: 'Você abre o Life no computador, só para ver. O celular manda cada mudança na hora para o servidor, e o Google continua com o celular.' },
+  { title: 'Editar pelo computador', text: 'O servidor cuida das agendas que você escolher, e você muda tudo também pelo computador. O celular continua fazendo tudo o que faz hoje e tocando os despertadores.' },
 ];
+/** The last step only shows once it is released. */
+const shownBefore = 4;
 
 const total = (value: number, one: string, many: string) => `${value.toLocaleString('pt-BR')} ${value === 1 ? one : many}`;
 
@@ -78,14 +82,31 @@ function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }
   return { state: check?.different ? 'failed' : 'checking', note: `${open}\nCelular em dia em ${moment(at)}. ${compared}`, actions: [{ kind: 'server', label: 'Conferir agora' }] };
 }
 
-export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest, web?: Parameters<typeof webPhase>[0]): Phase[] {
+/** What the buttons of the last step say. */
+export const lifeActions = { compare: 'Conferir agora', release: 'Continuar mandando' };
+
+function lifePhase({ authorized, missing, at, check, stopped, problems }: LifePhase & { authorized: string[]; missing: string[] }, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
+  const permit = missing.length ? [{ kind: 'open' as const, label: 'Permitir mudanças no Google', url: googleUrl }] : [];
+  if (stopped) {
+    return { state: 'failed', note: 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda antes de continuar.',
+      actions: [{ kind: 'server', label: lifeActions.release, confirm: 'O servidor volta a mandar ao Google o que está esperando. Só continue se a sua agenda estiver certa.' }] };
+  }
+  const waiting = missing.length && `Falta permitir as mudanças ${missing.length === 1 ? 'na conta' : 'nas contas'} do Google: ${missing.join(', ')}.`;
+  if (!at) return { state: 'ready', note: [waiting, 'O celular ainda está mandando tudo. Deixe o Life aberto por um instante.'].filter(Boolean).join(' '), actions: permit };
+  const compared = !check ? 'Falta a primeira conferência, que roda sozinha com o Life aberto.' : `Conferido em ${moment(check.at)}: ${check.different
+    ? `${total(check.different, 'diferença', 'diferenças')} entre o celular e o servidor, já corrigidas. O Claude vê o motivo.` : `tudo igual em ${total(check.rows, 'registro', 'registros')}.`}`;
+  return { state: problems.length || check?.different ? 'failed' : 'checking', note: [waiting, `Celular em dia em ${moment(at)}. ${compared}`, ...problems].filter(Boolean).join('\n'),
+    actions: [...(authorized.length ? [{ kind: 'agendas' as const, label: 'Escolher as agendas' }] : []), ...permit, { kind: 'server', label: lifeActions.compare }] };
+}
+
+export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest, web?: Parameters<typeof webPhase>[0], life?: Parameters<typeof lifePhase>[0]): Phase[] {
   const last = copies.at(-1);
-  return steps.map(({ title, text }, index): Phase => {
+  return steps.slice(0, Math.max(shownBefore, released)).map(({ title, text }, index): Phase => {
     const id = index + 1;
     if (id === 1) return { id, title, text, state: !last ? 'ready' : released > 1 ? 'done' : 'checking',
       note: last && `${copyNote(last)}${released > 1 ? '' : ' Agora o Claude confere antes de liberar a próxima fase.'}`,
       actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }, ...(last ? [{ kind: 'restore' as const, label: 'Restaurar uma cópia' }] : [])] };
-    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : id === 4 && web ? webPhase(web) : undefined;
+    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : id === 4 && web ? webPhase(web) : id === 5 && life ? lifePhase(life, googleUrl) : undefined;
     if (phase) return { id, title, text, ...phase, ...(released > id && phase.state === 'checking' ? { state: 'done' as const } : {}) };
     return { id, title, text, state: 'locked', actions: [],
       note: id <= released ? 'A fase anterior foi conferida. Esta ainda está sendo preparada.' : `Libera depois que a fase ${id - 1} for conferida.` };

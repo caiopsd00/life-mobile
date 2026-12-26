@@ -1,0 +1,53 @@
+import { mkdirSync } from 'node:fs';
+import type { ExchangeAnswer, ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
+import type { MirrorRangeAnswer } from '../core/protocol/mirrorFormat.ts';
+import type { ActionRequest } from '../core/protocol/pageActions.ts';
+import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
+import type { GoogleAccess } from './google.ts';
+import type { LifePhase, LifeQuestion } from './life/life.ts';
+import { startWorker, type Worker } from './worker.ts';
+
+/** Something done in Google can take longer than an answer of the database. */
+const ACTION_LIMIT = 3 * 60_000;
+
+/** The Life the server keeps, in a process of its own that starts again if it stops. It asks here for the accesses to Google. */
+export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
+  let worker: Worker | undefined;
+  let closed = false;
+  let whole = false;
+  const open = () => {
+    if (worker) return worker;
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const mine = worker = startWorker('./life/main.ts', [folder], (question: { credential: string } | { forget: string }) =>
+      'credential' in question ? google.current(question.credential, 'write') : google.forget(question.forget), () => {
+      worker = undefined;
+      // It also follows Google with nobody asking.
+      if (!closed) setTimeout(() => { if (!closed) open(); }, pause);
+    });
+    void mine.ask({ accounts: google.connected('write') } satisfies LifeQuestion).catch(console.error);
+    return mine;
+  };
+  const ask = <T>(question: LifeQuestion, limit?: number) => open().ask<T>(question, { limit });
+  return {
+    start: () => void open(),
+    exchange: (request: ExchangeRequest) => ask<ExchangeAnswer>({ exchange: request }),
+    compare: (range: ExchangeRange) => ask<MirrorRangeAnswer>({ compare: range }),
+    compared: (line: string, rows: number) => ask<void>({ compared: { line, rows } }),
+    /** Lets go of these parts, which the phone keeps from then on. */
+    giveBack: (parts: string[]) => ask<void>({ giveBack: parts }, ACTION_LIMIT),
+    askToCompare: () => ask<void>({ askToCompare: true }),
+    ask: (question: ViewQuestion) => ask<ViewAnswer>({ read: question }),
+    /** Nothing until all of the phone's database arrived. */
+    state: () => ask<ViewState | undefined>({ state: true }),
+    /** Whether it is what the page shows: from then on, what the phone told before is no longer followed. */
+    async whole() { return whole ||= !!await this.state(); },
+    phase: () => ask<LifePhase>({ phase: true }),
+    run: (name: string, { id, args }: ActionRequest) => ask<unknown>({ run: name, id, args }, ACTION_LIMIT),
+    /** An account was just authorized to write. */
+    connected: () => ask<void>({ accounts: google.connected('write') }),
+    /** Goes on writing to Google after the brake. */
+    release: () => ask<void>({ release: true }),
+    async close() { closed = true; const mine = worker; mine?.close(); await mine?.stopped; },
+  };
+}
+export type KeptLife = ReturnType<typeof keptLife>;

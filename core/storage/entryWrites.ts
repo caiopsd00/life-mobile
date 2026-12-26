@@ -49,6 +49,16 @@ export const changeEntries = (ids: Iterable<string>, change: (entry: Entry) => E
   return edits;
 });
 
+/** Makes changes worked out over the records as they were read, all or none; false when one of them is no longer so, and nothing changed. */
+export const applyEdits = (edits: EntryEdit[]) => writeTransaction(async db => {
+  for (const { before } of edits) if (JSON.stringify(await readEntry(db, before.id)) !== JSON.stringify(before)) return false;
+  for (const { before, after } of edits) {
+    if (after) await writeEntry(db, after);
+    else await deleteEntryRow(db, before.id);
+  }
+  return true;
+});
+
 /** Takes these changes back: only what each one changed returns, over the record as it is now, and one deleted exists again. */
 export const undoEntries = (edits: EntryEdit[]) => writeTransaction(async db => {
   for (const { before, after } of edits) {

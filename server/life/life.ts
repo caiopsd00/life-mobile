@@ -1,0 +1,177 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DateTime, Settings } from 'luxon';
+import { device } from '../../core/device.ts';
+import { queue } from '../../core/googleCalendar/access.ts';
+import { sendQueuedGoogleCreation, syncGoogleCalendars } from '../../core/googleCalendar/sync.ts';
+import { copyDatabase } from '../../core/protocol/copyFormat.ts';
+import { type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart } from '../../core/protocol/exchangeFormat.ts';
+import type { MirrorPhone } from '../../core/protocol/mirrorFormat.ts';
+import type { ViewQuestion, ViewState } from '../../core/protocol/viewFormat.ts';
+import { fromWire, toWire } from '../../core/protocol/wire.ts';
+import { tellHanded } from '../../core/shared/takenOver.ts';
+import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../../core/storage/exchangeServer.ts';
+import * as db from '../../core/storage/index.ts';
+import { lastChangeIn } from '../../core/storage/mirrorChanges.ts';
+import type { MirrorCheck } from '../mirror.ts';
+import { answerRead } from '../reads.ts';
+import { actionNamed } from './actions.ts';
+import type { brakedNetwork } from './brake.ts';
+import { databaseCopies } from './dailyCopy.ts';
+
+/** `line`: the phone's database, once all of it is here; `at`: when it last spoke. */
+type Kept = { line?: string; at?: number; phone?: MirrorPhone; check?: MirrorCheck };
+/** What `keptLife.ts` asks of this process. */
+export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] }
+  | { read: ViewQuestion } | { state: true } | { phase: true } | { run: string; id: string; args: unknown } | { accounts: string[] } | { release: true };
+
+/** How it goes, for the step to say. */
+export type LifePhase = Pick<Kept, 'at' | 'check'> & { stopped: boolean; problems: string[] };
+
+const minute = 60_000;
+const CHECK_EVERY = 20 * 60 * minute;
+/** The answer that waits for something to tell never takes longer than this, for the connection not to be taken for dead. */
+const LONGEST_WAIT = 25_000;
+/** What the page shows that is not in the agendas nor in the commitments. */
+const alsoShown = ['decoration_removals', 'review_progress', 'assistant_messages'] as const;
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+/**
+ * The Life the server keeps, in the one process that writes to its database: it goes on with the phone, does what the page asks and
+ * follows Google with what is kept here.
+ */
+export async function serverLife(folder: string, network: ReturnType<typeof brakedNetwork>, now: () => number = Date.now) {
+  const statePath = join(folder, 'estado.json');
+  let kept: Kept = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) as Kept : {};
+  const follow = () => { if (kept.phone) { Settings.defaultZone = kept.phone.zone; device.workspace = kept.phone.workspace; } };
+  function save(next: Partial<Kept>) {
+    kept = { ...kept, ...next };
+    writeFileSync(`${statePath}.novo`, JSON.stringify(kept), { mode: 0o600 });
+    renameSync(`${statePath}.novo`, statePath);
+    follow();
+  }
+  follow();
+  tellHanded();
+  await db.prepareDatabase();
+  await beServer();
+  const copies = databaseCopies(join(folder, 'copias'), join(folder, copyDatabase));
+
+  let used = 0;
+  let read = 0;
+  const failed = (error: unknown) => console.error(error);
+  let soon: NodeJS.Timeout | undefined;
+  /** What the phone or the page left for Google goes right after it, all of it together. */
+  function sendSoon() {
+    clearTimeout(soon);
+    soon = setTimeout(() => void db.waitsForGoogle().then(waits => { if (waits) { read = now(); return sendQueuedGoogleCreation(); } }).catch(failed), 300);
+  }
+  function lookAround() {
+    if (now() - read >= (now() - used < 2 * minute ? minute : 5 * minute)) { read = now(); void syncGoogleCalendars().catch(failed); }
+    const today = DateTime.local().toISODate();
+    if (kept.line && !copies.has(today)) void copies.save(today).catch(failed);
+  }
+  // At once too: the process before this one may have stopped with something on its way to Google.
+  lookAround();
+  const everyNow = setInterval(lookAround, 15_000);
+
+  let turn = 0;
+  let wake: (() => void) | undefined;
+  db.onWritten(() => wake?.());
+  const news = (request: ExchangeRequest, answer: ExchangeAnswer) => answer.rows.length > 0 || answer.handed.length > 0 || answer.answered.length > 0 || answer.more || !!answer.apart || !!answer.check
+    || answer.sides.length !== request.sides.length || answer.sides.some(({ part, epoch }) => request.sides.find(known => known.part === part)?.epoch !== epoch);
+  let compareNow = false;
+  /** What was found in the comparison that is going on. */
+  let found: { line: string; different: string[] } | undefined;
+
+  async function exchange(request: ExchangeRequest) {
+    // Only one waits: with another one here, the phone no longer listens to it.
+    const mine = ++turn;
+    wake?.();
+    if (request.wait) used = now();
+    const answer = await answerExchange(request, () => copies.save(`${DateTime.local().toFormat("yyyy-MM-dd'T'HHmmss")}-antes-de-receber-tudo`));
+    const whole = request.last && answer.cursor === request.to;
+    if (request.phone || whole) save({ ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now() } : {}) });
+    if (request.asked.length) sendSoon();
+    const complete = (given: ExchangeAnswer): ExchangeAnswer => {
+      const check = whole && !given.more && !given.apart && (compareNow || now() - (kept.check?.at ?? 0) > CHECK_EVERY);
+      return { ...given, ...(network.braked() ? { stopped: true } : {}), ...(check ? { check } : {}) };
+    };
+    let last = complete(answer);
+    if (!request.wait || !whole) return last;
+    const quiet: ExchangeRequest = { ...request, from: request.to, changes: [], asked: [] };
+    for (const until = now() + Math.min(request.wait, LONGEST_WAIT); mine === turn && !news(request, last) && now() < until;) {
+      const called = await new Promise<boolean>(done => {
+        const timer = setTimeout(() => done(false), until - now());
+        wake = () => { clearTimeout(timer); done(true); };
+      });
+      if (!called || mine !== turn) break;
+      last = complete(await answerExchange(quiet));
+    }
+    return last;
+  }
+
+  /** What was asked lately, by its id: the same one again is only told what came of it. */
+  const asked = new Map<string, { at: number; result: Promise<unknown> }>();
+  function run(name: string, id: string, args: unknown) {
+    used = now();
+    for (const [old, { at }] of asked) if (now() - at > 10 * minute) asked.delete(old);
+    const before = asked.get(id);
+    if (before) return before.result;
+    const result = (async () => toWire(await actionNamed(name)(...fromWire(args) as unknown[])))();
+    asked.set(id, { at: now(), result });
+    result.then(sendSoon, () => undefined);
+    return result;
+  }
+
+  async function state(): Promise<ViewState | undefined> {
+    used = now();
+    if (!kept.line || !kept.at) return;
+    const accounts = await db.listGoogleAccounts();
+    const reads = accounts.flatMap(({ syncedAt }) => syncedAt ?? []);
+    const problem = network.braked() ? 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda e libere no celular, em “Life no servidor”.' : accounts.find(account => account.problem)?.problem;
+    const seen = digest(JSON.stringify([await answerRead({ read: 'overview' }), kept.phone, await lastChangeIn(alsoShown)]));
+    return { version: `servidor:${seen}`, phone: { at: kept.at, live: true }, device: kept.phone, ...(accounts.length ? { google: { at: reads.length ? Math.min(...reads) : undefined, problem: problem ?? undefined } } : {}),
+      editable: (await db.agendasKeptHere())(lifePart) };
+  }
+
+  return {
+    async answer(question: LifeQuestion): Promise<unknown> {
+      if ('exchange' in question) return exchange(question.exchange);
+      if ('read' in question) { used = now(); return answerRead(question.read); }
+      if ('state' in question) return state();
+      if ('phase' in question) return { at: kept.line ? kept.at : undefined, check: kept.check, stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
+      if ('run' in question) return run(question.run, question.id, question.args);
+      if ('compare' in question) {
+        const { different, ...answer } = await compareWithPhone(question.compare, digest);
+        const { line } = question.compare;
+        if (found?.line !== line) found = { line, different: [] };
+        found.different.push(...different ?? []);
+        return answer;
+      }
+      if ('compared' in question) {
+        const { line, rows } = question.compared;
+        const different = found?.line === line ? found.different : [];
+        found = undefined;
+        compareNow = false;
+        if (different.length) console.error(`Conferência com o celular: ${different.length} diferenças.`, different.slice(0, 50));
+        save({ check: { at: now(), rows, different: different.length, samples: different.slice(0, 50) } });
+        return;
+      }
+      // Not while something of it is halfway between here and Google.
+      if ('giveBack' in question) return queue(() => returnToPhone(question.giveBack));
+      if ('askToCompare' in question) { compareNow = true; wake?.(); return; }
+      if ('accounts' in question) {
+        const known = new Set((await db.listGoogleAccounts()).map(({ email }) => email));
+        for (const email of question.accounts) if (!known.has(email)) { await db.connectGoogleAccount(email); await db.setGoogleWritePermission(email, true); }
+        read = 0;
+        lookAround();
+        return;
+      }
+      network.release();
+      read = 0;
+      lookAround();
+    },
+    close() { clearInterval(everyNow); clearTimeout(soon); wake?.(); },
+  };
+}

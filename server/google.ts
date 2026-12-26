@@ -8,10 +8,15 @@ export const scopes = {
   read: 'https://www.googleapis.com/auth/calendar.readonly',
   /** Reaches only the agendas made with this authorization: none of the user's own. */
   test: 'https://www.googleapis.com/auth/calendar.app.created',
+  /** Reads every agenda and changes the events in them: what the server needs to take care of an agenda. It makes and deletes no agenda. */
+  write: 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly',
 };
 export type Purpose = keyof typeof scopes;
-type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string>; test?: Record<string, string> };
-type Token = { access_token?: string; refresh_token?: string; refresh_token_expires_in?: number; id_token?: string; scope?: string; error?: string };
+type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string>; test?: Record<string, string>; write?: Record<string, string> };
+/** Each kind has a place of its own, so one never takes the place of another. */
+const places = { read: 'accounts', test: 'test', write: 'write' } as const satisfies Record<Purpose, keyof Saved>;
+const whatFor: Record<Purpose, string> = { read: 'de leitura das agendas', test: 'da agenda de teste', write: 'de ver as agendas e mudar os eventos delas' };
+type Token = { access_token?: string; expires_in?: number; refresh_token?: string; refresh_token_expires_in?: number; id_token?: string; scope?: string; error?: string };
 /** Google no longer takes an authorization: only the user can give another. */
 class ExpiredAccess extends CopyError {}
 
@@ -24,9 +29,10 @@ function accountOf({ id_token: token }: Token) {
 export function googleAccess(path: string, redirect: string, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
   const read = (): Saved => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Saved : { accounts: {} };
   const save = (next: Saved) => { writeFileSync(`${path}.novo`, JSON.stringify(next), { mode: 0o600 }); renameSync(`${path}.novo`, path); };
-  /** Each kind has a place of its own, so one never takes the place of the other. */
-  const kept = (saved: Saved, purpose: Purpose) => purpose === 'read' ? saved.accounts : saved.test ?? {};
-  const withKept = (saved: Saved, purpose: Purpose, next: Record<string, string>): Saved => ({ ...saved, [purpose === 'read' ? 'accounts' : 'test']: next });
+  const kept = (saved: Saved, purpose: Purpose) => saved[places[purpose]] ?? {};
+  const withKept = (saved: Saved, purpose: Purpose, next: Record<string, string>): Saved => ({ ...saved, [places[purpose]]: next });
+  /** The accesses still good for a while, by the authorization they come from. */
+  const fresh = new Map<string, { accessToken: string; until: number }>();
   let pending: { state: string; verifier: string; email: string; purpose: Purpose; at: number } | undefined;
   /** Until when each authorization is good, as Google said the last time it was used. */
   const ends = new Map<string, number>();
@@ -52,9 +58,9 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
     until: (email: string, purpose: Purpose = 'read') => ends.get(`${purpose} ${email}`),
     saveClient(id: string, secret: string) {
       if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id) || !/^[\w-]{10,200}$/.test(secret)) throw new CopyError('Confira o ID e a chave do cliente: um deles não está no formato do Google.');
-      const { client, accounts, test } = read();
+      const { client, ...given } = read();
       // An authorization belongs to the client that asked for it.
-      save({ client: { id, secret }, ...(client?.id === id ? { accounts, test } : { accounts: {} }) });
+      save({ client: { id, secret }, ...(client?.id === id ? given : { accounts: {} }) });
     },
     start(email: string, purpose: Purpose = 'read') {
       const { client } = read();
@@ -74,8 +80,8 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       const answer = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect });
       if (!answer.refresh_token) throw new CopyError('O Google não deu acesso contínuo. Conecte de novo.');
       // More than what was asked is refused too: what the server cannot do is Google's to guarantee.
-      if ((answer.scope ?? '').split(' ').filter(scope => /\/auth\/(?!userinfo\.)/.test(scope)).join(' ') !== scopes[purpose]) {
-        throw new CopyError(`A permissão dada não foi só a ${purpose === 'read' ? 'de leitura das agendas' : 'da agenda de teste'}. Tente de novo e marque a caixa que o Google mostrar.`);
+      if ((answer.scope ?? '').split(' ').filter(scope => /\/auth\/(?!userinfo\.)/.test(scope)).sort().join(' ') !== scopes[purpose]) {
+        throw new CopyError(`A permissão dada não foi só a ${whatFor[purpose]}. Tente de novo e marque o que o Google mostrar.`);
       }
       const entered = accountOf(answer);
       if (!entered) throw new CopyError('O Google não confirmou qual conta entrou. Conecte de novo.');
@@ -92,6 +98,7 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       try {
         const answer = await token({ grant_type: 'refresh_token', refresh_token: refresh });
         if (kept(read(), purpose)[email] === refresh) noteEnd(purpose, email, answer);
+        fresh.set(refresh, { accessToken: answer.access_token, until: now() + (answer.expires_in ?? 0) * 1000 });
         return { email, accessToken: answer.access_token };
       } catch (error) {
         const saved = read();
@@ -103,6 +110,13 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
         throw error;
       }
     },
+    /** The access to an account while it is good, for who asks often. */
+    async current(email: string, purpose: Purpose) {
+      const last = fresh.get(kept(read(), purpose)[email] ?? '');
+      return last && last.until - now() > 5 * 60_000 ? { email, accessToken: last.accessToken } : this.credential(email, purpose);
+    },
+    /** Google cancelled an access before its time. */
+    forget(token: string) { for (const [authorization, { accessToken }] of fresh) if (accessToken === token) fresh.delete(authorization); },
   };
 }
 export type GoogleAccess = ReturnType<typeof googleAccess>;

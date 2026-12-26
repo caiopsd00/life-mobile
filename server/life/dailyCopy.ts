@@ -1,0 +1,32 @@
+import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
+
+/** Copies of the server's own database, each checked and packed. None is changed or deleted once it is there. */
+export function databaseCopies(folder: string, source: string) {
+  const pathOf = (name: string) => join(folder, `${name}.db.gz`);
+  let turn: Promise<unknown> = Promise.resolve();
+  async function save(name: string) {
+    if (existsSync(pathOf(name))) return;
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const [whole, packed] = [join(folder, 'fazendo.db'), join(folder, 'fazendo.db.gz')];
+    rmSync(whole, { force: true });
+    const db = new DatabaseSync(source, { readOnly: true, timeout: 5000 });
+    try { await backup(db, whole, { rate: 100_000 }); } finally { db.close(); }
+    const copy = new DatabaseSync(whole);
+    try {
+      const { integrity_check: found } = copy.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+      if (found !== 'ok') throw new Error(`A cópia do dia não abre inteira: ${found}`);
+    } finally { copy.close(); }
+    await pipeline(createReadStream(whole), createGzip(), createWriteStream(packed, { mode: 0o600, flush: true }));
+    renameSync(packed, pathOf(name));
+    rmSync(whole);
+  }
+  return {
+    has: (name: string) => existsSync(pathOf(name)),
+    /** One at a time; one that is already there stays as it is. */
+    save(name: string) { const mine = turn.then(() => save(name)); turn = mine.catch(() => undefined); return mine; },
+  };
+}

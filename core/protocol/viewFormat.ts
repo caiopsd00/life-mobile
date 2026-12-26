@@ -21,4 +21,6 @@ export type ViewState = {
   device?: MirrorPhone;
   /** When the server last read Google, and what has kept it from reading since. */
   google?: { at?: number; problem?: string };
+  /** Changes can be made from the page: the server keeps the Life. */
+  editable?: boolean;
 };

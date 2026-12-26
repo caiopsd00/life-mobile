@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { request, type Server } from 'node:http';
+import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,71 +13,19 @@ import type { KeptCopy } from '../core/protocol/copyFormat';
 import { type MirrorBatch, mirrorTables } from '../core/protocol/mirrorFormat';
 import { at, FakeGoogle } from './support/fakeGoogle';
 import { beforeSides } from './support/olderLife';
+import { newPhone, phone, show } from './support/phoneHere';
 
 /** The phone and the Life's server, each with its own code, and a Google in memory: a copy goes, time passes and the copy comes back. */
 
 const me = 'eu@exemplo.com';
-const phone = vi.hoisted(() => ({ folder: '', store: new Map<string, string>(), plan: [] as { title: string }[], swap: (copy: () => Promise<unknown>) => copy(), port: 0,
-  /** What the network does to an answer of the server. */
-  damage: (_path: string, body: Uint8Array<ArrayBuffer>) => body }));
-vi.mock('expo', () => {
-  const ask = async (email: string) => ({ email, accessToken: `teste:${email}:1` });
-  return { requireOptionalNativeModule: (name: string) => name === 'LifeGoogleCalendar'
-    ? { connect: async () => null, authorize: ask, authorizeProfile: ask, authorizeCreate: ask, authorizePeople: ask, forgetToken: async () => undefined }
-    : name === 'LifeAlarms' ? { heldRings: () => [], dismissals: () => [], dispensed: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [],
-      replacePlan: async (jobs: string) => { phone.plan = JSON.parse(jobs); return {}; } } : null };
-});
-const screen = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
-vi.mock('react-native', () => ({ AppState: { get currentState() { return screen.currentState; },
-  addEventListener: (_: string, listener: (state: string) => void) => { screen.listeners.add(listener); return { remove: () => screen.listeners.delete(listener) }; } } }));
-vi.mock('expo-crypto', async () => ({ ...await import('node:crypto'), CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
-  digest: (name: string, bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest(name, bytes) }));
-vi.mock('expo-secure-store', () => ({ getItemAsync: async (key: string) => phone.store.get(key) ?? null, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
-  setItemAsync: async (key: string, value: string) => { phone.store.set(key, value); }, deleteItemAsync: async (key: string) => { phone.store.delete(key); } }));
+vi.mock('expo', async () => (await import('./support/phoneHere')).expo);
+vi.mock('react-native', async () => (await import('./support/phoneHere')).reactNative);
+vi.mock('expo-crypto', async () => (await import('./support/phoneHere')).expoCrypto);
+vi.mock('expo-secure-store', async () => (await import('./support/phoneHere')).expoSecureStore);
+vi.mock('expo-sqlite', async () => (await import('./support/phoneHere')).expoSqlite);
+vi.mock('expo-file-system', async () => (await import('./support/phoneHere')).expoFileSystem);
+vi.mock('expo/fetch', async () => (await import('./support/phoneHere')).expoFetch);
 vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: async () => undefined }));
-vi.mock('expo-sqlite', async () => {
-  const { overDatabase } = await import('../server/database');
-  const { backup, DatabaseSync } = await import('node:sqlite');
-  return { get defaultDatabaseDirectory() { return phone.folder; },
-    openDatabaseAsync: async (name: string) => { const path = join(phone.folder, name); return { ...overDatabase(new DatabaseSync(path, { enableForeignKeyConstraints: false })), path }; },
-    backupDatabaseAsync: ({ sourceDatabase, destDatabase }: { sourceDatabase: { path: string }; destDatabase: { path: string } }) => {
-      const copy = async () => { const source = new DatabaseSync(sourceDatabase.path); try { await backup(source, destDatabase.path); } finally { source.close(); } };
-      return destDatabase.path.endsWith('life.db') ? phone.swap(copy) : copy();
-    } };
-});
-vi.mock('expo-file-system', async () => {
-  const { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = await import('node:fs');
-  const { basename, dirname, join } = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const place = (...parts: (string | { path: string })[]) => join(...parts.map(part => typeof part !== 'string' ? part.path : part.startsWith('file:') ? fileURLToPath(part) : part));
-  class File {
-    path: string;
-    constructor(...parts: (string | { path: string })[]) { this.path = place(...parts); }
-    get name() { return basename(this.path); }
-    get exists() { return existsSync(this.path); }
-    get size() { return this.exists ? statSync(this.path).size : 0; }
-    create() { mkdirSync(dirname(this.path), { recursive: true }); writeFileSync(this.path, ''); }
-    write(bytes: Uint8Array) { appendFileSync(this.path, bytes); }
-    async bytes() { return new Uint8Array(readFileSync(this.path)); }
-    delete() { rmSync(this.path); }
-  }
-  class Directory {
-    path: string;
-    constructor(...parts: (string | { path: string })[]) { this.path = place(...parts); }
-    get exists() { return existsSync(this.path); }
-    list() { return readdirSync(this.path).map(name => new File(this, name)); }
-  }
-  return { File, Directory, Paths: { get document() { return { path: phone.folder }; } } };
-});
-vi.mock('expo/fetch', () => ({ fetch: (url: string, { method = 'GET', headers, body }: { method?: string; headers: Record<string, string>; body?: string | Uint8Array }) =>
-  new Promise<Response>((resolve, reject) => {
-    const { pathname, search } = new URL(url);
-    request({ port: phone.port, host: '127.0.0.1', method, path: pathname + search, headers: { ...headers, host: 'life.teste', 'x-forwarded-for': '100.64.0.7' } }, async answer => {
-      const pieces: Buffer[] = [];
-      for await (const piece of answer) pieces.push(piece as Buffer);
-      resolve(new Response(phone.damage(pathname + search, new Uint8Array(Buffer.concat(pieces))), { status: answer.statusCode }));
-    }).on('error', reject).end(body);
-  }) }));
 
 let folder: string;
 let server: Server;
@@ -91,8 +39,7 @@ let released: number;
 let clock: number;
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'life-volta-'));
-  Object.assign(phone, { folder: join(folder, 'celular'), store: new Map(), plan: [], swap: (copy: () => Promise<unknown>) => copy(), damage: (_path: string, body: Uint8Array) => body });
-  mkdirSync(phone.folder);
+  newPhone(join(folder, 'celular'));
   phone.store.set('life.local.account.v1', JSON.stringify({ id: 'perfil', name: 'Perfil de teste', email: me, salt: '', verifier: '', biometric: false, rounds: 1 }));
   free = Infinity;
   released = 1;
@@ -100,7 +47,7 @@ beforeEach(async () => {
   copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, () => clock += 60_000, () => free);
   mirror = phoneMirror(join(folder, 'espelho'), () => clock);
   noticed = [];
-  server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: { run: async () => undefined, phoneChanged: (changes: MirrorBatch['changes']) => { noticed.push(...changes); } } as never, writing: {} as never, mirror, view: {} as never, web: () => undefined });
+  server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: { run: async () => undefined, phoneChanged: (changes: MirrorBatch['changes']) => { noticed.push(...changes); } } as never, writing: {} as never, mirror, view: {} as never, life: {} as never, web: () => undefined });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   phone.port = (server.address() as AddressInfo).port;
 });
@@ -408,7 +355,7 @@ it('o servidor fica com o mesmo banco do celular a cada mudança, mesmo perdendo
   await app.sync();
   phone.store.set('life.air-domo.address.v1', address);
   phone.store.set('life.alarm.next-only.v1', '1');
-  let { sendToServer } = await import('../src/lifeServer/mirror');
+  let { sendToServer } = await import('../src/lifeServer/follow');
 
   // Until the step is released the server takes nothing, and the phone goes on as always.
   await sendToServer();
@@ -444,7 +391,7 @@ it('o servidor fica com o mesmo banco do celular a cada mudança, mesmo perdendo
 
   // The app closes and opens: it only asks from where to go on.
   app = await life(google);
-  ({ sendToServer } = await import('../src/lifeServer/mirror'));
+  ({ sendToServer } = await import('../src/lifeServer/follow'));
   noticed = [];
   await sendToServer();
   expect(noticed).toEqual([]);
@@ -478,7 +425,7 @@ it('o servidor fica com o mesmo banco do celular a cada mudança, mesmo perdendo
   ahead.exec('UPDATE mirror_cursor SET cursor = 1000000');
   ahead.close();
   app = await life(google);
-  await (await import('../src/lifeServer/mirror')).sendToServer(true);
+  await (await import('../src/lifeServer/follow')).sendToServer(true);
   await expectSame();
 });
 
@@ -486,12 +433,11 @@ it('manda na hora o que mudou logo antes ou logo depois de sair do Life, quando 
   const app = await life(new FakeGoogle({ id: me }));
   phone.store.set('life.air-domo.address.v1', address);
   released = 4;
-  const { followWithServer, sendToServer } = await import('../src/lifeServer/mirror');
+  const { followWithServer, sendToServer } = await import('../src/lifeServer/follow');
   await sendToServer();
   noticed = [];
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   const stop = followWithServer();
-  const show = (state: string) => { screen.currentState = state; for (const listener of screen.listeners) listener(state); };
   const add = (id: string) => app.storage.saveEntry({ ...app.model.freshEntry(id, null, '2035-03-05', 'alarm'), title: id, startTime: '07:00' });
   const arrived = async (count: number) => { for (let turn = 0; turn < 2000 && noticed.length < count; turn++) await new Promise(setImmediate); };
   try {
@@ -503,5 +449,5 @@ it('manda na hora o que mudou logo antes ou logo depois de sair do Life, quando 
     await arrived(2);
     expect(noticed.map(([, key]) => key)).toEqual([['antes'], ['depois']]);
   } finally { stop(); show('active'); vi.useRealTimers(); }
-  expect(screen.listeners.size).toBe(0);
+  expect(phone.listeners.size).toBe(0);
 });

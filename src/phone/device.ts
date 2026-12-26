@@ -6,6 +6,7 @@ import { runOn } from '../../core/device';
 import type { GoogleAccounts } from '../../core/googleCalendar/access';
 import { encodeAttachment } from '../assistant/attachments';
 import { alarms } from './alarms';
+import { lifeServer } from '../lifeServer/exchange';
 import { openDatabase } from './database';
 
 /** What the phone gives the Life's rules. `index.ts` brings it first: Android also wakes the app with no screen, to renew the alarms. */
@@ -21,6 +22,7 @@ runOn({
   openDatabase,
   google: requireOptionalNativeModule<GoogleAccounts>('LifeGoogleCalendar'),
   alarms,
+  server: lifeServer,
   readAttachment: encodeAttachment,
   workspace: { domain: process.env.EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN, label: process.env.EXPO_PUBLIC_LIFE_WORKSPACE_LABEL },
 });

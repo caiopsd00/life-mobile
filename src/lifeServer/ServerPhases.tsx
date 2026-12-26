@@ -5,7 +5,7 @@ import { errorMessage } from '../../core/shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
 import { sendBackup } from './backup';
 import { RestoreCopy } from './RestoreCopy';
-import { sendToServer } from './mirror';
+import { sendToServer } from './follow';
 import type { Phase, PhaseAction, PhaseState } from '../../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { readPhases, runPhase, serverAddress } from './serverApi';

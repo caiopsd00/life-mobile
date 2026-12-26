@@ -2,7 +2,7 @@ import type { Database } from './database';
 import { type Asked, type AskedRow, type ExchangeAnswer, type ExchangeRequest, type Handed, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
 import type { Entry } from '../model';
 import { database, readBetweenWrites, writeReceived, writeTransaction } from './connection';
-import { lastChange, nextBatch } from './mirrorChanges';
+import { lastChange, lineOf, nextBatch } from './mirrorChanges';
 import { holds, putRow, readRow } from './rows';
 import { forgetServerRows, listSides, setSide, tellAgain } from './sides';
 
@@ -27,6 +27,9 @@ export const readExchange = (from: number, limit: number, held: boolean): Promis
   const seen = await db.getFirstAsync<{ line: string; cursor: number }>('SELECT line, cursor FROM other_side');
   return { ...batch, asked, sides: (await listSides(db)).map(({ part, side, epoch }) => ({ part, side, epoch })), ...(seen ? { seen } : {}) };
 });
+
+/** What tells this database and up to which change of the server it has. */
+export const readSeen = () => readBetweenWrites(async db => ({ line: await lineOf(db), seen: await db.getFirstAsync<{ line: string; cursor: number }>('SELECT line, cursor FROM other_side') ?? { line: '', cursor: 0 } }));
 
 /** What the alarms of a refused change have to go back to, along with its rows. */
 function handedBack(rows: AskedRow[]): Handed[] {

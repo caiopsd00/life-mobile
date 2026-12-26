@@ -2,19 +2,25 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import type { KeptCopy } from '../core/protocol/copyFormat.ts';
 import type { MirrorBatch, MirrorRange } from '../core/protocol/mirrorFormat.ts';
+import { notReleased } from '../core/protocol/phaseFormat.ts';
 import type { ViewQuestion } from '../core/protocol/viewFormat.ts';
 import { CopyError, type Copies } from './copies.ts';
+import type { ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
+import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';
+import type { KeptLife } from './keptLife.ts';
 import type { PhoneMirror } from './mirror.ts';
 import { deviceAddresses, isPrivateIPv6 } from './network.ts';
-import { describePhases, testActions } from './phases.ts';
+import { describePhases, lifeActions, testActions } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
 import type { LifeView } from './viewing.ts';
 import type { WebPage } from './webPage.ts';
 import type { WritingTests } from './writingTest.ts';
 
 const MAX_JSON = 4_000_000;
+/** What the phone tells and what it asks can go together. */
+const MAX_EXCHANGE = 16_000_000;
 const MAX_PIECE = 8_000_000;
 
 async function readBytes(request: IncomingMessage, limit: number) {
@@ -32,8 +38,8 @@ async function readBytes(request: IncomingMessage, limit: number) {
  * The Life's server. It listens only on this computer; the private network brings the requests in and says which device
  * each one came from. Only the listed devices are answered, and `hosts` keeps a site open in a browser from reaching it by another name.
  */
-export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, web, addressesOf = deviceAddresses }: {
-  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; web: WebPage; addressesOf?: typeof deviceAddresses;
+export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, web, addressesOf = deviceAddresses }: {
+  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; life: KeptLife; web: WebPage; addressesOf?: typeof deviceAddresses;
 }) {
   const origin = `https://${hosts[0]}`;
 
@@ -51,16 +57,29 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     } catch (error) { console.error(error); return false; }
   }
 
+  /** The accounts the server uses to change the agendas it keeps. */
+  const writers = () => { const allowed = new Set(google.connected('write')); return reading.accounts().map(({ email }) => ({ email, connected: allowed.has(email), until: google.until(email, 'write') })); };
+  async function describeLife() {
+    const accounts = writers();
+    const of = (connected: boolean) => accounts.filter(account => account.connected === connected).map(({ email }) => email);
+    return { ...await life.phase(), authorized: of(true), missing: of(false) };
+  }
+
   /** The pages the browser opens to connect Google; closed until that step is released. */
   async function page(request: IncomingMessage, url: URL): Promise<{ status?: number; html?: string; location?: string }> {
-    if (released() < 2) return { status: 404, html: 'Esta fase ainda não foi liberada.' };
-    const show = (message?: string) => ({ html: googlePage({ hasClient: google.hasClient(), accounts: reading.accounts(), test: released() >= 3 ? writing.state() : undefined, redirect: `${origin}/google/retorno`, message }) });
+    if (released() < 2) return { status: 404, html: notReleased };
+    const show = (message?: string) => ({ html: googlePage({ hasClient: google.hasClient(), accounts: reading.accounts(), test: released() >= 3 ? writing.state() : undefined, writers: released() >= 5 ? writers() : undefined, redirect: `${origin}/google/retorno`, message }) });
     try {
       if (request.method === 'GET' && url.pathname === '/google') return show();
       if (request.method === 'GET' && url.pathname === '/google/retorno') {
         const code = url.searchParams.get('code');
         if (!code) return show('O Google não liberou o acesso. Se for a conta do trabalho, a empresa pode ter bloqueado.');
-        if (await google.finish(url.searchParams.get('state') ?? '', code) === 'test') return show(`Agenda de teste autorizada. Volte ao Life e toque em “${testActions.first}”.`);
+        const purpose = await google.finish(url.searchParams.get('state') ?? '', code);
+        if (purpose === 'test') return show(`Agenda de teste autorizada. Volte ao Life e toque em “${testActions.first}”.`);
+        if (purpose === 'write') {
+          await life.connected();
+          return show(writers().every(account => account.connected) ? 'Tudo permitido. Volte ao Life do celular e escolha as agendas.' : 'Conta permitida. Falta a próxima.');
+        }
         const all = reading.accounts().every(account => account.connected);
         if (all) void reading.run();
         return show(all ? 'Tudo conectado. Pode voltar ao Life.' : 'Conta conectada. Falta a próxima.');
@@ -70,6 +89,8 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       if (url.pathname === '/google/cliente') { google.saveClient((form.get('id') ?? '').trim(), (form.get('secret') ?? '').trim()); return show('Acesso salvo. Agora conecte cada conta.'); }
       const test = url.pathname === '/google/teste' && released() >= 3 && writing.state().email;
       if (test) return { location: google.start(test, 'test') };
+      const writer = url.pathname === '/google/escrever' && released() >= 5 && writers().find(({ email }) => email === form.get('email'));
+      if (writer) return { location: google.start(writer.email, 'write') };
       const account = url.pathname === '/google/conectar' && reading.accounts().find(({ email }) => email === form.get('email'));
       return account ? { location: google.start(account.email) } : { status: 404, html: 'Endereço desconhecido.' };
     } catch (error) {
@@ -80,22 +101,22 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
 
   /** `body` goes as JSON; a piece of a copy goes as it is. */
   async function answer(request: IncomingMessage, url: URL): Promise<{ status?: number; body: unknown } | { bytes: Buffer }> {
-    const readJson = async () => {
-      try { return JSON.parse((await readBytes(request, MAX_JSON)).toString('utf8')) as unknown; } catch (error) { if (error instanceof CopyError) throw error; throw new CopyError('Pedido inválido.'); }
+    const readJson = async (limit = MAX_JSON) => {
+      try { return JSON.parse((await readBytes(request, limit)).toString('utf8')) as unknown; } catch (error) { if (error instanceof CopyError) throw error; throw new CopyError('Pedido inválido.'); }
     };
     const [, root, what, id, action] = url.pathname.split('/');
     if (root !== 'api') return { status: 404, body: { error: 'Endereço desconhecido.' } };
-    if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`, released() >= 3 ? writing.state() : undefined, released() >= 4 ? { address: origin, mirror: await mirror.state() } : undefined) } };
+    if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`, released() >= 3 ? writing.state() : undefined, released() >= 4 ? { address: origin, mirror: await mirror.state() } : undefined, released() >= 5 ? await describeLife() : undefined) } };
     // A page of another site cannot send this header without this server's permission.
     if (request.headers['x-life'] !== '1') return { status: 403, body: { error: 'Pedido recusado.' } };
     if (request.method === 'POST' && what === 'fases' && id === '2') {
-      if (released() < 2) throw new CopyError('Esta fase ainda não foi liberada.');
+      if (released() < 2) throw new CopyError(notReleased);
       if (reading.accounts().some(account => !account.connected)) throw new CopyError('Conecte primeiro as contas do Google.');
       void reading.run();
       return { body: { ok: true } };
     }
     if (request.method === 'POST' && what === 'fases' && id === '3') {
-      if (released() < 3) throw new CopyError('Esta fase ainda não foi liberada.');
+      if (released() < 3) throw new CopyError(notReleased);
       const { allowed, done } = writing.state();
       if (!allowed) throw new CopyError('Autorize primeiro a agenda de teste no Google.');
       if (done !== undefined) throw new CopyError('O teste está rodando. Espere ele terminar.');
@@ -106,12 +127,12 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       return { body: { ok: true } };
     }
     if (request.method === 'POST' && what === 'espelho') {
-      if (released() < 4) throw new CopyError('Esta fase ainda não foi liberada.');
+      if (released() < 4) throw new CopyError(notReleased);
       if (!id) {
         const batch = await readJson() as MirrorBatch;
         const { taken, ...found } = await mirror.receive(batch);
         if (taken && batch.changes.length) { if (batch.last) { reading.phoneChanged(batch.changes, many); many = false; } else many = true; }
-        return { body: found };
+        return { body: released() >= 5 ? { ...found, exchange: true } : found };
       }
       if (id === 'conferir') return { body: await mirror.compare(await readJson() as MirrorRange) };
       if (id === 'conferido') {
@@ -121,12 +142,37 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       }
     }
     if (request.method === 'POST' && what === 'fases' && id === '4') {
-      if (released() < 4) throw new CopyError('Esta fase ainda não foi liberada.');
+      if (released() < 4) throw new CopyError(notReleased);
       mirror.askToCompare();
       return { body: { ok: true } };
     }
+    const kept = released() >= 5;
+    if (request.method === 'POST' && what === 'fases' && id === '5') {
+      if (!kept) throw new CopyError(notReleased);
+      const { action: asked } = await readJson() as { action?: string };
+      if (asked === lifeActions.compare) await life.askToCompare();
+      else if (asked === lifeActions.release) await life.release();
+      else throw new CopyError('Pedido inválido.');
+      return { body: { ok: true } };
+    }
+    if (request.method === 'POST' && (what === 'troca' || what === 'vida' && id)) {
+      if (!kept) throw new CopyError(notReleased);
+      if (what === 'vida') return { body: { result: await life.run(id, await readJson() as ActionRequest) } };
+      if (!id) return { body: await life.exchange(await readJson(MAX_EXCHANGE) as ExchangeRequest) };
+      if (id === 'conferir') return { body: await life.compare(await readJson() as ExchangeRange) };
+      if (id === 'conferido') {
+        const { line, rows } = await readJson() as { line: string; rows: number };
+        await life.compared(line, rows);
+        return { body: { ok: true } };
+      }
+      if (id === 'devolver') {
+        await life.giveBack((await readJson() as { parts: string[] }).parts);
+        return { body: { ok: true } };
+      }
+    }
     if (what === 'vida' && !id) {
-      const found = request.method === 'GET' ? await view.state() : request.method === 'POST' ? await view.ask(await readJson() as ViewQuestion) : undefined;
+      const from = kept && await life.whole() ? life : view;
+      const found = request.method === 'GET' ? await from.state() : request.method === 'POST' ? await from.ask(await readJson() as ViewQuestion) : undefined;
       if (!found) throw new CopyError('Ainda não há o que mostrar. No celular, abra “Life no servidor” e faça a cópia.');
       return { body: found };
     }
@@ -183,7 +229,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
     answer(request, url).then(result => 'bytes' in result
       ? response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).end(result.bytes)
-      : send(result.status ?? 200, result.body, url.pathname === '/api/vida'), error => {
+      : send(result.status ?? 200, result.body, /^\/api\/(vida|troca)/.test(url.pathname)), error => {
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
       send(500, { error: 'O servidor do Life falhou. Nada foi mudado no celular.' });
