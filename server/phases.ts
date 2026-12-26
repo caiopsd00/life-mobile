@@ -73,8 +73,10 @@ function writingPhase({ email, allowed, done, problem, last, agenda }: WritingTe
     note: [problem, result, !allowed && (!last || agenda) && `Falta autorizar no Google a conta ${email}. Essa permissão só alcança a agenda de teste.`].filter(Boolean).join(' ') || undefined };
 }
 
-function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }): Pick<Phase, 'state' | 'note' | 'actions'> {
+/** `over`: the next step was released, and the phone tells the server everything there. */
+function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }, over: boolean): Pick<Phase, 'state' | 'note' | 'actions'> {
   const open = `No computador, com o Tailscale ligado, abra ${address}`;
+  if (over) return { state: 'done', note: open, actions: [] };
   if (!mirror) return { state: 'ready', note: `${open}\nO celular ainda está mandando tudo pela primeira vez. Deixe o Life aberto por um instante.`, actions: [] };
   const { at, check } = mirror;
   const compared = !check ? 'Falta a primeira conferência, que roda sozinha com o Life aberto.'
@@ -112,7 +114,7 @@ export function describePhases(released: number, copies: SavedCopy[], reading?: 
     if (id === 1) return { id, title, text, state: !last ? 'ready' : released > 1 ? 'done' : 'checking',
       note: last && `${copyNote(last)}${released > 1 ? '' : ' Agora o Claude confere antes de liberar a próxima fase.'}`,
       actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }, ...(last ? [{ kind: 'restore' as const, label: 'Restaurar uma cópia' }] : [])] };
-    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : id === 4 && web ? webPhase(web) : id === 5 && life ? lifePhase(life, googleUrl) : undefined;
+    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : id === 4 && web ? webPhase(web, released > 4) : id === 5 && life ? lifePhase(life, googleUrl) : undefined;
     if (phase) return { id, title, text, ...phase, ...(released > id && phase.state === 'checking' ? { state: 'done' as const } : {}) };
     return { id, title, text, state: 'locked', actions: [],
       note: id <= released ? 'A fase anterior foi conferida. Esta ainda está sendo preparada.' : `Libera depois que a fase ${id - 1} for conferida.` };

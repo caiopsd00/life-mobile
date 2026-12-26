@@ -74,6 +74,10 @@ it('a quinta fase conta quem já deu permissão, e segura a primeira agenda até
   // With something there already, a difference that was found does not hold the next ones.
   expect(step({ check: check(2), keeps: true, authorized: [] })).toMatchObject({ passing: { accounts: [] }, actions: [{ kind: 'agendas' }, { kind: 'open' }, { kind: 'server' }] });
   expect(step({ check: check(0), authorized: [] }).passing).toBeUndefined();
+  // The phone no longer tells the step before how it is.
+  const before = (released: number) => describePhases(released, [], undefined, '', undefined, { address: 'https://life.teste' })[3];
+  expect(before(4).note).toContain('pela primeira vez');
+  expect(before(5)).toMatchObject({ state: 'done', note: 'No computador, com o Tailscale ligado, abra https://life.teste', actions: [] });
   // Not released, nothing of it is told.
   expect(describePhases(4, [])).toHaveLength(4);
   expect(JSON.stringify(describePhases(4, []))).not.toContain('passing');
