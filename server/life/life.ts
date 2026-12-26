@@ -127,6 +127,8 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     return result;
   }
 
+  const keepsLife = async () => (await db.agendasKeptHere())(lifePart);
+
   async function state(): Promise<ViewState | undefined> {
     used = now();
     if (!kept.line || !kept.at) return;
@@ -135,7 +137,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     const problem = network.braked() ? 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda e libere no celular, em “Life no servidor”.' : accounts.find(account => account.problem)?.problem;
     const seen = digest(JSON.stringify([await answerRead({ read: 'overview' }), kept.phone, await lastChangeIn(alsoShown)]));
     return { version: `servidor:${seen}`, phone: { at: kept.at, live: true }, device: kept.phone, ...(accounts.length ? { google: { at: reads.length ? Math.min(...reads) : undefined, problem: problem ?? undefined } } : {}),
-      editable: (await db.agendasKeptHere())(lifePart) };
+      editable: await keepsLife() };
   }
 
   return {
@@ -164,7 +166,8 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       // Not while something of it is halfway between here and Google.
       if ('giveBack' in question) return queue(() => returnToPhone(question.giveBack));
       if ('copyFor' in question) {
-        if (!kept.line || !kept.phone) throw new Refused('O servidor ainda não tem o Life inteiro. Continue com o que está neste celular.');
+        // Keeping nothing, as after losing its database, it has no more than the phone that asks.
+        if (!kept.line || !kept.phone || !await keepsLife()) throw new Refused('O servidor ainda não tem o Life inteiro. Continue com o que está neste celular.');
         const path = join(folder, 'para-o-celular.db');
         await copyDatabaseTo(own, path);
         return { path, phone: kept.phone } satisfies LifeCopy;

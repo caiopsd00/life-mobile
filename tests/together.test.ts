@@ -316,6 +316,7 @@ it('um celular novo começa do Life que está no servidor, com as conversas, e o
   mkdirSync(join(phone.folder, 'assistant-attachments'));
   writeFileSync(join(phone.folder, 'assistant-attachments', 'a1.txt'), 'anexo');
   await app.backup.sendBackup(address, () => undefined);
+  await expect(call('POST', 'troca/copia')).rejects.toThrow('ainda não tem o Life inteiro');
   await app.exchange.passParts([family]);
   await app.follow.sendToServer();
   // The computer goes on without that phone.
