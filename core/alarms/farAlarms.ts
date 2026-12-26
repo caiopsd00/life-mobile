@@ -8,11 +8,18 @@ import type { AlarmSpot, PhoneAlarms } from './phoneAlarms';
 type Told = MirrorPhone['alarms'];
 const nothing: Told = { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [] };
 
+/** What is known of the agenda besides the alarms. */
+type Agenda = {
+  /** Whether the agenda, as it is now, still has a ring that waits, for what the next plan of the phone lets go of. */
+  keeps?: (ring: Snooze) => boolean;
+  /** Whether that plan, by the number of its order, is the one that follows the change that took the series of this alarm to other days. */
+  wentAway?: (source: string, plan: number) => boolean;
+};
 /**
- * How the alarms are once the phone carries these orders out. `keeps`: whether the agenda, as it is now, still has a ring that
- * waits, for what the next plan of the phone lets go of.
+ * How the alarms are once the phone carries these orders out. The phone can tell how they are before it tells what it carried out:
+ * an order that is already in what it told changes nothing.
  */
-export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snooze) => boolean = () => true): Told {
+export function afterOrders(told: Told, orders: AlarmOrder[], { keeps = () => true, wentAway = () => false }: Agenda = {}): Told {
   let { heldRings: held, dispensed, dismissals } = told;
   /** The rings these same orders turned off, for the ones that come back. */
   const off = new Map<string, Snooze>();
@@ -20,6 +27,7 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
     case 'dismissAlarm': {
       const [source, at] = order.args;
       const ring = held.find(isAt(source, at));
+      if (!ring && dismissals.some(item => isAt(source, at)(item) && item.dismissedAt >= asked)) break;
       if (ring) off.set(`${source}@${at}`, ring);
       held = held.filter(item => !isAt(source, at)(item));
       dismissals = [{ source, at, original: ring?.original ?? at, dismissedAt: asked, how: ring && ring.postponedFrom === undefined ? 'snooze' : 'upcoming' }, ...dismissals];
@@ -34,16 +42,16 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
       const from = record?.original ?? own;
       const ring = off.get(`${source}@${at}`) ?? (record?.how === 'snooze' ? { source, at, original: record.original }
         : from !== undefined && from !== at ? { source, at, original: from, postponedFrom: from } : undefined);
-      if (ring) held = [...held, ring];
+      if (ring && !held.some(isAt(source, at))) held = [...held, ring];
       const away = ring?.postponedFrom;
       if (away && away > Date.now() && !dispensed.some(isAt(source, away))) dispensed = [...dispensed, { source, at: away }];
       break;
     }
     case 'moveAlarm': {
-      const [source, at, to] = order.args;
+      const [source, at, to, apart] = order.args;
       const ring = held.find(isAt(source, at));
-      // Moved or turned off before, it is not at its own time to be taken anywhere.
-      if (!ring && dispensed.some(isAt(source, at))) break;
+      // Moved or turned off before, it is not there to be taken anywhere.
+      if (!ring && (apart || dispensed.some(isAt(source, at)))) break;
       const back = ring?.postponedFrom === to;
       held = held.filter(item => item !== ring);
       if (!back) held = [...held, { ...ring ?? { source, original: at, postponedFrom: at }, at: to }];
@@ -54,7 +62,7 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
     case 'ringAgain': {
       const [job, at] = order.args;
       const { source, at: own } = JSON.parse(job) as AlertJob;
-      held = [...held, { source, at, original: own, postponedFrom: own, again: true }];
+      if (!held.some(ring => ring.source === source && ring.again)) held = [...held, { source, at, original: own, postponedFrom: own, again: true }];
       break;
     }
     case 'cancelSnooze': {
@@ -70,7 +78,10 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
       if (!held.some(ring => ring.source === source && ring.original > asked)) dispensed = dispensed.filter(item => item.source !== source);
       break;
     }
-    case 'dispenseAgain': { const [source, at] = order.args; if (keeps({ source, at, original: at })) dispensed = [...dispensed, { source, at }]; }
+    case 'dispenseAgain': { const [source, at] = order.args; if (!dispensed.some(isAt(source, at)) && keeps({ source, at, original: at })) dispensed = [...dispensed, { source, at }]; break; }
+    case 'plan':
+      held = held.filter(({ source }) => !wentAway(source, order.id));
+      dispensed = dispensed.filter(({ source }) => !wentAway(source, order.id));
   }
   // The plan lets go of what the agenda no longer has, and a ring moved from its own time is no longer away from it.
   const gone = orders.some(({ name }) => name === 'plan' || name === 'expect') ? held.filter(ring => !keeps(ring)) : [];
@@ -81,11 +92,11 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
 const isAt = (source: string, at: number) => (ring: AlarmSpot) => ring.source === source && ring.at === at;
 
 /** What the screens do with the alarms, from another device. Each step answers as Android would with what it last told. */
-export function farAlarms({ told, waiting, order, keeps }: {
-  told: () => Told | undefined; waiting: () => AlarmOrder[]; keeps?: (ring: Snooze) => boolean;
+export function farAlarms({ told, waiting, order, ...agenda }: Agenda & {
+  told: () => Told | undefined; waiting: () => AlarmOrder[];
   order: <Name extends AlarmOrderName>(name: Name, args: AlarmOrders[Name]) => Promise<unknown>;
 }) {
-  const now = () => afterOrders(told() ?? nothing, waiting(), keeps);
+  const now = () => afterOrders(told() ?? nothing, waiting(), agenda);
   const ask = async <Name extends AlarmOrderName>(possible: boolean, name: Name, args: AlarmOrders[Name]) => { if (possible) await order(name, args); return possible; };
   const ahead = (...times: number[]) => times.every(at => at > Date.now());
   /** The own times of the moved rings turned off here: the phone can hear of it all at once, and then it never had them so. */
@@ -102,7 +113,7 @@ export function farAlarms({ told, waiting, order, keeps }: {
       const own = record ? record.how === 'upcoming' && record.original !== at ? record.original : undefined : moved.get(`${source}@${at}`);
       return ask(true, 'undoDismissal', own && ahead(own) ? [source, at, own] : [source, at]);
     },
-    moveAlarm: (source, at, to) => ask(ahead(at, to) && at !== to, 'moveAlarm', [source, at, to]),
+    moveAlarm: (source, at, to) => ask(ahead(at, to) && at !== to, 'moveAlarm', now().heldRings.some(isAt(source, at)) ? [source, at, to, true] : [source, at, to]),
     ringAgain: (job, at) => ask(ahead(at) && !now().heldRings.some(ring => ring.source === (JSON.parse(job) as AlertJob).source), 'ringAgain', [job, at]),
     cancelSnooze: source => {
       const times = now().snoozes.flatMap(ring => ring.source === source ? ring.at : []);

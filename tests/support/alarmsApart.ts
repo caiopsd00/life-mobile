@@ -68,8 +68,11 @@ export function computerOf(sides: TwoSides) {
     async deliver() {
       await sides.talk();
       await sides.phone.alarms.configureAlerts();
-      await sides.talk();
       told = holdsNow();
+      // The phone may tell how its alarms are before it tells what it carried out: nothing is shown as done twice.
+      const [replayed, real] = [sides.server.device.alarms!, android.native].map(native => ({ ...holds(native, screen), dismissals: [] }));
+      expect(replayed, `de novo: ${JSON.stringify(waiting)}`).toEqual(real);
+      await sides.talk();
       waiting = await sides.server.storage.loadAlarmOrders(true);
     },
     /** The phone only tells how its alarms are, as after a ring. */

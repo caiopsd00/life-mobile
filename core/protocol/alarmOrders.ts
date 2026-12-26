@@ -8,7 +8,8 @@ export type AlarmOrders = {
   dismissAlarm: [source: string, at: number];
   /** `own`: the alarm's own time, of a ring that had been moved from it. */
   undoDismissal: [source: string, at: number, own?: number];
-  moveAlarm: [source: string, at: number, to: number];
+  /** `apart`: it had already been snoozed or moved, and was not at the alarm's own time. */
+  moveAlarm: [source: string, at: number, to: number, apart?: boolean];
   ringAgain: [job: string, at: number];
   dispenseAgain: [source: string, at: number];
   /** `at`: when the snooze would ring. Past it, the alarm may be in another snooze, which the computer knows nothing of. */
