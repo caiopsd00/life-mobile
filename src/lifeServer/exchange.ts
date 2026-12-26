@@ -7,9 +7,11 @@ import { mirrorTables } from '../../core/protocol/mirrorFormat';
 import type { LifeServer } from '../../core/protocol/serverActions';
 import { fromWire, toWire } from '../../core/protocol/wire';
 import { serialQueue } from '../../core/shared/serialQueue';
-import type { PartSide } from '../../core/protocol/exchangeFormat';
+import { lifePart, type PartSide } from '../../core/protocol/exchangeFormat';
 import { passToServer, readExchange, readSeen, takeAnswer, takeBack } from '../../core/storage/exchangePhone';
+import { agendasKeptHere } from '../../core/storage';
 import { compareAll } from './compare';
+import { cameIn, forgetServer, heldMark, planning, talked, unplanned } from './androidKnows';
 import { largest, rowsAtOnce } from './mirror';
 import { phoneNow } from './phoneNow';
 import { compareParts, finishComparingParts, giveBack, runAction, sendExchange, serverAddress, Unreachable } from './serverApi';
@@ -40,7 +42,7 @@ export const lifeApart = () => apart;
 /** The one that goes on is this phone, also without the server: gives how many changes of the server may not have reached Google. */
 export function stayWithPhone() {
   waiting?.abort();
-  return queue(() => inTurn(() => takeBack(apart)));
+  return queue(() => inTurn(async () => { const lost = await takeBack(apart); forgetServer(); return lost; }));
 }
 
 const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em “Life no servidor”, escolha com qual continuar.';
@@ -51,8 +53,9 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
   try {
     for (let refused = 0; ;) {
       // Taking back a change of a series has to find it still here.
-      const held = keepsBack();
-      const request = await readExchange(cursor, limit, held);
+      const back = keepsBack();
+      const request = await readExchange(cursor, limit, back);
+      const held = heldMark();
       const phone = request.last ? await phoneNow() : undefined;
       const now = JSON.stringify(phone);
       if (phone && now !== toldPhone) request.phone = phone;
@@ -60,29 +63,34 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
       const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
       apart = answer.apart ? answer.sides : undefined;
-      if (apart) throw new Error(apartError);
+      if (apart) { forgetServer(); throw new Error(apartError); }
       const { left, changed } = await takeAnswer(answer);
-      news ||= changed;
+      if (changed) { news = true; cameIn(); }
       if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
       cursor = answer.cursor;
       if (answer.cursor !== request.to || !request.last) continue;
       if (phone) toldPhone = now;
-      if (held && left || !left && !answer.more) return { check: answer.check };
+      if (!left && !answer.more) {
+        if ((await agendasKeptHere())(lifePart)) forgetServer(); else talked({ address, line: answer.line, cursor: answer.upto, held });
+      }
+      if (back && left || !left && !answer.more) return { check: answer.check };
     }
   // Only once, and with all that came: the screens and the alarms read everything again.
   } finally { if (news) for (const listener of listeners) listener(); }
 }
 
-/** Takes each side up to what the other has. `wait`: with nothing to tell, stays until the server has something, for up to this long. */
-export function talk(address: string, wait?: number): Promise<Talked> {
+/** Takes each side up to what the other has. `wait`: with nothing to tell, stays until the server has something, for up to this long. `limit`: gives up after it. */
+export function talk(address: string, wait?: number, limit?: number): Promise<Talked> {
   waiting?.abort();
   const stop = new AbortController();
+  const late = limit === undefined ? undefined : setTimeout(() => stop.abort(), limit);
   return inTurn(async () => {
+    if (stop.signal.aborted) return {};
     if (wait) waiting = stop;
     try { return await goThrough(address, wait, stop.signal); }
     // Another one took its place, and says the same.
     catch (error) { if (stop.signal.aborted) return {}; throw error; }
-    finally { if (waiting === stop) waiting = undefined; }
+    finally { clearTimeout(late); if (waiting === stop) waiting = undefined; }
   });
 }
 
@@ -116,6 +124,17 @@ export const lifeServer: LifeServer = {
     try { return await ask().catch(error => { if (error instanceof Unreachable) return ask(); throw error; }); }
     finally { await talk(address); }
   },
+  async catchUp(limit) {
+    let late: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if ((await agendasKeptHere())(lifePart)) { forgetServer(); return false; }
+      const address = await addressNow();
+      // The one before it may still wait for its own answer.
+      await Promise.race([talk(address, undefined, limit), new Promise(resolve => { late = setTimeout(resolve, limit); })]);
+    } catch { /* The plan goes with what is here. */ } finally { clearTimeout(late); }
+    return unplanned();
+  },
+  planning,
 };
 
 /** Leaves these parts with the server, once everything is there and nothing talks to Google. */

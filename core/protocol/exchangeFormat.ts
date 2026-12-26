@@ -49,5 +49,7 @@ export type ExchangeAnswer = {
   /** It is time to compare the two whole databases. */
   check?: boolean;
 };
+/** The server's database, and up to which of its changes something is new for what rings or notifies on the phone. */
+export type AlarmsMark = { line: string; mark: number };
 /** Some rows of the phone, compared while the server has what the phone had at `cursor` and the phone what the server had at `seen`. */
 export type ExchangeRange = MirrorRange & { seen: { line: string; cursor: number } };

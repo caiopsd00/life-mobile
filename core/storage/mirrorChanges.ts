@@ -1,6 +1,7 @@
 import type { Database } from './database';
 import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable, mirrorTables } from '../protocol/mirrorFormat';
 import { database, readBetweenWrites } from './connection';
+import type { AlarmsMark } from '../protocol/exchangeFormat';
 import { databaseVersion } from './migrations';
 
 export const lastChange = async (db: Database) => (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
@@ -8,6 +9,8 @@ export const lastChange = async (db: Database) => (await db.getFirstAsync<{ seq:
 export const lastChangeIn = async (tables: readonly MirrorTable[]) => (await (await database()).getFirstAsync<{ seq: number | null }>(
   'SELECT max(seq) AS seq FROM mirror_changes WHERE tbl IN (SELECT value FROM json_each(?))', JSON.stringify(tables)))?.seq ?? 0;
 export const lineOf = async (db: Database) => (await db.getFirstAsync<{ id: string }>('SELECT id FROM mirror_line'))!.id;
+/** Only what the alarms and the notifications are made from: Google is read all the time, and with nothing new in it the phone can sleep. */
+export const readAlarmsMark = async (): Promise<AlarmsMark> => ({ line: await lineOf(await database()), mark: await lastChangeIn(['entries', 'calendars', 'life_settings', 'alarm_orders']) });
 /** From now on this database is another one for the server, which asks for everything again. */
 export const startNewLine = 'UPDATE mirror_line SET id = lower(hex(randomblob(16)));';
 

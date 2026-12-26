@@ -156,6 +156,10 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       else throw new CopyError('Pedido inválido.');
       return { body: { ok: true } };
     }
+    if (request.method === 'GET' && what === 'troca' && id === 'marca') {
+      if (!kept) throw new CopyError(notReleased);
+      return { body: await life.mark() };
+    }
     if (request.method === 'POST' && (what === 'troca' || what === 'vida' && id)) {
       if (!kept) throw new CopyError(notReleased);
       if (what === 'vida') return { body: { result: await life.run(id, await readJson() as ActionRequest) } };

@@ -23,6 +23,10 @@ export type PhoneAlarms = {
   watchAirDomo: (address: string) => Promise<void>;
   /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
   checkAirDomo: () => void;
+  /** Asks the Life's server, along with the panel, if it has more for the alarms than `line` and `cursor`, and then for a renewal; an empty address stops it. `held`: the `heldMark` the server knows. */
+  followServer: (address: string, line: string, cursor: number, held: string) => Promise<void>;
+  /** Changes with what `heldRings`, `dispensed`, `dismissals` and `reactivated` tell, and not with time alone. */
+  heldMark: () => string;
   listAlarmSounds: () => Promise<AlarmTone[]>;
   /** Plays a sound once, for the user to choose; null plays the system's alarm sound. It replaces the one that plays. */
   playAlarmSound: (uri: string | null) => Promise<void>;

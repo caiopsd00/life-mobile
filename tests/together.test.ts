@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Entry } from '../core/model';
 import { type SharedTable, sharedTables } from '../core/protocol/mirrorFormat';
 import type { Phase } from '../core/protocol/phaseFormat';
+import type { AlarmsMark } from '../core/protocol/exchangeFormat';
 import type { ViewState } from '../core/protocol/viewFormat';
 import { fromWire, toWire } from '../core/protocol/wire';
 import { createLifeServer } from '../server/app';
@@ -16,6 +17,7 @@ import { copiesStore } from '../server/copies';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
 import { phoneMirror } from '../server/mirror';
+import { fakeAndroid } from './support/fakeAndroid';
 import { at, FakeGoogle } from './support/fakeGoogle';
 import { newPhone, phone } from './support/phoneHere';
 
@@ -152,6 +154,7 @@ it('a quinta fase só aparece liberada, e até passar uma agenda o servidor tem 
   expect((await call<{ phases: Phase[] }>('GET', 'fases')).phases).toHaveLength(4);
   await expect(call('POST', 'vida/saveEntry', { id: 'cedo', args: [] })).rejects.toThrow('ainda não foi liberada');
   await expect(call('POST', 'troca', {})).rejects.toThrow('ainda não foi liberada');
+  await expect(call('GET', 'troca/marca')).rejects.toThrow('ainda não foi liberada');
   expect(existsSync(central())).toBe(false);
 
   released = 5;
@@ -383,3 +386,108 @@ it('ficar com o que está no celular põe esse Life no servidor, que antes guard
   writeFileSync(join(folder, 'antes.db'), gunzipSync(readFileSync(join(central(), 'copias', kept[0]))));
   expect(rowsOf(join(folder, 'antes.db'))).toEqual(before);
 }, 60_000);
+
+/** Android wakes the Life with no screen, in a process that remembers nothing. */
+async function renew() {
+  await open();
+  const done = vi.fn();
+  phone.alarms.completeRenewal = done;
+  await (await import('../core/alarms/alarms')).renewAlerts({ request: 'acordou' });
+  expect(done).toHaveBeenCalledTimes(1);
+  return done.mock.calls[0][1] as boolean;
+}
+const readMark = () => call<AlarmsMark>('GET', 'troca/marca');
+/** Whether Android, asking the server, would ask for a renewal. */
+const wants = async () => {
+  const { line, mark } = await readMark();
+  return line !== phone.follows!.line || mark > phone.follows!.cursor || phone.alarms.heldMark!() !== phone.follows!.held;
+};
+
+it('com o Life fechado, o que muda no computador chega ao Android, volta contado, e sem novidade ninguém é acordado', async () => {
+  const app = await connected();
+  const android = fakeAndroid();
+  phone.alarms = { ...android.native };
+  const paths: string[] = [];
+  server.on('request', ({ url }) => { paths.push(url!); });
+  // Everything is still of the phone: no word to the server.
+  expect(await renew()).toBe(true);
+  expect(paths).toEqual([]);
+  expect(phone.follows).toMatchObject({ address: '' });
+
+  await app.exchange.passParts([family, me]);
+  expect(await renew()).toBe(true);
+  expect(phone.follows).toMatchObject({ address: 'https://life.teste:10443/' });
+  expect(await wants()).toBe(false);
+
+  // Google is read, with nothing new in it.
+  const before = await readMark();
+  await run('syncGoogleCalendars', []);
+  expect(await readMark()).toEqual(before);
+
+  const alarm = { ...app.model.freshEntry('acordar', null, '2035-03-05', 'alarm'), title: 'Acordar', startTime: '07:00' };
+  await run('saveEntry', [alarm]);
+  expect(await wants()).toBe(true);
+  expect(await renew()).toBe(true);
+  const ringing = (day: string) => android.ahead(Date.parse(`${day}T23:59:00Z`)).filter(line => line.startsWith('acordar'));
+  expect(ringing('2035-03-05')).toHaveLength(1);
+  expect(await wants()).toBe(false);
+
+  // Only an order for the alarms, with the agenda as it was; how it went is in the server when the renewal ends.
+  const [source, iso] = ringing('2035-03-05')[0].split(' ');
+  await run('orderAlarm', ['moveAlarm', [source, Date.parse(iso), Date.parse(iso) + 600_000]]);
+  expect(await wants()).toBe(true);
+  expect(await renew()).toBe(true);
+  expect(ringing('2035-03-05')).toEqual([expect.stringContaining(` de ${iso}`)]);
+  expect(await run('loadAlarmOrders', [true])).toEqual([]);
+  expect((await call<ViewState>('GET', 'vida')).device?.alarms.snoozes).toEqual([expect.objectContaining({ source, at: Date.parse(iso) + 600_000 })]);
+  // Two more, with nothing new, leave it all as it was: they do not call for a third.
+  for (let times = 0; times < 2; times++) { expect(await wants()).toBe(false); expect(await renew()).toBe(true); }
+  expect(await wants()).toBe(false);
+
+  // Turned off on the phone, the computer has to know.
+  await android.native.dismissAlarm(source, Date.parse(iso) + 600_000);
+  expect(await wants()).toBe(true);
+  expect(await renew()).toBe(true);
+  expect((await call<ViewState>('GET', 'vida')).device?.alarms.dismissals).toEqual([expect.objectContaining({ source })]);
+  expect(await wants()).toBe(false);
+
+  // A change that comes while the plan is on its way to Android goes in one more plan of the same renewal.
+  const { replacePlan } = android.native;
+  const saved = await app.find('Acordar');
+  phone.alarms.replacePlan = async (...plan) => {
+    const status = await replacePlan(...plan);
+    phone.alarms.replacePlan = replacePlan;
+    await run('saveEntry', [{ ...saved, startDay: '2035-03-06', endDay: '2035-03-06' }, saved]);
+    return status;
+  };
+  expect(await renew()).toBe(true);
+  expect(ringing('2035-03-06')).toEqual([expect.stringContaining('2035-03-06')]);
+  expect(await wants()).toBe(false);
+
+  // A plan Android refuses does not count, and the next question calls for it again.
+  await run('saveEntry', [{ ...app.model.freshEntry('outro', null, '2035-03-05', 'alarm'), title: 'Outro' }]);
+  phone.alarms.replacePlan = async () => { throw new Error('Permissão negada'); };
+  expect(await renew()).toBe(false);
+  expect(await wants()).toBe(true);
+  phone.alarms.replacePlan = replacePlan;
+
+  // Out of reach, or taking forever to answer, the plan goes with what is here.
+  const { port } = phone;
+  phone.port = 1;
+  expect(await renew()).toBe(true);
+  phone.port = await listen(silent);
+  const began = Date.now();
+  expect(await renew()).toBe(true);
+  expect(Date.now() - began).toBeLessThan(20_000);
+  silent.closeAllConnections();
+  silent.close();
+  phone.port = port;
+  expect(await wants()).toBe(true);
+
+  // Everything back on the phone, there is nothing left to ask.
+  const last = await open();
+  await last.exchange.takePartsBack(['life']);
+  await (await import('../core/alarms/alarms')).configureAlerts();
+  expect(phone.follows).toMatchObject({ address: '' });
+}, 90_000);
+const silent = createServer(() => undefined);

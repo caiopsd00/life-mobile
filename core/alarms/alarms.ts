@@ -47,7 +47,12 @@ export function configureAlerts(): Promise<AlarmStatus | null> {
   const native = device.alarms;
   if (!native) return Promise.resolve(null);
   if (native.askForPlan) return native.askForPlan().then(() => null);
-  const update = queue.then(() => carryOutOrders(native, () => sendPlan(native)));
+  const update = queue.then(async () => {
+    const planned = device.server?.planning();
+    const status = await carryOutOrders(native, () => sendPlan(native));
+    planned?.();
+    return status;
+  });
   queue = update.catch(() => null);
   return update;
 }
@@ -65,11 +70,21 @@ export async function loadAlarm(source: string) {
   return entry && alarm && { entry, alarm };
 }
 
+/** Android gives the whole renewal a minute, starting the app included. */
+const talkLimit = 8000;
+/** How many plans one renewal makes at most, if the server always has more. */
+const mostPlans = 3;
+/** Android asks for it with no screen: takes what the server has, sends the plan and tells the server how the alarms are now. */
 export async function renewAlerts({ request }: { request: string }) {
   let success = false;
   try {
-    success = (await configureAlerts()) !== null;
+    await device.server?.catchUp(talkLimit);
+    for (let plans = 0; plans < mostPlans; plans++) {
+      success = (await configureAlerts()) !== null;
+      if (!success || !await device.server?.catchUp(talkLimit)) break;
+    }
   } catch {
+    success = false;
     // JobScheduler retries a failed renewal. The current reserve remains on disk.
   } finally {
     device.alarms?.completeRenewal(request, success);

@@ -116,6 +116,7 @@ export function fakeAndroid() {
       handled.push({ id: job.id, source, at, dispensed: true });
       return true;
     },
+    heldMark: () => JSON.stringify([held().map(ringOf), handled.filter(item => item.dispensed), off.map(({ source, at, dismissedAt }) => [source, at, dismissedAt])]),
     quickAlarms: () => [], eventNotices: async () => [],
   } satisfies Partial<PhoneAlarms>;
 

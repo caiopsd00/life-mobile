@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import type { ExchangeAnswer, ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
+import type { AlarmsMark, ExchangeAnswer, ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
 import type { MirrorRangeAnswer } from '../core/protocol/mirrorFormat.ts';
 import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
@@ -37,6 +37,8 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     giveBack: (parts: string[]) => ask<void>({ giveBack: parts }, ACTION_LIMIT),
     /** A file with the whole database, for who asks to take it from there. */
     copy: () => ask<LifeCopy>({ copyFor: 'phone' }, ACTION_LIMIT),
+    /** For the phone to know, with the Life closed, whether it has to come. */
+    mark: () => ask<AlarmsMark>({ mark: true }),
     askToCompare: () => ask<void>({ askToCompare: true }),
     ask: (question: ViewQuestion) => ask<ViewAnswer>({ read: question }),
     /** Nothing until all of the phone's database arrived. */

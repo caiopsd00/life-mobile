@@ -60,7 +60,7 @@ export async function twoSides(google?: FakeGoogle, me = 'eu@exemplo.com') {
     const { sync, events } = sides.server;
     const does = { ...events, sendQueuedGoogleCreation: sync.sendQueuedGoogleCreation, stopGoogleCreation: sync.stopGoogleCreation }[action] as (...given: unknown[]) => Promise<unknown>;
     try { return fromWire(copy(toWire(await does(...fromWire(copy(toWire(args))) as unknown[])))) as T; } finally { await sides.talk(); }
-  } };
+  }, catchUp: async () => false, planning: () => () => undefined };
   const openPhone = (folder?: string) => openSide(folder, google && 'celular', live);
   const sides = {
     phone: await openPhone(), server, cursor: -1, held: false, offline: false,

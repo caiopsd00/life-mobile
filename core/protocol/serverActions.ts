@@ -2,4 +2,10 @@
 export type ServerAction = 'sendQueuedGoogleCreation' | 'removeGoogleEvent' | 'moveGoogleEventToAgenda' | 'createMeetForGoogleEvent' | 'stopGoogleCreation';
 
 /** The Life's server, as the phone asks it for something that cannot wait. What waits here goes first, and what came of it is here at the end. */
-export type LifeServer = { run<T>(action: ServerAction, ...args: unknown[]): Promise<T> };
+export type LifeServer = {
+  run<T>(action: ServerAction, ...args: unknown[]): Promise<T>;
+  /** Where the server keeps the Life, goes on with it for at most this long and never fails; tells whether something came that Android has no plan of yet. */
+  catchUp(limit: number): Promise<boolean>;
+  /** A plan of alerts begins to be made from what is here; what this gives is called once Android has it. */
+  planning(): () => void;
+};
