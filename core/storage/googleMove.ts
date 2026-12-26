@@ -6,6 +6,8 @@ import { database, writeTransaction } from './connection';
 import { deleteEntryRow, insertEntry, parseEntry, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { changedInSync, readGoogleEvent } from './googleEventRows';
+import { agendasKeptHere } from './keptHere';
+import { between } from './sides';
 
 export type GoogleMove = { entryId: string; sourceId: string; eventId: string; destination: string };
 
@@ -22,6 +24,8 @@ export async function planGoogleMove(entryId: string, calendarId: string): Promi
   if (entry.googlePush) throw new Error('Espere as alterações deste evento chegarem ao Google antes de mudar a agenda.');
   const target = await db.getFirstAsync<{ body: string }>('SELECT body FROM calendars WHERE id = ?', calendarId);
   const destination = target && (JSON.parse(target.body) as Calendar).googleSource;
+  const here = await agendasKeptHere();
+  if (destination && here(destination) !== here(entry.googleSource)) throw new Error(between);
   const from = (await googleWriteAccess(db, entry.googleSource!))?.email;
   const to = destination && (await googleWriteAccess(db, destination))?.email;
   if (!destination || !from || from !== to) throw new Error('Escolha uma agenda do Google que receba envios pela mesma conta desta agenda.');

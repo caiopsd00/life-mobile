@@ -1,5 +1,5 @@
 import type { Database } from './database';
-import type { Asked, ExchangeAnswer, ExchangeRequest, PartSide } from '../protocol/exchangeFormat';
+import { type Asked, type ExchangeAnswer, type ExchangeRequest, lifePart, type PartSide } from '../protocol/exchangeFormat';
 import { type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
@@ -44,13 +44,14 @@ async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () =>
 }
 
 const takeRows = ({ line, to, changes }: ExchangeRequest) => writeReceived(async db => {
-  const keeps = (await listSides(db)).some(({ side }) => side === 'server');
+  const keeps = (await listSides(db)).some(({ side, known }) => side === 'server' || !known);
   for (const [table, key, row] of changes) {
     // The server has its own accounts.
     if (table === 'google_accounts') continue;
     if (keeps && table !== 'display_settings') {
       const current = await readRow(db, table, key);
-      if (current && await keeperOf(db, table, current) === 'server' || row && await keeperOf(db, table, row) === 'server') continue;
+      // Also what was given back and the phone does not know yet: it tells all of it once it does.
+      if (current && await keeperOf(db, table, current, true) === 'server' || row && await keeperOf(db, table, row, true) === 'server') continue;
     }
     await putRow(db, table, key, row);
   }
@@ -142,8 +143,11 @@ export function answerExchange(request: ExchangeRequest, keep?: () => Promise<un
 /** This database is the server's from now on. */
 export const beServer = () => writeTransaction(db => db.runAsync("UPDATE this_side SET side = 'server', noting = 1"));
 
-/** Gives parts back to the phone: nothing here changes them any more, but for what the phone still asks without knowing. */
+/**
+ * Gives parts back to the phone: nothing here changes them any more, but for what the phone still asks without knowing. The Life's own
+ * part is the last to go back, as every agenda has its place in it.
+ */
 export const returnToPhone = (parts: string[]) => writeTransaction(async db => {
   const own = await listSides(db);
-  for (const { part, side, epoch } of own) if (side === 'server' && parts.includes(part)) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
+  for (const { part, side, epoch } of own) if (side === 'server' && (parts.includes(part) || parts.includes(lifePart))) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
 });

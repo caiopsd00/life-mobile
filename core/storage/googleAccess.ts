@@ -2,9 +2,9 @@ import type { Database } from './database';
 import { database } from './connection';
 import { parseReminders } from './googleEventRows';
 
-/** Who may write to each Google agenda: the account chosen for it, while it keeps the permission to send. */
+/** Who may write to each Google agenda: the account chosen for it, while it keeps the permission to send where the agenda is kept. */
 
-export const writeAccountJoin = 'JOIN google_accounts a ON a.email = g.write_email AND a.can_create = 1';
+export const writeAccountJoin = 'JOIN google_writers a ON a.source_id = g.id AND a.can_create = 1';
 
 /** A calendar joined to the Google account allowed to create events in it; bind the calendar id. */
 export const writableGoogleCalendar = `FROM calendars c JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')

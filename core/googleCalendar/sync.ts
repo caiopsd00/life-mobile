@@ -7,6 +7,7 @@ import { calendarAccessRank, calendarCanEdit } from './rights';
 import { createGoogleEvent, googleAgendaHas, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, patchGoogleEvent } from './api';
 import { confirmedOutOfOffice, isLifeCreation, isWorkspaceAccount } from './create';
 import { dropStrandedOccurrences } from './eventActions';
+import { onItsSide } from './itsSide';
 import { GoogleCalendarHttpError, googleRefused, googleUnavailable } from './http';
 import { forgetPeople } from './peopleSearch';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
@@ -88,15 +89,22 @@ export function connectGoogle(email?: string) {
   });
 }
 
+/** An account the server uses cannot leave from here: its agendas would go on changing there. */
+async function onlyUsedHere(email: string) {
+  if (await db.accountUsedThere(email)) throw new Error('O servidor cuida de agendas desta conta. Passe essas agendas de volta para o celular antes.');
+}
 export const disconnectGoogle = (email: string) => queue(async () => {
+  await onlyUsedHere(email);
   forgetPeople(email);
   await db.disconnectGoogleAccount(email);
 });
-export const stopGoogleCreation = (entryId: string) => queue(() => db.cancelGoogleCreation(entryId));
+export const stopGoogleCreation = (entryId: string) =>
+  onItsSide(entryId, () => queue(() => db.cancelGoogleCreation(entryId)), 'stopGoogleCreation', entryId);
 
 export function setGoogleCreationPermission(email: string, enable: boolean) {
   return queue(async () => {
     if (!enable) {
+      await onlyUsedHere(email);
       await db.setGoogleWritePermission(email, false);
       return { changed: true, accounts: (await db.listGoogleAccounts()).length, problems: 0 };
     }
@@ -116,6 +124,9 @@ type Source = Awaited<ReturnType<typeof db.listGoogleSources>>[number];
 /** What one sync has found out and done so far. */
 type SyncRun = {
   accounts: Account[];
+  /** Whether an agenda is of this side; `whole`, all of them are. */
+  here: Awaited<ReturnType<typeof db.agendasKeptHere>>;
+  whole: boolean;
   /** Each agenda as the last sync left it. */
   previous: Map<string, Source>;
   /** The accounts whose list of agendas arrived; the agendas of the others keep their offline copy. */
@@ -142,14 +153,27 @@ type SyncRun = {
  */
 const goneAfter = 60 * 60_000;
 
+/** Each side goes through the agendas it keeps; the phone also waits for what the server does with its own. */
+async function synchronize(granted?: Granted): Promise<GoogleSyncResult> {
+  const [here, all] = [await db.agendasKeptHere(), await db.listGoogleSources()];
+  const sources = all.filter(({ id }) => here(id));
+  const elsewhere = sources.length < all.length || !here();
+  const [own, theirs] = await Promise.all([
+    device.google && (sources.length || here()) ? synchronizeHere({ here, whole: !elsewhere }, sources, granted) : noResult,
+    elsewhere && device.server ? device.server.run<GoogleSyncResult>('sendQueuedGoogleCreation').catch(() => ({ ...noResult, problems: 1 })) : noResult,
+  ]);
+  const result = { changed: own.changed || theirs.changed, accounts: Math.max(own.accounts, theirs.accounts), problems: own.problems + theirs.problems };
+  if (result.accounts) for (const listener of listeners) listener(result.changed);
+  return result;
+}
+
 /** The authorizations just given on screen are used as they are, without asking Android again. */
-async function synchronize(granted: { read?: Credential; write?: Credential } = {}): Promise<GoogleSyncResult> {
-  if (!device.google) return noResult;
+type Granted = { read?: Credential; write?: Credential };
+async function synchronizeHere(kept: Pick<SyncRun, 'here' | 'whole'>, sources: Source[], granted: Granted = {}): Promise<GoogleSyncResult> {
   const accounts = await db.listGoogleAccounts();
   if (!accounts.length) return noResult;
-  const sources = await db.listGoogleSources();
   let colors: ReturnType<typeof listGoogleEventColors> | undefined;
-  const run: SyncRun = { accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), read: new Set(), readers: new Map(), writers: new Map(),
+  const run: SyncRun = { ...kept, accounts, previous: new Map(sources.map(source => [source.id, source])), checked: new Set(), read: new Set(), readers: new Map(), writers: new Map(),
     primaryAccounts: new Map(), problems: new Map(), unsent: new Map(), changed: false, moved: new Set(),
     colors: credential => colors ??= listGoogleEventColors(credential.accessToken).catch(() => ({})) };
 
@@ -188,12 +212,11 @@ async function synchronize(granted: { read?: Credential; write?: Credential } = 
   for (const { email } of accounts) {
     await db.noteGoogleSync(email, { read: !run.problems.has(email), problem: run.problems.get(email) ?? run.unsent.get(email) ?? null });
   }
-  for (const listener of listeners) listener(run.changed);
   return { changed: run.changed, accounts: accounts.length, problems: new Set([...run.problems.keys(), ...run.unsent.keys()]).size };
 }
 
 /** Lists an account's agendas and keeps, for each, the account with the most access to read it and the one that sends to it. */
-async function findAgendas({ previous, checked, readers, writers, primaryAccounts }: SyncRun, account: Account, credential: Credential) {
+async function findAgendas({ here, previous, checked, readers, writers, primaryAccounts }: SyncRun, account: Account, credential: Credential) {
   const { items } = await listGoogleCalendars(credential.accessToken);
   if (items.some(calendar => typeof calendar?.id !== 'string' || !calendar.id)) throw new Error('O Google não retornou a lista completa de agendas.');
   if (!items.some(calendar => calendarAccessRank(calendar.accessRole))) {
@@ -202,7 +225,7 @@ async function findAgendas({ previous, checked, readers, writers, primaryAccount
   checked.add(account.email);
   for (const calendar of items) {
     const rank = calendarAccessRank(calendar.accessRole);
-    if (!rank) continue;
+    if (!rank || !here(calendar.id)) continue;
     const access = { calendar, credential, rank };
     const known = previous.get(calendar.id);
     if (calendar.primary === true) primaryAccounts.set(calendar.id, credential.email);
@@ -227,7 +250,7 @@ function sendsBetter(access: Access, current: Access | undefined, inUse: string 
  */
 async function settleMoves(run: SyncRun) {
   const unsettled = new Set<string>();
-  for (const move of await db.listGoogleMoves()) {
+  for (const move of await db.listGoogleMoves()) if (run.here(move.sourceId)) {
     const access = run.readers.get(move.destination);
     try {
       // An agenda that no account has any more cannot have it either, once that is sure.
@@ -272,10 +295,11 @@ async function readAgenda(run: SyncRun, access: Access) {
 
 /**
  * Asks Google whether the decorations that left the Life were deleted there. Without an answer it is left for the next sync, and
- * also while an agenda they may have been taken to was not read: a wrong "deleted" would have the user take money out of the revenue.
+ * also while an agenda they may have been taken to was not read, or is of the other side: a wrong "deleted" would have the user take
+ * money out of the revenue.
  */
-async function confirmDecorationRemovals({ accounts, checked, read, readers }: SyncRun) {
-  if (checked.size < accounts.length || [...readers].some(([id, { rank }]) => calendarCanEdit(rank) && !read.has(id))) return;
+async function confirmDecorationRemovals({ whole, accounts, checked, read, readers }: SyncRun) {
+  if (!whole || checked.size < accounts.length || [...readers].some(([id, { rank }]) => calendarCanEdit(rank) && !read.has(id))) return;
   for (const { code, sourceId, eventId } of await db.listDecorationRemovals()) {
     const reader = readers.get(sourceId);
     if (!reader || !read.has(sourceId)) continue;

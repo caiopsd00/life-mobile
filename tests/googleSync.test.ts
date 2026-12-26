@@ -26,7 +26,7 @@ vi.mock('../core/storage', () => ({
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
   releaseLostOccurrences: async () => undefined, listDecorationRemovals: async () => [], listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
   refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
-  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
+  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing, agendasKeptHere: async () => () => true,
 }));
 vi.mock('../core/googleCalendar/api', async importOriginal => ({
   ...await importOriginal<typeof import('../core/googleCalendar/api')>(),

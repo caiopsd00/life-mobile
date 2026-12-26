@@ -27,6 +27,7 @@ export { seriesGoesFirst } from './seriesPoints';
 export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
+export { accountUsedThere, agendasKeptHere, recordKeptHere } from './keptHere';
 export { changeRecurringEvent, trackRecurringChange } from './recurringWrites';
 export { undoChanges, type RecordChange, type Undone } from './changeUndo';
 export { queueGoogleCreation, queueGoogleSeries } from './localSeries';

@@ -33,8 +33,10 @@ export async function planGoogleDeletion(entryId: string, action?: RecurringActi
   const series = action?.series ?? entry;
   const base = { sourceId: series.googleSource!, email: await deletingAccount(db, series.googleSource!), entryId };
   const child = !!action && action.original.id !== series.id;
-  if (!action || child && action.scope === 'this') return { ...base, eventId: entry.googleEventId!, scope: 'event' };
   const all = { ...base, eventId: series.googleEventId!, scope: 'all' as const, seriesId: series.id };
+  // A series asked for by its record alone goes with its days too.
+  if (!action && entry.icalSeries && !entry.icalParentId) return all;
+  if (!action || child && action.scope === 'this') return { ...base, eventId: entry.googleEventId!, scope: 'event' };
   if (action.scope === 'all') return all;
   const cut = child ? action.original.recurrenceId : action.occurrence && recurrencePointFor(action.occurrence);
   if (cut === undefined) throw new Error('Abra a ocorrência que você quer excluir.');

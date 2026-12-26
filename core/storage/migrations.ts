@@ -223,9 +223,18 @@ const migrations: Migration[] = [
       CREATE TABLE IF NOT EXISTS refused (id INTEGER PRIMARY KEY, text TEXT NOT NULL, rows TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS handed (at INTEGER NOT NULL, id TEXT NOT NULL, former TEXT);
       CREATE TABLE IF NOT EXISTS other_side (line TEXT PRIMARY KEY NOT NULL, cursor INTEGER NOT NULL, asked INTEGER NOT NULL, heard INTEGER NOT NULL, told TEXT);
-      CREATE VIEW IF NOT EXISTS google_writers AS SELECT g.id AS source_id, g.write_email AS email, 1 AS can_create FROM google_sources g WHERE g.write_email IS NOT NULL
-        AND CASE coalesce((SELECT side FROM sides WHERE part = g.id), (SELECT side FROM sides WHERE part = '*'), 'phone') WHEN 'server' THEN 1
-          ELSE (SELECT side FROM this_side) = 'phone' AND EXISTS (SELECT 1 FROM google_accounts a WHERE a.email = g.write_email AND a.can_create = 1) END;`);
+      CREATE VIEW IF NOT EXISTS google_writers AS SELECT k.id AS source_id, k.write_email AS email,
+          CASE k.side WHEN 'server' THEN 1 ELSE a.can_create AND (SELECT side FROM this_side) = 'phone' END AS can_create
+        FROM (SELECT id, write_email, coalesce((SELECT side FROM sides WHERE part = id), (SELECT side FROM sides WHERE part = '*'), 'phone') AS side
+          FROM google_sources WHERE write_email IS NOT NULL) k
+        LEFT JOIN google_accounts a ON a.email = k.write_email WHERE k.side = 'server' OR a.email IS NOT NULL;`);
+    // An event that went to another agenda, equal in all the rest, was noted only as gone from the one it left.
+    for (const [table, columns] of [['entries', ['id']], ['google_events', ['source_id', 'event_id']]] as const) {
+      const key = (row: string) => `json_array(${columns.map(column => `${row}${column}`).join(', ')})`;
+      const note = (row: string) => `DELETE FROM mirror_changes WHERE tbl = '${table}' AND key = ${key(row)}; INSERT INTO mirror_changes (tbl, key) VALUES ('${table}', ${key(row)});`;
+      await db.execAsync(`DROP TRIGGER IF EXISTS mirror_${table}_moved;
+        CREATE TRIGGER mirror_${table}_moved AFTER UPDATE OF ${columns.join(', ')} ON ${table} WHEN ${key('OLD.')} <> ${key('NEW.')} BEGIN ${note('OLD.')} ${note('NEW.')} END;`);
+    }
     await noteTouched(db);
   },
 ];

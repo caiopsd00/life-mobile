@@ -2,6 +2,7 @@ import type { PhoneAlarms } from './alarms/phoneAlarms';
 import type { AttachmentPart } from './assistant/chat';
 import type { Attachment } from './assistant/history';
 import type { GoogleAccounts } from './googleCalendar/access';
+import type { LifeServer } from './protocol/serverActions';
 import type { Database } from './storage/database';
 
 /** What the Life's rules need from where they run. The app, the server and the page on the computer each give their own. */
@@ -17,6 +18,8 @@ export type Device = {
   google: GoogleAccounts | null;
   /** What rings; null anywhere but on Android. */
   alarms: PhoneAlarms | null;
+  /** Only on the phone, once the server is what keeps some part of the Life. */
+  server?: LifeServer;
   readAttachment: (attachment: Attachment) => Promise<AttachmentPart>;
   /** The company whose account points to the work agenda by itself, chosen in the build. */
   workspace?: { domain?: string; label?: string };

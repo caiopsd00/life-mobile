@@ -15,17 +15,20 @@ export const sideOf = (part: string, side = 'side') =>
 
 const sourceIn = (body: string) => `coalesce(json_extract(${body}, '$.googleSource'), '${lifePart}')`;
 /** An agenda that went in this same change is still known; one nobody here knows is a new one of Google, still to come. */
-const agendaPart = (calendarId: string) => `CASE WHEN ${calendarId} IS NULL THEN '${lifePart}' ELSE coalesce((SELECT ${sourceIn('body')} FROM calendars WHERE id = ${calendarId}),
+export const entryPart = (calendarId: string) => `CASE WHEN ${calendarId} IS NULL THEN '${lifePart}' ELSE coalesce((SELECT ${sourceIn('body')} FROM calendars WHERE id = ${calendarId}),
   (SELECT ${sourceIn("json_extract(before, '$.body')")} FROM touched WHERE tbl = 'calendars' AND key = json_array(${calendarId}) AND before IS NOT NULL), '${restPart}') END`;
 const bySource = (row: string) => `json_extract(${row}, '$.source_id')`;
 const ofLife = () => `'${lifePart}'`;
-/** The part a row is of, from its JSON. What waits to create a record in Google is of the record's agenda. */
+/**
+ * The part a row is of, from its JSON. What the user chooses for an agenda, as its color, is of the Life even when Google has it; what
+ * waits to create a record in Google is of the record's agenda.
+ */
 const partOf: Record<SharedTable, (row: string) => string> = {
-  calendars: row => sourceIn(`json_extract(${row}, '$.body')`),
-  entries: row => agendaPart(`json_extract(${row}, '$.calendar_id')`),
+  calendars: ofLife,
+  entries: row => entryPart(`json_extract(${row}, '$.calendar_id')`),
   google_sources: row => `json_extract(${row}, '$.id')`,
   google_events: bySource, google_creations: bySource, decoration_removals: bySource,
-  google_outbox: row => `coalesce((SELECT ${agendaPart('calendar_id')} FROM (SELECT calendar_id FROM entries WHERE id = json_extract(${row}, '$.entry_id')
+  google_outbox: row => `coalesce((SELECT ${entryPart('calendar_id')} FROM (SELECT calendar_id FROM entries WHERE id = json_extract(${row}, '$.entry_id')
     UNION ALL SELECT json_extract(before, '$.calendar_id') FROM touched WHERE tbl = 'entries' AND before IS NOT NULL AND key = json_array(json_extract(${row}, '$.entry_id')) LIMIT 1)), '${restPart}')`,
   assistant_messages: ofLife, assistant_memory: ofLife, assistant_costs: ofLife, review_progress: ofLife,
 };
@@ -34,6 +37,8 @@ const partOf: Record<SharedTable, (row: string) => string> = {
 export async function noteTouched(db: Database) {
   for (const table of sharedTables) {
     const columns = await columnsOf(db, table);
+    // One of a later version, which notes it when it makes it.
+    if (!columns.length) continue;
     // Said this way, and not with OR IGNORE, because a statement that replaces rows would replace the note too.
     const note = (row: string, before: string) => `INSERT INTO touched SELECT '${table}', ${keyJson(table, row)}, ${before}
       WHERE NOT EXISTS (SELECT 1 FROM touched WHERE tbl = '${table}' AND key = ${keyJson(table, row)});`;
@@ -53,7 +58,7 @@ export async function keeperOf(db: Database, table: SharedTable, row: MirrorRow,
 }
 
 type Touched = { table: SharedTable; key: string; before: string | null; after: string | null; was: Side | null; now: Side | null };
-/** What really changed among the rows touched, and who keeps each one before and after. */
+/** The rows a change touched, even to write them as they were, and who keeps each one before and after. */
 async function readTouched(db: Database, asked: boolean): Promise<Touched[]> {
   const found: Touched[] = [];
   const keeper = (part: string) => sideOf(part, asked ? asPhoneKnows : 'side');
@@ -61,34 +66,46 @@ async function readTouched(db: Database, asked: boolean): Promise<Touched[]> {
     const same = mirrored[table].map((column, index) => `r.${column} = json_extract(t.key, '$[${index}]')`).join(' AND ');
     const side = (row: string) => `CASE WHEN ${row} IS NOT NULL THEN ${keeper(partOf[table](row))} END`;
     found.push(...await db.getAllAsync<Touched>(`SELECT '${table}' AS "table", key, before, after, ${side('before')} AS was, ${side('after')} AS now FROM (
-      SELECT t.key, t.before, (SELECT ${rowJson(await columnsOf(db, table), 'r.')} FROM ${table} r WHERE ${same}) AS after FROM touched t WHERE t.tbl = '${table}')
-      WHERE before IS NOT after`));
+      SELECT t.key, t.before, (SELECT ${rowJson(await columnsOf(db, table), 'r.')} FROM ${table} r WHERE ${same}) AS after FROM touched t WHERE t.tbl = '${table}')`));
   }
   return found;
 }
 
 /** Why a change is not made, in words for the user. */
 export class Refused extends Error {}
-const between = 'O compromisso iria de um lugar para outro: uma das agendas está no servidor e a outra ainda está no celular. Deixe as duas no mesmo lugar e tente de novo.';
+export const between = 'O compromisso iria de um lugar para outro: uma das agendas está no servidor e a outra ainda está no celular. Deixe as duas no mesmo lugar e tente de novo.';
 const phoneKeeps = 'Isto ainda é cuidado pelo celular. Mude por lá, ou passe para o servidor.';
 
-/** The end of a change, before it is saved. `asked`: the server makes it for the phone. */
+/**
+ * The end of a change, before it is saved. On the phone, what is of the server goes to it and the rest stays, as when several commitments
+ * are moved at once; only one commitment cannot be split between the two. `asked`: the server makes it for the phone.
+ */
 export async function settle(db: Database, asked = false) {
   const here = await db.getFirstAsync<{ side: Side; noting: number }>('SELECT side, noting FROM this_side');
   if (!here?.noting) return;
-  const touched = await readTouched(db, asked);
+  const every = await readTouched(db, asked);
   await db.runAsync('DELETE FROM touched');
-  const ofServer = touched.filter(({ was, now }) => was === 'server' || now === 'server');
+  const touched = every.filter(({ before, after }) => before !== after);
+  const inServer = ({ was, now }: Touched) => was === 'server' || now === 'server';
+  // What the server keeps is not for the phone to tell, even where nothing changed.
+  if (here.side === 'phone') for (const { table, key } of every.filter(inServer)) await db.runAsync('DELETE FROM mirror_changes WHERE tbl = ? AND key = ?', table, key);
+  const ofServer = touched.filter(inServer);
   const ofPhone = touched.some(({ was, now }) => was === 'phone' || now === 'phone');
   if (here.side === 'server') {
     if (ofPhone) throw new Refused(phoneKeeps);
     await saveHanded(db);
   } else if (ofServer.length) {
-    if (ofServer.some(({ was, now }) => was === 'phone' || now === 'phone')) throw new Refused(between);
-    for (const { table, key } of ofServer) await db.runAsync('DELETE FROM mirror_changes WHERE tbl = ? AND key = ?', table, key);
+    if (goesAcross(touched)) throw new Refused(between);
     await ask(db, ofServer.map(({ table, key, before, after }): AskedRow =>
       [table, JSON.parse(key) as MirrorKey, parsed(before), parsed(after)]));
   }
+}
+
+/** Whether a record would leave one of the two and appear in the other: neither could make that whole. */
+function goesAcross(touched: Touched[]) {
+  const records = touched.filter(({ table }) => table === 'entries');
+  const [gone, come] = [records.filter(({ now }) => !now), records.filter(({ was }) => !was)];
+  return touched.some(({ was, now }) => was && now && was !== now) || gone.some(({ was }) => come.some(({ now }) => now !== was));
 }
 
 const parsed = (row: string | null) => row === null ? null : JSON.parse(row) as MirrorRow;

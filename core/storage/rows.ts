@@ -8,7 +8,10 @@ export async function columnsOf(db: Database, table: MirrorTable) {
   let tables = known.get(db);
   if (!tables) known.set(db, tables = new Map());
   let columns = tables.get(table);
-  if (!columns) tables.set(table, columns = (await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map(({ name }) => name));
+  if (!columns) {
+    columns = (await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map(({ name }) => name);
+    if (columns.length) tables.set(table, columns);
+  }
   return columns;
 }
 

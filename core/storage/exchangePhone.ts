@@ -1,5 +1,5 @@
 import type { Database } from './database';
-import type { Asked, AskedRow, ExchangeAnswer, ExchangeRequest, Handed, PartSide, ServerAccount } from '../protocol/exchangeFormat';
+import { type Asked, type AskedRow, type ExchangeAnswer, type ExchangeRequest, type Handed, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
 import type { Entry } from '../model';
 import { database, readBetweenWrites, writeReceived, writeTransaction } from './connection';
 import { lastChange, nextBatch } from './mirrorChanges';
@@ -85,11 +85,16 @@ async function takeSides(db: Database, told: PartSide[]) {
   if (back) await tellAgain(db, 'phone');
 }
 
-/** Leaves parts with the server, which begins from what is here: only with everything already there. Gives whether it was so. */
+/**
+ * Leaves parts with the server, which begins from what is here: only with everything already there, and with no event whose move to
+ * another agenda Google has not confirmed. The Life's own part goes before any agenda, as every agenda has its place in it. Gives
+ * whether it was so.
+ */
 export const passToServer = (parts: string[], delivered: number) => writeTransaction(async db => {
-  if (await lastChange(db) !== delivered || await db.getFirstAsync('SELECT 1 FROM asked')) return false;
+  if (await lastChange(db) !== delivered || await db.getFirstAsync('SELECT 1 FROM asked')
+    || await db.getFirstAsync("SELECT 1 FROM entries WHERE json_extract(body, '$.googlePush.moving') IS NOT NULL")) return false;
   const own = new Map((await listSides(db)).map(item => [item.part, item]));
-  for (const part of parts) if (own.get(part)?.side !== 'server') await setSide(db, { part, side: 'server', epoch: (own.get(part)?.epoch ?? 0) + 1 }, false);
+  for (const part of new Set([lifePart, ...parts])) if (own.get(part)?.side !== 'server') await setSide(db, { part, side: 'server', epoch: (own.get(part)?.epoch ?? 0) + 1 }, false);
   return true;
 });
 

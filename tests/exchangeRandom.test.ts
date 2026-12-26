@@ -1,16 +1,11 @@
 import { expect, it } from 'vitest';
 import type { Entry } from '../core/model';
 import type { RecurringScope } from '../core/model/recurringEvents';
+import { chance } from './support/chance';
 import { type Lost, type Side, twoSides } from './support/twoSides';
 
 /** Whatever happens on the two sides, in any order and with any message lost, both end the same, and nothing is lost without a word. */
 
-/** The same numbers for the same seed, so that a case that fails can be seen again. */
-function chance(seed: number) {
-  let state = seed * 2654435761 >>> 0 || 1;
-  const next = () => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state / 4294967296; };
-  return { next, among: <T>(list: readonly T[]) => list[Math.floor(next() * list.length)], under: (share: number) => next() < share };
-}
 const dayOf = (number: number) => `2035-03-${String(number).padStart(2, '0')}`;
 const told = /cuidado pelo celular|O evento mudou|não existe mais|já existe|FOREIGN KEY|de um lugar para outro|mudou durante/;
 

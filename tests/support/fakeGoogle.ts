@@ -2,7 +2,9 @@ import ICAL from 'ical.js';
 import { DateTime } from 'luxon';
 import type { GoogleCalendar, GoogleDate, GoogleEvent } from '../../core/googleCalendar/types';
 
-type Sent = { method: string; path: string; query: Record<string, string>; body?: Record<string, unknown>; account?: string };
+type Sent = { method: string; path: string; query: Record<string, string>; body?: Record<string, unknown>; account?: string;
+  /** Who asked, when more than one does. */
+  by?: string };
 /** What happens to a request instead of the usual: no network, the answer lost on the way back, or Google's refusal. */
 type Outcome = 'offline' | 'lost' | { status: number; reason: string } | ((request: Sent) => unknown);
 type Stored = { info: GoogleCalendar & { accounts?: string[] }; events: Map<string, { event: GoogleEvent; seq: number; gone?: boolean }> };
@@ -18,6 +20,10 @@ function dayOf(series: GoogleEvent, { start, end }: { start: DateTime; end: Date
   const { recurrence: _recurrence, ...inherited } = series;
   const from = like(series.start!, start);
   return { ...inherited, id: `${series.id}_${stamp(start, !!from.date)}`, recurringEventId: series.id, originalStartTime: from, start: from, end: like(series.start!, end) };
+}
+function caller(init: RequestInit) {
+  const [, account, by] = (init.headers as Record<string, string> | undefined)?.Authorization?.split(':') ?? [];
+  return { account, by };
 }
 const refusal = (status: number, reason: string) => Response.json({ error: { errors: [{ reason }] } }, { status });
 
@@ -113,7 +119,7 @@ export class FakeGoogle {
   fetch = async (input: unknown, init: RequestInit = {}) => {
     const url = new URL(String(input));
     const request: Sent = { method: init.method ?? 'GET', path: decodeURIComponent(url.pathname.replace('/calendar/v3', '')), query: Object.fromEntries(url.searchParams),
-      body: init.body ? JSON.parse(String(init.body)) : undefined, account: (init.headers as Record<string, string> | undefined)?.Authorization?.split(':')[1] };
+      body: init.body ? JSON.parse(String(init.body)) : undefined, ...caller(init) };
     this.requests.push(request);
     const rule = this.rules.find(item => item.times > 0 && item.match(request));
     if (rule) rule.times--;

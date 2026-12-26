@@ -3,6 +3,7 @@ import type { CalendarImportResult, ImportedCalendar } from '../model/calendarIm
 import { calendarCanEdit } from '../googleCalendar/rights';
 import type { Calendar } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
+import { sideOf } from './sides';
 
 type CalendarRow = { body: string; writable: number | null; meetSupported: number | null; primaryEmail: string | null; writeEmail: string | null; readEmail: string | null; rank: number | null };
 /** `zone`: where the phone is, as the clock alarms follow it: a trip gives them other rings without a change in the agenda. */
@@ -16,9 +17,10 @@ export async function loadOverview(): Promise<Overview> {
   const db = await database();
   const revision = (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'agenda_entry_changes'"))?.seq ?? 0;
   const calendarRows = await db.getAllAsync<CalendarRow>(`SELECT c.body, a.can_create AS writable, g.meet_supported AS meetSupported,
-    g.primary_account_email AS primaryEmail, a.email AS writeEmail, r.email AS readEmail, g.rank AS rank FROM calendars c
+    g.primary_account_email AS primaryEmail, a.email AS writeEmail, coalesce(r.email, CASE ${sideOf('g.id')} WHEN 'server' THEN nullif(g.account_email, '') END) AS readEmail,
+    g.rank AS rank FROM calendars c
     LEFT JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
-    LEFT JOIN google_accounts a ON a.email = g.write_email
+    LEFT JOIN google_writers a ON a.source_id = g.id
     LEFT JOIN google_accounts r ON r.email = g.account_email
     ORDER BY coalesce(json_extract(c.body, '$.order'), 1e9), c.rowid`);
   // The same list goes out while nothing changed, so the screens that depend on it do not redo their work.

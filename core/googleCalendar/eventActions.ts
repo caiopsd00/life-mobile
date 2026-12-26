@@ -4,11 +4,12 @@ import * as db from '../storage';
 import { queue, writeCredential } from './access';
 import { addGoogleMeetConference, deleteGoogleEvent, googleAgendaHas, moveGoogleEvent, patchGoogleEvent } from './api';
 import { GoogleCalendarHttpError, googleRefused } from './http';
+import { onItsSide } from './itsSide';
 import type { GoogleEvent } from './types';
 
 /** What the user does to one Google event that cannot wait for the next sync: it happens in Google first, and then in the Life. */
 
-export const createMeetForGoogleEvent = (entryId: string, requestId: string) => queue(async () => {
+export const createMeetForGoogleEvent = (entryId: string, requestId: string) => onItsSide(entryId, () => queue(async () => {
   const target = await db.googleMeetTarget(entryId);
   if (!target) throw new Error('Sincronize o evento em uma agenda Google com permissão de escrita e suporte ao Meet.');
   const { accessToken } = await writeCredential(target.email);
@@ -24,13 +25,13 @@ export const createMeetForGoogleEvent = (entryId: string, requestId: string) => 
     }
     throw error;
   }
-});
+}), 'createMeetForGoogleEvent', entryId, requestId);
 
 /**
  * Deletes a Google event, or the chosen part of a series, in Google right away and then in the Life. Without a
  * connection nothing changes, so a deleted event never comes back with the next sync.
  */
-export const removeGoogleEvent = (entryId: string, action?: RecurringAction, notify = false) => queue(async () => {
+export const removeGoogleEvent = (entryId: string, action?: RecurringAction, notify = false) => onItsSide(entryId, () => queue(async () => {
   const plans = action?.scope === 'until' ? await db.planGoogleRangeDeletion(action) : [await db.planGoogleDeletion(entryId, action)];
   const { accessToken } = await writeCredential(plans[0].email);
   // Each occurrence finishes on its own: if one fails, the ones already deleted stay deleted in both places.
@@ -58,10 +59,10 @@ export const removeGoogleEvent = (entryId: string, action?: RecurringAction, not
       throw error;
     }
   }
-});
+}), 'removeGoogleEvent', entryId, action, notify);
 
 /** Moves a Google event, or a whole series, to another agenda of the same account, e-mailing the guests only if asked. */
-export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, notify = false) => queue(async () => {
+export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, notify = false) => onItsSide(entryId, () => queue(async () => {
   const plan = await db.planGoogleMove(entryId, calendarId);
   const { accessToken } = await writeCredential(plan.email);
   // Noted first: if there is no answer, or the app stops halfway, the next sync finds out where the event is.
@@ -80,7 +81,7 @@ export const moveGoogleEventToAgenda = (entryId: string, calendarId: string, not
     }
   }
   await db.finishGoogleMove(plan);
-});
+}), 'moveGoogleEventToAgenda', entryId, calendarId, notify);
 
 /**
  * After the Life shortens a series in Google, deletes the occurrences of it that had been changed on their own and
