@@ -33,7 +33,7 @@ export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRa
 /** A copy of the database in a file of its own, and what the phone keeps outside it. */
 export type LifeCopy = { path: string; phone: MirrorPhone };
 /** How it goes, for the step to say. */
-export type LifePhase = Pick<Kept, 'at' | 'check'> & { stopped: boolean; problems: string[]; /** The ones connected on the phone. */ accounts?: string[]; /** Why nothing of it can be told. */ broken?: string };
+export type LifePhase = Pick<Kept, 'at' | 'check'> & { /** Some part of the Life is already kept here. */ keeps: boolean; stopped: boolean; problems: string[]; /** The ones connected on the phone. */ accounts?: string[]; /** Why nothing of it can be told. */ broken?: string };
 
 const minute = 60_000;
 const CHECK_EVERY = 20 * 60 * minute;
@@ -172,7 +172,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       if ('state' in question) return state();
       // The phone asks it asleep, every few minutes: that is not someone using the Life.
       if ('mark' in question) return readAlarmsMark();
-      if ('phase' in question) return { accounts: kept.phone?.accounts, at: kept.line ? kept.at : undefined, check: kept.check, stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
+      if ('phase' in question) return { accounts: kept.phone?.accounts, at: kept.line ? kept.at : undefined, check: kept.check, keeps: await keepsLife(), stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
       if ('run' in question) return run(question.run, question);
       if ('compare' in question) {
         const { different, ...answer } = await compareWithPhone(question.compare, digest);

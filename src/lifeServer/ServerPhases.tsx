@@ -3,12 +3,19 @@ import { ActivityIndicator, Alert, AppState, Linking, ScrollView, View } from 'r
 import { readPanelAddress } from '../../core/airDomo/address';
 import { errorMessage } from '../../core/shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
+import { dismissRefused } from '../../core/storage/exchangePhone';
 import { sendBackup } from './backup';
+import { BetweenTwo, WithoutServer } from './BetweenTwo';
+import { ChooseAgendas } from './ChooseAgendas';
+import { onServerNews } from './exchange';
 import { RestoreCopy } from './RestoreCopy';
 import { sendToServer } from './follow';
-import type { Phase, PhaseAction, PhaseState } from '../../core/protocol/phaseFormat';
+import { type LifeParts, someThere } from './parts';
+import { readParts } from './passing';
+import { compareNow, type Phase, type PhaseAction, type PhaseState } from '../../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { readPhases, runPhase, serverAddress } from './serverApi';
+import { percent } from './texts';
 
 const looks: Record<PhaseState, { icon: IconName; label: string }> = {
   locked: { icon: 'lock-closed-outline', label: 'Bloqueada' },
@@ -28,12 +35,18 @@ export function ServerPhases() {
   const [error, setError] = useState<string>();
   const { busy, problem } = useSyncExternalStore(watchPhaseRun, currentPhaseRun);
   const [restoring, setRestoring] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  /** Read from this phone, also with the server out of reach. */
+  const [parts, setParts] = useState<LifeParts>();
   const idle = !busy;
   useEffect(() => { void readPanelAddress().then(panel => setAddress(serverAddress(panel))); }, []);
+  const readHere = useCallback(() => readParts().then(setParts, () => undefined), []);
+  useEffect(() => onServerNews(() => void readHere()), [readHere]);
   const refresh = useCallback(async () => {
+    void readHere();
     if (!address) return;
     try { setPhases(await readPhases(address)); setError(undefined); } catch (reason) { setError(errorMessage(reason, 'Não consegui ler as fases.')); }
-  }, [address]);
+  }, [address, readHere]);
   useEffect(() => {
     // Also once an action ends: it may be from before this screen was opened.
     void refresh();
@@ -45,26 +58,33 @@ export function ServerPhases() {
   const run = (phase: Phase, action: PhaseAction) => void runPhaseAction(phase.id, async say => {
     if (!address) return;
     try {
-      if (action.kind === 'copy') await sendBackup(address, done => say(done < 1 ? `Enviando ${Math.floor(done * 100)}%` : 'Conferindo no servidor…'));
+      if (action.kind === 'copy') await sendBackup(address, done => say(done < 1 ? `Enviando ${percent(done)}` : 'Conferindo no servidor…'));
       else if (action.kind === 'open' && action.url?.startsWith('https://')) await Linking.openURL(action.url);
       else if (action.kind === 'server') {
         await runPhase(address, phase.id, action.label);
         // The comparison of the two databases is the phone's to do.
-        if (phase.id === 4) { say('Conferindo com o servidor…'); await sendToServer(true); }
+        if (action.label === compareNow) { say('Conferindo com o servidor…'); await sendToServer(true); }
       }
       else throw new Error('Esta fase pede uma versão mais nova do Life.');
     } finally { await refresh(); }
   });
   const press = (phase: Phase, action: PhaseAction) => {
     if (action.kind === 'restore') setRestoring(true);
+    else if (action.kind === 'agendas') setChoosing(true);
     else if (action.confirm) Alert.alert(phase.title, action.confirm, [{ text: 'Cancelar', style: 'cancel' }, { text: action.label, onPress: () => run(phase, action) }]);
     else run(phase, action);
   };
 
-  if (address === '') return <View style={s.body}><Txt muted>Abra primeiro o painel do Air Domo neste celular e salve o endereço. O Life usa o mesmo servidor.</Txt></View>;
+  if (address === '') return <View style={s.body}>
+    <Txt muted>Abra primeiro o painel do Air Domo neste celular e salve o endereço. O Life usa o mesmo servidor.</Txt>
+    <ErrorLabel message={problem} />
+    {parts && someThere(parts.sides) && <WithoutServer />}
+  </View>;
+  const choosable = phases?.find(phase => phase.actions.some(({ kind }) => kind === 'agendas'));
   return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
-    <Txt muted>São quatro fases. A próxima só libera depois que os dados da anterior forem conferidos.</Txt>
+    <Txt muted>Uma fase por vez: a próxima só libera depois que os dados da anterior forem conferidos.</Txt>
     <ErrorLabel message={problem ?? error} />
+    {address && parts && <BetweenTwo address={address} parts={parts} answers={!error} dismiss={id => void dismissRefused([id]).then(readHere, () => undefined)} />}
     {!phases && (error ? <Button title="Tentar de novo" icon="refresh" onPress={() => void refresh()} /> : <ActivityIndicator color={t.accent} />)}
     {phases?.map(phase => {
       const look = looks[phase.state] ?? looks.locked;
@@ -77,10 +97,12 @@ export function ServerPhases() {
         <Txt muted={locked} size={14}>{phase.text}</Txt>
         {!!phase.note && <Txt muted size={13}>{phase.note}</Txt>}
         {busy?.phase === phase.id && <Txt bold size={13}>{busy.label}</Txt>}
-        {phase.actions.map(action => <Button key={action.label} title={action.label} busy={busy?.phase === phase.id}
+        {/* Without the same Life on both, there is nothing to choose yet. */}
+        {phase.actions.filter(({ kind }) => kind !== 'agendas' || !parts?.apart).map(action => <Button key={action.label} title={action.label} busy={busy?.phase === phase.id}
           variant={phase.state === 'ready' ? undefined : 'secondary'} onPress={() => press(phase, action)} />)}
       </View>;
     })}
     {restoring && address && <RestoreCopy address={address} close={() => { setRestoring(false); void refresh(); }} />}
+    {choosing && address && choosable && parts && !parts.apart && <ChooseAgendas address={address} phase={choosable.id} parts={parts} passing={choosable.passing} close={() => setChoosing(false)} />}
   </ScrollView>;
 }

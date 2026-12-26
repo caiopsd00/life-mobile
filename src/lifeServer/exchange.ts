@@ -47,7 +47,7 @@ export const lifeApart = () => apart;
 /** The one that goes on is this phone, also without the server: gives how many changes of the server may not have reached Google. */
 export function stayWithPhone() {
   waiting?.abort();
-  return queue(() => inTurn(async () => { const lost = await takeBack(apart); forgetServer(); return lost; }));
+  return queue(() => inTurn(async () => { const lost = await takeBack(apart); apart = undefined; forgetServer(); return lost; }));
 }
 
 const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em “Life no servidor”, escolha com qual continuar.';

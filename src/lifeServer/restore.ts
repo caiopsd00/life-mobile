@@ -8,6 +8,7 @@ import { attachmentsFolder, hashOf, restorableChoices, sendBackup } from './back
 import { copiedProfile, copyDatabase, type CopyManifest, type KeptCopy } from '../../core/protocol/copyFormat';
 import { checkAllHere, dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from './restored';
 import { copyOfServer, readCopy, readPiece } from './serverApi';
+import { percent } from './texts';
 
 /** Where each file of a copy goes on the phone; nothing for what stays only in the copy or is already here. */
 function destination({ name, bytes }: CopyManifest['files'][number]) {
@@ -43,8 +44,6 @@ async function bringChoicesBack(preferences: Record<string, string>, profile: { 
     await (value === undefined ? SecureStore.deleteItemAsync(key) : SecureStore.setItemAsync(key, value)).catch(() => undefined);
   }
 }
-
-const percent = (done: number) => `${Math.floor(done * 100)}%`;
 
 /**
  * Puts a copy the server keeps in the place of the Life. Until the last step nothing changes on the phone, and that step is whole or

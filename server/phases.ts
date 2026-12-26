@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { Phase } from '../core/protocol/phaseFormat.ts';
+import { compareNow, type Phase } from '../core/protocol/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
 import type { LifePhase } from './life/life.ts';
 import type { MirrorState } from './mirror.ts';
@@ -79,13 +79,13 @@ function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }
   const { at, check } = mirror;
   const compared = !check ? 'Falta a primeira conferência, que roda sozinha com o Life aberto.'
     : `Conferido em ${moment(check.at)}: ${check.different ? `${total(check.different, 'diferença', 'diferenças')} entre o celular e o servidor, já corrigidas. O Claude vê o motivo.` : `tudo igual em ${total(check.rows, 'registro', 'registros')}.`}`;
-  return { state: check?.different ? 'failed' : 'checking', note: `${open}\nCelular em dia em ${moment(at)}. ${compared}`, actions: [{ kind: 'server', label: 'Conferir agora' }] };
+  return { state: check?.different ? 'failed' : 'checking', note: `${open}\nCelular em dia em ${moment(at)}. ${compared}`, actions: [{ kind: 'server', label: compareNow }] };
 }
 
 /** What the buttons of the last step say. */
-export const lifeActions = { compare: 'Conferir agora', release: 'Continuar mandando' };
+export const lifeActions = { compare: compareNow, release: 'Continuar mandando' };
 
-function lifePhase({ authorized, missing, at, check, stopped, problems, broken }: LifePhase & { authorized: string[]; missing: string[] }, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
+function lifePhase({ authorized, missing, at, check, keeps, stopped, problems, broken }: LifePhase & { authorized: string[]; missing: string[] }, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions' | 'passing'> {
   if (broken) return { state: 'failed', note: broken, actions: [] };
   const permit = missing.length ? [{ kind: 'open' as const, label: 'Permitir mudanças no Google', url: googleUrl }] : [];
   if (stopped) {
@@ -96,8 +96,13 @@ function lifePhase({ authorized, missing, at, check, stopped, problems, broken }
   if (!at) return { state: 'ready', note: [waiting, 'O celular ainda está mandando tudo. Deixe o Life aberto por um instante.'].filter(Boolean).join(' '), actions: permit };
   const compared = !check ? 'Falta a primeira conferência, que roda sozinha com o Life aberto.' : `Conferido em ${moment(check.at)}: ${check.different
     ? `${total(check.different, 'diferença', 'diferenças')} entre o celular e o servidor, já corrigidas. O Claude vê o motivo.` : `tudo igual em ${total(check.rows, 'registro', 'registros')}.`}`;
-  return { state: problems.length || check?.different ? 'failed' : 'checking', note: [waiting, `Celular em dia em ${moment(at)}. ${compared}`, ...problems].filter(Boolean).join('\n'),
-    actions: [...(authorized.length ? [{ kind: 'agendas' as const, label: 'Escolher as agendas' }] : []), ...permit, { kind: 'server', label: lifeActions.compare }] };
+  // The first agenda goes over two databases known to be the same. From then on, each one goes with everything already there.
+  const wait = keeps || check && !check.different ? undefined : check ? `A última conferência achou diferenças. Toque em “${lifeActions.compare}” e espere dar tudo igual para passar a primeira agenda.`
+    : 'A primeira agenda só passa depois da primeira conferência, que roda sozinha com o Life aberto.';
+  // Without a permission that Google ended, what is here can still go back.
+  const choose = authorized.length > 0 || keeps;
+  return { ...(choose ? { passing: { accounts: authorized, ...(wait ? { wait } : {}) } } : {}), state: problems.length || check?.different ? 'failed' : 'checking', note: [waiting, `Celular em dia em ${moment(at)}. ${compared}`, ...problems].filter(Boolean).join('\n'),
+    actions: [...(choose ? [{ kind: 'agendas' as const, label: 'Escolher as agendas' }] : []), ...permit, { kind: 'server', label: lifeActions.compare }] };
 }
 
 export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest, web?: Parameters<typeof webPhase>[0], life?: Parameters<typeof lifePhase>[0]): Phase[] {

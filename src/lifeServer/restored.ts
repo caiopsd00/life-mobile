@@ -24,8 +24,8 @@ const openArriving = () => SQLite.openDatabaseAsync(arrivingName, { useNewConnec
 /** Whether this Life knows how to open a copy with this version of the database. */
 export const canRestore = (version: number) => version <= databaseVersion;
 
-/** How many changes of the Life as it is now still wait to go to Google. */
-export const countUnsent = async () => (await waitingRecords(await database())).length;
+/** How many changes of the Life as it is now this phone still has to send to Google. */
+export const countUnsent = async () => (await waitingRecords(await database(), 'phone')).length;
 
 const inServer = 'O servidor cuida de uma parte do Life. Em “Life no servidor”, traga tudo de volta para o celular e tente de novo. Nada foi mudado.';
 /** A copy only takes the place of a Life that is all of this phone: the server would go on from what it has. */
