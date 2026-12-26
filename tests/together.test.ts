@@ -99,7 +99,7 @@ async function open() {
   vi.stubGlobal('fetch', google.fetch);
   await import('../src/phone/device');
   const parts = { storage: await import('../core/storage'), model: await import('../core/model'), recurring: await import('../core/model/recurringEvents'), sync: await import('../core/googleCalendar/sync'), events: await import('../core/googleCalendar/eventActions'),
-    backup: await import('../src/lifeServer/backup'), restore: await import('../src/lifeServer/restore'), exchange: await import('../src/lifeServer/exchange'), follow: await import('../src/lifeServer/follow'), waiting: await import('../core/storage/exchangePhone') };
+    backup: await import('../src/lifeServer/backup'), restore: await import('../src/lifeServer/restore'), exchange: await import('../src/lifeServer/exchange'), follow: await import('../src/lifeServer/follow'), waiting: await import('../core/storage/exchangePhone'), passing: await import('../src/lifeServer/passing'), parts: await import('../src/lifeServer/parts') };
   const entries = async () => parts.storage.loadEntriesBetween('0001-01-01', '9999-12-31', (await parts.storage.loadOverview()).revision);
   return { ...parts, entries, titles: async () => (await entries()).map(({ title }) => title).sort(), find: async (title: string) => (await entries()).find(entry => entry.title === title)!,
     add: (title: string, more: Partial<Entry> = {}) => parts.storage.saveEntry({ ...parts.model.freshEntry(title, null, '2035-03-05', 'event'), title, ...more }),
@@ -610,3 +610,91 @@ it('com muita novidade e a conversa cortada no meio, os despertadores ficam como
   expect(await run('loadAlarmOrders', [true])).toEqual([]);
   expect(await wants()).toBe(false);
 }, 90_000);
+
+it('pela tela do celular, uma agenda só passa depois da conferência, com a permissão e a cópia guardada, e volta; sem o servidor, tudo volta assim mesmo', async () => {
+  const app = await connected();
+  // The screens ask at the address the panel gives.
+  const server = 'https://life.teste:10443/';
+  const said: string[] = [];
+  const say = (label: string) => { said.push(label); };
+  const pass = (part: string) => app.passing.passPart(server, part, say);
+  const places = async () => { const here = await app.passing.readParts(); return app.parts.describeParts(here).filter(row => row.there).map(({ name }) => name); };
+
+  writers = [];
+  await expect(pass(family)).rejects.toThrow('não pode receber agendas agora');
+  writers = [me];
+  expect(await step()).toMatchObject({ passing: { accounts: [me] }, actions: [{ kind: 'agendas' }, { label: 'Conferir agora' }] });
+  // The copy does not go through: nothing goes.
+  phone.damage = (path, body) => path.endsWith('/fim') ? new TextEncoder().encode('cortado') : body;
+  await expect(pass(family)).rejects.toThrow('Não consegui falar com o servidor');
+  expect(await places()).toEqual([]);
+  phone.damage = (_path, body) => body;
+
+  const kept = copies.list().length;
+  await pass(family);
+  expect(copies.list()).toHaveLength(kept + 1);
+  expect(said.at(-1)).toBe('Passando para o servidor…');
+  expect(await places()).toEqual(['Só do Life', 'Família']);
+  await expect(pass('*')).rejects.toThrow('Só depois de todas as outras');
+  await pass(me);
+  await pass('*');
+  expect(await places()).toEqual(['Só do Life', 'Pessoal', 'Família', 'Agendas novas']);
+  await app.passing.bringBack(me, say);
+  expect(await places()).toEqual(['Só do Life', 'Família', 'Agendas novas']);
+  expectSame();
+
+  // Changed on both sides while they did not talk: the computer's stays, and the phone tells it once.
+  const lunch = await app.find('Almoço');
+  await run('saveEntry', [{ ...lunch, title: 'Ceia' }, lunch]);
+  await app.storage.saveEntry({ ...lunch, title: 'Jantar' }, lunch);
+  await app.follow.sendToServer();
+  const { refused, servers } = await app.passing.readParts();
+  expect(refused).toEqual([{ id: expect.any(Number), text: expect.stringContaining('também mudou no computador') }]);
+  expect(servers).toMatchObject([{ email: me }]);
+  await app.waiting.dismissRefused(refused.map(({ id }) => id));
+  expect((await app.passing.readParts()).refused).toEqual([]);
+  await until(() => drawn(family)[0] === 'Ceia');
+  await until(async () => { await app.follow.sendToServer(); return !(await app.find('Ceia')).googlePush; });
+
+  // The server is gone, with something from here still on its way to it.
+  const { port } = phone;
+  phone.port = 1;
+  const supper = await app.find('Ceia');
+  await app.storage.saveEntry({ ...supper, title: 'Pizza' }, supper);
+  await app.follow.sendToServer();
+  expect((await app.passing.readParts()).asked).toBe(1);
+  await expect(app.passing.bringAllBack(say)).rejects.toThrow('Não consegui falar com o servidor');
+  who();
+  expect(await app.passing.keepThisPhone(false, say)).toBe(0);
+  expect(await places()).toEqual([]);
+  await until(() => drawn(family)[0] === 'Pizza');
+  expect(who()).toEqual([`celular PATCH ${family}`]);
+
+  // Back, it learns that it keeps nothing any more, and does nothing twice.
+  phone.port = port;
+  await app.follow.sendToServer();
+  expect(await call<ViewState>('GET', 'vida')).toMatchObject({ editable: false });
+  await app.sync.syncGoogleCalendars();
+  await app.follow.sendToServer();
+  expectSame();
+  expect(who()).toEqual([]);
+  expect(await app.titles()).toEqual(['Dentista', 'Pizza']);
+}, 90_000);
+
+it('num celular novo, ficar com o que está nele deixa o servidor com o mesmo, e a escolha some da tela', async () => {
+  let app = await connected();
+  await app.exchange.passParts([family]);
+  takePhone('celular-novo', 'outro');
+  app = await open();
+  await app.add('Só do novo');
+  await app.follow.sendToServer();
+  const here = await app.passing.readParts();
+  expect(app.parts.apartChoices(here)).toEqual({ bring: true, advised: 'bring' });
+  // Nothing passes while the choice is open.
+  await expect(app.passing.passPart('https://life.teste:10443/', 'life', () => undefined)).rejects.toThrow('versões diferentes do Life');
+  await app.passing.keepThisPhone(true, () => undefined);
+  expect((await app.passing.readParts()).apart).toBeUndefined();
+  expect(await app.titles()).toEqual(['Só do novo']);
+  expectSame();
+  expect(await call<ViewState>('GET', 'vida')).toMatchObject({ editable: false });
+}, 60_000);
