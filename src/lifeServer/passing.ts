@@ -2,11 +2,13 @@ import { syncGoogleCalendars } from '../../core/googleCalendar/sync';
 import { lifePart } from '../../core/protocol/exchangeFormat';
 import { listGoogleAccounts, loadOverview } from '../../core/storage';
 import { readWaiting } from '../../core/storage/exchangePhone';
+import { readPanelAddress } from '../../core/airDomo/address';
+import { exchangeAttachments } from './attachmentExchange';
 import { sendBackup } from './backup';
 import { freeServer, lifeApart, passParts, stayWithPhone, takePartsBack, talkProblem } from './exchange';
 import { sendToServer } from './follow';
 import { describeParts, type LifeParts } from './parts';
-import { checkLife, readPhases } from './serverApi';
+import { checkLife, readPhases, serverAddress } from './serverApi';
 import { percent } from './texts';
 
 /** What the screen “Life no servidor” does with the agendas, each thing one action of `runPhaseAction`. */
@@ -40,6 +42,10 @@ export async function passPart(address: string, part: string, say: (label: strin
 export async function bringBack(part: string, say: (label: string) => void) {
   say('Trazendo de volta…');
   await takePartsBack([part]);
+  if (part !== lifePart) return;
+  // From here on nobody else brings the photos of what was said on the computer.
+  const address = serverAddress(await readPanelAddress());
+  if (address) await exchangeAttachments(address);
 }
 export const bringAllBack = (say: (label: string) => void) => bringBack(lifePart, say);
 

@@ -119,12 +119,13 @@ async function openPhone() {
   await import('../src/phone/device');
   const [storage, sync, exchange, sending, limits, settings, lookups] = [await import('../core/storage'), await import('../core/googleCalendar/sync'), await import('../src/lifeServer/exchange'), await import('../src/lifeServer/attachmentExchange'),
     await import('../core/assistant/limits'), await import('../core/assistant/settings'), await import('../core/assistant/readPreference')];
+  const passing = await import('../src/lifeServer/passing');
   await storage.connectGoogleAccount(me);
   await storage.setGoogleWritePermission(me, true);
   await sync.syncGoogleCalendars();
   await life.connected();
   await exchange.passParts([me]);
-  return { storage, limits, settings, lookups, talk: () => exchange.talk(address), /** Its files and the ones of the server. */ files: () => sending.exchangeAttachments(address) };
+  return { storage, limits, settings, lookups, talk: () => exchange.talk(address), /** Its files and the ones of the server. */ files: () => sending.exchangeAttachments(address), passing };
 }
 /** The page, as the build puts it together. */
 async function openPage() {
@@ -350,4 +351,11 @@ it('as fotos vão e vêm entre os dois, vão ao modelo, e saem dos dois com a co
   clock += 31 * 24 * 60 * 60_000;
   await tidy();
   expect(files.list()).toEqual([]);
+
+  // With everything brought back, the photos of what was just said on the computer come along.
+  const last = photo(5);
+  await put(last.attachment.key, last.bytes);
+  await pc.say('E a última?', [last.attachment]);
+  await cell.passing.bringAllBack(() => undefined);
+  expect(readFileSync(onPhone(last.attachment.key))).toEqual(Buffer.from(last.bytes));
 });
