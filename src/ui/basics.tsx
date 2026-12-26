@@ -1,4 +1,4 @@
-import { type ComponentRef, type ReactNode, type Ref, useRef, useState } from 'react';
+import { type ComponentRef, type ReactNode, type Ref, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Switch, Text, TextInput, type TextInputProps, View, type ViewStyle } from 'react-native';
 import { onComputer } from '../shared/pointer';
 import { s } from './styles';
@@ -34,24 +34,33 @@ export function Field({ label, ...rest }: TextInputProps & { label: string; ref?
     style={[s.field, { color: t.text, borderColor: t.border, backgroundColor: t.input }, rest.multiline && { minHeight: onComputer ? 140 : 86, textAlignVertical: 'top' }, rest.style]} /></View>;
 }
 /** On the computer, a time or a day is quicker to type. `read` gives nothing for what is not one; Enter confirms. */
-export function TypedField({ label, value, read, change, confirm, step }: {
-  label: string; value: string; read: (text: string) => string | undefined; change: (value: string) => void; confirm: (value: string) => void;
+export function TypedField({ label, value, wrong, read, change, confirm, step, unread }: {
+  label: string; /** What is said of a text that is not one, once the user is done with it. */ wrong: string; value: string; read: (text: string) => string | undefined; change: (value: string) => void; confirm: (value: string) => void;
   /** With the arrows up and down. */
   step: (direction: -1 | 1) => void;
+  /** Whether what is typed is not one, and so not what is shown beside it. */
+  unread?: (unread: boolean) => void;
 }) {
   const [text, setText] = useState(value);
+  const [done, setDone] = useState(false);
   const last = useRef(value);
   // Moved by the buttons beside it, it shows where they are.
   if (value !== last.current) {
     last.current = value;
     if (read(text) !== read(value)) setText(value);
   }
-  return <Field label={label} value={text} selectTextOnFocus onChangeText={next => { setText(next); const found = read(next); if (found) change(found); }}
+  const bad = !!text.trim() && !read(text);
+  const tell = useRef(unread);
+  tell.current = unread;
+  useEffect(() => { tell.current?.(bad); }, [bad]);
+  return <View style={{ gap: 6 }}><Field label={label} value={text} selectTextOnFocus submitBehavior="submit" onBlur={() => setDone(true)}
+    onChangeText={next => { setText(next); setDone(false); const found = read(next); if (found) change(found); }}
     onKeyPress={event => {
       const direction = event.nativeEvent.key === 'ArrowUp' ? 1 : event.nativeEvent.key === 'ArrowDown' ? -1 : undefined;
       if (direction) { event.preventDefault(); step(direction); }
     }}
-    onSubmitEditing={() => { const found = read(text); if (found) confirm(found); }} />;
+    onSubmitEditing={() => { setDone(true); const found = read(text); if (found) confirm(found); }} />
+    <ErrorLabel message={bad && done ? wrong : undefined} /></View>;
 }
 export function Toggle({ label, hint, value, onChange, icon }: { label: string; hint?: string; value: boolean; onChange: (value: boolean) => void; icon?: IconName }) {
   const t = useTheme();

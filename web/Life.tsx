@@ -1,14 +1,15 @@
 import { DateTime } from 'luxon';
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
 import { Agenda } from '../src/agenda/Agenda';
 import { isPanelArea, type PanelArea, panelAreas } from '../src/airDomo/areas';
 import { agendaGridCache } from '../src/agenda/agendaQueries';
+import { useAgendaDay } from '../src/agenda/useAgendaDay';
 import type { AlarmActions } from '../core/alarms/alarmActions';
 import { AlarmList, type AlarmTab } from '../src/alarms/AlarmListView';
 import type { ViewState } from '../core/protocol/viewFormat';
-import { dayKey, type Entry, today } from '../core/model';
+import { dayKey, type Entry } from '../core/model';
 import { sameValue } from '../core/model/joinEdits';
 import { CalendarList } from '../src/calendars/CalendarList';
 import { agendaSteps, type DisplaySettings, type FilteredScreen, screenSelection } from '../core/settings/displaySettings';
@@ -22,6 +23,8 @@ import { ScreenBoundary } from '../src/workspace/ScreenBoundary';
 import { useScreenFilters } from '../src/workspace/useScreenFilters';
 import { Button, Chip, ErrorLabel, Icon, IconButton, type IconName, LoadState, s, Txt, useTheme } from '../src/ui';
 import { type Choices, choose, readChoices, saveChoices, withChoices } from './choices';
+import AssistantPage from './AssistantPage';
+import { Behind } from './Behind';
 import { Details, type Opened } from './Details';
 import { EditingLayer, writing } from './EditorPanel';
 import { usable } from './editingRules';
@@ -40,7 +43,6 @@ const pages: { id: FilteredScreen; label: string; icon: IconName }[] = [
 const areas = (Object.keys(panelAreas) as PanelArea[]).map(id => ({ id, label: panelAreas[id].name, icon: panelAreas[id].icon }));
 const agendas = { id: 'calendars', label: 'Agendas', icon: 'albums-outline' } as const;
 const assistant = { id: 'assistant', label: 'Assistente', icon: 'sparkles-outline' } as const;
-const AssistantPage = lazy(() => import('./AssistantPage'));
 type Page = FilteredScreen | PanelArea | 'calendars' | 'assistant';
 const pageOf = (): Page => [...pages, assistant, agendas, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
 const goTo = (page: Page) => { location.hash = page; };
@@ -121,9 +123,16 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const unassigned = useLocalQuery(settingsOpen ? page : undefined, revision, () => hasUnassignedEntries(page === 'alarms'));
 
-  const [place, setPlace] = useState({ day: today(), turn: 0 });
-  const onDay = useCallback((day: string) => setPlace(current => current.day === day ? current : { ...current, day }), []);
-  const go = useCallback((to: (day: DateTime) => DateTime) => setPlace(({ day, turn }) => ({ day: dayKey(to(DateTime.fromISO(day))), turn: turn + 1 })), []);
+  const place = useAgendaDay();
+  const { followToday, go: goDay, select: onDay } = place;
+  // A page stays open from one day to the next.
+  useEffect(() => {
+    const look = () => { if (!document.hidden) followToday(); };
+    document.addEventListener('visibilitychange', look);
+    const timer = setInterval(look, 60_000);
+    return () => { document.removeEventListener('visibilitychange', look); clearInterval(timer); };
+  }, [followToday]);
+  const go = useCallback((to: (day: DateTime) => DateTime) => goDay(day => dayKey(to(DateTime.fromISO(day)))), [goDay]);
   const back = useRef<(() => void) | undefined>(undefined);
   const unselect = useRef<(() => void) | undefined>(undefined);
   const step = settings.agenda.days;
@@ -138,7 +147,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const selection = screens.agenda.selection;
   const review = useReview({ data: data.overview, alarms: alarmList.value && visibleAlarms, agendaCalendars, agendaSelection: selection, timelineCalendars,
     timelineScreen: screens.timeline, timelineStatuses: settings.timeline.statuses, leftOut: onlyShown });
-  const editing = useEditing({ data, calendars, review, settings, page: inAgendas ? 'calendars' : page, day: place.day, days: step, leftTimeline: () => setTimelineAt(undefined),
+  const editing = useEditing({ data, calendars, review, settings, page: inAgendas ? 'calendars' : page, day: place.dayForNew, days: step, leftTimeline: () => setTimelineAt(undefined),
     showAlarm: entry => { setAlarmTab('all'); setCreatedAlarm(entry.id); } });
   const { create, openEntry, openAlarm } = editing;
   const onTheWay = useOnTheWay(state, revision);
@@ -200,7 +209,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     <IconButton icon="chevron-forward" label="Próximo período (seta para a direita)" onPress={() => timeline.current?.step(1)} />
   </View>;
   return <Room whole><View style={{ flex: 1, flexDirection: 'row' }}>
-    <View role="navigation" style={{ width: menuWidth, padding: 14, gap: 4, borderRightWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
+    <Behind covered={editing.open.covered}><View role="navigation" style={{ width: menuWidth, padding: 14, gap: 4, borderRightWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <View style={[s.row, { gap: 10, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 14 }]}>
         <img src={icon} width={32} height={32} alt="" style={{ borderRadius: 8 }} /><Txt size={20} bold>Life</Txt>
       </View>
@@ -221,7 +230,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
       </View>
     </View>
     <Panel area={area} show={goTo} />
-    {inAssistant && <Room><Suspense fallback={<LoadState retry={() => undefined} />}><AssistantPage data={data} editing={editing} open={openEntry} /></Suspense></Room>}
+    {inAssistant && <Room><AssistantPage data={data} editing={editing} open={openEntry} /></Room>}
     {inAgendas && <Room><View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
       <CalendarList calendars={data.overview.calendars} open={editing.openCalendar} add={() => create()} reorder={ids => editing.write(() => saveCalendarOrder(ids))} choosePreferred={id => editing.write(() => savePreferredCalendar(id))} />
     </View></Room>}
@@ -241,6 +250,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
         {settingsOpen && unassigned.value !== undefined && <ViewSettings onComputer onlyView={!editable} page={page} settings={settings} calendars={calendars} hasUnassigned={unassigned.value}
           apply={apply} close={() => setSettingsOpen(false)} />}
     </Room>}
+    </Behind>
     {editable && <EditingLayer editing={editing} revision={revision} busy={!!opened || settingsOpen} alarmsError={alarmList.error} retryAlarms={alarmList.retry} />}
   </View></Room>;
 }

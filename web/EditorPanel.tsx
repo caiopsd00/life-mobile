@@ -66,12 +66,21 @@ export function EditorPanel({ editing: { open, calendars, allCalendars, review, 
         : event.key === 'ArrowRight' && item ? next : event.key === 'ArrowLeft' && session!.index > 0 ? previous : undefined;
       if (step) { event.preventDefault(); if (!editorBack.current?.(step)) step(); return; }
       const loose = reviewing && !writing(event) && !(event.target as HTMLElement).closest('[role], a');
-      if (!((event.ctrlKey || event.metaKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's') || event.key === 'Enter' && (inTitle || loose))) return;
+      if (event.key !== 'Enter' || event.ctrlKey || event.metaKey || !inTitle && !loose) return;
       event.preventDefault();
-      [...(panel.current as unknown as HTMLElement).querySelectorAll<HTMLElement>('[data-testid="primary"]:not([aria-disabled="true"])')].at(-1)?.click();
+      save();
+    };
+    const save = () => [...(panel.current as unknown as HTMLElement).querySelectorAll<HTMLElement>('[data-testid="primary"]:not([aria-disabled="true"])')].at(-1)?.click();
+    // Heard first: a button with the focus takes every Enter to itself.
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter' && event.key.toLowerCase() !== 's' || event.isComposing || dialogOpen()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      save();
     };
     addEventListener('keydown', press);
-    return () => removeEventListener('keydown', press);
+    addEventListener('keydown', shortcut, true);
+    return () => { removeEventListener('keydown', press); removeEventListener('keydown', shortcut, true); };
   }, [covered, reviewing, session, item, next, previous, leave]);
   if (!editor && !session) return null;
   const title = session ? reviewTitles[session.screen] : editor!.type === 'calendar' ? 'Configurar agenda' : editor!.type === 'alarm' || editor!.value.kind === 'alarm' ? 'Despertador' : 'Compromisso';

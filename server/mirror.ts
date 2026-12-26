@@ -17,6 +17,8 @@ type Kept = {
   line?: string; past: string[];
   /** When the phone last spoke. */
   at?: number; phone?: MirrorPhone; check?: MirrorCheck;
+  /** The phone went on with the Life the server keeps, and what it did there was not all told here: going back, the two are compared first. */
+  behind?: boolean;
 };
 /** `name` tells what the database is now from what it was at any other moment. */
 export type MirrorState = { name: string; path: string; at: number; phone?: MirrorPhone; check?: MirrorCheck };
@@ -107,7 +109,7 @@ export function phoneMirror(folder: string, now = Date.now) {
         Object.assign(kept, { line, check: undefined, phone: undefined });
       }
       save({ ...kept, at: now(), phone: phone ?? kept.phone });
-      const check = asked || now() - (kept.check?.at ?? 0) > CHECK_EVERY;
+      const check = asked || !!kept.behind || now() - (kept.check?.at ?? 0) > CHECK_EVERY;
       if (check) found = { line, different: 0, samples: [] };
       asked = false;
       return { cursor: to, check, taken: true };
@@ -145,11 +147,17 @@ export function phoneMirror(folder: string, now = Date.now) {
       if (kept.line !== line || found?.line !== line || !Number.isInteger(rows)) return;
       const { different, samples } = found;
       found = undefined;
-      if (different) console.error(`Espelho: ${different} diferenças.`, samples);
-      save({ ...kept, check: { at: now(), rows, different, samples } });
+      if (different) console.error(`Espelho: ${different} diferenças${kept.behind ? ' do tempo em que o servidor cuidava do Life' : ''}.`, samples);
+      // Those were expected, and are already put right.
+      save({ ...kept, behind: undefined, check: { at: now(), rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
     },
     /** The next time the phone speaks, the two are compared. */
     askToCompare() { asked = true; },
+    /** The phone goes on with the Life the server keeps, and tells it no more here. */
+    fallBehind() {
+      const kept = read();
+      if (kept.line && !kept.behind) save({ ...kept, behind: true });
+    },
 
     /** Nothing until all of the phone's database arrived. */
     async state(): Promise<MirrorState | undefined> {

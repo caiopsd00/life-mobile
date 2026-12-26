@@ -4,7 +4,7 @@ import {
   type ActionSpec, type Approval, type AssistantAction, matchesTarget, previewEdit, proposedOccurrence, reviewedProposal, type Target, targetOccurrences,
   validateActionEntry,
 } from '../assistant/actions';
-import { type ChatScope, pendingAssistantAction } from '../assistant/history';
+import { answeredElsewhere, type ChatScope, pendingAssistantAction, stillAnswering } from '../assistant/history';
 import { type Calendar, dayKey, eventStatus, occurrenceStatusKey, repeats } from '../model';
 import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
@@ -80,6 +80,7 @@ async function pendingAction(db: Database, scope: ChatScope, messageId: number) 
   const message = await readChatMessage(db, scope, messageId);
   const action = message?.role === 'assistant' ? pendingAssistantAction(message) : undefined;
   if (!message || message.role !== 'assistant' || !action || action.state !== 'pending') throw new Error('Esta ação já foi resolvida.');
+  if (answeredElsewhere(message, scope.tab)) throw new Error(stillAnswering);
   return { message, action };
 }
 

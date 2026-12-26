@@ -69,17 +69,16 @@ export const keepAnswering = (scope: ChatScope, id: number) => runWrite(`UPDATE 
   WHERE ${chatWhere} AND id = ? AND json_extract(body, '$.status') = 'pending'`, JSON.stringify(answeringHere(scope)), scope.profile, scope.account, id);
 
 export async function updateChatReply(scope: ChatScope, message: AssistantMessage & { id: number; at?: number }) {
-  const { id, at: _at, ...reply } = message;
+  const { id, at, ...reply } = message;
   const body: AssistantMessage = { ...reply, answering: reply.status === 'pending' ? answeringHere(scope) : undefined };
   await writeTransaction(async db => {
     await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
       AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'
       AND coalesce(json_extract(body, '$.batch.state'), 'pending') = 'pending'`, JSON.stringify(body), scope.profile, scope.account, id);
-    // What the answer spent so far goes to the cost record, which "Nova" keeps.
+    // What the answer spent so far goes to the cost record, which "Nova" keeps, also with the conversation cleared on the other side meanwhile.
     if (body.cost) await db.runAsync(`INSERT INTO assistant_costs (profile, account, message_id, at, model, total)
-      SELECT profile, account, id, at, ?, ? FROM assistant_messages WHERE ${chatWhere} AND id = ?
-      ON CONFLICT(profile, account, message_id) DO UPDATE SET at = excluded.at, model = excluded.model, total = excluded.total`,
-    body.cost.model, body.cost.total ?? body.cost.known ?? null, scope.profile, scope.account, id);
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(profile, account, message_id) DO UPDATE SET at = excluded.at, model = excluded.model, total = excluded.total`,
+    scope.profile, scope.account, id, at ?? Date.now(), body.cost.model, body.cost.total ?? body.cost.known ?? null);
   });
 }
 
@@ -118,9 +117,10 @@ export async function assistantCostRecord(scope: ChatScope): Promise<CostRecord[
 }
 
 export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
-  await runWrite(`INSERT INTO assistant_memory VALUES (?, ?, ?, ?)
+  // Of a conversation cleared meanwhile on the other side there is nothing to remember.
+  await runWrite(`INSERT INTO assistant_memory SELECT profile, account, ?, id FROM assistant_messages WHERE ${chatWhere} AND id = ?
     ON CONFLICT(profile, account) DO UPDATE SET summary = excluded.summary, through_id = excluded.through_id
-      WHERE assistant_memory.through_id < excluded.through_id`, scope.profile, scope.account, memory.summary, memory.through);
+      WHERE assistant_memory.through_id < excluded.through_id`, memory.summary, scope.profile, scope.account, memory.through);
 }
 
 type DraftMessage = Omit<ChatDraft, 'cards'>;

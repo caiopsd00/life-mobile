@@ -84,6 +84,8 @@ export type ChatMessage = Message & { id: number; at: number };
 /** The answer is being written in the other device, or in another page of the computer, right now. Here, whoever writes it knows. */
 export const answeredElsewhere = (message: Message, tab = device.tab) => message.role === 'assistant' && message.status === 'pending'
   && !!message.answering && (message.answering.place !== device.place || message.answering.tab !== tab) && message.answering.until > Date.now();
+/** Decided before its answer ends, a proposal would be written over by the rest of it. */
+export const stillAnswering = 'O Assistente ainda está terminando esta resposta. Espere um instante e tente de novo.';
 /** An answer that failed or was interrupted can be asked again, unless something it proposed was already decided. */
 export const canAskAgain = (message: Message, tab = device.tab) => message.role === 'assistant' && message.status !== 'complete' && !answeredElsewhere(message, tab)
   && (message.action?.state ?? message.batch?.state ?? 'pending') === 'pending';

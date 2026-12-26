@@ -129,7 +129,7 @@ export function AssistantSettingsModal({ profile, account, settings, change, clo
           hint="Ele busca compromissos e despertadores para responder e preparar alterações. Alterar continua exigindo sua aprovação."
           onChange={value => { setLookups(value); void saveAssistantLookups(profile, value).catch(() => setError('Não consegui salvar a preferência.')); }} />
         <SettingsGroup title="Chave do OpenRouter">
-          <SettingRow icon="key-outline" label={info?.label || onComputer ? 'Chave salva no servidor do Life' : 'Chave salva neste aparelho'} hint={spent ?? infoError ?? 'Consultando o saldo…'} />
+          <SettingRow icon="key-outline" label={info?.label || (onComputer ? 'Chave salva no servidor do Life' : 'Chave salva neste aparelho')} hint={spent ?? infoError ?? 'Consultando o saldo…'} />
           <SettingRow icon="wallet-outline" label="Controle de custos" hint="O gasto registrado no Life ao lado do que o OpenRouter informa."
             onPress={() => setCosts(true)} />
         </SettingsGroup>

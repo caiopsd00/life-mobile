@@ -19,6 +19,7 @@ import type { LifePhase } from './life/life.ts';
 import type { PhoneMirror } from './mirror.ts';
 import { deviceAddresses, isPrivateIPv6 } from './network.ts';
 import type { OpenRouterPassage } from './openRouter.ts';
+import { type PanelPassage, panelPassage } from './panel.ts';
 import { describePhases, lifeActions, testActions } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
 import type { LifeView } from './viewing.ts';
@@ -35,8 +36,8 @@ const MAX_PIECE = 8_000_000;
  * The Life's server. It listens only on this computer; the private network brings the requests in and says which device
  * each one came from. Only the listed devices are answered, and `hosts` keeps a site open in a browser from reaching it by another name.
  */
-export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, openRouter, attachments, web, addressesOf = deviceAddresses }: {
-  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; life: KeptLife; openRouter: OpenRouterPassage; attachments: AttachmentStore; web: WebPage; addressesOf?: typeof deviceAddresses;
+export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, openRouter, attachments, panel = panelPassage(), web, addressesOf = deviceAddresses }: {
+  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; life: KeptLife; openRouter: OpenRouterPassage; attachments: AttachmentStore; panel?: PanelPassage; web: WebPage; addressesOf?: typeof deviceAddresses;
 }) {
   const origin = `https://${hosts[0]}`;
 
@@ -110,7 +111,11 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
   async function attachment(request: IncomingMessage, key: string): Promise<Answer> {
     if (!key) return { body: { keys: attachments.list() } };
     if (request.method === 'PUT') { attachments.keep(key, await readBytes(request, maxAttachmentBytes)); return { body: { ok: true } }; }
-    if (request.method === 'DELETE') { attachments.drop(key); return { body: { ok: true } }; }
+    if (request.method === 'DELETE') {
+      // Another page can still have in its draft what a message already took.
+      if (!(await life.attachments()).includes(key)) attachments.drop(key);
+      return { body: { ok: true } };
+    }
     const bytes = request.method === 'GET' ? attachments.read(key) : undefined;
     if (!bytes) return { status: 404, body: { error: 'Este anexo não está no servidor do Life.' } };
     const type = attachmentType(key)!;
@@ -130,7 +135,11 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       if (released() < 5) throw new CopyError(notReleased);
       return attachment(request, id);
     }
-    // A page of another site cannot send this header without this server's permission.
+    // Neither this header nor the one below can be sent by a page of another site without this server's permission.
+    if (what === 'painel' && request.headers['x-painel'] === '1') {
+      if (released() < 5) throw new CopyError(notReleased);
+      return panel(url.pathname.slice('/api/painel/'.length), request);
+    }
     if (request.headers['x-life'] !== '1') return { status: 403, body: { error: 'Pedido recusado.' } };
     if (request.method === 'POST' && what === 'fases' && id === '2') {
       if (released() < 2) throw new CopyError(notReleased);
@@ -170,6 +179,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       return { body: { ok: true } };
     }
     const kept = released() >= 5;
+    if (kept && what === 'troca') mirror.fallBehind();
     if (request.method === 'POST' && what === 'fases' && id === '5') {
       if (!kept) throw new CopyError(notReleased);
       const { action: asked } = await readJson() as { action?: string };

@@ -80,7 +80,7 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
     /** The item on screen; none while the fields are being chosen and after the last one. */
     item: (session?.fields && session.items?.[session.index]) || undefined,
     choices: session?.paused?.fields ?? choices.current[kind],
-    start(screen: FilteredScreen) { setSession({ key: Symbol(), screen, items: null, index: 0, reached: 0 }); },
+    start(screen: FilteredScreen) { paused.current.delete(screen); setSession({ key: Symbol(), screen, items: null, index: 0, reached: 0 }); },
     /** Starts the queue from the beginning, or goes on with the one left halfway. */
     choose(fields: ReviewField[], resumed?: ReviewProgress) {
       if (!session?.items) return;

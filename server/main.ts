@@ -9,13 +9,14 @@ import { keptLife } from './keptLife.ts';
 import { macCopies } from './mac.ts';
 import { phoneMirror } from './mirror.ts';
 import { openRouterPassage } from './openRouter.ts';
+import { panelPassage } from './panel.ts';
 import { releaseStore } from './phases.ts';
 import { googleReading } from './reading.ts';
 import { lifeView } from './viewing.ts';
 import { webPage } from './webPage.ts';
 import { testAgendas, writingTest } from './writingTest.ts';
 
-const { port, hosts, devices, mac } = readConfig();
+const { port, hosts, devices, mac, panel = 'http://127.0.0.1:4310' } = readConfig();
 const copies = copiesStore(join(dataFolder, 'copias'), macCopies(mac));
 const released = releaseStore(releasePath).read;
 const google = googleAccess(join(dataFolder, 'google.json'), `https://${hosts[0]}/google/retorno`);
@@ -28,7 +29,7 @@ const life = keptLife(join(dataFolder, 'central'), google);
 const openRouter = openRouterPassage(join(dataFolder, 'openrouter.json'));
 const attachments = attachmentStore(join(dataFolder, 'central', 'anexos'));
 const web = webPage(fileURLToPath(new URL('../web/dist', import.meta.url)), hosts[0]);
-createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, openRouter, attachments, web }).listen(port, '127.0.0.1', () => console.log(`Servidor do Life na porta ${port}.`));
+createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, openRouter, attachments, panel: panelPassage(panel), web }).listen(port, '127.0.0.1', () => console.log(`Servidor do Life na porta ${port}.`));
 /** From the last step on, the server keeps a Life of its own, which follows Google by itself. */
 const keeps = async () => released() >= 5 && await life.whole();
 // Opening the database takes a few seconds: done now, the page on the computer does not wait for it.

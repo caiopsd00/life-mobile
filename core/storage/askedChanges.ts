@@ -1,5 +1,6 @@
 import type { Database } from './database';
 import { changedCreation, creationEdits, type GoogleCreateBody } from '../googleCalendar/create';
+import type { AssistantMessage } from '../assistant/history';
 import type { GooglePush } from '../googleCalendar/types';
 import { type Calendar, type Entry, validateEntry } from '../model';
 import { ChangedInBoth, joinEdits, joinRequest, joinValues, sameValue } from '../model/joinEdits';
@@ -16,6 +17,11 @@ import { Refused } from './sides';
 
 type Step = { table: SharedTable; key: MirrorKey; before: MirrorRow | null; after: MirrorRow | null; current: MirrorRow | null; fits: boolean };
 const bodyOf = <T>(row: MirrorRow) => JSON.parse(row.body as string) as T;
+/** Whether the user already said what to do with what a message of the Assistant proposes. */
+const decided = (row: MirrorRow | null) => {
+  const { action, batch } = row ? bodyOf<Partial<AssistantMessage>>(row) : {};
+  return (action?.state ?? batch?.state ?? 'pending') !== 'pending';
+};
 const withBody = (row: MirrorRow, body: unknown): MirrorRow => ({ ...row, body: JSON.stringify(body) });
 
 const named = (rows: { table: SharedTable; before: MirrorRow | null; after: MirrorRow | null }[]) => {
@@ -118,6 +124,8 @@ async function join(db: Database, steps: Step[]) {
       case 'assistant_messages':
         if (!after) break;
         if (!before) throw new Refused('Uma mensagem do Assistente chegou repetida e ficou como está no computador.');
+        // What was approved here is already in the agenda: approved there too, it would be in it twice.
+        if (current && after && !decided(before) && decided(current) && decided(after)) throw new Refused('Esta proposta do Assistente já tinha sido decidida no computador, e ficou como está lá.');
         // Cleared on the computer, the conversation does not come back in pieces.
         step.after = current && withBody({ ...current, at: after.at }, joinValues(bodyOf(current), bodyOf(before), bodyOf(after)));
         break;

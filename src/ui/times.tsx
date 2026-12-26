@@ -126,6 +126,7 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error }: 
   const [jump, setJump] = useState(0);
   const [mode, setMode] = useState<AlarmPickerMode | undefined>(cachedAlarmPickerMode);
   const [active, setActive] = useState(0);
+  const [unread, setUnread] = useState(false);
   useEffect(() => {
     if (mode) return;
     let mounted = true;
@@ -149,7 +150,7 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error }: 
   return <ModalCard title={title} close={close} dismissible={!busy}
     action={mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
       label={dial ? 'Usar rolagem' : 'Usar relógio circular'} onPress={toggle} /> : undefined}>
-    {onComputer && <TypedField label="Digite a hora" value={parts.map(twoDigits).join(':')} read={typedTime} confirm={confirm} step={direction => step(direction * 5)}
+    {onComputer && <TypedField label="Digite a hora" wrong="Essa hora não existe. Digite de 00:00 a 23:59." unread={setUnread} value={parts.map(twoDigits).join(':')} read={typedTime} confirm={confirm} step={direction => step(direction * 5)}
       change={time => { setParts(time.split(':').map(Number)); setJump(n => n + 1); }} />}
     {!mode ? <ActivityIndicator /> : dial ? <View style={{ gap: 10 }}>
       <ClockDial value={parts[active]} hours={active === 0} pick={n => change(active, n)}
@@ -168,7 +169,7 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error }: 
         })}
       </View>}
     <ErrorLabel message={error} />
-    <Button title="Confirmar" onPress={() => confirm(parts.map(twoDigits).join(':'))} busy={busy} disabled={!mode} />
+    <Button title="Confirmar" onPress={() => confirm(parts.map(twoDigits).join(':'))} busy={busy} disabled={!mode || unread} />
   </ModalCard>;
 }
 

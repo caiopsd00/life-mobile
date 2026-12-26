@@ -1,10 +1,12 @@
 import { type GestureResponderEvent, Platform, type TextInputProps, type ViewProps } from 'react-native';
 
+/** The press of a key, which a browser gives as a click that was nowhere on the page. */
+export const byKeyboard = (event: object) => (event as { detail?: number }).detail === 0;
 /** Where in the pressed view a press was. In a browser the click of a mouse only tells where it was on the page, and one of the keyboard was nowhere. */
 export function pressedAt({ nativeEvent, currentTarget }: GestureResponderEvent): { x: number; y: number } | undefined {
   if (Number.isFinite(nativeEvent.locationX)) return { x: nativeEvent.locationX, y: nativeEvent.locationY };
-  const { clientX, clientY, detail } = nativeEvent as unknown as { clientX: number; clientY: number; detail: number };
-  if (!detail) return undefined;
+  if (byKeyboard(nativeEvent)) return undefined;
+  const { clientX, clientY } = nativeEvent as unknown as { clientX: number; clientY: number };
   const { left, top } = (currentTarget as unknown as { getBoundingClientRect: () => { left: number; top: number } }).getBoundingClientRect();
   return { x: clientX - left, y: clientY - top };
 }
@@ -20,6 +22,17 @@ export function onEscape(then: () => void) {
   const press = (event: Escape) => { if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); then(); } };
   addEventListener('keydown', press, true);
   return () => removeEventListener('keydown', press, true);
+}
+
+/** The click that ends the pull of a card is of nothing else: let go outside the card, the browser gives it to what is around both. */
+export function dropClick() {
+  if (!onComputer) return;
+  type Click = { stopPropagation: () => void };
+  type Clicks = (kind: 'click', listener: (event: Click) => void, first: boolean) => void;
+  const { addEventListener, removeEventListener } = globalThis as unknown as { addEventListener: Clicks; removeEventListener: Clicks };
+  const stop = (event: Click) => event.stopPropagation();
+  addEventListener('click', stop, true);
+  setTimeout(() => removeEventListener('click', stop, true));
 }
 
 type Browser = { matchMedia?: (query: string) => { matches: boolean } };

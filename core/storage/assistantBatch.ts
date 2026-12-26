@@ -2,7 +2,7 @@ import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
 import { applyOrder, asProposed, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
-import type { ChatScope } from '../assistant/history';
+import { answeredElsewhere, type ChatScope, stillAnswering } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { atPhoneZone, type Entry, repeats } from '../model';
 import { sameValue } from '../model/joinEdits';
@@ -29,6 +29,7 @@ export async function resolveAssistantBatch(scope: ChatScope, messageId: number,
     const message = await readChatMessage(db, scope, messageId);
     const batch = message?.role === 'assistant' ? message.batch : undefined;
     if (!message || message.role !== 'assistant' || !batch || batch.state !== 'pending') throw new Error('Esta proposta já foi resolvida.');
+    if (answeredElsewhere(message, scope.tab)) throw new Error(stillAnswering);
     if (!approved) {
       message.batch = { ...batch, state: 'denied', result: 'Proposta recusada. Nada foi alterado.' };
     } else {

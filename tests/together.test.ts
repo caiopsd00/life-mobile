@@ -150,6 +150,7 @@ it('a quinta fase só aparece liberada, e até passar uma agenda o servidor tem 
   await app.storage.connectGoogleAccount(me);
   await app.storage.setGoogleWritePermission(me, true);
   await app.sync.syncGoogleCalendars();
+  await app.add('Passageiro');
   await app.follow.sendToServer();
   expect((await mirror.state())?.phone).toBeDefined();
   expect((await call<{ phases: Phase[] }>('GET', 'fases')).phases).toHaveLength(4);
@@ -176,12 +177,15 @@ it('a quinta fase só aparece liberada, e até passar uma agenda o servidor tem 
   expectSame();
   expect(who()).toEqual([`celular PATCH ${me}`]);
 
-  // The step can go back: the phone goes on as before it.
+  // The step can go back: the phone goes on as before it, and what it deleted meanwhile is not a fault to look into.
+  await app.storage.deleteEntry((await app.find('Passageiro')).id);
+  await app.follow.sendToServer();
   released = 4;
   await app.add('Só no Life');
   await app.follow.sendToServer();
   await app.follow.sendToServer(true);
   expect(rowsOf((await mirror.state())!.path)).toEqual(rowsOf(join(phone.folder, 'life.db')));
+  expect((await mirror.state())!.check).toMatchObject({ different: 0 });
 }, 60_000);
 
 it('com uma agenda no servidor, o que muda de um lado chega ao outro e ao Google uma vez só, e volta inteira para o celular', async () => {

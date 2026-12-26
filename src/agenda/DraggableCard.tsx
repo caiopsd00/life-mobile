@@ -2,14 +2,16 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Vibration, View, type ViewStyle } from 'react-native';
 import { useTheme } from '../ui';
 import type { ShownOccurrence } from './agendaView';
-import { asButton, onComputer, onEscape, withMouse } from '../shared/pointer';
+import { asButton, dropClick, onComputer, onEscape, withMouse } from '../shared/pointer';
 
 const holdToDrag = 450;
+/** Moved and still not shown elsewhere after this, the card is no longer waited for. */
+const longestToShow = 3000;
 /** How far a mouse pulls a card before it goes along: less is still a click. */
 const pullToDrag = 5;
 const dragSnapMinutes = 15;
 export type Drop = { item: ShownOccurrence; days: number; minutes: number };
-export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void;
+export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; /** Gives whether it moved, when that takes a while to be known. */ drop: (drop: Drop) => Promise<boolean> | undefined;
   /** Another way to turn the finger's travel into days and minutes, and back into where the card goes: the Cronograma moves sideways. */
   snap?: (dx: number, dy: number) => { days: number; minutes: number };
   offset?: (moved: { days: number; minutes: number }) => { x: number; y: number };
@@ -28,13 +30,16 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
   const [moved, setMoved] = useState<{ days: number; minutes: number }>();
   const props = useRef({ item, open, drag, stamp });
   props.current = { item, open, drag, stamp };
-  const gesture = useRef({ timer: undefined as ReturnType<typeof setTimeout> | undefined, active: false, travelled: false, days: 0, minutes: 0 });
+  // On the computer the change goes to the server and back: until it is here, the card stays where it was let go.
+  const [left, setLeft] = useState<number>();
+  if (left !== undefined && left !== +item.start) { setLeft(undefined); setMoved(undefined); }
+  const gesture = useRef({ timer: undefined as ReturnType<typeof setTimeout> | undefined, active: false, lifted: false, travelled: false, days: 0, minutes: 0 });
   const give = useRef<(released: boolean) => void>(undefined);
   // Esc, with a mouse, leaves it where it was.
   useEffect(() => {
-    if (!moved || !onComputer) return;
+    if (!moved || left !== undefined || !onComputer) return;
     return onEscape(() => { gesture.current.travelled = true; give.current?.(false); });
-  }, [!moved]);
+  }, [!moved, left]);
   // A card that leaves the screen while held, as when a sync deletes its commitment, lets the grid scroll again.
   useEffect(() => () => {
     clearTimeout(gesture.current.timer);
@@ -48,18 +53,22 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
       const { item, open, drag } = props.current;
       if (current.active) {
         current.active = false;
-        setMoved(undefined);
         drag?.end();
-        if (released && (current.days || current.minutes)) drag?.drop({ item, days: current.days, minutes: current.minutes });
+        const going = released && (current.days || current.minutes) ? drag?.drop({ item, days: current.days, minutes: current.minutes }) : undefined;
+        if (!going || !onComputer) { setMoved(undefined); return; }
+        setLeft(+item.start);
+        const back = () => { if (!gesture.current.active) { setLeft(undefined); setMoved(undefined); } };
+        void going.then(done => { if (done) setTimeout(back, longestToShow); else back(); });
       } else if (released && !current.travelled) {
         open(item);
       }
     };
     give.current = finish;
     const lift = () => {
-      gesture.current.active = true;
+      gesture.current.active = gesture.current.lifted = true;
       Vibration.vibrate(20);
       props.current.drag?.start(props.current.stamp);
+      setLeft(undefined);
       setMoved({ days: 0, minutes: 0 });
     };
     return PanResponder.create({
@@ -69,7 +78,7 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
       onPanResponderTerminationRequest: () => !gesture.current.active,
       onPanResponderGrant: () => {
         const current = gesture.current;
-        Object.assign(current, { active: false, travelled: false, days: 0, minutes: 0 });
+        Object.assign(current, { active: false, lifted: false, travelled: false, days: 0, minutes: 0 });
         setPressed(true);
         if (!props.current.drag) return;
         if (!withMouse) current.timer = setTimeout(() => { if (!current.travelled) lift(); }, holdToDrag);
@@ -89,7 +98,7 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
         Object.assign(current, { days, minutes });
         setMoved({ days, minutes });
       },
-      onPanResponderRelease: () => finish(true),
+      onPanResponderRelease: () => { if (gesture.current.lifted) dropClick(); finish(true); },
       onPanResponderTerminate: () => finish(false),
     });
   }, []);

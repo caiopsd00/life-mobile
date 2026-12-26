@@ -60,7 +60,7 @@ export function DateField({ label, value, change, clear }: { label: string; valu
       <Txt bold>{shown}</Txt><Icon name="calendar-outline" size={17} />
     </Pressable>
     {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
-      {onComputer && <TypedField label="Digite a data" value={value ? shown : ''} read={text => typedDay(text, value ? DateTime.fromISO(value) : undefined)}
+      {onComputer && <TypedField label="Digite a data" wrong="Essa data não existe. Digite como 25/12." value={value ? shown : ''} read={text => typedDay(text, value ? DateTime.fromISO(value) : undefined)}
         change={day => setMonth(DateTime.fromISO(day).startOf('month'))} confirm={day => { change(day); setMonth(undefined); }}
         step={direction => { const day = DateTime.fromISO(value || dayKey(DateTime.local())).plus({ days: direction }); change(dayKey(day)); setMonth(day.startOf('month')); }} />}
       <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />

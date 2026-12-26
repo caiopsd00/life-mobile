@@ -179,6 +179,37 @@ it('os Padrões e a conversa com o Assistente são dos dois; como as telas apare
   expect(answer).not.toHaveProperty('answering');
 });
 
+it('a mesma proposta do Assistente aprovada nos dois vale uma vez, e o que ainda está sendo respondido espera', async () => {
+  const life = await twoSides();
+  await addMany(life.phone, 0);
+  await life.pass(['life']);
+  const scope = { profile: 'eu', account: 'conta' };
+  const items = ['Um', 'Dois'].map(title => ({ kind: 'event' as const, operation: 'create' as const, entry: { ...life.phone.model.freshEntry(title, many.id, day, 'event'), title } }));
+  const { sent, pending } = await life.server.storage.startChatTurn(scope, { role: 'user', text: 'Crie dois', attachments: [] });
+  const reply = { ...pending, batch: { state: 'pending' as const, items } };
+  await life.server.storage.updateChatReply(scope, { ...reply, batch: { ...reply.batch, items: items.slice(0, 1) } });
+  await life.talk();
+  await expect(life.phone.storage.resolveAssistantBatch(scope, pending.id, [0])).rejects.toThrow('ainda está terminando');
+  await life.server.storage.updateChatReply(scope, { ...reply, status: 'complete', text: 'Revise' });
+  await life.talk();
+  await life.phone.storage.resolveAssistantBatch(scope, pending.id, [0, 1]);
+  await life.server.storage.resolveAssistantBatch(scope, pending.id, [0]);
+  await life.talk();
+  expect(await titles(life.server)).toEqual(['Um']);
+  expect(await refused(life.phone)).toEqual([expect.stringContaining('já tinha sido decidida no computador')]);
+  life.expectSame();
+
+  // Cleared on the phone in the middle of an answer, what it cost stays and nothing of it is remembered.
+  const next = await life.server.storage.startChatTurn(scope, { role: 'user', text: 'Conte mais', attachments: [] });
+  await life.talk();
+  await life.phone.storage.clearAssistantChat(scope);
+  await life.talk();
+  await life.server.storage.saveChatMemory(scope, { summary: 'O que se apagou', through: sent.id });
+  await life.server.storage.updateChatReply(scope, { ...next.pending, status: 'complete', text: 'Pronto', cost: { model: 'm', effort: null, steps: 1, usage: { prompt: 0, completion: 0, cached: 0, cacheWrite: 0, reasoning: 0, cost: 2.5 }, total: 2.5 } });
+  expect((await life.server.storage.assistantCostRecord(scope)).map(({ total }) => total)).toEqual([2.5]);
+  expect((await life.server.storage.chatContext(scope, next.pending.id + 1)).memory.summary).toBe('');
+});
+
 it('com um celular novo, ou com o servidor de volta a uma cópia antiga, nada vai nem vem até o usuário escolher com qual continuar', async () => {
   const life = await twoSides();
   await add(life.phone, 'Dentista');

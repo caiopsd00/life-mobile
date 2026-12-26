@@ -18,7 +18,7 @@ function firstFocus(within: HTMLElement) {
   const all = buttons(within);
   const seen = (selector: string) => { const found = within.querySelector<HTMLElement>(selector); return found && inSight(found) ? found : undefined; };
   return seen('input:not([type="checkbox"]), textarea')
-    ?? (seen('[data-testid="danger"]') ? all.at(-1) : seen(main) ?? all.find(inSight) ?? within.querySelector<HTMLElement>('[aria-label="Fechar"]'));
+    ?? (seen('[data-testid="danger"]') ? all.filter(button => button.dataset.testid !== 'danger').at(-1) : seen(main) ?? all.find(inSight) ?? within.querySelector<HTMLElement>('[aria-label="Fechar"]'));
 }
 
 /** With a keyboard: a dialog opens with the first field or its main button at hand, and Enter in a field or on a choice does what it is for. */

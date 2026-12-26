@@ -74,10 +74,10 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
         {!!message.errorDetail && <Txt muted size={12}>Aviso técnico: {message.errorDetail}</Txt>}
         {!!message.text && interrupted && <Txt muted size={13}>Resposta interrompida.</Txt>}
       </>}
-      {!!action && <AssistantActionCard action={action} calendars={calendars} disabled={disabled}
+      {!!action && <AssistantActionCard action={action} calendars={calendars} disabled={disabled || !!elsewhere}
         confirm={approval => decideAction(message, approval)} deny={() => decideAction(message, null)} viewEvent={viewEvent} review={draft?.review}
         updateReview={review => changeCard(message.id, { ...draft, review })} />}
-      {!!message.batch && <AssistantBatchCard batch={message.batch} calendars={calendars} disabled={disabled || !!working}
+      {!!message.batch && <AssistantBatchCard batch={message.batch} calendars={calendars} disabled={disabled || !!working || !!elsewhere}
         unmarked={draft?.unmarked} unmark={unmarked => changeCard(message.id, { ...draft, unmarked })}
         approve={indexes => decideBatch(message, indexes)} deny={() => decideBatch(message, null)} />}
       {!!(reach.back || reach.text) && <View style={{ gap: 6 }}>

@@ -17,7 +17,7 @@ import type { AlarmActions } from '../../core/alarms/alarmActions';
 import { approveAction } from '../../core/assistant/approveAction';
 import { attachmentUri, followGivenFiles, pickDocuments, pickPhotos, type PickProgress, removeAttachment } from './attachments';
 import { changeDraft, chatDraft, openDraft, useChatDraft } from './chatDraft';
-import { canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from '../../core/assistant/history';
+import { answeredElsewhere, canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from '../../core/assistant/history';
 import { readApiKey, removeApiKey } from '../../core/assistant/keys';
 import { effortLabel, shortModel } from '../../core/assistant/models';
 import { openRouterAccount } from '../../core/assistant/openrouter';
@@ -328,7 +328,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
         <Txt bold size={13}>{formatCost(spent.total)}</Txt>
         <Txt muted size={11}>{spent.unknown ? 'conversa · parcial' : 'nesta conversa'}</Txt>
       </Pressable>}
-      {!!messages?.length && !locked && !loadingMore &&
+      {!!messages?.length && !locked && !loadingMore && !messages.some(message => answeredElsewhere(message)) &&
         <Pressable accessibilityRole="button" accessibilityLabel="Nova conversa" onPress={() => setClear(true)} android_ripple={{ color: t.tint }}
           style={[s.row, { gap: 6, minHeight: 40, paddingHorizontal: 12, borderRadius: 20 }]}>
           <Icon name="create-outline" size={18} color={t.accent} /><Txt bold size={13} color={t.accent}>Nova</Txt>

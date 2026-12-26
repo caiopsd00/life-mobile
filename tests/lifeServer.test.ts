@@ -577,6 +577,20 @@ function databaseOf(...events: ReturnType<typeof event>[]) {
   return path;
 }
 
+it('does not go back a step while the phone may not know that everything is its own again', async () => {
+  const run = async (...args: string[]) => (await promisify(execFile)(process.execPath, ['server/liberar.ts', ...args], { env: { ...process.env, LIFE_SERVER_DATA: folder } }).catch((error: { stderr: string }) => ({ stdout: error.stderr }))).stdout;
+  mkdirSync(join(folder, 'central'));
+  const db = new DatabaseSync(join(folder, 'central', 'life.db'));
+  db.exec("CREATE TABLE sides (part TEXT, side TEXT, epoch INTEGER, known INTEGER); INSERT INTO sides VALUES ('life', 'server', 1, 1);");
+  expect(await run('4', '--mesmo-assim')).toContain('ainda cuida de uma parte');
+  db.exec("UPDATE sides SET side = 'phone', known = 0;");
+  expect(await run('4')).toContain('ainda não confirmou');
+  expect(await run('4', '--mesmo-assim')).toContain('Fase liberada: 4');
+  db.exec('UPDATE sides SET known = 1;');
+  db.close();
+  expect(await run('3')).toContain('Fase liberada: 3');
+});
+
 it('ignores a forgotten cancellation only when the series shows the same days', () => {
   const compare = (forgotten: string) => compareDatabases(databaseOf(series, dayOf(forgotten, { status: 'cancelled' })), databaseOf(series), new Set(), now);
   // Before the series starts, nothing shows; in the middle of it, the cancelled day would come back.

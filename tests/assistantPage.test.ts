@@ -12,6 +12,7 @@ import { attachmentStore } from '../server/attachments';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
 import { openRouterPassage } from '../server/openRouter';
+import { panelPassage } from '../server/panel';
 import { fakeAndroid } from './support/fakeAndroid';
 import { FakeGoogle } from './support/fakeGoogle';
 import { calls, type FakeOpenRouter, fakeOpenRouter, words } from './support/fakeOpenRouter';
@@ -40,6 +41,9 @@ let life: ReturnType<typeof keptLife>;
 let openRouter: FakeOpenRouter;
 let files: ReturnType<typeof attachmentStore>;
 let released: number;
+/** The Air Domo panel, and what it was asked. */
+let panel: Server;
+let panelAsked: string[];
 let clock: number;
 let kept: Map<string, string>;
 const listen = async (target: Server) => { await new Promise<void>(resolve => { target.listen(0, '127.0.0.1', resolve); }); return (target.address() as AddressInfo).port; };
@@ -80,22 +84,29 @@ beforeEach(async () => {
   mkdirSync(join(folder, 'central'));
   life = keptLife(join(folder, 'central'), access, 50);
   files = attachmentStore(join(folder, 'central', 'anexos'), () => clock);
-  server = createLifeServer({ released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, openRouter: openRouterPassage(keysFile(), openRouter.url), attachments: files, web: () => undefined,
-    copies: {} as never, reading: {} as never, writing: {} as never, mirror: {} as never, view: { state: async () => undefined } as never });
+  panelAsked = [];
+  panel = createServer((asked, response) => void textOf(asked).then(body => {
+    panelAsked.push(`${asked.method} ${asked.url} ${asked.headers['x-painel']} ${body}`);
+    response.writeHead(body.includes('"HMNAO"') ? 400 : 200, { 'content-type': 'application/json' }).end(body.includes('"HMNAO"') ? '{"error":"Reserva desconhecida."}' : '{"ok":true}');
+  }));
+  server = createLifeServer({ released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, openRouter: openRouterPassage(keysFile(), openRouter.url), attachments: files, panel: panelPassage(`http://127.0.0.1:${await listen(panel)}`), web: () => undefined,
+    copies: {} as never, reading: {} as never, writing: {} as never, mirror: { fallBehind: () => undefined } as never, view: { state: async () => undefined } as never });
   phone.port = await listen(server);
   kept = new Map();
   vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
+  vi.stubGlobal('addEventListener', () => undefined);
+  vi.stubGlobal('location', { origin: 'https://life.teste' });
   vi.stubGlobal('requestAnimationFrame', (then: () => void) => setTimeout(then, 0));
   vi.stubGlobal('cancelAnimationFrame', (frame: NodeJS.Timeout) => clearTimeout(frame));
   const outside = globalThis.fetch;
-  vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init as Init) : String(url).startsWith(openRouter.url) ? outside(String(url), init) : google.fetch(url, init));
+  vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => /^(\/|https:\/\/life\.teste\/api\/painel\/)/.test(String(url)) ? fromPage(String(url).replace('https://life.teste', ''), init as Init) : String(url).startsWith('http://127.0.0.1:') ? outside(String(url), init) : google.fetch(url, init));
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await life.close();
   server.closeAllConnections();
-  await Promise.all([openRouter.close(), ...[server, overHttp].map(item => new Promise(resolve => item.close(resolve)))]);
+  await Promise.all([openRouter.close(), ...[server, overHttp, panel].map(item => new Promise(resolve => item.close(resolve)))]);
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -279,6 +290,20 @@ it('modelo, retenção, consulta e limites de gasto valem nos dois, cada escolha
   }
 });
 
+it('a decoração que sai do faturamento pelo computador chega ao painel pelo servidor, que não passa mais nada a ele', async () => {
+  await openPage();
+  const [{ readPanelAddress }, { cancelDecoration }] = [await import('../core/airDomo/address'), await import('../core/airDomo/panelApi')];
+  await cancelDecoration(await readPanelAddress(), { code: 'HMANA', counted: false });
+  expect(panelAsked).toEqual(['POST /api/money/decoration 1 {"code":"HMANA","counted":false,"cancelled":true}']);
+  await expect(cancelDecoration(await readPanelAddress(), { code: 'HMNAO', counted: false })).rejects.toThrow('Reserva desconhecida.');
+  const tried = async (path: string, init: Init) => (await ask(`/api/painel/${path}`, init)).statusCode;
+  const headers = { 'x-painel': '1' };
+  expect([await tried('api/prices', { method: 'POST', headers, body: '{}' }), await tried('api/money/decoration', { headers }), await tried('api/money/decoration', { method: 'POST', headers: {}, body: '{}' })]).toEqual([404, 404, 403]);
+  released = 4;
+  expect(await tried('api/money/decoration', { method: 'POST', headers, body: '{}' })).toBe(400);
+  expect(panelAsked).toHaveLength(2);
+});
+
 it('as fotos vão e vêm entre os dois, vão ao modelo, e saem dos dois com a conversa', async () => {
   const cell = await openPhone();
   const [here, there] = [photo(1), photo(2, 4000)];
@@ -305,6 +330,8 @@ it('as fotos vão e vêm entre os dois, vão ao modelo, e saem dos dois com a co
   expect(await Promise.all([ask(`/api/anexos/${here.attachment.key}`, { headers: { 'sec-fetch-site': 'cross-site' } }), put('..%2Festado.json', here.bytes), put('foto.html', here.bytes), put(photo(3).attachment.key, new Uint8Array(3_000_000))]
     .map(async answer => (await answer).statusCode))).toEqual([403, 400, 400, 400]);
 
+  // Out of the draft of another page, what a message already took stays.
+  expect((await ask(`/api/anexos/${there.attachment.key}`, { method: 'DELETE' })).statusCode).toBe(200);
   await cell.talk();
   await cell.files();
   expect(readFileSync(onPhone(there.attachment.key))).toEqual(Buffer.from(there.bytes));

@@ -7,6 +7,7 @@ import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
 import type { AgendaSelection } from '../../core/settings/displaySettings';
+import { byKeyboard } from '../shared/pointer';
 import { sendingLabel } from './agendaView';
 import { agendaListReader, agendaListSections, agendaListWindow, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
 import { agendaRange } from './agendaQueries';
@@ -111,10 +112,10 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   const latest = useRef({ sections, shownDay, open });
   latest.current = { sections, shownDay, open };
   // A touch on the pinned header goes through it, for the list to scroll from there too, but never opens the row it hides.
-  const [openRow] = useState((): OpenRow => ({ item }, { nativeEvent: { pageY } }) => {
+  const [openRow] = useState((): OpenRow => ({ item }, { nativeEvent }) => {
     const { shownDay, open } = latest.current;
     const place = shownDay && places.get(shownDay);
-    if (place && pageY - frameTop.current < Math.min(headers.get(shownDay) ?? headerHeight, place.y + place.height + dayGap - offset.current)) return;
+    if (place && !byKeyboard(nativeEvent) && nativeEvent.pageY - frameTop.current < Math.min(headers.get(shownDay) ?? headerHeight, place.y + place.height + dayGap - offset.current)) return;
     open(item.entry, item.day, occurrenceStatusKey(item));
   });
   const [place] = useState(() => (day: string, at: Place) => { places.set(day, at); if (latest.current.shownDay) pin(latest.current.shownDay); });

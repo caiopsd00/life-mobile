@@ -79,13 +79,14 @@ beforeEach(async () => {
   const access = { connected: () => [me], current: async (email: string) => ({ email, accessToken: `teste:${email}:servidor` }), forget: () => undefined } as unknown as GoogleAccess;
   mkdirSync(join(folder, 'central'));
   life = keptLife(join(folder, 'central'), access, 50);
-  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, released: () => 5, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: {} as never,
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, released: () => 5, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: { fallBehind: () => undefined } as never,
     view: { state: async () => undefined } as never });
   phone.port = await listen(server);
   Settings.defaultZone = noon();
   network = () => undefined;
   arrived = [];
   kept = new Map();
+  vi.stubGlobal('addEventListener', () => undefined);
   vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
   vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init) : google.fetch(url, init));
 });

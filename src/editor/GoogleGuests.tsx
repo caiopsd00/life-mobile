@@ -9,6 +9,7 @@ import { errorMessage } from '../../core/shared/text';
 import { alarmDuration } from '../../core/alarms/alarmLabels';
 import type { GuestPermissions } from '../../core/model';
 import { Button, Chip, ErrorLabel, Field, Icon, IconButton, Toggle, Txt, s, useTheme } from '../ui';
+import { onComputer } from '../shared/pointer';
 
 const pageSize = 8;
 const attendeeStatus: Record<string, string> = {
@@ -139,9 +140,9 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
         onPress={() => onChange(recipients.filter(value => value !== email).join(', '), [])} />
     </View>)}
     <Field label="Adicionar participante" placeholder="Nome ou e-mail" autoCapitalize="none"
-      autoCorrect={false} value={query} onChangeText={onQuery} onSubmitEditing={() => { if (canAdd) addTyped(); }} />
-    {query.trim().length >= 2 && !canSearch && <Txt muted size={12}>{
-      !device.google ? 'Para buscar nos Contatos do Google, use o APK do Life.' :
+      autoCorrect={false} value={query} onChangeText={onQuery} submitBehavior={onComputer ? 'submit' : undefined} onSubmitEditing={() => { if (canAdd) addTyped(); }} />
+    {query.trim().length >= 2 && !canSearch && (device.google || !canAdd && !suggestions.length) && <Txt muted size={12}>{
+      !device.google ? 'A busca nos Contatos do Google é só no celular. Aqui, digite o e-mail.' :
         !account ? 'Selecione uma agenda Google conectada para buscar nos contatos da conta.' : 'Autorize os contatos para buscar nomes, e-mails e fotos no Google.'
     }</Txt>}
     {!!account && device.google && permission?.account === account && !permission.enabled && query.trim().length >= 2 &&
