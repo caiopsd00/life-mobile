@@ -323,7 +323,7 @@ const post = (path: string, form: Record<string, string>, origin = 'https://life
 const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
 /** Connects an account to the server, on its page and on Google's, where he may enter with another one. */
 async function connect(email: string, entered = email, purpose: keyof typeof scopes = 'read') {
-  const consent = new URL((await post(purpose === 'read' ? '/google/conectar' : '/google/teste', { email })).location!);
+  const consent = new URL((await post({ read: '/google/conectar', test: '/google/teste', write: '/google/escrever' }[purpose], { email })).location!);
   expect(consent.searchParams.get('scope')).toBe(`openid email ${scopes[purpose]}`);
   return call('GET', `/google/retorno?code=${entered}&state=${consent.searchParams.get('state')}`);
 }
@@ -392,6 +392,34 @@ it('reads Google with the authorization given on the page, never writes, and say
   await reading.run();
   expect(await secondPhase()).toMatchObject({ note: expect.stringContaining('Falta conectar 1 conta'), actions: [{ label: 'Conectar o Google' }] });
   expect((await call('GET', '/google')).text).toContain(`Conectar ${mail}`);
+});
+
+it('only changes his agendas with an authorization of its own, whole, asked for once the last step is released', async () => {
+  await send(phoneCopy(await phoneDatabase()));
+  const release = releaseStore(join(folder, 'fase.json')).save;
+  release(4);
+  await post('/google/cliente', client);
+  expect((await call('GET', '/google')).text).not.toContain('Mudar os seus compromissos');
+  expect((await post('/google/escrever', { email: mail })).status).toBe(404);
+  await connect(mail);
+  release(5);
+  expect(await phaseNow(5)).toMatchObject({ state: 'ready', note: expect.stringContaining(`na conta do Google: ${mail}`), actions: [{ kind: 'open', label: 'Permitir mudanças no Google', url: 'https://life.teste/google' }] });
+  expect((await call('GET', '/google')).text).toContain(`Permitir ${mail}`);
+
+  // With a box left empty on Google's page, and with more than what was asked, nothing is kept.
+  expect((await connect(mail, mail, 'write')).text).toContain('Faltou marcar uma permissão');
+  granted = `${scopes.write} https://www.googleapis.com/auth/calendar`;
+  expect((await connect(mail, mail, 'write')).text).toContain('não foi só a de ver as agendas e mudar os eventos delas');
+  expect((await phaseNow(5)).actions).toMatchObject([{ label: 'Permitir mudanças no Google' }]);
+  granted = scopes.write;
+  expect((await connect(mail, mail, 'write')).text).toContain('Tudo permitido');
+  expect(await phaseNow(5)).toMatchObject({ note: expect.stringMatching(/^O celular ainda está mandando tudo/), actions: [] });
+  expect(JSON.parse(readFileSync(join(folder, 'google.json'), 'utf8'))).toMatchObject({ accounts: { [mail]: mail }, write: { [mail]: mail } });
+
+  // Google ends it by itself: what reads goes on, and the way to give it again is there.
+  expired = [mail];
+  await expect(googleAccess(join(folder, 'google.json'), '', network).credential(mail, 'write')).rejects.toThrow('Conecte de novo');
+  expect((await call('GET', '/google')).text).toMatch(new RegExp(`Permitir ${mail}.*Renovar ${mail}`, 's'));
 });
 
 it('starts over from each new copy, and a reading that dies halfway leaves nothing that looks right', async () => {

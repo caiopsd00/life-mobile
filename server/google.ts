@@ -79,10 +79,12 @@ export function googleAccess(path: string, redirect: string, fetcher: typeof fet
       const { email, purpose, verifier } = request;
       const answer = await token({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect });
       if (!answer.refresh_token) throw new CopyError('O Google não deu acesso contínuo. Conecte de novo.');
+      const wanted = scopes[purpose].split(' ');
+      const given = (answer.scope ?? '').split(' ').filter(scope => /\/auth\/(?!userinfo\.)/.test(scope));
       // More than what was asked is refused too: what the server cannot do is Google's to guarantee.
-      if ((answer.scope ?? '').split(' ').filter(scope => /\/auth\/(?!userinfo\.)/.test(scope)).sort().join(' ') !== scopes[purpose]) {
-        throw new CopyError(`A permissão dada não foi só a ${whatFor[purpose]}. Tente de novo e marque o que o Google mostrar.`);
-      }
+      if (given.some(scope => !wanted.includes(scope))) throw new CopyError(`A permissão dada não foi só a ${whatFor[purpose]}. Tente de novo.`);
+      // Google asks for each permission in a box of its own, which can be left empty.
+      if (wanted.some(scope => !given.includes(scope))) throw new CopyError('Faltou marcar uma permissão na página do Google. Tente de novo e marque todas as que ele mostrar.');
       const entered = accountOf(answer);
       if (!entered) throw new CopyError('O Google não confirmou qual conta entrou. Conecte de novo.');
       if (entered !== email.toLowerCase()) throw new CopyError('Você entrou com outra conta. Conecte de novo com a conta que aparece no botão.');
