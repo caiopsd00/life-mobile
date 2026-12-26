@@ -4,7 +4,7 @@ import type { MirrorRangeAnswer } from '../core/protocol/mirrorFormat.ts';
 import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
 import type { GoogleAccess } from './google.ts';
-import type { LifePhase, LifeQuestion } from './life/life.ts';
+import type { LifeCopy, LifePhase, LifeQuestion } from './life/life.ts';
 import { startWorker, type Worker } from './worker.ts';
 
 /** Something done in Google can take longer than an answer of the database. */
@@ -35,6 +35,8 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     compared: (line: string, rows: number) => ask<void>({ compared: { line, rows } }),
     /** Lets go of these parts, which the phone keeps from then on. */
     giveBack: (parts: string[]) => ask<void>({ giveBack: parts }, ACTION_LIMIT),
+    /** A file with the whole database, for who asks to take it from there. */
+    copy: () => ask<LifeCopy>({ copyFor: 'phone' }, ACTION_LIMIT),
     askToCompare: () => ask<void>({ askToCompare: true }),
     ask: (question: ViewQuestion) => ask<ViewAnswer>({ read: question }),
     /** Nothing until all of the phone's database arrived. */

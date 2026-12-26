@@ -120,3 +120,34 @@ it('uma agenda que aparece ou some no Google com o celular não esbarra na parte
   expect(await entry(life.server, 'Na nova')).toBeUndefined();
   expect((await life.server.storage.loadOverview()).calendars.map(({ name }) => name)).not.toContain('Nova');
 });
+
+it('sem o servidor, o celular retoma tudo e só manda ao Google o que foi mudado nele', async () => {
+  const google = both();
+  for (const name of ['Almoço', 'Festa', 'Treino']) google.put(family, event(name));
+  const life = await twoSides(google);
+  await life.pass([family]);
+  const online = google.fail('offline');
+  await change(life.server, 'Almoço', { title: 'Almoço do computador' });
+  await life.server.storage.queueGoogleCreation(await fresh(life.server, 'Novo do computador', family));
+  await life.talk();
+  await change(life.phone, 'Festa', { title: 'Festa do celular' });
+  await life.phone.storage.queueGoogleCreation(await fresh(life.phone, 'Novo do celular', family));
+  online();
+  // The server is gone, and may have sent what it had. In Google, someone else changed one of them.
+  google.put(family, { ...google.event(family, 'Almoço')!, summary: 'Almoço no Google' });
+  google.requests.length = 0;
+  expect(await life.phone.phone.takeBack()).toBe(2);
+  expect((await life.phone.phone.readWaiting())).toMatchObject({ asked: 0, sides: expect.arrayContaining([expect.objectContaining({ part: family, side: 'phone' })]) });
+  await life.phone.sync.syncGoogleCalendars();
+  expect(asked(google).sort()).toEqual(['celular PATCH família', 'celular POST família']);
+  expect(google.shows(family, '2035-03-01', '2035-04-01')).toEqual(['2035-03-05 10:00 Almoço no Google', '2035-03-05 10:00 Festa do celular', '2035-03-05 10:00 Treino', '2035-03-06 10:00 Novo do celular']);
+  expect((await entries(life.phone)).map(({ title }) => title).sort()).toEqual(['Almoço no Google', 'Festa do celular', 'Novo do celular', 'Novo do computador', 'Treino']);
+  // The one of the computer that never got to Google stays in the Life, to be sent again if it is wanted.
+  expect((await entry(life.phone, 'Novo do computador')).googleSource).toBeUndefined();
+
+  // The server comes back later: the phone is right, and is the only one that changes the agendas.
+  await life.talk();
+  life.expectSame();
+  await life.server.sync.syncGoogleCalendars();
+  expect(asked(google)).toEqual([]);
+});

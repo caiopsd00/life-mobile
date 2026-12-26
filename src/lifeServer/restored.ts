@@ -1,9 +1,11 @@
 import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
-import { countedTables } from '../../core/protocol/copyFormat';
+import { type CopyManifest, countedTables } from '../../core/protocol/copyFormat';
+import { bringAccounts, bringSides, makePhones, serverKeepsSome, takeProfile } from '../../core/storage/anotherPhone';
 import { database, write } from '../../core/storage/connection';
 import type { Database } from '../../core/storage/database';
 import { bringDecorationRemovals } from '../../core/storage/decorationRemovals';
+import { waitingRecords } from '../../core/storage/googleQueue';
 import { databaseVersion, migrate } from '../../core/storage/migrations';
 import { startNewLine } from '../../core/storage/mirrorChanges';
 import { databaseFolder } from '../phone/database';
@@ -22,37 +24,20 @@ const openArriving = () => SQLite.openDatabaseAsync(arrivingName, { useNewConnec
 /** Whether this Life knows how to open a copy with this version of the database. */
 export const canRestore = (version: number) => version <= databaseVersion;
 
-/** What a database still has to send to Google. */
-const waiting = `(SELECT COUNT(*) FROM google_outbox) + (SELECT COUNT(*) FROM entries WHERE json_type(body, '$.googlePush') = 'object')`;
-
 /** How many changes of the Life as it is now still wait to go to Google. */
-export const countUnsent = async () => (await (await database()).getFirstAsync<{ total: number }>(`SELECT ${waiting} AS total`))!.total;
+export const countUnsent = async () => (await waitingRecords(await database())).length;
 
-/**
- * What the copy still had to send does not go: it may have gone since, or been changed there. A new event stays in the Life, linked
- * to the one Google may have by now; a changed one takes what Google has, which is read whole again, and keeps the color and the
- * alerts that are only of the Life. The new part of a split series counts as Google's: without it there, the series goes on whole
- * and the part leaves. Only the question of where a moved event is stays, as it is only read. An agenda that was missing back then
- * is counted as missing from now on. What was open in the editor back then is not offered again.
- */
-const forgetGoogleQueue = `
-  UPDATE entries SET body = json_set(body, '$.googleSource', (SELECT source_id FROM google_creations WHERE entry_id = entries.id)) WHERE id IN (
-    SELECT o.entry_id FROM entries s, json_each(s.body, '$.googlePush.after') part JOIN google_outbox o ON o.entry_id = part.value WHERE json_type(s.body, '$.googlePush') = 'object');
-  UPDATE entries SET body = json_remove(body, '$.googleMeetStatus') WHERE id IN (SELECT entry_id FROM google_outbox) AND json_extract(body, '$.googleSource') IS NULL;
-  DELETE FROM google_outbox;
-  UPDATE entries SET body = json_set(body, '$.color', '') WHERE json_type(body, '$.googlePush.colorId') IS NOT NULL;
-  UPDATE entries SET body = json_set(body, '$.googleAlertOverride', json('false')) WHERE json_type(body, '$.googlePush.reminders') IS NOT NULL;
-  UPDATE entries SET body = json_set(body, '$.googlePush', json_object('moving', json_extract(body, '$.googlePush.moving'))) WHERE json_type(body, '$.googlePush') = 'object';
-  UPDATE entries SET body = json_remove(body, '$.googlePush') WHERE json_type(body, '$.googlePush') = 'object' AND json_extract(body, '$.googlePush.moving') IS NULL;
-  UPDATE google_sources SET sync_token = NULL, missing_since = NULL;
-  UPDATE google_accounts SET synced_at = NULL, problem = NULL;
-  DELETE FROM editor_drafts;`;
+const inServer = 'O servidor cuida de uma parte do Life. Em “Life no servidor”, traga tudo de volta para o celular e tente de novo. Nada foi mudado.';
+/** A copy only takes the place of a Life that is all of this phone: the server would go on from what it has. */
+export async function checkAllHere(db?: Database) {
+  if (await serverKeepsSome(db ?? await database())) throw new Error(inServer);
+}
 
 /**
  * Checks the copy that arrived and gets it ready to be this phone's database: this Life's version, nothing to send to Google and the
  * conversations under `profile`. Gives how many changes it still had to send.
  */
-export async function prepareRestored(counts: Record<string, number>, profile: { copied: string; current: string }) {
+export async function prepareRestored({ counts, fromServer = false }: CopyManifest, profile: { copied: string; current: string }) {
   const db = await openArriving();
   try {
     const whole = await db.getFirstAsync<{ integrity_check: string }>('PRAGMA integrity_check');
@@ -61,14 +46,12 @@ export async function prepareRestored(counts: Record<string, number>, profile: {
     if (countedTables.some(table => found[table] !== counts[table])) throw new Error('A cópia chegou diferente do que foi guardado. Nada foi mudado no Life.');
     await db.execAsync('PRAGMA foreign_keys = ON;');
     await migrate(db);
-    const { total } = (await db.getFirstAsync<{ total: number }>(`SELECT ${waiting} AS total`))!;
+    let unsent = 0;
     await db.withTransactionAsync(async () => {
-      await db.execAsync(forgetGoogleQueue);
-      if (profile.copied !== profile.current) for (const table of ['assistant_messages', 'assistant_memory', 'assistant_costs', 'assistant_drafts']) {
-        await db.runAsync(`UPDATE ${table} SET profile = ? WHERE profile = ?`, profile.current, profile.copied);
-      }
+      unsent = await makePhones(db, fromServer);
+      await takeProfile(db, profile.copied, profile.current);
     });
-    return total;
+    return unsent;
   } finally { await db.closeAsync(); }
 }
 
@@ -80,12 +63,17 @@ const lastRevision = async (db: Database) =>
  * The prepared copy takes the place of the database, whole or not at all: SQLite writes it as one change. It gives up if the Life
  * was written to since `mark`, when the way back was kept.
  */
-export async function takeRestoredDatabase(mark: number) {
+export async function takeRestoredDatabase(mark: number, { fromServer }: CopyManifest) {
   await write(async db => {
     if (await changesMade(db) !== mark) throw new Error('Algo mudou no Life enquanto eu guardava a cópia de agora. Nada foi trocado. Tente de novo.');
+    if (!fromServer) await checkAllHere(db);
     const restored = await openArriving();
     try {
-      await restored.withTransactionAsync(() => bringDecorationRemovals(restored, db));
+      await restored.withTransactionAsync(async () => {
+        if (fromServer) { await bringAccounts(restored, db); return; }
+        await bringDecorationRemovals(restored, db);
+        await bringSides(restored, db);
+      });
       // The revisions go past the ones of both databases: with one in common, what is kept in memory would pass for the restored.
       const own = await lastRevision(restored);
       const step = own + await lastRevision(db);

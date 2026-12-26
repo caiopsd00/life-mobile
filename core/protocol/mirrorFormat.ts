@@ -28,6 +28,8 @@ export type MirrorPhone = {
   zone: string;
   /** The company its build knows, whose account points to the work agenda. */
   workspace?: { domain?: string; label?: string };
+  /** Who uses the Life on it, by the id that phone gave. */
+  profile?: string;
   preferences: Record<string, string>;
   alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: AlarmSpot[]; dismissals: Dismissal[]; reactivated: string[] };
 };

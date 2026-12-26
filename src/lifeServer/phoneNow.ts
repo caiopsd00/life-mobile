@@ -13,7 +13,7 @@ function held<Name extends keyof MirrorPhone['alarms']>(name: Name): MirrorPhone
 export async function phoneNow(): Promise<MirrorPhone> {
   const account = await readAccount();
   return {
-    zone: DateTime.local().zoneName!, workspace: device.workspace, preferences: account ? await readChoices(account.id, restorableChoices(account.id)) : {},
+    zone: DateTime.local().zoneName!, workspace: device.workspace, profile: account?.id, preferences: account ? await readChoices(account.id, restorableChoices(account.id)) : {},
     alarms: { snoozes: held('snoozes'), heldRings: held('heldRings'), dispensed: held('dispensed'), dismissals: held('dismissals'), reactivated: held('reactivated') },
   };
 }

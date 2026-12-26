@@ -63,12 +63,13 @@ export function followWithServer() {
   // Android stops the timers of an app that left the screen: what was changed just before leaving goes right away.
   const changed = () => { if (AppState.currentState === 'background') sendNow(); else soon ??= setTimeout(sendNow, afterWrite); };
 
+  let over = false;
   let staying = false;
   let failures = 0;
   let pause: ReturnType<typeof setTimeout> | undefined;
   /** Leaves a question with the server for as long as the app is on the screen; its answer is what changed there. */
   async function wait() {
-    if (staying || pause || !together || AppState.currentState !== 'active') return;
+    if (over || staying || pause || !together || AppState.currentState !== 'active') return;
     staying = true;
     try {
       const address = await addressNow();
@@ -76,7 +77,7 @@ export function followWithServer() {
       failures = 0;
       if (check) void sendToServer(true);
     } catch {
-      pause = setTimeout(() => { pause = undefined; void wait(); }, pauses[Math.min(failures++, pauses.length - 1)]);
+      if (!over) pause = setTimeout(() => { pause = undefined; void wait(); }, pauses[Math.min(failures++, pauses.length - 1)]);
     } finally { staying = false; }
     if (!running) void wait();
   }
@@ -88,5 +89,5 @@ export function followWithServer() {
   const timer = setInterval(() => { if (AppState.currentState === 'active') changed(); }, everyMinute);
   // The opening screen reads the phone's own data first.
   const first = setTimeout(() => void sendToServer(true), 5000);
-  return () => { stay = undefined; for (const stop of forget) stop(); listener.remove(); clearInterval(timer); clearTimeout(first); clearTimeout(soon); clearTimeout(pause); };
+  return () => { over = true; stay = undefined; for (const stop of forget) stop(); listener.remove(); clearInterval(timer); clearTimeout(first); clearTimeout(soon); clearTimeout(pause); };
 }

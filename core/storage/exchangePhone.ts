@@ -2,6 +2,7 @@ import type { Database } from './database';
 import { type Asked, type AskedRow, type ExchangeAnswer, type ExchangeRequest, type Handed, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
 import type { Entry } from '../model';
 import { database, readBetweenWrites, writeReceived, writeTransaction } from './connection';
+import { forgetGoogleQueue, readAgain, waitingRecords } from './googleQueue';
 import { lastChange, lineOf, nextBatch } from './mirrorChanges';
 import { holds, putRow, readRow } from './rows';
 import { forgetServerRows, listSides, setSide, tellAgain } from './sides';
@@ -54,8 +55,7 @@ export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
       if (refused.has(id)) await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) SELECT id, ?, rows FROM asked WHERE id = ?', refused.get(id)!, id);
       await db.runAsync('DELETE FROM asked WHERE id = ?', id);
     }
-    const left = !!await db.getFirstAsync('SELECT 1 FROM asked');
-    if (left || answer.apart) return { left, changed: false };
+    if (await db.getFirstAsync('SELECT 1 FROM asked')) return { left: true, changed: false };
     let changed = 0;
     for (const [table, key, row] of answer.rows) {
       // Written again as they are, the rows would only make the screens read everything again.
@@ -71,9 +71,9 @@ export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
     for (const { id, former } of handed) await db.runAsync('INSERT INTO handed VALUES (0, ?, ?)', id, former);
     await db.runAsync('DELETE FROM other_side');
     await db.runAsync('INSERT INTO other_side VALUES (?, ?, 0, 1, ?)', answer.line, answer.upto, JSON.stringify(answer.accounts ?? []));
-    return { left, changed: changed > 0 || refused.size > 0 };
+    return { left: false, changed: changed > 0 || refused.size > 0 };
   }, async (db, { left }) => {
-    if (!left && !answer.apart && !answer.more) await takeSides(db, answer.sides);
+    if (!left && !answer.more) await takeSides(db, answer.sides);
   });
 }
 
@@ -102,11 +102,21 @@ export const passToServer = (parts: string[], delivered: number) => writeTransac
 });
 
 /**
- * Takes everything back without the server, when it is not coming back: from now on what is here is right, also for it. The number
- * goes past the one of a part the server may have given back meanwhile, with changes that did not get here.
+ * Takes everything back without the server, when it is not coming back or went back to an older copy: from now on what is here is
+ * right, also for it. The number goes past the one of a part the server may have given back meanwhile, with changes that did not get
+ * here, and past what it `told`. What the server had to send to Google may have gone, and only what was changed on this phone goes
+ * from here: gives how many of the others had something.
  */
-export const takeBack = () => writeTransaction(async db => {
-  for (const { part, side, epoch } of await listSides(db)) if (side === 'server') await setSide(db, { part, side: 'phone', epoch: epoch + 2 }, false);
+export const takeBack = (told: PartSide[] = []) => writeReceived(async db => {
+  const own = new Set((await db.getAllAsync<{ id: string }>(`SELECT json_extract(r.value, '$[1][0]') AS id FROM asked, json_each(asked.rows) r WHERE json_extract(r.value, '$[0]') IN ('entries', 'google_outbox')`)).map(({ id }) => id));
+  const others = (await waitingRecords(db, 'server')).filter(id => !own.has(id));
+  await forgetGoogleQueue(db, others);
+  await readAgain(db, 'server');
+  return others.length;
+}, async db => {
+  const parts = new Map([...await listSides(db), ...told].filter(({ side }) => side === 'server').map(({ part }) => [part, 0]));
+  for (const { part, epoch } of [...await listSides(db), ...told]) if (parts.has(part)) parts.set(part, Math.max(parts.get(part)!, epoch));
+  for (const [part, epoch] of parts) await setSide(db, { part, side: 'phone', epoch: epoch + 2 }, false);
   await db.runAsync('DELETE FROM asked');
   await tellAgain(db, 'phone');
 });

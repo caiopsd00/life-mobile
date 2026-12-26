@@ -56,6 +56,8 @@ export const giveBack = (address: string, parts: string[]) => ask<{ ok: true }>(
 export const runAction = async (address: string, action: ServerAction, request: ActionRequest) =>
   (await ask<{ result: unknown }>(address, `vida/${action}`, { method: 'POST', body: JSON.stringify(request), limit: 180_000 })).result;
 
+/** The server makes a copy of the Life it keeps, for this phone to begin from; gives its name. */
+export const copyOfServer = async (address: string) => (await ask<{ name: string }>(address, 'troca/copia', { method: 'POST' })).name;
 export const listCopies = async (address: string) => (await ask<{ copies: KeptCopy[] }>(address, 'copias')).copies;
 export const readCopy = (address: string, name: string) => ask<CopyManifest>(address, `copia/${name}`);
 /** What a file of a copy has from `offset` on, up to the size of a piece. */

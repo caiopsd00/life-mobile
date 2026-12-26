@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { type CopyFile, type CopyManifest, copyDatabase, countedTables, type KeptCopy, validCopyFile } from '../core/protocol/copyFormat.ts';
+import type { MirrorPhone } from '../core/protocol/mirrorFormat.ts';
+import { copiedProfile, type CopyFile, type CopyManifest, copyDatabase, countedTables, type KeptCopy, validCopyFile } from '../core/protocol/copyFormat.ts';
 
 /**
  * The safety copies of the Life, as the phone sends them. A copy arrives in a folder of its own and only takes its place
@@ -42,19 +43,22 @@ export function readManifest(value: unknown): CopyManifest {
   return { files, counts: given.counts, preferences: given.preferences, ...(given.beforeRestore === true ? { beforeRestore: true } : {}) };
 }
 
-/** Opens the database that arrived, without changing it, and compares it with what the phone counted. */
-export function checkDatabase(path: string, counts: Record<string, number>) {
+/** Opens a database without changing it, to be sure that it is whole, and counts what it has. */
+function openWhole(path: string) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const integrity = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
     if (integrity.integrity_check !== 'ok') throw new CopyError('O banco da cópia não abre inteiro.');
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new CopyError('O banco da cópia tem vínculos quebrados.');
-    for (const table of countedTables) {
-      const { total } = db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number };
-      if (total !== counts[table]) throw new CopyError(`A cópia tem ${total} itens em ${table}, e o celular contou ${counts[table] ?? 'nenhum'}.`);
-    }
-    return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    const counts = Object.fromEntries(countedTables.map(table => [table, (db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number }).total]));
+    return { counts, version: (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version };
   } finally { db.close(); }
+}
+/** Compares the database that arrived with what the phone counted. */
+export function checkDatabase(path: string, counts: Record<string, number>) {
+  const found = openWhole(path);
+  for (const table of countedTables) if (found.counts[table] !== counts[table]) throw new CopyError(`A cópia tem ${found.counts[table]} itens em ${table}, e o celular contou ${counts[table] ?? 'nenhum'}.`);
+  return found.version;
 }
 
 export function copiesStore(folder: string, mac: Mac, now: () => number = Date.now, free: (folder: string) => number = freeBytes) {
@@ -75,12 +79,15 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
     renameSync(`${summary(copy.name)}.novo`, summary(copy.name));
   };
   /** A copy whose note no longer opens stays in its folder, without taking the others down. */
-  const list = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().flatMap(name => {
+  const every = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().flatMap(name => {
     try { return [read(name)]; } catch (error) { console.error(`A cópia ${name} não abre.`, error); return []; }
   });
 
+  /** The ones of the phone. */
+  const list = () => every().filter(({ fromServer }) => !fromServer);
+
   const manifest = (name: string) => {
-    if (!list().some(copy => copy.name === name)) throw new CopyError('Essa cópia não está mais no servidor.');
+    if (!every().some(copy => copy.name === name)) throw new CopyError('Essa cópia não está mais no servidor.');
     return JSON.parse(readFileSync(join(folder, name, 'conteudo.json'), 'utf8')) as CopyManifest;
   };
 
@@ -102,8 +109,45 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
     } finally { if (work) rmSync(work, { recursive: true, force: true }); }
   }
 
+  /** A copy with all of its files there takes its place, from where nothing changes it any more. */
+  function place(path: string, manifest: CopyManifest, version: number, id: string): SavedCopy {
+    const at = now();
+    const name = `life-${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z').replaceAll(':', '')}-${id.slice(0, 4)}`;
+    const { files, counts, preferences: _preferences, ...kind } = manifest;
+    writeFileSync(join(path, 'conteudo.json'), JSON.stringify(manifest, null, 1), { mode: 0o600 });
+    const saved: SavedCopy = { name, at, bytes: total(files), counts, version, mac: null, ...kind };
+    writeFileSync(join(path, 'copia.json'), JSON.stringify(saved, null, 1), { mode: 0o600 });
+    const written = [...files.map(file => file.name), 'conteudo.json', 'copia.json'].map(file => join(path, file));
+    for (const place of new Set([...written, ...written.map(dirname)])) settle(place);
+    renameSync(path, join(folder, name));
+    settle(folder);
+    return saved;
+  }
+
   return {
     list,
+    /**
+     * Keeps a copy of the database of the server, a file of its own, with what the phone last had outside it and the attachments of
+     * the last copy of the same person.
+     */
+    keep(database: string, { profile, preferences }: Pick<MirrorPhone, 'profile' | 'preferences'>): SavedCopy {
+      const { counts, version } = openWhole(database);
+      const own = (name: string) => { try { return (JSON.parse(manifest(name).preferences[copiedProfile]!) as { id?: string }).id === profile; } catch { return false; } };
+      const last = profile ? list().findLast(({ name }) => own(name)) : undefined;
+      const others = last ? manifest(last.name).files.filter(({ name }) => name !== copyDatabase) : [];
+      const bytes = statSync(database).size;
+      if (free(folder) < bytes + total(others) + SPARE_BYTES) throw new CopyError('Falta espaço no servidor para preparar a cópia. Nada foi mudado no celular.');
+      const id = randomUUID();
+      const path = join(folder, `${ARRIVING}${id}`);
+      mkdirSync(path, { mode: 0o700 });
+      try {
+        for (const [name, source] of [[copyDatabase, database], ...others.map(file => [file.name, join(folder, last!.name, file.name)] as const)] as const) {
+          mkdirSync(dirname(join(path, name)), { recursive: true, mode: 0o700 });
+          copyFileSync(source, join(path, name));
+        }
+        return place(path, { files: [{ name: copyDatabase, bytes, sha256: hash(database) }, ...others], counts, preferences: { ...preferences, [copiedProfile]: JSON.stringify({ id: profile }) }, fromServer: true }, version, id);
+      } catch (error) { rmSync(path, { recursive: true, force: true }); throw error; }
+    },
     path: (name: string) => join(folder, name),
     /** What a copy that is in place carries, for the phone to take it back. */
     manifest,
@@ -147,18 +191,7 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
       arriving.delete(id);
       try {
         if (!sameAsPhone(copy.path, copy.manifest.files)) throw new CopyError('Um arquivo chegou diferente do que saiu do celular. Comece de novo.');
-        const version = checkDatabase(join(copy.path, copyDatabase), copy.manifest.counts);
-        const at = now();
-        const name = `life-${new Date(at).toISOString().replace(/\.\d+Z$/, 'Z').replaceAll(':', '')}-${id.slice(0, 4)}`;
-        writeFileSync(join(copy.path, 'conteudo.json'), JSON.stringify(copy.manifest, null, 1), { mode: 0o600 });
-        const saved: SavedCopy = { name, at, bytes: total(copy.manifest.files), counts: copy.manifest.counts, version, mac: null,
-          ...(copy.manifest.beforeRestore ? { beforeRestore: true } : {}) };
-        writeFileSync(join(copy.path, 'copia.json'), JSON.stringify(saved, null, 1), { mode: 0o600 });
-        const written = [...copy.manifest.files.map(file => file.name), 'conteudo.json', 'copia.json'].map(file => join(copy.path, file));
-        for (const path of new Set([...written, ...written.map(dirname)])) settle(path);
-        renameSync(copy.path, join(folder, name));
-        settle(folder);
-        return saved;
+        return place(copy.path, copy.manifest, checkDatabase(join(copy.path, copyDatabase), copy.manifest.counts), id);
       } catch (error) {
         rmSync(copy.path, { recursive: true, force: true });
         throw error;
@@ -166,7 +199,7 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
     },
     /** Takes to the Mac what is not there yet, one at a time; with the Mac asleep, the next try does it. It never fails: no one waits for it, and the server goes on. */
     deliverPending() {
-      return sending ??= (async () => { for (const copy of list()) if (!copy.mac || 'error' in copy.mac) await deliver(copy.name); })()
+      return sending ??= (async () => { for (const copy of every()) if (!copy.mac || 'error' in copy.mac) await deliver(copy.name); })()
         .catch(error => console.error(error)).finally(() => { sending = undefined; });
     },
   };

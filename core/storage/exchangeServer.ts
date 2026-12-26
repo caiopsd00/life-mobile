@@ -1,10 +1,10 @@
 import type { Database } from './database';
-import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide } from '../protocol/exchangeFormat';
+import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
 import { databaseVersion } from './migrations';
-import { changesAfter, lastChange, lineOf } from './mirrorChanges';
+import { changesAfter, lastChange, lineOf, startNewLine } from './mirrorChanges';
 import { columnsOf, putRow, readRow } from './rows';
 import { dropRows, keeperOf, listSides, Refused, setSide } from './sides';
 
@@ -26,6 +26,25 @@ const meet = (line: string) => writeReceived(async db => {
   await db.runAsync('UPDATE other_side SET heard = 0');
   await db.runAsync('INSERT INTO other_side (line, cursor, asked, heard) VALUES (?, 0, 0, 1) ON CONFLICT(line) DO UPDATE SET cursor = 0, heard = 1', line);
 });
+
+/**
+ * Whether the phone does not have what this server keeps: it is a new one, or one of the two databases went back to an older copy.
+ * One that took everything back says so, and is right.
+ */
+const isApart = async (db: Database, { seen, sides }: ExchangeRequest) => {
+  if (seen?.line === await lineOf(db) && seen.cursor <= await lastChange(db)) return false;
+  const told = new Map(sides.map(item => [item.part, item]));
+  return (await listSides(db)).some(({ part, side, epoch, known }) => {
+    const there = told.get(part);
+    return (side === 'server' || !known) && !(there?.side === 'phone' && there.epoch >= epoch);
+  });
+};
+const listAccounts = (db: Database) => db.getAllAsync<ServerAccount>('SELECT email, synced_at AS syncedAt, problem FROM google_accounts ORDER BY email');
+/** Nothing goes from one to the other until the user says which of the two goes on. */
+const answerApart = (request: ExchangeRequest) => readBetweenWrites(async (db): Promise<ExchangeAnswer | undefined> => await isApart(db, request) ? {
+  cursor: request.from, answered: [], sides: (await listSides(db)).map(({ part, side, epoch }) => ({ part, side, epoch })), line: await lineOf(db), upto: 0, more: false, rows: [], handed: [],
+  apart: true, accounts: await listAccounts(db),
+} : undefined);
 
 /** Takes the parts the phone says that changed hands, or marks the ones it now knows about. `keep`: a copy of what is here, before any of it goes. */
 async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () => Promise<unknown>) {
@@ -120,8 +139,7 @@ const readAnswer = ({ line, seen, asked }: ExchangeRequest) => readBetweenWrites
     cursor: other.cursor, answered: asked.filter(({ id }) => id <= other.asked).map(({ id }) => ({ id, ...(refused.has(id) ? { refused: refused.get(id) } : {}) })),
     sides: sides.map(({ part, side, epoch }) => ({ part, side, epoch })), line: own, upto: to, more: to < last, rows,
     handed: await db.getAllAsync('SELECT id, former FROM handed WHERE at > ? AND at <= ? ORDER BY rowid', known ? seen.cursor : last, to),
-    ...(!known && sides.some(item => item.side === 'server' || !item.known) ? { apart: true } : {}),
-    accounts: await db.getAllAsync('SELECT email, synced_at AS syncedAt, problem FROM google_accounts ORDER BY email'),
+    accounts: await listAccounts(db),
   };
 });
 
@@ -130,6 +148,8 @@ let turn: Promise<unknown> = Promise.resolve();
 export function answerExchange(request: ExchangeRequest, keep?: () => Promise<unknown>): Promise<ExchangeAnswer> {
   const answer = turn.then(async () => {
     if (request.version > databaseVersion) throw new Refused('O Life do celular é mais novo que o do servidor. Atualize o servidor e tente de novo.');
+    const apart = await answerApart(request);
+    if (apart) return apart;
     if (!await readBetweenWrites(db => heard(db, request.line))) await meet(request.line);
     await takeSides(request.sides, 'phone', keep);
     if ((await readBetweenWrites(db => heard(db, request.line)))!.cursor === request.from) await takeRows(request);
@@ -175,8 +195,11 @@ export async function compareWithPhone({ line, cursor, seen, table, after, upto,
   return { same: false, different: wrong.map(at => `${table} ${at}: ${!here.has(at) ? 'só no celular' : !there.has(at) ? 'só no servidor' : 'diferente'}`) };
 }
 
-/** This database is the server's from now on. */
-export const beServer = () => writeTransaction(db => db.runAsync("UPDATE this_side SET side = 'server', noting = 1"));
+/** This database is the server's from now on. `told`: up to which of its changes the phone has; one with fewer is an older copy, put in its place. */
+export const beServer = (told = 0) => writeTransaction(async db => {
+  if (await lastChange(db) < told) await db.execAsync(startNewLine);
+  await db.runAsync("UPDATE this_side SET side = 'server', noting = 1");
+});
 
 /**
  * Gives parts back to the phone: nothing here changes them any more, but for what the phone still asks without knowing. The Life's own

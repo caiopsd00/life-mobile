@@ -14,18 +14,21 @@ import { tellHanded } from '../../core/shared/takenOver.ts';
 import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../../core/storage/exchangeServer.ts';
 import * as db from '../../core/storage/index.ts';
 import { lastChangeIn } from '../../core/storage/mirrorChanges.ts';
+import { Refused } from '../../core/storage/sides.ts';
 import type { MirrorCheck } from '../mirror.ts';
 import { answerRead } from '../reads.ts';
 import { actionNamed } from './actions.ts';
 import type { brakedNetwork } from './brake.ts';
-import { databaseCopies } from './dailyCopy.ts';
+import { copyDatabaseTo, databaseCopies } from './dailyCopy.ts';
 
-/** `line`: the phone's database, once all of it is here; `at`: when it last spoke. */
-type Kept = { line?: string; at?: number; phone?: MirrorPhone; check?: MirrorCheck };
+/** `line`: the phone's database, once all of it is here; `at`: when it last spoke; `told`: up to which change of this database it has. */
+type Kept = { line?: string; at?: number; told?: number; phone?: MirrorPhone; check?: MirrorCheck };
 /** What `keptLife.ts` asks of this process. */
-export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] }
+export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] } | { copyFor: 'phone' }
   | { read: ViewQuestion } | { state: true } | { phase: true } | { run: string; id: string; args: unknown } | { accounts: string[] } | { release: true };
 
+/** A copy of the database in a file of its own, and what the phone keeps outside it. */
+export type LifeCopy = { path: string; phone: MirrorPhone };
 /** How it goes, for the step to say. */
 export type LifePhase = Pick<Kept, 'at' | 'check'> & { stopped: boolean; problems: string[] };
 
@@ -54,8 +57,9 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   follow();
   tellHanded();
   await db.prepareDatabase();
-  await beServer();
-  const copies = databaseCopies(join(folder, 'copias'), join(folder, copyDatabase));
+  await beServer(kept.told);
+  const own = join(folder, copyDatabase);
+  const copies = databaseCopies(join(folder, 'copias'), own);
 
   let used = 0;
   let read = 0;
@@ -78,7 +82,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   let turn = 0;
   let wake: (() => void) | undefined;
   db.onWritten(() => wake?.());
-  const news = (request: ExchangeRequest, answer: ExchangeAnswer) => answer.rows.length > 0 || answer.handed.length > 0 || answer.answered.length > 0 || answer.more || !!answer.apart || !!answer.check
+  const news = (request: ExchangeRequest, answer: ExchangeAnswer) => answer.rows.length > 0 || answer.handed.length > 0 || answer.answered.length > 0 || answer.more || !!answer.check
     || answer.sides.length !== request.sides.length || answer.sides.some(({ part, epoch }) => request.sides.find(known => known.part === part)?.epoch !== epoch);
   let compareNow = false;
   /** What was found in the comparison that is going on. */
@@ -90,11 +94,12 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     wake?.();
     if (request.wait) used = now();
     const answer = await answerExchange(request, () => copies.save(`${DateTime.local().toFormat("yyyy-MM-dd'T'HHmmss")}-antes-de-receber-tudo`));
+    if (answer.apart) return answer;
     const whole = request.last && answer.cursor === request.to;
-    if (request.phone || whole) save({ ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now() } : {}) });
+    if (request.phone || whole) save({ ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now(), told: answer.upto } : {}) });
     if (request.asked.length) sendSoon();
     const complete = (given: ExchangeAnswer): ExchangeAnswer => {
-      const check = whole && !given.more && !given.apart && (compareNow || now() - (kept.check?.at ?? 0) > CHECK_EVERY);
+      const check = whole && !given.more && (compareNow || now() - (kept.check?.at ?? 0) > CHECK_EVERY);
       return { ...given, ...(network.braked() ? { stopped: true } : {}), ...(check ? { check } : {}) };
     };
     let last = complete(answer);
@@ -160,6 +165,12 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       }
       // Not while something of it is halfway between here and Google.
       if ('giveBack' in question) return queue(() => returnToPhone(question.giveBack));
+      if ('copyFor' in question) {
+        if (!kept.line || !kept.phone) throw new Refused('O servidor ainda não tem o Life inteiro. Continue com o que está neste celular.');
+        const path = join(folder, 'para-o-celular.db');
+        await copyDatabaseTo(own, path);
+        return { path, phone: kept.phone } satisfies LifeCopy;
+      }
       if ('askToCompare' in question) { compareNow = true; wake?.(); return; }
       if ('accounts' in question) {
         const known = new Set((await db.listGoogleAccounts()).map(({ email }) => email));

@@ -1,5 +1,7 @@
+import { copyFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { type Side, twoSides } from './support/twoSides';
+import { openSide, type Side, twoSides } from './support/twoSides';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -162,4 +164,51 @@ it('os Padrões e a conversa com o Assistente são dos dois; como as telas apare
   const answer = (await page(life.phone)).find(({ id }) => id === there.pending.id);
   expect(answer).toMatchObject({ status: 'complete', text: 'Pronto' });
   expect(answer).not.toHaveProperty('answering');
+});
+
+it('com um celular novo, ou com o servidor de volta a uma cópia antiga, nada vai nem vem até o usuário escolher com qual continuar', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Dentista');
+  await life.pass(['life']);
+  await add(life.server, 'Do computador');
+  await life.talk();
+  const [old, both] = [life.phone, life.server.rows()];
+  const cursor = life.cursor;
+
+  life.phone = await openSide();
+  await life.phone.storage.prepareDatabase();
+  await add(life.phone, 'Do celular novo');
+  life.cursor = -1;
+  expect(await life.talk()).toMatchObject({ apart: true, rows: [], sides: [{ part: 'life', side: 'server' }] });
+  expect(life.server.rows()).toEqual(both);
+  expect(await titles(life.phone)).toEqual(['Do celular novo']);
+  // The other one goes on as if nothing had happened.
+  Object.assign(life, { phone: old, cursor });
+  await life.talk();
+  life.expectSame();
+
+  const [path, kept] = ['life.db', 'antes.db'].map(name => join(life.server.folder, name));
+  life.server.ask(`VACUUM INTO '${kept}'`);
+  await add(life.server, 'Depois da cópia');
+  await life.talk();
+  const { seen } = await life.phone.phone.readSeen();
+  for (const ending of ['', '-wal', '-shm']) rmSync(`${path}${ending}`, { force: true });
+  copyFileSync(kept!, path!);
+  await life.reopen('server');
+  await life.server.server.beServer(seen.cursor);
+  // Even with more changes than the phone knows of.
+  for (const title of ['Um', 'Dois', 'Três']) await add(life.server, title);
+  await add(life.phone, 'Esperando');
+  const answer = await life.talk();
+  expect(answer).toMatchObject({ apart: true });
+  expect(await titles(life.phone)).toEqual(['Dentista', 'Depois da cópia', 'Do computador', 'Esperando']);
+  await life.phone.phone.takeBack(answer!.sides);
+  await life.talk();
+  life.expectSame();
+  expect(await titles(life.server)).toEqual(['Dentista', 'Depois da cópia', 'Do computador', 'Esperando']);
+  await expect(add(life.server, 'Não pode')).rejects.toThrow('cuidado pelo celular');
+  await life.pass(['life']);
+  await add(life.server, 'De novo');
+  await life.talk();
+  life.expectSame();
 });

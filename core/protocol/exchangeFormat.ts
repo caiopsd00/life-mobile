@@ -41,7 +41,7 @@ export type ExchangeAnswer = {
   sides: PartSide[];
   /** What changed in the parts of the server since `seen`, up to `upto`; `more` is still to come. */
   line: string; upto: number; more: boolean; rows: [SharedTable, MirrorKey, MirrorRow | null][]; handed: Handed[];
-  /** The phone does not have what this server keeps: one of the two databases took the place of another. */
+  /** The phone does not have what this server keeps: one of the two databases took the place of another. Nothing else was taken or told. */
   apart?: boolean;
   accounts?: ServerAccount[];
   /** The server stopped changing Google by itself, for changing too much at once. */

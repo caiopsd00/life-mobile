@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import type { KeptCopy } from '../core/protocol/copyFormat.ts';
@@ -164,6 +165,10 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
         const { line, rows } = await readJson() as { line: string; rows: number };
         await life.compared(line, rows);
         return { body: { ok: true } };
+      }
+      if (id === 'copia') {
+        const { path, phone } = await life.copy();
+        try { return { body: { name: copies.keep(path, phone).name } }; } finally { rmSync(path, { force: true }); }
       }
       if (id === 'devolver') {
         await life.giveBack((await readJson() as { parts: string[] }).parts);

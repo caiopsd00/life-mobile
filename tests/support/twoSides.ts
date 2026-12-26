@@ -68,9 +68,10 @@ export async function twoSides(google?: FakeGoogle, me = 'eu@exemplo.com') {
         if (lost === 'request') return;
         const answer = copy(await sides.server.server.answerExchange(request));
         if (lost === 'answer') return;
+        if (answer.apart) return answer;
         sides.cursor = answer.cursor;
         const { left } = await sides.phone.phone.takeAnswer(answer);
-        if (answer.apart || sides.held && left) return answer;
+        if (sides.held && left) return answer;
         if (answer.cursor === request.to && request.last && !left && !answer.more) return answer;
       }
       throw new Error('A conversa não termina.');

@@ -7,7 +7,8 @@ import { mirrorTables } from '../../core/protocol/mirrorFormat';
 import type { LifeServer } from '../../core/protocol/serverActions';
 import { fromWire, toWire } from '../../core/protocol/wire';
 import { serialQueue } from '../../core/shared/serialQueue';
-import { passToServer, readExchange, readSeen, takeAnswer } from '../../core/storage/exchangePhone';
+import type { PartSide } from '../../core/protocol/exchangeFormat';
+import { passToServer, readExchange, readSeen, takeAnswer, takeBack } from '../../core/storage/exchangePhone';
 import { compareAll } from './compare';
 import { largest, rowsAtOnce } from './mirror';
 import { phoneNow } from './phoneNow';
@@ -32,9 +33,17 @@ export function onServerNews(listener: () => void) {
 type Talked = {
   /** The server wants the two compared. */
   check?: boolean;
-  /** One of the two databases took the place of another, and nothing came. */
-  apart?: boolean;
 };
+let apart: PartSide[] | undefined;
+/** Who keeps each part, for the server, when this phone does not have what it keeps: until the user chooses which of the two goes on, nothing goes or comes. */
+export const lifeApart = () => apart;
+/** The one that goes on is this phone, also without the server: gives how many changes of the server may not have reached Google. */
+export function stayWithPhone() {
+  waiting?.abort();
+  return queue(() => inTurn(() => takeBack(apart)));
+}
+
+const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em “Life no servidor”, escolha com qual continuar.';
 
 async function goThrough(address: string, wait: number | undefined, signal: AbortSignal): Promise<Talked> {
   let limit = rowsAtOnce;
@@ -50,11 +59,12 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       if (limit > 1 && JSON.stringify(request.changes).length > largest) { limit = Math.ceil(limit / 4); continue; }
       const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
       const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
+      apart = answer.apart ? answer.sides : undefined;
+      if (apart) throw new Error(apartError);
       const { left, changed } = await takeAnswer(answer);
       news ||= changed;
       if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
       cursor = answer.cursor;
-      if (answer.apart) return { apart: true };
       if (answer.cursor !== request.to || !request.last) continue;
       if (phone) toldPhone = now;
       if (held && left || !left && !answer.more) return { check: answer.check };

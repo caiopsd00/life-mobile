@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import type { Phase } from '../core/protocol/phaseFormat';
 import type { ViewState } from '../core/protocol/viewFormat';
 import { fromWire, toWire } from '../core/protocol/wire';
 import { createLifeServer } from '../server/app';
+import { copiesStore } from '../server/copies';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
 import { phoneMirror } from '../server/mirror';
@@ -37,24 +38,30 @@ let overHttp: Server;
 let server: Server;
 let life: ReturnType<typeof keptLife>;
 let mirror: ReturnType<typeof phoneMirror>;
+let copies: ReturnType<typeof copiesStore>;
 let released: number;
 /** The accounts that let the server change their agendas. */
 let writers: string[];
 const listen = async (target: Server) => { await new Promise<void>(resolve => { target.listen(0, '127.0.0.1', resolve); }); return (target.address() as AddressInfo).port; };
 const access = () => ({ connected: () => writers, until: () => undefined, current: async (email: string) => ({ email, accessToken: `teste:${email}:servidor` }), forget: () => undefined }) as unknown as GoogleAccess;
 
+/** A phone just out of the box, with the user signed in. */
+function takePhone(name: string, profile: string) {
+  newPhone(join(folder, name));
+  phone.store.set('life.local.account.v1', JSON.stringify({ id: profile, name: 'Perfil de teste', email: me, salt: '', verifier: '', biometric: false, rounds: 1 }));
+  phone.store.set('life.air-domo.address.v1', address);
+}
+
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'life-juntos-'));
-  newPhone(join(folder, 'celular'));
-  phone.store.set('life.local.account.v1', JSON.stringify({ id: 'perfil', name: 'Perfil de teste', email: me, salt: '', verifier: '', biometric: false, rounds: 1 }));
-  phone.store.set('life.air-domo.address.v1', address);
+  takePhone('celular', 'perfil');
   google = new FakeGoogle({ id: me, summary: 'Pessoal' }, { id: family, summary: 'Família' });
-  overHttp = createServer(async (request, response) => {
+  overHttp = createServer((request, response) => void (async () => {
     let body = '';
     for await (const piece of request) body += piece;
     const answer = await google.fetch(`https://www.googleapis.com${request.url}`, { method: request.method, body: body || undefined, headers: { Authorization: request.headers.authorization! } });
     response.writeHead(answer.status).end(await answer.text());
-  });
+  })().catch(() => response.destroy()));
   vi.stubEnv('LIFE_TEST_GOOGLE', `http://127.0.0.1:${await listen(overHttp)}`);
   vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${encodeURIComponent(`const send = fetch;
     globalThis.fetch = (url, init) => send(String(url).replace('https://www.googleapis.com', process.env.LIFE_TEST_GOOGLE), init);`)}`);
@@ -63,7 +70,8 @@ beforeEach(async () => {
   mirror = phoneMirror(join(folder, 'espelho'));
   life = keptLife(join(folder, 'central'), access(), 50);
   const reading = { run: async () => undefined, phoneChanged: () => undefined, accounts: () => [{ email: me, connected: true }], state: () => ({ accounts: [], running: false }) };
-  server = createLifeServer({ copies: { list: () => [] } as never, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access(), reading: reading as never,
+  copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, undefined, () => Infinity);
+  server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access(), reading: reading as never,
     writing: { state: () => undefined } as never, mirror, view: { state: async () => undefined } as never, life, web: () => undefined });
   phone.port = await listen(server);
 });
@@ -72,6 +80,7 @@ afterEach(async () => {
   stopFollowing = undefined;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  await copies.deliverPending();
   await life.close();
   server.closeAllConnections();
   await Promise.all([server, overHttp].map(item => new Promise(resolve => item.close(resolve))));
@@ -86,7 +95,7 @@ async function open() {
   vi.stubGlobal('fetch', google.fetch);
   await import('../src/phone/device');
   const parts = { storage: await import('../core/storage'), model: await import('../core/model'), sync: await import('../core/googleCalendar/sync'), events: await import('../core/googleCalendar/eventActions'),
-    exchange: await import('../src/lifeServer/exchange'), follow: await import('../src/lifeServer/follow'), waiting: await import('../core/storage/exchangePhone') };
+    backup: await import('../src/lifeServer/backup'), restore: await import('../src/lifeServer/restore'), exchange: await import('../src/lifeServer/exchange'), follow: await import('../src/lifeServer/follow'), waiting: await import('../core/storage/exchangePhone') };
   const entries = async () => parts.storage.loadEntriesBetween('0001-01-01', '9999-12-31', (await parts.storage.loadOverview()).revision);
   return { ...parts, entries, titles: async () => (await entries()).map(({ title }) => title).sort(), find: async (title: string) => (await entries()).find(entry => entry.title === title)!,
     add: (title: string, more: Partial<Entry> = {}) => parts.storage.saveEntry({ ...parts.model.freshEntry(title, null, '2035-03-05', 'event'), title, ...more }),
@@ -215,6 +224,18 @@ it('com uma agenda no servidor, o que muda de um lado chega ao outro e ao Google
   await run('syncGoogleCalendars', []);
   await until(async () => (await app.titles()).includes('Bolo'));
 
+  // Locked, the Life takes what it was still waiting for and asks no more: the next one to begin would find it there.
+  const quiet = () => new Promise(resolve => { setTimeout(resolve, 200); });
+  await app.follow.sendToServer();
+  await quiet();
+  stopFollowing();
+  const later = vi.fn();
+  server.on('request', ({ url }) => { if (url === '/api/troca') later(); });
+  await run('saveEntry', [{ ...app.model.freshEntry('pc', null, '2035-03-05', 'event'), title: 'Do computador' }]);
+  await until(async () => (await app.titles()).includes('Do computador'));
+  await quiet();
+  expect(later).not.toHaveBeenCalled();
+
   await app.exchange.takePartsBack([family]);
   const cake = await app.find('Bolo');
   await app.storage.saveEntry({ ...cake, title: 'Torta' }, cake);
@@ -285,4 +306,59 @@ it('a conferência acha o que ficou diferente, deixa como o dono tem e diz o que
   await until(async () => { await app.follow.sendToServer(); return JSON.stringify(rowsOf(join(central(), 'life.db'))) === JSON.stringify(rowsOf(join(phone.folder, 'life.db'))); });
   expect(await (await open()).titles()).toEqual(['Almoço', 'Dentista']);
   expect(await step()).toMatchObject({ state: 'failed', note: expect.stringContaining('2 diferenças') });
+}, 60_000);
+
+it('um celular novo começa do Life que está no servidor, com as conversas, e os dois seguem dali', async () => {
+  let app = await connected();
+  const scope = (profile: string) => ({ profile, account: 'conta' });
+  await app.storage.startChatTurn(scope('perfil'), { role: 'user', text: 'Pergunta', attachments: [] });
+  phone.store.set('life.openrouter.settings.v1.perfil', '{"model":"teste"}');
+  mkdirSync(join(phone.folder, 'assistant-attachments'));
+  writeFileSync(join(phone.folder, 'assistant-attachments', 'a1.txt'), 'anexo');
+  await app.backup.sendBackup(address, () => undefined);
+  await app.exchange.passParts([family]);
+  await app.follow.sendToServer();
+  // The computer goes on without that phone.
+  await run('saveEntry', [{ ...app.model.freshEntry('pc', null, '2035-03-05', 'event'), title: 'Do computador' }]);
+  const meanwhile = google.fail('offline', item => item.by === 'servidor');
+  const lunch = await app.find('Almoço');
+  await run('saveEntry', [{ ...lunch, title: 'Jantar' }, lunch]);
+  await expect(app.restore.restoreCopy(address, copies.list()[0], () => undefined)).rejects.toThrow('O servidor cuida de uma parte do Life');
+  const before = rowsOf(join(central(), 'life.db'));
+
+  takePhone('celular-novo', 'outro');
+  app = await open();
+  await app.add('Só do novo');
+  await app.follow.sendToServer();
+  expect(app.exchange.lifeApart()).toEqual(expect.arrayContaining([expect.objectContaining({ part: family, side: 'server' })]));
+  await expect(app.exchange.talk(address)).rejects.toThrow('escolha com qual continuar');
+  expect(rowsOf(join(central(), 'life.db'))).toEqual(before);
+
+  await app.restore.bringFromServer(address, () => undefined);
+  app = await open();
+  await run('saveEntry', [{ ...app.model.freshEntry('depois', null, '2035-03-05', 'event'), title: 'Durante a troca' }]);
+  await app.follow.sendToServer();
+  await app.follow.sendToServer();
+  expect(app.exchange.lifeApart()).toBeUndefined();
+  expect(await app.titles()).toEqual(['Dentista', 'Do computador', 'Durante a troca', 'Jantar']);
+  expectSame();
+  expect((await app.storage.readChatPage(scope('outro'))).messages.map(({ text }) => text)).toContain('Pergunta');
+  expect(phone.store.get('life.openrouter.settings.v1.outro')).toBe('{"model":"teste"}');
+  expect(readFileSync(join(phone.folder, 'assistant-attachments', 'a1.txt'), 'utf8')).toBe('anexo');
+  // The server still sends what it had to, and this phone nothing of it.
+  who();
+  meanwhile();
+  await app.sync.syncGoogleCalendars();
+  await until(async () => { await run('syncGoogleCalendars', []); await app.follow.sendToServer(); return !(await app.find('Jantar')).googlePush; });
+  expect(who()).toEqual([`servidor PATCH ${family}`]);
+  // What the copy was of is not among the ones to go back to; how that phone was before is.
+  expect((await call<{ copies: { beforeRestore?: boolean }[] }>('GET', 'copias')).copies.map(({ beforeRestore }) => !!beforeRestore)).toEqual([false, true]);
+  const dentist = await app.find('Dentista');
+  await app.storage.connectGoogleAccount(me);
+  await app.storage.setGoogleWritePermission(me, true);
+  await app.storage.saveEntry({ ...dentist, title: 'Médico' }, dentist);
+  await app.sync.syncGoogleCalendars();
+  await app.follow.sendToServer();
+  expect(who()).toEqual([`celular PATCH ${me}`]);
+  expectSame();
 }, 60_000);

@@ -5,7 +5,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { readAccount } from '../account/auth';
 import { readProfilePhoto } from '../account/profilePhoto';
 import { withDatabaseSnapshot } from './snapshot';
-import { copyDatabase, type CopyFile, validCopyFile } from '../../core/protocol/copyFormat';
+import { copiedProfile, copyDatabase, type CopyFile, validCopyFile } from '../../core/protocol/copyFormat';
 import { finishCopy, sendPiece, startCopy } from './serverApi';
 
 const pieceBytes = 2_000_000;
@@ -16,7 +16,6 @@ export const restorableChoices = (profile: string) => [
 ];
 /** The copy also keeps the address, which the phone already has when it asks for a copy, and the photo, which follows the Google account. */
 const choices = (profile: string) => ['life.air-domo.address.v1', ...restorableChoices(profile), `life.profile.photo.${profile}`];
-export const copiedProfile = 'life.profile';
 export const attachmentsFolder = () => new Directory(Paths.document, 'assistant-attachments');
 export const hashOf = async (bytes: Uint8Array<ArrayBuffer>) => bytesToHex(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)));
 
