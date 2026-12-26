@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { MirrorBatch } from '../src/lifeServer/mirrorFormat.ts';
+import type { MirrorBatch } from '../core/protocol/mirrorFormat.ts';
 import { dataFolder, readConfig } from './config.ts';
 
 /**
@@ -29,13 +29,12 @@ function prepare(folder: string) {
   mkdirSync(folder, { recursive: true });
   run('npm', 'run', '--silent', 'web', '--', '--logLevel', 'error');
   const archive = `${folder}.tar`;
-  run('git', 'archive', '--output', archive, 'HEAD', 'server', 'src');
+  run('git', 'archive', '--output', archive, 'HEAD', 'server', 'core');
   run('tar', '-xf', archive, '-C', folder);
   rmSync(archive);
   cpSync(join(repository, 'web/dist'), join(folder, 'web/dist'), { recursive: true });
-  writeFileSync(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
-  const { dependencies } = JSON.parse(readFileSync(join(folder, 'server/package.json'), 'utf8')) as { dependencies: Record<string, string> };
-  for (const name of Object.keys(dependencies)) cpSync(join(repository, 'node_modules', name), join(folder, 'node_modules', name), { recursive: true, dereference: true });
+  const wanted = ['core', 'server'].flatMap(part => Object.keys((JSON.parse(readFileSync(join(folder, part, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }).dependencies));
+  for (const name of new Set(wanted)) cpSync(join(repository, 'node_modules', name), join(folder, 'node_modules', name), { recursive: true, dereference: true });
 }
 
 type Where = { port: number; host: string; device: string };

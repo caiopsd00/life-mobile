@@ -1,13 +1,13 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { localGoogleEventSettings } from '../src/googleCalendar/update';
-import { editImportedTiming } from '../src/model/icalSchedule';
-import { moveException } from '../src/model/recurringEvents';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { localGoogleEventSettings } from '../core/googleCalendar/update';
+import { editImportedTiming } from '../core/model/icalSchedule';
+import { moveException } from '../core/model/recurringEvents';
 import {
   alarmPauseFor, appearsInTimeline, changeEntryAlert, entryAlerts, freshEntry, hasAlarm, legacyEntry, maxRingMinutes, maxSnooze, newEventAlarm,
   alarmToSave, nextAlarmTime, occurrences, scheduleStandaloneAlarm, selectAlarmPauseDay, validateEntry, type Calendar, type Entry,
-} from '../src/model';
+} from '../core/model';
 import { alertJobs } from './support/alerts';
 
 const at = (stamp: string) => DateTime.fromISO(stamp, { zone: 'America/Sao_Paulo' });

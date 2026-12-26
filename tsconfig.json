@@ -1,5 +1,5 @@
 {
   "extends": "expo/tsconfig.base",
   "compilerOptions": { "strict": true, "noEmit": true, "allowImportingTsExtensions": true, "noUnusedLocals": true, "noUnusedParameters": true },
-  "include": ["index.ts", "src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "server/**/*.ts", "web/**/*.ts", "web/**/*.tsx"]
+  "include": ["index.ts", "core/**/*.ts", "src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "server/**/*.ts", "web/**/*.ts", "web/**/*.tsx"]
 }

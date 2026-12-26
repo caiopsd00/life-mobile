@@ -3,8 +3,8 @@ import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Lets the server run the Life's own code: the app's files are imported without their extension, and the parts of the
- * phone have a replacement in `phone/`. Import it before anything of `src/`.
+ * Lets the server run the Life's own code: its files are imported without their extension, and the parts of the
+ * phone have a replacement in `phone/`. Import it before anything of `core/`.
  */
 const phone = new Map([['expo', 'expo.ts'], ['expo-sqlite', 'sqlite.ts'], ['expo-file-system', 'files.ts'], ['expo-crypto', 'crypto.ts'], ['expo-secure-store', 'secureStore.ts']]);
 registerHooks({

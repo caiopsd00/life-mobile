@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { type Calendar, calendarGroup, calendarNotifies, canCreateIn, type CreationDefaults, type SavedDefaults } from '../model';
-import { calendarDefaults, customizedDefaults } from '../settings/creationDefaults';
+import { type Calendar, calendarGroup, calendarNotifies, canCreateIn, type CreationDefaults, type SavedDefaults } from '../../core/model';
+import { calendarDefaults, customizedDefaults } from '../../core/settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from '../settings/DefaultsFields';
-import { saveError } from '../shared/text';
+import { saveError } from '../../core/shared/text';
 import { Button, ConfirmDialog, Field, Fold, FormActions, Icon, s, Section, SettingsGroup, Toggle, Txt, useTheme } from '../ui';
 import { Colors } from './CalendarFields';
 import { calendarOrigin } from './CalendarList';

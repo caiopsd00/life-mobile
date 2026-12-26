@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sendingLabel } from '../src/agenda/agendaView';
-import type { AlarmNotice } from '../src/alarms/alarmActions';
-import type { Calendar, Entry } from '../src/model';
-import type { RecurringAction, RecurringScope } from '../src/model/recurringEvents';
+import type { AlarmNotice } from '../core/alarms/alarmActions';
+import type { Calendar, Entry } from '../core/model';
+import type { RecurringAction, RecurringScope } from '../core/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 
 /** From what is done on a screen of the Life to what Google Agenda shows, and back, with the real storage and sync. */
@@ -35,11 +35,11 @@ async function life(google: FakeGoogle, accounts = [me]) {
   const folder = mkdtempSync(join(tmpdir(), 'life-google-'));
   folders.push(folder);
   (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(folder);
-  const storage = await import('../src/storage');
-  const sync = await import('../src/googleCalendar/sync');
-  const model = await import('../src/model');
-  const recurring = await import('../src/model/recurringEvents');
-  const { recordActions } = await import('../src/workspace/recordActions');
+  const storage = await import('../core/storage');
+  const sync = await import('../core/googleCalendar/sync');
+  const model = await import('../core/model');
+  const recurring = await import('../core/model/recurringEvents');
+  const { recordActions } = await import('../core/records/recordActions');
   for (const email of accounts) { await storage.connectGoogleAccount(email); await storage.setGoogleWritePermission(email, true); }
   await sync.syncGoogleCalendars();
   const { calendars } = await storage.loadOverview();
@@ -50,8 +50,8 @@ async function life(google: FakeGoogle, accounts = [me]) {
   const occurrencesOf = async (from: string, to: string) => (await entries()).flatMap(entry =>
     model.occurrences(entry, DateTime.fromISO(from, { zone }), DateTime.fromISO(to, { zone }))).sort((a, b) => +a.start - +b.start);
   const quiet = async () => undefined;
-  const { recordEdits } = await import('../src/workspace/recordEdits');
-  const { alarmActions } = await import('../src/alarms/alarmActions');
+  const { recordEdits } = await import('../core/records/recordEdits');
+  const { alarmActions } = await import('../core/alarms/alarmActions');
   const write = async (job: () => Promise<unknown>) => { await job(); };
   const said: AlarmNotice[] = [];
   const notify = (notice?: AlarmNotice) => { said.at(-1)?.leave?.(); if (notice) said.push(notice); };
@@ -464,8 +464,8 @@ it('muda a série de agenda com o despertador de cada ocorrência, mesmo se a re
 
 it('muda juntos a agenda e o título de uma série que não mudou desde a primeira leitura, aberta nela ou numa ocorrência à parte', async () => {
   const other = 'outra@exemplo.com';
-  const { afterMove } = await import('../src/editor/decisions');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { afterMove } = await import('../core/editor/decisions');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   for (const opened of ['Treino', 'Praia']) {
     const google = new FakeGoogle({ id: me }, { id: other });
     google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'));
@@ -583,8 +583,8 @@ it('leva inteira ao Google a série que só existia no Life, com os mesmos dias,
 });
 
 it('a cópia de uma série vai ao Google sem o dia excluído e com o dia mudado à parte no horário dos outros, seja a série do Life ou do Google', async () => {
-  const { copyToSave, duplicateEntry } = await import('../src/editor/duplicateEntry');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { copyToSave, duplicateEntry } = await import('../core/editor/duplicateEntry');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   for (const owner of ['life', 'google']) {
     const google = new FakeGoogle({ id: me });
     if (owner === 'google') google.put(me, series('2035-03-05', 'FREQ=DAILY;UNTIL=20350309T130000Z'));
@@ -616,8 +616,8 @@ it('a cópia de uma série vai ao Google sem o dia excluído e com o dia mudado 
 });
 
 it('a cópia feita com o editor aberto já tem o que foi salvo antes dela, no dia aberto e no alcance escolhido na série', async () => {
-  const { googleColorId, googleEventColors } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { googleColorId, googleEventColors } = await import('../core/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-05', 'FREQ=DAILY;UNTIL=20350309T130000Z'));
   google.put(me, { ...single('2035-03-05', 'Plantão'), attendees: guests });
@@ -944,9 +944,9 @@ it('muda ou exclui pelo Assistente só um dia da série do Google, depois de apr
   const google = new FakeGoogle({ id: me });
   google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), attendees: guests });
   const app = await life(google);
-  const { approveAction } = await import('../src/assistant/approveAction');
-  const { previewEdit } = await import('../src/assistant/actions');
-  const { googleOccurrenceBlock, guestsToAsk } = await import('../src/assistant/googleRules');
+  const { approveAction } = await import('../core/assistant/approveAction');
+  const { previewEdit } = await import('../core/assistant/actions');
+  const { googleOccurrenceBlock, guestsToAsk } = await import('../core/assistant/googleRules');
   const scope = { profile: 'google:teste', account: 'conta' };
   const calendar = app.calendars.find(item => item.googleSource === me)!;
   const propose = async (operation: 'edit' | 'delete', targetDay: string, changes?: Record<string, unknown>, notify?: boolean) => {
@@ -1021,9 +1021,9 @@ it('desfaz do que o Assistente aprovou só o que ficou no Life, e diz o que já 
   google.put(me, single('2035-03-05', 'Consulta'));
   google.put(me, single('2035-03-06', 'Prova'));
   const app = await life(google);
-  const { prepareBatch } = await import('../src/assistant/batch');
-  const { undoReach } = await import('../src/assistant/undo');
-  const { creationDefaults } = await import('../src/settings/creationDefaults');
+  const { prepareBatch } = await import('../core/assistant/batch');
+  const { undoReach } = await import('../core/assistant/undo');
+  const { creationDefaults } = await import('../core/settings/creationDefaults');
   const scope = { profile: 'google:teste', account: 'conta' };
   const [consulta, prova] = [await app.find('Consulta'), await app.find('Prova')];
   const items = prepareBatch('update_events', { items: [{ id: consulta.id, status: 'done', alarms: [{ offset: 15 }] }, { id: prova.id, title: 'Prova final' }] }, {
@@ -1136,7 +1136,7 @@ it('"este e os seguintes" leva a soneca e a dispensa para a parte nova, no Life 
     } else await app.screen.save({ ...await app.find('Treino'), ...alarm }, await app.find('Treino'));
     const { id } = await app.find('Treino');
     const android = androidAt(day, id);
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     const after = DateTime.fromISO(day).plus({ days: 2 }).toISODate()!;
     await configureAlerts();
     expect(android(), place).toEqual({ snoozed: [id], dismissed: id, next: `${after} 09:30` });
@@ -1190,7 +1190,7 @@ it('o dia mudado à parte leva a soneca e a dispensa quando a série troca de ag
     const ids = async () => [(await app.find('Praia')).id, (await app.find('Rio')).id];
     const [beach, river] = await ids();
     const android = androidAt('2035-03-07', beach!, river);
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     await configureAlerts();
     if (change === 'agenda') await app.screen.moveCalendar((await app.find('Treino')).id, app.calendars.find(item => item.googleSource === other)!.id);
     else await app.change(await app.find('Treino'), '2035-03-09', 'all', { startTime: '10:10', endTime: '11:10' });
@@ -1219,7 +1219,7 @@ it('a parte nova da série só leva a dispensa do mesmo dia dela, também quando
     } else await app.screen.save({ ...await app.find('Treino'), ...alarm }, await app.find('Treino'));
     const { id } = await app.find('Treino');
     const android = androidAt('2035-03-07', id);
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     await configureAlerts();
     if (change === 'moved') {
       // Today's goes to tomorrow, where only the one that was there had been dismissed.
@@ -1268,10 +1268,10 @@ it.each(['life', 'google'])('desfaz a mudança de uma série com a soneca e a di
     await app.sync.syncGoogleCalendars();
     const treino = await app.find('Treino');
     const android = androidAt('2035-03-07', treino.id);
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     await configureAlerts();
     const [before, rings, sent] = [await app.entries(), android(), google.writes().length];
-    const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+    const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
     const occurrence = recurringOccurrence(treino, '2035-03-07')!;
     if (typeof edit === 'number') await app.screen.moveTime({ entry: treino, day: '2035-03-07' }, edit * 60_000, scope, undefined, true, app.edits.moveSeries);
     else await app.edits.changeSeries({ series: treino, original: treino, occurrence, scope,
@@ -1297,7 +1297,7 @@ it('diz que a mudança da série já foi ao Google em vez de desfazer, e a séri
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=5'));
   const app = await life(google);
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const change = async (day: string, edit?: Partial<Entry>) => {
     const treino = await app.find('Treino');
     const occurrence = recurringOccurrence(treino, day)!;
@@ -1342,7 +1342,7 @@ it('o Desfazer da série dividida não traz de volta o dia que foi excluído no 
   const google = new FakeGoogle({ id: me });
   google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=5'));
   const app = await life(google);
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const treino = await app.find('Treino');
   const occurrence = recurringOccurrence(treino, '2035-03-08')!;
   await app.edits.changeSeries({ series: treino, original: treino, occurrence, scope: 'following', keepImportedRepeat: true, newId: 'nova',
@@ -1552,9 +1552,9 @@ it('desfazer antes do envio uma mudança de dia não cala o toque de outro dia, 
     await app.change(await app.find('Treino'), '2035-03-07', scope, { title: 'Natação', startDay: '2035-03-09', endDay: '2035-03-09' });
     const { id } = await app.find('Natação');
     // The plan with the change has already gone when the ring is dismissed.
-    (await import('../src/shared/takenOver')).takeMovedSeries();
+    (await import('../core/shared/takenOver')).takeMovedSeries();
     const android = androidAt('2035-03-08', id);
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     await configureAlerts();
     if (scope !== 'this') expect(android().next, scope).toBe('2035-03-10 09:30');
     await app.settled();
@@ -1587,7 +1587,7 @@ it('"este e os seguintes" mudando só o fim da repetição mantém fora o dia ex
 });
 
 it('trocar duas vezes a repetição da primeira parte de uma série dividida, pela lista pronta, não passa por cima da seguinte', async () => {
-  const { readyRepeats, seriesLimit } = await import('../src/editor/repeatSummary');
+  const { readyRepeats, seriesLimit } = await import('../core/editor/repeatSummary');
   for (const sent of [true, false]) {
     const google = new FakeGoogle({ id: me });
     google.put(me, series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO;COUNT=4'));
@@ -1652,7 +1652,7 @@ it('a parte nova de uma série que o organizador dividiu no Google chega com o d
     await app.sync.syncGoogleCalendars();
     const { id: entryId, includeInTimeline, ringMinutes } = (await app.entries()).find(entry => entry.googleEventId === id)!;
     return { next: await app.alarms('2035-03-09T00:00'), kept: [includeInTimeline, ringMinutes],
-      tookOver: (await import('../src/shared/takenOver')).tookOver(entryId, (await app.entries()).find(entry => entry.googleEventId === 'time')!.id) };
+      tookOver: (await import('../core/shared/takenOver')).tookOver(entryId, (await app.entries()).find(entry => entry.googleEventId === 'time')!.id) };
   };
   const divided = 'time_R20350309T130000';
   const same = await arrives('10:00', divided);

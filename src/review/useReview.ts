@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type FilteredScreen, screenSelection, type ScreenFilter } from '../settings/displaySettings';
+import { type FilteredScreen, screenSelection, type ScreenFilter } from '../../core/settings/displaySettings';
 import type { AgendaSelection } from '../agenda/agendaSelection';
-import { type Calendar, dayKey, type Entry, type EventStatus } from '../model';
-import * as db from '../storage';
+import { type Calendar, dayKey, type Entry, type EventStatus } from '../../core/model';
+import * as db from '../../core/storage';
 import {
   agendaReviewFilter, alarmReviewQueue, resumeReviewQueue, reviewable, type ReviewField, reviewFromPages, type ReviewItem, reviewKey, type ReviewProgress,
   type SeriesOrigins, timelineReviewFilter, updateReviewQueue, withSeries,

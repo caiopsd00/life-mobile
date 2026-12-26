@@ -1,17 +1,17 @@
 import { DateTime } from 'luxon';
 import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, View } from 'react-native';
-import { repeatLabel, ringMoment } from '../src/alarms/alarmLabels';
-import { snoozesBySource } from '../src/alarms/alarmList';
-import { alarms as phone } from '../src/alarms/alarms';
+import { repeatLabel, ringMoment } from '../core/alarms/alarmLabels';
+import { snoozesBySource } from '../core/alarms/alarmList';
+import { alarms as phone } from '../core/alarms/alarms';
 import { DescriptionLinks } from '../src/editor/DescriptionLinks';
 import { otherZoneText } from '../src/editor/eventZone';
 import { SyncedGoogleDetails } from '../src/editor/GoogleGuests';
-import { repeatSummary, seriesRepeat } from '../src/editor/repeatSummary';
+import { repeatSummary, seriesRepeat } from '../core/editor/repeatSummary';
 import {
   alarmSource, alarmTitle, attendanceFor, type Calendar, type Entry, entryAlerts, eventAlarms, eventStatus, eventStatuses, labels, lastDay, nextAlarmFiring, type Occurrence, occurrenceStatusKey, repeats,
-} from '../src/model';
-import { recurringOccurrence } from '../src/model/recurringEvents';
+} from '../core/model';
+import { recurringOccurrence } from '../core/model/recurringEvents';
 import { Icon, type IconName, ModalSurface, s, Txt, useTheme } from '../src/ui';
 import { useArea } from './phone/area';
 import { loadEntryContext } from './storage';

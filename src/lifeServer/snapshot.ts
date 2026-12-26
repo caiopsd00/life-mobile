@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
-import { countedTables } from '../lifeServer/copyFormat';
-import { databaseFolder, write } from './connection';
+import { countedTables } from '../../core/protocol/copyFormat';
+import { databaseFolder, write } from '../../core/storage/connection';
 
 const snapshotName = 'life-copia.db';
 const snapshotFile = () => new File(databaseFolder(), snapshotName);

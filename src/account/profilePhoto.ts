@@ -1,7 +1,7 @@
 import { randomUUID } from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { isGooglePhoto } from '../model/guests';
+import { isGooglePhoto } from '../../core/model/guests';
 
 type SavedPhoto = { email: string; filename: string };
 export type ProfilePhoto = { email: string; uri: string };

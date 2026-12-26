@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { DateTime } from 'luxon';
-import { copyToSave, duplicateEntry } from '../src/editor/duplicateEntry';
-import { eventAlarms, freshEntry, newEventAlarm, occurrences, validateEntry, type Entry } from '../src/model';
-import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../src/model/recurringEvents';
+import { copyToSave, duplicateEntry } from '../core/editor/duplicateEntry';
+import { eventAlarms, freshEntry, newEventAlarm, occurrences, validateEntry, type Entry } from '../core/model';
+import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../core/model/recurringEvents';
 
 const event = (data: Partial<Entry>): Entry => ({ ...freshEntry('original', 'agenda', '2027-01-08'), title: 'Reunião', startTime: '10:00', endTime: '11:00', ...data });
 

@@ -1,8 +1,8 @@
 import { lazy, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { CalendarList } from '../calendars/CalendarList';
-import type { Calendar } from '../model';
-import * as db from '../storage';
+import type { Calendar } from '../../core/model';
+import * as db from '../../core/storage';
 import { s, Txt, useTheme } from '../ui';
 
 const GoogleCalendarSync = lazy(() => import('../calendars/GoogleCalendarSync').then(module => ({ default: module.GoogleCalendarSync })));

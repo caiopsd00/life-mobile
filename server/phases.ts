@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { Phase } from '../src/lifeServer/phaseFormat.ts';
+import type { Phase } from '../core/protocol/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
 import type { MirrorState } from './mirror.ts';
 import type { Reading } from './reading.ts';

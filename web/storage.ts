@@ -1,6 +1,6 @@
-import type { Entry } from '../src/model';
-import type { Overview } from '../src/storage/calendars';
-import type { DisplaySettings } from '../src/settings/displaySettings';
+import type { Entry } from '../core/model';
+import type { Overview } from '../core/storage/calendars';
+import type { DisplaySettings } from '../core/settings/displaySettings';
 import { read, readEntries } from './server';
 
 /** Takes the place of `src/storage` in the page: the same reads, asked to the server, and nothing that writes. */

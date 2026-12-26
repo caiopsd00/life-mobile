@@ -1,8 +1,8 @@
 import { Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { customStart, readyRepeats, repeatSummary, seriesLimit, seriesRepeat } from '../src/editor/repeatSummary';
-import { type RepeatValues, scheduleRepeat } from '../src/model/icalSchedule';
-import { freshEntry } from '../src/model';
+import { customStart, readyRepeats, repeatSummary, seriesLimit, seriesRepeat } from '../core/editor/repeatSummary';
+import { type RepeatValues, scheduleRepeat } from '../core/model/icalSchedule';
+import { freshEntry } from '../core/model';
 
 let previousZone: typeof Settings.defaultZone;
 beforeAll(() => { previousZone = Settings.defaultZone; Settings.defaultZone = 'America/Sao_Paulo'; });

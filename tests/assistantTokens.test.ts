@@ -2,12 +2,12 @@ import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
 import {
   answerChat, compactConversation, contextTokens, splitForCompaction, systemPrompt, type AgendaTools, type Respond,
-} from '../src/assistant/chat';
-import { compactionTriggerTokens, contextText, type AssistantMessage, type Message, type UserMessage } from '../src/assistant/history';
-import { reduceToolOutput } from '../src/assistant/toolOutput';
-import { prepareBatch } from '../src/assistant/batch';
-import { creationDefaults } from '../src/settings/creationDefaults';
-import type { Calendar } from '../src/model';
+} from '../core/assistant/chat';
+import { compactionTriggerTokens, contextText, type AssistantMessage, type Message, type UserMessage } from '../core/assistant/history';
+import { reduceToolOutput } from '../core/assistant/toolOutput';
+import { prepareBatch } from '../core/assistant/batch';
+import { creationDefaults } from '../core/settings/creationDefaults';
+import type { Calendar } from '../core/model';
 import { calling, reply as answer } from './support/steps';
 
 const now = DateTime.fromISO('2027-01-04T16:20:00', { zone: 'America/Sao_Paulo' });

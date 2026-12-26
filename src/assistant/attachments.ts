@@ -3,7 +3,7 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 import { Directory, File, Paths } from 'expo-file-system';
-import { maxAttachmentBytes, maxPhotoBytes, type Attachment } from './history';
+import { maxAttachmentBytes, maxPhotoBytes, type Attachment } from '../../core/assistant/history';
 
 const files: Record<string, string> = {
   pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json',

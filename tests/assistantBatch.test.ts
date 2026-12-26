@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { freeTime, searchAgenda } from '../src/assistant/agendaRead';
-import { batchSummary, batchToolOutput, prepareBatch, type BatchContext, type BatchRecord } from '../src/assistant/batch';
-import { detailRows } from '../src/assistant/entryText';
-import { conflictAlert, conflictDays, loadBusy, proposalAlerts, proposedChange, type Proposed } from '../src/assistant/proposalAlerts';
-import { creationDefaults } from '../src/settings/creationDefaults';
-import { freshEntry, type Calendar, type Entry } from '../src/model';
+import { freeTime, searchAgenda } from '../core/assistant/agendaRead';
+import { batchSummary, batchToolOutput, prepareBatch, type BatchContext, type BatchRecord } from '../core/assistant/batch';
+import { detailRows } from '../core/assistant/entryText';
+import { conflictAlert, conflictDays, loadBusy, proposalAlerts, proposedChange, type Proposed } from '../core/assistant/proposalAlerts';
+import { creationDefaults } from '../core/settings/creationDefaults';
+import { freshEntry, type Calendar, type Entry } from '../core/model';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-03-01T09:00:00', { zone }); // segunda-feira

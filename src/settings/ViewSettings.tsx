@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { readDomoCalendar } from '../airDomo/addressStore';
-import { domoCalendar } from '../airDomo/reservations';
-import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
+import { domoCalendar } from '../../core/airDomo/reservations';
+import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../../core/model';
 import { Button, ErrorLabel, Fold, Icon, ModalCard, type IconName, Toggle, Txt, s, useTheme } from '../ui';
 import {
   filterGroups, type AgendaView, type DisplaySettings, type FilteredScreen, type FilterGroup as FilterGroupId, type ScreenFilter,
-} from './displaySettings';
-import { creationDefaults } from './creationDefaults';
+} from '../../core/settings/displaySettings';
+import { creationDefaults } from '../../core/settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';
 
 export type SettingsView = FilteredScreen;

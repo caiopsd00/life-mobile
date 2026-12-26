@@ -1,5 +1,5 @@
 import { randomUUID } from 'expo-crypto';
-import { readPanelAddress } from '../airDomo/addressStore';
+import { readPanelAddress } from '../../src/airDomo/addressStore';
 import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
 import { duplicateEntry, reopened } from '../editor/duplicateEntry';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';

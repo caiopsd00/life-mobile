@@ -2,10 +2,10 @@ import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { View } from 'react-native';
 import { Button, DateField, ErrorLabel, ModalCard, TimeField, Txt, s } from '../ui';
-import type { AlarmActions } from './alarmActions';
-import { alarms, wasDispensed } from './alarms';
-import { waitingRing, type AlarmCardState } from './alarmList';
-import { moveTarget, ringLabel, ringMoves, type RingMove } from './move';
+import type { AlarmActions } from '../../core/alarms/alarmActions';
+import { alarms, wasDispensed } from '../../core/alarms/alarms';
+import { waitingRing, type AlarmCardState } from '../../core/alarms/alarmList';
+import { moveTarget, ringLabel, ringMoves, type RingMove } from '../../core/alarms/move';
 
 /** Runs the job of a dialog once and closes it, or says on it what went wrong. */
 export function useDialogJob(close: () => void) {

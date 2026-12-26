@@ -2,7 +2,7 @@ import { DateTime, Info } from 'luxon';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { BackHandler, Keyboard, Pressable, ScrollView, View } from 'react-native';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import { dayKey, today, type Calendar } from '../model';
+import { dayKey, today, type Calendar } from '../../core/model';
 import { CalendarGrid, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import type { AgendaSelection } from './agendaSelection';
 import { agendaMonthCounts } from './agendaView';

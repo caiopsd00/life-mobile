@@ -1,4 +1,4 @@
-import { errorMessage } from '../shared/text';
+import { errorMessage } from '../../core/shared/text';
 
 /** The action of a step that is going on, or why the last one failed. */
 type PhaseRun = { busy?: { phase: number; label: string }; problem?: string };

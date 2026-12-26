@@ -1,8 +1,8 @@
 import { strToU8, zipSync } from 'fflate';
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { occurrences } from '../src/model';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { occurrences } from '../core/model';
 import { alertJobs } from './support/alerts';
 
 const calendar = (events: string, name = 'Google de teste') => strToU8(`BEGIN:VCALENDAR

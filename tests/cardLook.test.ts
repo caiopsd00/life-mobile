@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { blendColor, cardLook, contrast, inviteResponse, readableContrast, washLook } from '../src/agenda/cardColors';
-import { googleEventColors } from '../src/googleCalendar/update';
-import { colors } from '../src/model';
+import { googleEventColors } from '../core/googleCalendar/update';
+import { colors } from '../core/model';
 
 const invite = (responseStatus?: string, organizer = false) => ({ attendees: [{ self: true, organizer, responseStatus }, { responseStatus: 'accepted' }] });
 

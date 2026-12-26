@@ -12,7 +12,7 @@ import { heldRings } from '../alarms/alarms';
 import { batchTargets, prepareBatch } from './batch';
 import { readTools } from './eventTool';
 import { readAssistantLookups } from './readPreference';
-import { encodeAttachment } from './attachments';
+import { encodeAttachment } from '../../src/assistant/attachments';
 import {
   answerChat, compactConversation, contextTokens, splitForCompaction, turnCost, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
 } from './chat';

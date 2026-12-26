@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AppState, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { Brand } from '../ui/Brand';
-import * as db from '../storage';
-import { errorMessage } from '../shared/text';
+import * as db from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
 import { Button, Card, ErrorLabel, Field, Txt, s, useTheme } from '../ui';
 import * as auth from './auth';
 import { PasswordWorker } from './PasswordWorker';

@@ -3,9 +3,9 @@ import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
-import type { MirrorBatch, MirrorTable } from '../src/lifeServer/mirrorFormat.ts';
-import { ownMessage } from '../src/shared/text.ts';
+import { copyDatabase } from '../core/protocol/copyFormat.ts';
+import type { MirrorBatch, MirrorTable } from '../core/protocol/mirrorFormat.ts';
+import { ownMessage } from '../core/shared/text.ts';
 import type { Comparison } from './compare.ts';
 import type { Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';

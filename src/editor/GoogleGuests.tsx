@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Pressable, View } from 'react-native';
-import type { GoogleAttendee, GoogleEventDetails, GooglePerson } from '../googleCalendar/types';
-import { guestEmails, isGuestEmail, matchGuestSuggestions, mergeSuggestions, type ContactSuggestion } from '../model/guests';
-import { findGooglePeople, searchGooglePeople, setGooglePeopleAccess } from '../googleCalendar/peopleSearch';
-import { googleCalendarAvailable } from '../googleCalendar/access';
-import { listGoogleAccounts } from '../storage';
-import { errorMessage } from '../shared/text';
-import { alarmDuration } from '../alarms/alarmLabels';
-import type { GuestPermissions } from '../model';
+import type { GoogleAttendee, GoogleEventDetails, GooglePerson } from '../../core/googleCalendar/types';
+import { guestEmails, isGuestEmail, matchGuestSuggestions, mergeSuggestions, type ContactSuggestion } from '../../core/model/guests';
+import { findGooglePeople, searchGooglePeople, setGooglePeopleAccess } from '../../core/googleCalendar/peopleSearch';
+import { googleCalendarAvailable } from '../../core/googleCalendar/access';
+import { listGoogleAccounts } from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
+import { alarmDuration } from '../../core/alarms/alarmLabels';
+import type { GuestPermissions } from '../../core/model';
 import { Button, Chip, ErrorLabel, Field, Icon, IconButton, Toggle, Txt, s, useTheme } from '../ui';
 
 const pageSize = 8;

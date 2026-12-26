@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DateTime } from 'luxon';
-import type { GoogleEvent } from '../src/googleCalendar/types.ts';
+import type { GoogleEvent } from '../core/googleCalendar/types.ts';
 import type { TestAgenda } from './testAgenda.ts';
 import { line, type TestLife, zone } from './testLife.ts';
 

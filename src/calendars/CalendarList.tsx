@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, ScrollView, View } from 'react-native';
-import { calendarNotifies, canCreateIn, creationCalendars, type Calendar } from '../model';
+import { calendarNotifies, canCreateIn, creationCalendars, type Calendar } from '../../core/model';
 import { Button, Card, ChoiceField, ErrorLabel, Icon, SettingsGroup, Txt, s, useTheme, type IconName } from '../ui';
 
 const rowHeight = 74;

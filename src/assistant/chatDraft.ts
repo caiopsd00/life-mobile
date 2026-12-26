@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { attachmentsInUse, readChatDraft, saveChatDraft } from '../storage';
+import { attachmentsInUse, readChatDraft, saveChatDraft } from '../../core/storage';
 import { removeLostAttachments } from './attachments';
-import { type ChatDraft, type ChatScope, emptyDraft } from './history';
+import { type ChatDraft, type ChatScope, emptyDraft } from '../../core/assistant/history';
 
 /**
  * What the user is writing in each conversation, with its attachments, and what they chose in the cards not decided yet. It stays

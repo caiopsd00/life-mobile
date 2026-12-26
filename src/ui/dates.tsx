@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
-import { dayKey, weekdayLabels } from '../model';
+import { dayKey, weekdayLabels } from '../../core/model';
 import { Button, IconButton, Txt } from './basics';
 import { ModalCard } from './modals';
 import { s } from './styles';

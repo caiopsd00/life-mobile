@@ -1,32 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Keyboard, Pressable, ScrollView, View } from 'react-native';
-import { restoreSavedAlarm, restoreSavedAlarms } from '../alarms/alarms';
-import { alarmSource, eventAlarms, type Calendar, type Entry } from '../model';
+import { restoreSavedAlarm, restoreSavedAlarms } from '../../core/alarms/alarms';
+import { alarmSource, eventAlarms, type Calendar, type Entry } from '../../core/model';
 import {
   assistantCostRecord, chatCost, clearAssistantChat, loadAssistantRecords, resolveAssistantBatch, readChatPage, restartChatTurn, startChatTurn, undoApproval,
-} from '../storage';
-import { errorMessage } from '../shared/text';
+} from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
 import { useStableCallback } from '../shared/useStableCallback';
 import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme } from '../ui';
 import { AssistantComposer } from './AssistantComposer';
-import type { Approval } from './actions';
-import type { AlarmActions } from '../alarms/alarmActions';
-import { approveAction } from './approveAction';
+import type { Approval } from '../../core/assistant/actions';
+import type { AlarmActions } from '../../core/alarms/alarmActions';
+import { approveAction } from '../../core/assistant/approveAction';
 import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './attachments';
 import { changeDraft, chatDraft, openDraft, useChatDraft } from './chatDraft';
-import { canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from './history';
-import { readApiKey, removeApiKey } from './keys';
-import { effortLabel, shortModel } from './models';
-import { openRouterAccount } from './openrouter';
+import { canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from '../../core/assistant/history';
+import { readApiKey, removeApiKey } from '../../core/assistant/keys';
+import { effortLabel, shortModel } from '../../core/assistant/models';
+import { openRouterAccount } from '../../core/assistant/openrouter';
 import { currentMessage, liveAnswer, runAnswer, useLiveAnswer, watchAnswers } from './liveAnswers';
-import { formatCost } from './prices';
-import { answerTurn } from './turn';
-import { bringRingsBack, editsOf, keepingRings } from './undo';
+import { formatCost } from '../../core/assistant/prices';
+import { answerTurn } from '../../core/assistant/turn';
+import { bringRingsBack, editsOf, keepingRings } from '../../core/assistant/undo';
 import { useDictation } from './useDictation';
-import { readSettings, saveSettings, type AssistantSettings } from './settings';
+import { readSettings, saveSettings, type AssistantSettings } from '../../core/assistant/settings';
 import { CostControl } from './AssistantCosts';
 import { AssistantSettingsModal, KeySetup } from './AssistantSettings';
-import { limitBlockMessage, limitStatuses, readLimits } from './limits';
+import { limitBlockMessage, limitStatuses, readLimits } from '../../core/assistant/limits';
 import { ChatBubble } from './AssistantMessage';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void;

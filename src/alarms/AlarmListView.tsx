@@ -1,18 +1,18 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, Pressable, SectionList, Switch, Text, View } from 'react-native';
-import { passedAlarmJob, repeats, type Calendar, type Entry } from '../model';
+import { passedAlarmJob, repeats, type Calendar, type Entry } from '../../core/model';
 import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../ui';
-import { plural, type AlarmActions } from './alarmActions';
-import { alarms } from './alarms';
+import { plural, type AlarmActions } from '../../core/alarms/alarmActions';
+import { alarms } from '../../core/alarms/alarms';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, snoozesBySource, upcomingRingCards, waitingRing, type AlarmCardState, type Snooze,
-} from './alarmList';
-import { seriesAlarms } from './alarmSeries';
-import { dismissedCards, type Dismissal } from './dismissals';
+} from '../../core/alarms/alarmList';
+import { seriesAlarms } from '../../core/alarms/alarmSeries';
+import { dismissedCards, type Dismissal } from '../../core/alarms/dismissals';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
 import { AlarmCard, type AlarmCardActions } from './AlarmCard';
-import { ringMoment, waitLabel } from './alarmLabels';
+import { ringMoment, waitLabel } from '../../core/alarms/alarmLabels';
 import { readNextOnly, saveNextOnly } from './alarmListPreference';
 import { BulkMoveDialog, MoveAlarmDialog } from './MoveAlarm';
 import { RingAgainDialog } from './RingAgain';

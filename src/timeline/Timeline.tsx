@@ -5,7 +5,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native';
 import { entriesForRange } from '../agenda/agendaQueries';
-import { loadTimelineCandidates } from '../storage';
+import { loadTimelineCandidates } from '../../core/storage';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import type { AgendaSelection } from '../agenda/agendaSelection';
 import { agendaEntryFilter } from '../agenda/agendaView';
@@ -13,7 +13,7 @@ import { washLook } from '../agenda/cardColors';
 import { draggable } from '../agenda/AgendaDay';
 import { DraggableCard, type DragControl } from '../agenda/DraggableCard';
 import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
-import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from '../model';
+import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from '../../core/model';
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import {

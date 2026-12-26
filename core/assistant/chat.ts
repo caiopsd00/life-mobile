@@ -8,7 +8,7 @@ import {
   type Message, type MessageCost, type ToolTrace, type Usage,
 } from './history';
 import { reduceToolOutput } from './toolOutput';
-import type { AttachmentPart } from './attachments';
+import type { AttachmentPart } from '../../src/assistant/attachments';
 import type { AssistantTurn, ResponseDelta, StepResult } from './stream';
 
 type ContentPart = AttachmentPart | { type: 'text'; text: string };

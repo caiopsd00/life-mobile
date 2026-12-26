@@ -1,5 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
-import { alarms } from '../alarms/alarms';
+import { alarms } from '../../core/alarms/alarms';
 
 const key = 'life.air-domo.address.v1';
 /** What the alarm module gives, in place of an alarm, when the user opened the app from a call of the panel. */

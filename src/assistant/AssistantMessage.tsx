@@ -1,18 +1,18 @@
 import { DateTime } from 'luxon';
 import { memo, useEffect, useState } from 'react';
 import { Animated, Easing, Image, Pressable, Text, View } from 'react-native';
-import type { Calendar, Entry } from '../model';
+import type { Calendar, Entry } from '../../core/model';
 import { Button, Card, ErrorLabel, Icon, ModalCard, Txt, s, useTheme } from '../ui';
 import { AssistantActionCard } from './AssistantActionCard';
 import { AssistantBatchCard } from './AssistantBatchCard';
-import type { Approval } from './actions';
+import type { Approval } from '../../core/assistant/actions';
 import { attachmentUri } from './attachments';
 import {
   explainToolFailure, pendingAssistantAction, type Attachment, type CardDraft, type ChatMessage, type MessageCost, type Proposal, type ToolTrace,
-} from './history';
-import { undoReach } from './undo';
-import { effortLabel, shortModel, type Effort } from './models';
-import { formatCost } from './prices';
+} from '../../core/assistant/history';
+import { undoReach } from '../../core/assistant/undo';
+import { effortLabel, shortModel, type Effort } from '../../core/assistant/models';
+import { formatCost } from '../../core/assistant/prices';
 
 /** One message of the conversation: the user's text and attachments, or the assistant's answer with its details and proposals. */
 export const ChatBubble = memo(function ChatBubble({ message, working, disabled, calendars, showImage, viewEvent, decideAction, decideBatch, draft, changeCard, askAgain, undo }: {

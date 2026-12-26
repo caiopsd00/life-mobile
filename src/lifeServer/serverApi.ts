@@ -1,7 +1,7 @@
 import { fetch } from 'expo/fetch';
-import type { CopyManifest, KeptCopy } from './copyFormat';
-import type { MirrorAnswer, MirrorBatch, MirrorRange, MirrorRangeAnswer } from './mirrorFormat';
-import type { Phase } from './phaseFormat';
+import type { CopyManifest, KeptCopy } from '../../core/protocol/copyFormat';
+import type { MirrorAnswer, MirrorBatch, MirrorRange, MirrorRangeAnswer } from '../../core/protocol/mirrorFormat';
+import type { Phase } from '../../core/protocol/phaseFormat';
 
 const unreachable = 'Não consegui falar com o servidor. Confira se o Tailscale está ligado neste celular.';
 

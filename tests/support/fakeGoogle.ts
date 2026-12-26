@@ -1,6 +1,6 @@
 import ICAL from 'ical.js';
 import { DateTime } from 'luxon';
-import type { GoogleCalendar, GoogleDate, GoogleEvent } from '../../src/googleCalendar/types';
+import type { GoogleCalendar, GoogleDate, GoogleEvent } from '../../core/googleCalendar/types';
 
 type Sent = { method: string; path: string; query: Record<string, string>; body?: Record<string, unknown>; account?: string };
 /** What happens to a request instead of the usual: no network, the answer lost on the way back, or Google's refusal. */

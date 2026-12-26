@@ -1,5 +1,5 @@
-import type { Entry } from '../src/model';
-import type { ViewAnswer, ViewQuestion, ViewRead, ViewState } from '../src/lifeServer/viewFormat';
+import type { Entry } from '../core/model';
+import type { ViewAnswer, ViewQuestion, ViewRead, ViewState } from '../core/protocol/viewFormat';
 
 async function send<T>(question?: ViewQuestion): Promise<T> {
   const failed = new Error('O servidor do Life não respondeu.');

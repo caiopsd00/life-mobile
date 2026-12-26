@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { quickAlarmTime } from '../alarms/quickAlarm';
+import { quickAlarmTime } from '../../core/alarms/quickAlarm';
 import { TimePickerDialog } from '../ui';
 
 /** A new alarm starts with the time alone; the rest comes from the defaults and is edited next. */

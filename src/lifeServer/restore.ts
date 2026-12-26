@@ -1,12 +1,12 @@
 import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { readAccount } from '../account/auth';
-import { configureAlerts } from '../alarms/alarms';
-import { queue } from '../googleCalendar/access';
-import { releaseSending, syncGoogleCalendars } from '../googleCalendar/sync';
-import { dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from '../storage';
+import { configureAlerts } from '../../core/alarms/alarms';
+import { queue } from '../../core/googleCalendar/access';
+import { releaseSending, syncGoogleCalendars } from '../../core/googleCalendar/sync';
 import { attachmentsFolder, copiedProfile, hashOf, restorableChoices, sendBackup } from './backup';
-import { copyDatabase, type CopyManifest, type KeptCopy } from './copyFormat';
+import { copyDatabase, type CopyManifest, type KeptCopy } from '../../core/protocol/copyFormat';
+import { dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from './restored';
 import { readCopy, readPiece } from './serverApi';
 
 /** Where each file of a copy goes on the phone; nothing for what stays only in the copy or is already here. */

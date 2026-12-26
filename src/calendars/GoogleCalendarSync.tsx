@@ -2,12 +2,12 @@ import { DateTime } from 'luxon';
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Button, ConfirmDialog, ErrorLabel, Section, Txt, s } from '../ui';
-import { googleCalendarAvailable } from '../googleCalendar/access';
-import { setGooglePeopleAccess } from '../googleCalendar/peopleSearch';
-import { connectGoogle, disconnectGoogle, setGoogleCreationPermission, syncGoogleCalendars, type GoogleSyncResult } from '../googleCalendar/sync';
-import { isWorkspaceAccount } from '../googleCalendar/create';
-import { listGoogleAccounts, type GoogleConnection } from '../storage';
-import { errorMessage } from '../shared/text';
+import { googleCalendarAvailable } from '../../core/googleCalendar/access';
+import { setGooglePeopleAccess } from '../../core/googleCalendar/peopleSearch';
+import { connectGoogle, disconnectGoogle, setGoogleCreationPermission, syncGoogleCalendars, type GoogleSyncResult } from '../../core/googleCalendar/sync';
+import { isWorkspaceAccount } from '../../core/googleCalendar/create';
+import { listGoogleAccounts, type GoogleConnection } from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
 
 export function GoogleCalendarSync({ revision, updated }: { revision: number; updated: () => void }) {
   const [accounts, setAccounts] = useState<GoogleConnection[]>([]);

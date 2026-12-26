@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../alarms/alarms';
-import { calendarNotifies, reminderCalendarLabel } from '../model';
-import { onceUnwatched } from '../shared/uiSlice';
-import type { Overview } from '../storage';
+import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../../core/alarms/alarms';
+import { calendarNotifies, reminderCalendarLabel } from '../../core/model';
+import { onceUnwatched } from '../../core/shared/uiSlice';
+import type { Overview } from '../../core/storage';
 
 /** Whether two readings of the agenda give Android the same plan of alerts. */
 const samePlan = (a: Overview, b: Overview) => a.revision === b.revision && a.zone === b.zone && a.calendars.length === b.calendars.length

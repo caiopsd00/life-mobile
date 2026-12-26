@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { limitBlockMessage, limitStatus, limitStatuses, parseLimit } from '../src/assistant/limits';
+import { limitBlockMessage, limitStatus, limitStatuses, parseLimit } from '../core/assistant/limits';
 
 vi.mock('expo-secure-store', () => ({}));
 const zone = 'America/Sao_Paulo';

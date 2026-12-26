@@ -1,7 +1,7 @@
 import './loader.ts';
 import { createHash } from 'node:crypto';
-import type { Entry } from '../src/model/index.ts';
-import type { KeptEntry, ViewAnswer, ViewQuestion } from '../src/lifeServer/viewFormat.ts';
+import type { Entry } from '../core/model/index.ts';
+import type { KeptEntry, ViewAnswer, ViewQuestion } from '../core/protocol/viewFormat.ts';
 import { useDatabaseFolder } from './phone/sqlite.ts';
 
 /**
@@ -9,7 +9,7 @@ import { useDatabaseFolder } from './phone/sqlite.ts';
  * for each database, as the Life keeps one open per process. It has no way to change anything: only the reads named here run.
  */
 useDatabaseFolder(process.argv[2]);
-const [db, { DateTime }] = await Promise.all([import('../src/storage/index.ts'), import('luxon')]);
+const [db, { DateTime }] = await Promise.all([import('../core/storage/index.ts'), import('luxon')]);
 
 const marks = new WeakMap<Entry, string>();
 function markOf(entry: Entry) {

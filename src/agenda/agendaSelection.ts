@@ -1,4 +1,4 @@
-import { attendanceFor, hasAlarm, type Calendar, type Entry } from '../model';
+import { attendanceFor, hasAlarm, type Calendar, type Entry } from '../../core/model';
 
 /** What a screen shows besides its agendas: standalone alarms, in-person commitments of hidden agendas and those in no agenda. */
 export type AgendaSelection = { alarm: boolean; inPerson: boolean; unassigned: boolean };

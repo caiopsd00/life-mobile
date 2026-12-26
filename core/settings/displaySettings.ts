@@ -1,6 +1,6 @@
-import type { AgendaSelection } from '../agenda/agendaSelection';
+import type { AgendaSelection } from '../../src/agenda/agendaSelection';
 import { type Calendar, calendarGroup, type CalendarGroup, type CreationDefaults } from '../model';
-import type { TimelineFilters } from '../timeline/timelineView';
+import type { TimelineFilters } from '../../src/timeline/timelineView';
 
 /** The Agenda shows the hour grid, whose days and hours change by pinching, or the list of commitments in order. */
 export type AgendaView = 'grid' | 'list';

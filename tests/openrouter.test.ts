@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { saveApiKey, saveManagementKey } from '../src/assistant/keys';
-import { fitEffort, parseCatalog, providerModels } from '../src/assistant/models';
-import { formatCost, formatPrice, formatRate } from '../src/assistant/prices';
+import { saveApiKey, saveManagementKey } from '../core/assistant/keys';
+import { fitEffort, parseCatalog, providerModels } from '../core/assistant/models';
+import { formatCost, formatPrice, formatRate } from '../core/assistant/prices';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), setItem: vi.fn(), getItem: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));

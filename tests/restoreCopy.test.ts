@@ -9,8 +9,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
 import { copiesStore } from '../server/copies';
 import { phoneMirror } from '../server/mirror';
-import type { KeptCopy } from '../src/lifeServer/copyFormat';
-import { type MirrorBatch, mirrorTables } from '../src/lifeServer/mirrorFormat';
+import type { KeptCopy } from '../core/protocol/copyFormat';
+import { type MirrorBatch, mirrorTables } from '../core/protocol/mirrorFormat';
 import { at, FakeGoogle } from './support/fakeGoogle';
 
 /** The phone and the Life's server, each with its own code, and a Google in memory: a copy goes, time passes and the copy comes back. */
@@ -116,12 +116,12 @@ async function life(google: FakeGoogle) {
   vi.resetModules();
   vi.stubGlobal('fetch', google.fetch);
   (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(phone.folder);
-  const [storage, model, { syncGoogleCalendars, requireAgendaRead }, { sendBackup }, { restoreCopy }, { listCopies }, { recordActions }, { configureAlerts }] = await Promise.all([
-    import('../src/storage'), import('../src/model'), import('../src/googleCalendar/sync'), import('../src/lifeServer/backup'), import('../src/lifeServer/restore'),
-    import('../src/lifeServer/serverApi'), import('../src/workspace/recordActions'), import('../src/alarms/alarms')]);
+  const [storage, model, { syncGoogleCalendars, requireAgendaRead }, { sendBackup }, { restoreCopy }, { listCopies }, { recordActions }, { configureAlerts }, { canRestore, countUnsent }] = await Promise.all([
+    import('../core/storage'), import('../core/model'), import('../core/googleCalendar/sync'), import('../src/lifeServer/backup'), import('../src/lifeServer/restore'),
+    import('../src/lifeServer/serverApi'), import('../core/records/recordActions'), import('../core/alarms/alarms'), import('../src/lifeServer/restored')]);
   const screen = recordActions({ write: async job => { await job(); }, refresh() {}, reload: async () => undefined, calendars: [], sendOutbox() {}, syncNow() {}, seriesContinued() {} });
   const entries = async () => storage.loadEntriesBetween('0001-01-01', '9999-12-31', (await storage.loadOverview()).revision);
-  return { storage, model, screen, sync: syncGoogleCalendars, requireAgendaRead, entries, configureAlerts,
+  return { storage, model, screen, canRestore, countUnsent, sync: syncGoogleCalendars, requireAgendaRead, entries, configureAlerts,
     find: async (title: string) => (await entries()).find(entry => entry.title === title)!,
     titles: async () => (await entries()).map(entry => entry.title).sort(),
     keep: () => sendBackup(address, () => undefined),
@@ -157,7 +157,7 @@ it('volta inteira para a cópia, sem mandar ao Google o que ela esperava, e volt
   plantao = await app.find('Plantão');
   await app.screen.save({ ...plantao, title: 'Plantão trocado' }, plantao);
   await app.keep();
-  expect(await app.storage.countUnsent()).toBe(3);
+  expect(await app.countUnsent()).toBe(3);
   online();
   const [old] = await app.list();
   const before = kept(old.name);
@@ -221,7 +221,7 @@ it('a série dividida que nunca chegou ao Google volta inteira, sem a parte nova
   await app.storage.setGoogleWritePermission(me, true);
   await app.sync();
   const series = await app.find('Treino');
-  const { recurringOccurrence, occurrenceDraft } = await import('../src/model/recurringEvents');
+  const { recurringOccurrence, occurrenceDraft } = await import('../core/model/recurringEvents');
   const occurrence = recurringOccurrence(series, '2035-03-19');
   const online = google.fail('offline');
   await app.screen.editSeries({ series, original: series, occurrence, scope: 'following', keepImportedRepeat: true, newId: 'parte', edited: { ...occurrenceDraft(series, occurrence), title: 'Treino novo' } }, async () => undefined);
@@ -245,7 +245,7 @@ it('a série mudada há pouco, que ainda esperava o Desfazer, vai ao Google ante
   const series = await app.find('Treino');
   await app.storage.saveEditorDraft('perfil', { type: 'alarm', existing: true, value: series, alarmId: 'primary', changes: app.model.newEventAlarm('primary', {}) });
   await app.keep();
-  const { recurringOccurrence, occurrenceDraft } = await import('../src/model/recurringEvents');
+  const { recurringOccurrence, occurrenceDraft } = await import('../core/model/recurringEvents');
   const occurrence = recurringOccurrence(series, '2035-03-05');
   await app.screen.editSeries({ series, original: series, occurrence, scope: 'all', keepImportedRepeat: true, edited: { ...occurrenceDraft(series, occurrence), title: 'Treino novo' } }, async () => undefined);
   await app.sync();
@@ -349,7 +349,7 @@ it('traz para a versão deste Life a cópia de um mais antigo, também de outro 
 it('não troca nada quando a cópia não serve ou algo dá errado no caminho', async () => {
   const newer = await oldCopy('PRAGMA user_version = 99;');
   await expect(newer.app.restore(newer.copy)).rejects.toThrow('versão mais nova do Life');
-  expect(newer.app.storage.canRestore(99)).toBe(false);
+  expect(newer.app.canRestore(99)).toBe(false);
   expect(copies.list()).toHaveLength(1);
   const { app } = newer;
   await app.keep();

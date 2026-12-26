@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { useMemo } from 'react';
-import type { Calendar } from '../model';
+import type { Calendar } from '../../core/model';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import { loadEntriesBetween, loadOverview } from '../storage';
-import { conflictAlert, conflictDays, loadBusy, proposalAlerts, type Proposed } from './proposalAlerts';
+import { loadEntriesBetween, loadOverview } from '../../core/storage';
+import { conflictAlert, conflictDays, loadBusy, proposalAlerts, type Proposed } from '../../core/assistant/proposalAlerts';
 
 /** The alerts of each proposal of a card, as the chosen ones would leave the agenda. A new `version` reads it again. */
 export function useProposalAlerts(items: Proposed[], chosen: Set<number>, calendars: Calendar[], version = 0) {

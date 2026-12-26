@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { type Entry, type EventAlarm, alarmSource, eventAlarms, freshEntry, keepUntouched, newEventAlarm } from '../src/model';
+import { type Entry, type EventAlarm, alarmSource, eventAlarms, freshEntry, keepUntouched, newEventAlarm } from '../core/model';
 
 type Ring = { source: string; at: number; original: number };
 // In Android: the rings that wait, in snooze, moved or in the queue, what rings now and what was dismissed in a notification. The other rings are further ahead than what it has.
 const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[], waits: [] as Ring[], ringing: [] as Ring[], dispensed: [] as Ring[] }));
-vi.mock('../src/alarms/alarms', () => ({ alarms: {
+vi.mock('../core/alarms/alarms', () => ({ alarms: {
   heldRings: () => [...mocks.waits, ...mocks.ringing],
   dismissAlarm: async (source: string, at: number) => {
     mocks.calls.push(`dispensa ${source} ${at}`);
@@ -17,7 +17,7 @@ vi.mock('../src/alarms/alarms', () => ({ alarms: {
   moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
   cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
 }, restoreSavedAlarm: async (source: string) => { mocks.dispensed = mocks.dispensed.filter(ring => ring.source !== source); }, configureAlerts: async () => { mocks.calls.push('plano'); }, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
-vi.mock('../src/storage', () => ({
+vi.mock('../core/storage', () => ({
   changeEntries: async (ids: string[], change: (entry: Entry) => Entry | undefined) => [...new Set(ids)].flatMap(id => {
     const before = mocks.entries.get(id);
     if (!before) return [];
@@ -32,9 +32,9 @@ vi.mock('../src/storage', () => ({
   },
 }));
 
-import { alarmActions, type AlarmNotice } from '../src/alarms/alarmActions';
-import { editAlarm } from '../src/alarms/alarmEdits';
-import { alarmCards } from '../src/alarms/alarmList';
+import { alarmActions, type AlarmNotice } from '../core/alarms/alarmActions';
+import { editAlarm } from '../core/alarms/alarmEdits';
+import { alarmCards } from '../core/alarms/alarmList';
 
 const now = DateTime.local().set({ hour: 10, minute: 0, second: 0, millisecond: 0 });
 const day = now.toFormat('yyyy-MM-dd');

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import { preferredOutOfOfficeCalendar } from '../src/googleCalendar/create';
-import { canCreateIn, creationCalendars, preferredCreationCalendar, type Calendar } from '../src/model';
-import { creationDefaults } from '../src/settings/creationDefaults';
+import { preferredOutOfOfficeCalendar } from '../core/googleCalendar/create';
+import { canCreateIn, creationCalendars, preferredCreationCalendar, type Calendar } from '../core/model';
+import { creationDefaults } from '../core/settings/creationDefaults';
 
 const base: Calendar = { id: 'local', name: 'Pessoal', color: '#60a5fa', mode: 'silent', visible: true };
 const holidays: Calendar = { ...base, id: 'holidays', name: 'Feriados no Brasil', googleSource: 'g:holidays', googleWritable: false };

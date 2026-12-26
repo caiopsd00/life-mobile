@@ -1,13 +1,13 @@
 import { DateTime } from 'luxon';
 import { useEffect, useState } from 'react';
 import { AppState, Keyboard, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
-import { type AlarmPause, dayKey, type Entry, selectAlarmPauseDay, validateAlarmPause } from '../model';
-import { loadAlarmGroupNames } from '../storage';
+import { type AlarmPause, dayKey, type Entry, selectAlarmPauseDay, validateAlarmPause } from '../../core/model';
+import { loadAlarmGroupNames } from '../../core/storage';
 import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, RadioRow, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import { alarmGroupName } from './alarmGroups';
-import { alarms, type AlarmTone } from './alarms';
-import { alarmPauseSummary, weekdayNames } from './alarmLabels';
+import { alarmGroupName } from '../../core/alarms/alarmGroups';
+import { alarms, type AlarmTone } from '../../core/alarms/alarms';
+import { alarmPauseSummary, weekdayNames } from '../../core/alarms/alarmLabels';
 
 export function AlarmGroupField({ value, change }: { value: string; change: (group: string) => void }) {
   const t = useTheme();

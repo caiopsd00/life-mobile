@@ -5,12 +5,12 @@ import {
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
 } from '../src/agenda/agendaScroll';
 import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
-import { agendaSteps, agendaViewSettings } from '../src/settings/displaySettings';
+import { agendaSteps, agendaViewSettings } from '../core/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
 import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
 import { agendaMonthCounts, createAgendaDayCache, dayOnReturn, projectAgenda } from '../src/agenda/agendaView';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
-import { dayKey, freshEntry, type Calendar } from '../src/model';
+import { dayKey, freshEntry, type Calendar } from '../core/model';
 import { alertJobs } from './support/alerts';
 
 it('puts appointments that start together side by side', () => {

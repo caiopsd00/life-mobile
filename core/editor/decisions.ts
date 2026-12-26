@@ -4,7 +4,7 @@ import { type Calendar, canCreateIn, defaultAlarmTitle, type Entry, type Occurre
 import { civil, dayDiff, dayKey } from '../model/dates';
 import type { RepeatValues } from '../model/icalSchedule';
 import { occurrenceDraft, type RecurringAction, type RecurringScope } from '../model/recurringEvents';
-import type { MovedEvent } from '../workspace/recordActions';
+import type { MovedEvent } from '../records/recordActions';
 
 /** What the editor decides, apart from the screen. */
 

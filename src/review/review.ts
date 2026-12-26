@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { matchesAgendaSelection, type AgendaSelection } from '../agenda/agendaSelection';
 import { agendaEntryFilter } from '../agenda/agendaView';
-import { alarmCards } from '../alarms/alarmList';
-import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../model';
-import { uiSlice } from '../shared/uiSlice';
+import { alarmCards } from '../../core/alarms/alarmList';
+import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../../core/model';
+import { uiSlice } from '../../core/shared/uiSlice';
 
 /** What the user can choose to see and edit in a review of commitments. */
 export const eventReviewFields = [

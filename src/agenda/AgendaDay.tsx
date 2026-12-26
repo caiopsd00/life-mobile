@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { entryEditBlock } from '../googleCalendar/rights';
-import { dayKey, isFinished } from '../model';
+import { entryEditBlock } from '../../core/googleCalendar/rights';
+import { dayKey, isFinished } from '../../core/model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
 import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
-import { googleCalendarAvailable } from '../googleCalendar/access';
-import { onGoogleSync, releaseSending, sendQueuedGoogleCreation, syncGoogleCalendars } from '../googleCalendar/sync';
+import { googleCalendarAvailable } from '../../core/googleCalendar/access';
+import { onGoogleSync, releaseSending, sendQueuedGoogleCreation, syncGoogleCalendars } from '../../core/googleCalendar/sync';
 
 const firstSyncDelay = 3000;
 const syncInterval = 120_000;

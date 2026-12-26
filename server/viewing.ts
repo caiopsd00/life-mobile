@@ -1,7 +1,7 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import type { ViewAnswer, ViewQuestion, ViewState } from '../src/lifeServer/viewFormat.ts';
+import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
 
 const script = fileURLToPath(new URL('./view.ts', import.meta.url));
 const ANSWER_LIMIT = 60_000;

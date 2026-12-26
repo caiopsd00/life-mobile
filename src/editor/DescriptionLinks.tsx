@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Linking, Pressable, View } from 'react-native';
-import { textLinks } from '../shared/text';
+import { textLinks } from '../../core/shared/text';
 import { Button, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 
 const firstLinks = 5;

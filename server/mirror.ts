@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
-import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../src/lifeServer/mirrorFormat.ts';
+import { copyDatabase } from '../core/protocol/copyFormat.ts';
+import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../core/protocol/mirrorFormat.ts';
 import { CopyError } from './copies.ts';
 import { overDatabase } from './phone/sqlite.ts';
 
-const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../src/storage/migrations.ts'), import('../src/lifeServer/mirrorFormat.ts')]);
+const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
 /** A whole comparison of the two databases; `different`: rows the server had otherwise, or that only one of them had. */
 export type MirrorCheck = { at: number; rows: number; different: number; samples: string[] };

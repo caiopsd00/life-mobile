@@ -1,4 +1,4 @@
-import type { StepResult, ToolCall } from '../../src/assistant/stream';
+import type { StepResult, ToolCall } from '../../core/assistant/stream';
 
 /** A model step that only answers with text. */
 export const reply = (text: string, extra: Partial<StepResult> = {}): StepResult =>

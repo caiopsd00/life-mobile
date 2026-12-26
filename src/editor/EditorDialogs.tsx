@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { type AlarmPause, dayKey, validateAlarmPause } from '../model';
-import { maxRangeOccurrences, rangeScope, type RecurringScope, recurringScopes } from '../model/recurringEvents';
+import { type AlarmPause, dayKey, validateAlarmPause } from '../../core/model';
+import { maxRangeOccurrences, rangeScope, type RecurringScope, recurringScopes } from '../../core/model/recurringEvents';
 import { Button, ConfirmDialog, DateField, ModalCard, RadioRow, s, Txt } from '../ui';
 
 /** The questions asked before a commitment is saved or deleted. */

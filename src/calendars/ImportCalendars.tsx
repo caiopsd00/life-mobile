@@ -4,9 +4,9 @@ import { useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import {
   maxCalendarFileSize, parseCalendarFile, supportedCalendarFile, type CalendarImportResult, type ImportedCalendar,
-} from '../model/calendarImport';
+} from '../../core/model/calendarImport';
 import { Button, ErrorLabel, Section, Txt, s } from '../ui';
-import { errorMessage } from '../shared/text';
+import { errorMessage } from '../../core/shared/text';
 
 const totalEntries = (cal: ImportedCalendar) => cal.groups.reduce((total, entries) => total + entries.length, 0);
 

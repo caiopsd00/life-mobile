@@ -1,13 +1,13 @@
 import { View } from 'react-native';
 import { EntryEditor } from '../editor/Editor';
 import { editorBack } from '../editor/editorBack';
-import type { EditorDraft } from '../editor/editorDraft';
-import type { Calendar, CreationDefaults } from '../model';
-import type { EntryContext } from '../storage';
+import type { EditorDraft } from '../../core/editor/editorDraft';
+import type { Calendar, CreationDefaults } from '../../core/model';
+import type { EntryContext } from '../../core/storage';
 import { Button, Card, Chip, ErrorLabel, FormActions, LoadState, s, Txt, useTheme } from '../ui';
 import type { LocalQuery } from '../shared/useLocalQuery';
-import type { RecordActions } from '../workspace/recordActions';
-import type { RecordEdits } from '../workspace/recordEdits';
+import type { RecordActions } from '../../core/records/recordActions';
+import type { RecordEdits } from '../../core/records/recordEdits';
 import { ReviewSetup } from './ReviewSetup';
 import type { Review } from './useReview';
 

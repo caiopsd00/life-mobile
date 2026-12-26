@@ -3,8 +3,8 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readF
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
-import type { GoogleEvent } from '../src/googleCalendar/types.ts';
-import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
+import type { GoogleEvent } from '../core/googleCalendar/types.ts';
+import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { Comparison } from './compare.ts';
 import { readOnlyFetch } from './google.ts';
 import { useAccounts } from './phone/expo.ts';
@@ -61,7 +61,7 @@ async function read(order: ReadingOrder) {
   useAccounts(async email => order.credentials.find(credential => credential.email === email)!);
   globalThis.fetch = notingDeleted(readOnlyFetch(globalThis.fetch), deletedPath);
   const [{ syncGoogleCalendars }, { listGoogleAccounts, listGoogleSources }, { compareDatabases }] = await Promise.all([
-    import('../src/googleCalendar/sync.ts'), import('../src/storage/index.ts'), import('./compare.ts')]);
+    import('../core/googleCalendar/sync.ts'), import('../core/storage/index.ts'), import('./compare.ts')]);
 
   /** Reads what changed and gives what was in the way. Compared without being read, the database would look the same as the copy it came from. */
   const sync = async () => {

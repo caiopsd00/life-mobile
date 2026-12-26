@@ -1,4 +1,4 @@
-import type { GoogleEvent } from '../src/googleCalendar/types.ts';
+import type { GoogleEvent } from '../core/googleCalendar/types.ts';
 
 /** The agenda the server makes to try writing in. Its authorization reaches only agendas made with it, and here only this one. */
 export const testAgendaName = 'Life · Teste';

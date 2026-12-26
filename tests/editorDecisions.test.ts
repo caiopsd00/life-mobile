@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, putOffText, startingScope, statusOrAlarms, switchAllDay } from '../src/editor/decisions';
+import { canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, putOffText, startingScope, statusOrAlarms, switchAllDay } from '../core/editor/decisions';
 import { otherZoneText } from '../src/editor/eventZone';
-import { mergedGoogleEdit } from '../src/googleCalendar/update';
-import { type Calendar, type Entry, type EventAlarm, freshEntry, newEventAlarm } from '../src/model';
+import { mergedGoogleEdit } from '../core/googleCalendar/update';
+import { type Calendar, type Entry, type EventAlarm, freshEntry, newEventAlarm } from '../core/model';
 
 const meeting: Entry = { ...freshEntry('reuniao', 'trabalho', '2035-03-06'), title: 'Reunião', startTime: '10:00', endDay: '2035-03-06', endTime: '11:00', offsets: [10], googleSource: 'eu@exemplo.com',
   googleDetails: { attendees: ['ana', 'bia'].map(name => ({ email: `${name}@exemplo.com` })), reminders: [], usesDefaultReminders: false } };

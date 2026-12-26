@@ -3,10 +3,10 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { AppState } from 'react-native';
 import { readAccount } from '../account/auth';
 import { readPanelAddress } from '../airDomo/addressStore';
-import { alarms } from '../alarms/alarms';
-import { onWritten, readMirrorBatch, readMirrorRows } from '../storage';
+import { alarms } from '../../core/alarms/alarms';
+import { onWritten, readMirrorBatch, readMirrorRows } from '../../core/storage';
 import { hashOf, readChoices, restorableChoices } from './backup';
-import { type MirrorKey, type MirrorPhone, mirrored, mirrorTables, rowsText } from './mirrorFormat';
+import { type MirrorKey, type MirrorPhone, mirrored, mirrorTables, rowsText } from '../../core/protocol/mirrorFormat';
 import { compareRows, finishComparing, sendChanges, serverAddress } from './serverApi';
 
 /** Changes made together, such as the ones of a sync, go together. */

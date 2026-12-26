@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { MessageCost } from '../src/assistant/history';
-import { requestChat } from '../src/assistant/request';
-import { answerTurn } from '../src/assistant/turn';
+import type { MessageCost } from '../core/assistant/history';
+import { requestChat } from '../core/assistant/request';
+import { answerTurn } from '../core/assistant/turn';
 import { delta, frame } from './support/steps';
 
 const mocks = vi.hoisted(() => ({
@@ -11,16 +11,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-fixture' }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
-vi.mock('../src/storage', () => ({
+vi.mock('../core/storage', () => ({
   chatContext: mocks.context, saveChatMemory: mocks.saveMemory, updateChatReply: mocks.save,
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
-vi.mock('../src/alarms/alarms', () => ({ heldRings: () => [] }));
+vi.mock('../core/alarms/alarms', () => ({ heldRings: () => [] }));
 vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: vi.fn() }));
-vi.mock('../src/assistant/readPreference', () => ({ readAssistantLookups: async () => true }));
-vi.mock('../src/assistant/keys', () => ({ readApiKey: mocks.key }));
-vi.mock('../src/assistant/settings', () => ({ readSettings: mocks.settings }));
+vi.mock('../core/assistant/readPreference', () => ({ readAssistantLookups: async () => true }));
+vi.mock('../core/assistant/keys', () => ({ readApiKey: mocks.key }));
+vi.mock('../core/assistant/settings', () => ({ readSettings: mocks.settings }));
 
 const scope = { profile: 'profile', account: 'openrouter' };
 const input = { role: 'user' as const, text: 'Quero um despertador', attachments: [], id: 4, at: 1 };

@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { gzipSync } from 'node:zlib';
-import type { KeptCopy } from '../src/lifeServer/copyFormat.ts';
-import type { MirrorBatch, MirrorRange } from '../src/lifeServer/mirrorFormat.ts';
-import type { ViewQuestion } from '../src/lifeServer/viewFormat.ts';
+import type { KeptCopy } from '../core/protocol/copyFormat.ts';
+import type { MirrorBatch, MirrorRange } from '../core/protocol/mirrorFormat.ts';
+import type { ViewQuestion } from '../core/protocol/viewFormat.ts';
 import { CopyError, type Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';

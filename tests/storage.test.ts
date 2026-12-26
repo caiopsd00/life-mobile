@@ -5,9 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DateTime, Settings } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { withoutEventAlarm } from '../src/alarms/alarmEdits';
-import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../src/model';
-import type { GoogleEvent } from '../src/googleCalendar/types';
+import { withoutEventAlarm } from '../core/alarms/alarmEdits';
+import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../core/model';
+import type { GoogleEvent } from '../core/googleCalendar/types';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
 
@@ -61,7 +61,7 @@ function setup(useFileUri = false) {
   folder = mkdtempSync(join(tmpdir(), 'life-db #%-'));
   opened.folder = folder;
   opened.useFileUri = useFileUri;
-  return import('../src/storage');
+  return import('../core/storage');
 }
 
 afterEach(() => {
@@ -102,7 +102,7 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   const writer = opened.connections[0];
   writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
   vi.resetModules();
-  storage = await import('../src/storage');
+  storage = await import('../core/storage');
   const { entries } = await snapshotForTest(storage);
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({ id: 'original', calendarId: null, startDay: '2027-01-01' });
@@ -113,7 +113,7 @@ it('oferece, depois de o Android fechar o app, o que ficou no editor, só enquan
   await setup();
   const reopened = async () => {
     vi.resetModules();
-    return { storage: await import('../src/storage'), drafts: await import('../src/editor/editorDraft') };
+    return { storage: await import('../core/storage'), drafts: await import('../core/editor/editorDraft') };
   };
   const value = freshEntry('consulta', calendar.id, '2027-01-01');
   const draft = (title: string, existing = false) => ({ existing, type: 'entry' as const, value, changes: { initial: value, edited: { ...value, title }, placed: false,
@@ -182,7 +182,7 @@ it.each([false, true])('copies a legacy database once (directory already a URI: 
   expect((await snapshotForTest(storage)).entries.map(item => item.id)).toEqual(['previous-event']);
   await storage.deleteEntry(entry.id);
   vi.resetModules();
-  storage = await import('../src/storage');
+  storage = await import('../core/storage');
   expect((await snapshotForTest(storage)).entries).toEqual([]);
   expect(existsSync(join(opened.folder, 'life.db'))).toBe(true);
 });
@@ -195,7 +195,7 @@ it('opens Agenda on a fresh install with an empty SQLite file from a failed laun
   await storage.saveCalendar(calendar);
 
   vi.resetModules();
-  storage = await import('../src/storage');
+  storage = await import('../core/storage');
   expect((await snapshotForTest(storage)).calendars).toMatchObject([calendar]);
   expect(existsSync(join(opened.folder, 'vida.db'))).toBe(false);
 });
@@ -323,7 +323,7 @@ it('lê os corpos do Google só para famílias ligadas ao delta e preserva vínc
 });
 
 it('acha no banco a família de um evento e o que espera envio sem ler a agenda inteira', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
   const storage = await setup();
   const source = { id: 'remote', email: 'fixture@example.com', rank: 4, token: 'cursor' };
   const series: GoogleEvent = { id: 'series', iCalUID: 'uid', summary: 'Aula', recurrence: ['RRULE:FREQ=DAILY'],
@@ -345,8 +345,8 @@ it('acha no banco a família de um evento e o que espera envio sem ler a agenda 
 
 it('executa CRUD de compromisso e despertador só após confirmar, com a consulta restrita ao histórico local', async () => {
   const { DateTime } = await import('luxon');
-  const { makeAction, previewEdit } = await import('../src/assistant/actions');
-  const { contextText } = await import('../src/assistant/history');
+  const { makeAction, previewEdit } = await import('../core/assistant/actions');
+  const { contextText } = await import('../core/assistant/history');
   const storage = await setup();
   await storage.saveCalendar(calendar);
   const profile = { profile: 'owner', account: 'primary' };
@@ -412,7 +412,7 @@ it('executa CRUD de compromisso e despertador só após confirmar, com a consult
 
 it('exige escopo para excluir série, aplica só a ocorrência escolhida e bloqueia edição do Google', async () => {
   const { DateTime } = await import('luxon');
-  const { makeAction, targetOccurrences } = await import('../src/assistant/actions');
+  const { makeAction, targetOccurrences } = await import('../core/assistant/actions');
   const storage = await setup();
   await storage.saveCalendar(calendar);
   const profile = { profile: 'owner', account: 'primary' };
@@ -446,8 +446,8 @@ it('exige escopo para excluir série, aplica só a ocorrência escolhida e bloqu
 });
 
 it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudança até a confirmação e volta a seguir o Google', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { googleColorPalette } = await import('../src/googleCalendar/update');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { googleColorPalette } = await import('../core/googleCalendar/update');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 30 }] };
@@ -535,9 +535,9 @@ it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudanç
 });
 
 it('muda no Google só a ocorrência, a série a partir dela ou a série inteira, como o Google Agenda pergunta', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { googleColorPalette } = await import('../core/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -627,10 +627,10 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
 });
 
 it('salva só o que é do Life numa ocorrência de série em que outra pessoa organiza', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { editedGoogleEntry, googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
-  const { changeEntryAlert } = await import('../src/model');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { editedGoogleEntry, googleColorPalette } = await import('../core/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
+  const { changeEntryAlert } = await import('../core/model');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -654,10 +654,10 @@ it('salva só o que é do Life numa ocorrência de série em que outra pessoa or
 });
 
 it('aplica o padrão da agenda só aos eventos do Google que chegam depois da primeira sincronização', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { entryAlerts, eventAlarms } = await import('../src/model');
-  const { creationDefaults } = await import('../src/settings/creationDefaults');
-  const { defaultDisplaySettings } = await import('../src/settings/displaySettings');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { entryAlerts, eventAlarms } = await import('../core/model');
+  const { creationDefaults } = await import('../core/settings/creationDefaults');
+  const { defaultDisplaySettings } = await import('../core/settings/displaySettings');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 30 }] };
@@ -697,10 +697,10 @@ it('aplica o padrão da agenda só aos eventos do Google que chegam depois da pr
 });
 
 it('não soma notificação nem despertador do padrão geral ao que chega na agenda de um contato', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { entryAlerts } = await import('../src/model');
-  const { creationDefaults } = await import('../src/settings/creationDefaults');
-  const { defaultDisplaySettings } = await import('../src/settings/displaySettings');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { entryAlerts } = await import('../core/model');
+  const { creationDefaults } = await import('../core/settings/creationDefaults');
+  const { defaultDisplaySettings } = await import('../core/settings/displaySettings');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'contato@example.com', summary: 'Contato', accessRole: 'reader', defaultReminders: [] };
@@ -725,10 +725,10 @@ it('não soma notificação nem despertador do padrão geral ao que chega na age
 });
 
 it('leva o despertador da série às ocorrências que o Google guarda à parte, as de agora e as que chegarem depois', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { editedGoogleEntry } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft } = await import('../src/model/recurringEvents');
-  const { changeEntryAlert, entryAlerts, eventAlarms } = await import('../src/model');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { editedGoogleEntry } = await import('../core/googleCalendar/update');
+  const { occurrenceDraft } = await import('../core/model/recurringEvents');
+  const { changeEntryAlert, entryAlerts, eventAlarms } = await import('../core/model');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [{ method: 'popup', minutes: 10 }] };
@@ -776,7 +776,7 @@ it('leva o despertador da série às ocorrências que o Google guarda à parte, 
 });
 
 it('muda um evento do Google para outra agenda da mesma conta mantendo o que é só do Life', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
   const storage = await setup();
   const email = 'fixture@example.com';
   const home = { id: 'home@example.com', summary: 'Casa', accessRole: 'owner', defaultReminders: [] };
@@ -808,9 +808,9 @@ it('muda um evento do Google para outra agenda da mesma conta mantendo o que é 
 });
 
 it('muda e exclui no Google "este evento até" o dia escolhido, uma ocorrência por vez, sem dividir a série', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { googleColorPalette } = await import('../core/googleCalendar/update');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -853,9 +853,9 @@ it('muda e exclui no Google "este evento até" o dia escolhido, uma ocorrência 
 });
 
 it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a série inteira', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
-  const { googleColorPalette } = await import('../src/googleCalendar/update');
-  const { recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
+  const { googleColorPalette } = await import('../core/googleCalendar/update');
+  const { recurringOccurrence } = await import('../core/model/recurringEvents');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -905,7 +905,7 @@ it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a s�
 });
 
 it('guarda um filtro para cada tela e leva para todas o que antes era ocultado de uma vez', async () => {
-  const { defaultDisplaySettings, screenCalendars } = await import('../src/settings/displaySettings');
+  const { defaultDisplaySettings, screenCalendars } = await import('../core/settings/displaySettings');
   const storage = await setup();
   const work = { ...calendar, id: 'work', name: 'Trabalho' };
   await storage.saveCalendar(calendar);
@@ -1013,7 +1013,7 @@ it('deletes just the linked alarm, preserves notifications and restores without 
 
 it('desfaz a mudança dos despertadores da série toda em cada registro, sem levar o que mudou depois', async () => {
   const storage = await setup();
-  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const { occurrenceDraft, recurringOccurrence } = await import('../core/model/recurringEvents');
   const alarms = [newEventAlarm('sair')];
   const series = { ...freshEntry('aula', null, '2035-03-01'), title: 'Aula', frequency: 'daily' as const, mode: 'alarm' as const, alarms };
   await storage.saveEntry(series);
@@ -1032,7 +1032,7 @@ it('desfaz a mudança dos despertadores da série toda em cada registro, sem lev
 });
 
 it('muda e exclui um despertador no registro como ele está agora, sem levar ao Google o que a tela ainda mostrava', async () => {
-  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const { projectGoogleCalendar } = await import('../core/googleCalendar/projection');
   const storage = await setup();
   const email = 'fixture@example.com';
   const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
@@ -1082,9 +1082,10 @@ it('lists saved group names from standalone and linked alarms without applying v
 
 it('gives a whole picture of the database and leaves nothing behind', async () => {
   const storage = await setup();
+  const { withDatabaseSnapshot } = await import('../src/lifeServer/snapshot');
   await storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
   let path = '';
-  await storage.withDatabaseSnapshot(async (file, counts) => {
+  await withDatabaseSnapshot(async (file, counts) => {
     path = (file as unknown as { path: string }).path;
     expect(counts).toMatchObject({ calendars: 1, entries: 0 });
     const copy = new DatabaseSync(path, { readOnly: true });
@@ -1092,7 +1093,7 @@ it('gives a whole picture of the database and leaves nothing behind', async () =
     copy.close();
   });
   expect(existsSync(path)).toBe(false);
-  await expect(storage.withDatabaseSnapshot(async () => { throw new Error('sem rede'); })).rejects.toThrow('sem rede');
+  await expect(withDatabaseSnapshot(async () => { throw new Error('sem rede'); })).rejects.toThrow('sem rede');
   expect(existsSync(path)).toBe(false);
   expect((await storage.loadOverview()).calendars).toHaveLength(1);
 });
@@ -1123,7 +1124,7 @@ it('guarda a revisão deixada no meio de cada tela, até ela acabar, também com
   await storage.saveReviewProgress('agenda', progress);
   await storage.saveReviewProgress('alarms', progress);
   vi.resetModules();
-  storage = await import('../src/storage');
+  storage = await import('../core/storage');
   expect(await storage.loadReviewProgress('agenda')).toEqual(progress);
   await storage.saveReviewProgress('agenda');
   expect(await Promise.all((['agenda', 'timeline', 'alarms'] as const).map(storage.loadReviewProgress))).toEqual([undefined, undefined, progress]);

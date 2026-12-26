@@ -4,8 +4,8 @@ import * as SecureStore from 'expo-secure-store';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { readAccount } from '../account/auth';
 import { readProfilePhoto } from '../account/profilePhoto';
-import { withDatabaseSnapshot } from '../storage';
-import { copyDatabase, type CopyFile, validCopyFile } from './copyFormat';
+import { withDatabaseSnapshot } from './snapshot';
+import { copyDatabase, type CopyFile, validCopyFile } from '../../core/protocol/copyFormat';
 import { finishCopy, sendPiece, startCopy } from './serverApi';
 
 const pieceBytes = 2_000_000;

@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
-import { errorMessage } from '../shared/text';
+import { errorMessage } from '../../core/shared/text';
 import { Button, Chip, ConfirmDialog, ErrorLabel, Field, Icon, ModalCard, SettingRow, SettingsGroup, Toggle, Txt, s, useTheme } from '../ui';
 import { CostControl } from './AssistantCosts';
-import { readAssistantLookups, saveAssistantLookups } from './readPreference';
+import { readAssistantLookups, saveAssistantLookups } from '../../core/assistant/readPreference';
 import {
   fetchCredits, fetchKeyInfo, readApiKey, readManagementKey, removeManagementKey, saveApiKey, saveManagementKey, type AccountCredits, type KeyInfo,
-} from './keys';
+} from '../../core/assistant/keys';
 import {
   effortLabel, featuredModels, fitEffort, loadCatalog, providerModels, providers, shortModel, type Effort, type ModelOption, type Provider,
-} from './models';
-import { formatCost, formatPrice, formatRate } from './prices';
-import { type AssistantSettings, type ModelChoice } from './settings';
+} from '../../core/assistant/models';
+import { formatCost, formatPrice, formatRate } from '../../core/assistant/prices';
+import { type AssistantSettings, type ModelChoice } from '../../core/assistant/settings';
 
 /** Where the user pastes the OpenRouter key. It is checked with OpenRouter before it is kept on the phone. */
 export function KeySetup({ profile, saved, intro = true }: { profile: string; saved: () => void; intro?: boolean }) {

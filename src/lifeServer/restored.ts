@@ -1,10 +1,10 @@
 import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
-import { countedTables } from '../lifeServer/copyFormat';
-import { database, databaseFolder, write } from './connection';
-import { bringDecorationRemovals } from './decorationRemovals';
-import { databaseVersion, migrate } from './migrations';
-import { startNewLine } from './mirrorChanges';
+import { countedTables } from '../../core/protocol/copyFormat';
+import { database, databaseFolder, write } from '../../core/storage/connection';
+import { bringDecorationRemovals } from '../../core/storage/decorationRemovals';
+import { databaseVersion, migrate } from '../../core/storage/migrations';
+import { startNewLine } from '../../core/storage/mirrorChanges';
 import { changesMade, countRows } from './snapshot';
 
 const arrivingName = 'life-restaurar.db';

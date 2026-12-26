@@ -1,7 +1,7 @@
 import type { DateTime } from 'luxon';
-import { appearsInTimeline, dayKey, labels, occurrences, type Calendar, type Entry, type Occurrence } from '../model';
-import { searchKey } from '../shared/text';
-import { uiSlice } from '../shared/uiSlice';
+import { appearsInTimeline, dayKey, labels, occurrences, type Calendar, type Entry, type Occurrence } from '../../core/model';
+import { searchKey } from '../../core/shared/text';
+import { uiSlice } from '../../core/shared/uiSlice';
 import { matchesAgendaSelection, type AgendaSelection } from './agendaSelection';
 
 export type ShownOccurrence = Occurrence & { calendar?: Calendar; color: string };

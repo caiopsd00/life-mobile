@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DateTime } from 'luxon';
-import type { Entry } from '../src/model/index.ts';
-import type { RecurringAction, RecurringScope } from '../src/model/recurringEvents.ts';
+import type { Entry } from '../core/model/index.ts';
+import type { RecurringAction, RecurringScope } from '../core/model/recurringEvents.ts';
 import { defaultDatabaseDirectory } from './phone/sqlite.ts';
 
 export const zone = 'America/Sao_Paulo';
@@ -14,8 +14,8 @@ export const line = (start: DateTime, end: DateTime, allDay: boolean, title = ''
 /** The Life over an empty database, with one Google account, doing what its screens do. `useDatabaseFolder` and `useAccounts` come before it. */
 export async function openTestLife(email: string) {
   const [storage, sync, model, recurring, duplicate, { recordActions }] = await Promise.all([
-    import('../src/storage/index.ts'), import('../src/googleCalendar/sync.ts'), import('../src/model/index.ts'), import('../src/model/recurringEvents.ts'),
-    import('../src/editor/duplicateEntry.ts'), import('../src/workspace/recordActions.ts')]);
+    import('../core/storage/index.ts'), import('../core/googleCalendar/sync.ts'), import('../core/model/index.ts'), import('../core/model/recurringEvents.ts'),
+    import('../core/editor/duplicateEntry.ts'), import('../core/records/recordActions.ts')]);
   await storage.connectGoogleAccount(email);
   await storage.setGoogleWritePermission(email, true);
   await sync.syncGoogleCalendars();

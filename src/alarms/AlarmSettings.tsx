@@ -3,11 +3,11 @@ import { type ReactNode, useState } from 'react';
 import {
   alarmPauseFor, alarmRamp, defaultAlarmNotice, defaultRingMinutes, type Entry, type EventAlarm, maxAlarmAdvance, maxRingMinutes, maxSnooze,
   nextAlarmTime, skippedDays,
-} from '../model';
+} from '../../core/model';
 import type { ReviewField } from '../review/review';
 import { ChoiceField, DurationField, Icon, SettingRow, SettingsGroup, TimeField, Toggle, useTheme } from '../ui';
 import { AlarmGroupField, AlarmPauseField, AlarmSoundField, AlarmTextField } from './AlarmFields';
-import { alarmDuration, rampLabel, rampOptions } from './alarmLabels';
+import { alarmDuration, rampLabel, rampOptions } from '../../core/alarms/alarmLabels';
 
 export function AlarmControls({ entry, alarm, standalone, change, nameRow, fields }: {
   entry: Entry; alarm: EventAlarm; standalone?: boolean; change: (next: EventAlarm, clearSkippedDay?: boolean) => void; nameRow?: ReactNode;

@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, type GestureResponderEvent, type NativeScrollEvent, Pressable, ScrollView, Text, View } from 'react-native';
-import { agendaMaxDays, type AgendaStep } from '../settings/displaySettings';
-import { dayKey, type Entry, isFinished, occurrenceStatusKey } from '../model';
+import { agendaMaxDays, type AgendaStep } from '../../core/settings/displaySettings';
+import { dayKey, type Entry, isFinished, occurrenceStatusKey } from '../../core/model';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import { Chip, ErrorLabel, ModalCard, s, Txt, useTheme } from '../ui';
 import { clockFormat, DayHours, localTime } from './AgendaDay';

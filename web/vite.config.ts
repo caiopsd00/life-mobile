@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const storage = resolve(here, '../src/storage/index.ts');
+const storage = resolve(here, '../core/storage/index.ts');
 /** What the screens import that only exists on the phone, and what takes its place in a browser. */
 const replaced: Record<string, string> = {
   'react-native': 'reactNative.ts', 'react-native-safe-area-context': 'safeArea.ts', '@expo/vector-icons/Ionicons': 'Ionicons.tsx',

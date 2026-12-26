@@ -2,11 +2,11 @@ import { DateTime } from 'luxon';
 import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, PanResponder, Pressable, Switch, Text, Vibration, View } from 'react-native';
 import { washLook } from '../agenda/cardColors';
-import type { Calendar } from '../model';
+import type { Calendar } from '../../core/model';
 import { Icon, s, Txt, useTheme } from '../ui';
-import { alarms } from './alarms';
-import { alarmDuration, offLabel, repeatLabel, waitLabel } from './alarmLabels';
-import { waitingRing, type AlarmCardState } from './alarmList';
+import { alarms } from '../../core/alarms/alarms';
+import { alarmDuration, offLabel, repeatLabel, waitLabel } from '../../core/alarms/alarmLabels';
+import { waitingRing, type AlarmCardState } from '../../core/alarms/alarmList';
 
 function SwipeAlarm({ disabled, remove, children }: { disabled: boolean; remove: () => Promise<void>; children: ReactNode }) {
   const t = useTheme();

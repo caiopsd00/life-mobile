@@ -1,6 +1,6 @@
 import { type ComponentRef, useRef, useState } from 'react';
 import { Keyboard, ScrollView, TextInput, View } from 'react-native';
-import { errorMessage } from '../shared/text';
+import { errorMessage } from '../../core/shared/text';
 import { Button, ErrorLabel, Field, ModalCard, Section, SettingRow, SettingsGroup, Txt, s } from '../ui';
 import * as auth from './auth';
 import { PasswordWorker } from './PasswordWorker';

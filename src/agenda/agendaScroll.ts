@@ -1,4 +1,4 @@
-import { agendaMaxDays, type AgendaStep, agendaSteps } from '../settings/displaySettings';
+import { agendaMaxDays, type AgendaStep, agendaSteps } from '../../core/settings/displaySettings';
 import { pinchRatio } from '../shared/pinch';
 
 export const agendaHourHeight: Record<AgendaStep, number> = { 30: 96, 60: 66, 120: 48, 180: 38, 240: 32, 360: 24 };

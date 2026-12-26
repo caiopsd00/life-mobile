@@ -1,12 +1,12 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import type { Calendar, CreationDefaults, Entry } from '../model';
+import type { Calendar, CreationDefaults, Entry } from '../../core/model';
 import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
-import { panelAddress, samePanel } from './address';
+import { panelAddress, samePanel } from '../../core/airDomo/address';
 import { checkAirDomo, readPanelAddress, savePanelAddress } from './addressStore';
 import { isPanelArea, type PanelArea, panelPage, showWaiting } from './areas';
-import { type AgendaSource, agendaStages } from './panelApi';
+import { type AgendaSource, agendaStages } from '../../core/airDomo/panelApi';
 import { panelFileRequest } from './panelFileRequest';
 import { handlePanelFile, panelFileReply } from './panelFiles';
 import { ReservationSync } from './ReservationSync';

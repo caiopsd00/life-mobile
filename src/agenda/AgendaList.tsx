@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { type ComponentRef, Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, type GestureResponderEvent, type LayoutRectangle, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import { dayKey, isFinished, occurrenceStatusKey, today, type Calendar, type Entry } from '../model';
+import { dayKey, isFinished, occurrenceStatusKey, today, type Calendar, type Entry } from '../../core/model';
 import { useKeyboardTop } from '../shared/useKeyboardTop';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';

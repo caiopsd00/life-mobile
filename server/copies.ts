@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { type CopyFile, type CopyManifest, copyDatabase, countedTables, type KeptCopy, validCopyFile } from '../src/lifeServer/copyFormat.ts';
+import { type CopyFile, type CopyManifest, copyDatabase, countedTables, type KeptCopy, validCopyFile } from '../core/protocol/copyFormat.ts';
 
 /**
  * The safety copies of the Life, as the phone sends them. A copy arrives in a folder of its own and only takes its place

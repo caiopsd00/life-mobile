@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { freshEntry } from '../src/model';
-import { googleCreateBody } from '../src/googleCalendar/create';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { syncGoogleCalendars } from '../src/googleCalendar/sync';
+import { freshEntry } from '../core/model';
+import { googleCreateBody } from '../core/googleCalendar/create';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { syncGoogleCalendars } from '../core/googleCalendar/sync';
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(), listGoogleAccounts: vi.fn(), listGoogleSources: vi.fn(),
@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
-vi.mock('../src/storage', () => ({
+vi.mock('../core/storage', () => ({
   listGoogleAccounts: mocks.listGoogleAccounts, listGoogleSources: mocks.listGoogleSources,
   readGoogleEvents: mocks.readGoogleEvents, readGoogleEventFamilies: mocks.readGoogleEvents, saveGoogleSource: mocks.saveGoogleSource,
   retireGoogleSource: mocks.retireGoogleSource, advanceGoogleSource: mocks.advanceGoogleSource, noteGoogleSync: mocks.noteGoogleSync,
@@ -27,8 +27,8 @@ vi.mock('../src/storage', () => ({
   refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
   noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
 }));
-vi.mock('../src/googleCalendar/api', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
+vi.mock('../core/googleCalendar/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../core/googleCalendar/api')>(),
   listGoogleCalendars: mocks.listGoogleCalendars, listGoogleChanges: mocks.listGoogleChanges,
   createGoogleEvent: mocks.createGoogleEvent, patchGoogleEvent: mocks.patchGoogleEvent,
 }));
@@ -124,7 +124,7 @@ it('mantém o bloqueio pendente se a única credencial for de alguém com acesso
 });
 
 it('envia ao Google as notificações e a cor mudadas no Life e só bloqueia o que o Google recusou', async () => {
-  const { GoogleCalendarHttpError } = await import('../src/googleCalendar/http');
+  const { GoogleCalendarHttpError } = await import('../core/googleCalendar/http');
   const changed = { entryId: 'changed', eventId: 'event-a', body: { reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] }, colorId: '11' }, notify: true };
   const refused = { entryId: 'refused', eventId: 'event-b', body: { colorId: null } };
   const later = { entryId: 'later', eventId: 'event-c', body: { colorId: '2' } };

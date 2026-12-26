@@ -1,4 +1,4 @@
-import type { ReviewProgress } from '../review/review';
+import type { ReviewProgress } from '../../src/review/review';
 import type { FilteredScreen } from '../settings/displaySettings';
 import { database, runWrite } from './connection';
 

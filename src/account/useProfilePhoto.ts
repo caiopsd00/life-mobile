@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { onGoogleSync } from '../googleCalendar/sync';
+import { onGoogleSync } from '../../core/googleCalendar/sync';
 import { updateProfilePhoto } from './googlePhoto';
 import { type ProfilePhoto, readProfilePhoto } from './profilePhoto';
 

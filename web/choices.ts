@@ -1,4 +1,4 @@
-import type { DisplaySettings, FilteredScreen, ScreenFilter } from '../src/settings/displaySettings';
+import type { DisplaySettings, FilteredScreen, ScreenFilter } from '../core/settings/displaySettings';
 
 /** What was chosen on this computer. It stays in this browser; what was not chosen here follows the phone. */
 export type Choices = Partial<Pick<DisplaySettings, 'agenda' | 'timeline'>> & { screens?: Partial<Record<FilteredScreen, ScreenFilter>> };

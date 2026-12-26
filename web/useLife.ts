@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ViewState } from '../src/lifeServer/viewFormat';
-import { defaultDisplaySettings, type DisplaySettings } from '../src/settings/displaySettings';
-import { errorMessage } from '../src/shared/text';
-import type { Overview } from '../src/storage/calendars';
+import type { ViewState } from '../core/protocol/viewFormat';
+import { defaultDisplaySettings, type DisplaySettings } from '../core/settings/displaySettings';
+import { errorMessage } from '../core/shared/text';
+import type { Overview } from '../core/storage/calendars';
 import { device } from './phone/device';
 import { readState } from './server';
 import { loadHome } from './storage';

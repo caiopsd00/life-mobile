@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { Button, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from '../ui';
 import { attachmentUri } from './attachments';
-import { type Attachment } from './history';
+import { type Attachment } from '../../core/assistant/history';
 
 type Props = {
   text: string; files: Attachment[]; error?: string; disabled: boolean;

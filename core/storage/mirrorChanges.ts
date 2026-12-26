@@ -1,5 +1,5 @@
 import type * as SQLite from 'expo-sqlite';
-import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable } from '../lifeServer/mirrorFormat';
+import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable } from '../protocol/mirrorFormat';
 import { readBetweenWrites } from './connection';
 import { databaseVersion } from './migrations';
 

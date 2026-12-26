@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import type { AgendaEntry, ShownOccurrence } from '../agenda/agendaView';
-import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from '../model';
-import { uiSlice } from '../shared/uiSlice';
+import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from '../../core/model';
+import { uiSlice } from '../../core/shared/uiSlice';
 import { pinchRatio } from '../shared/pinch';
 
 const timelineScales = { hours: 'Horas', days: 'Dias', months: 'Mês' } as const;

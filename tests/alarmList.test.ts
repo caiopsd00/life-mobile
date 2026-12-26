@@ -1,16 +1,16 @@
 import ICAL from 'ical.js';
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { activationNotice } from '../src/alarms/alarmLabels';
+import { activationNotice } from '../core/alarms/alarmLabels';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, upcomingRingCards, waitingRing,
-} from '../src/alarms/alarmList';
-import { againToday, moveTarget, ringLabel, ringMoves } from '../src/alarms/move';
-import { dismissNextRing, alarmChanges, changedAlarms, changesInBulk, editAlarm, editAlarmInBulk, saveAlarmEdits, setAlarmActive } from '../src/alarms/alarmEdits';
-import { dismissedCards } from '../src/alarms/dismissals';
-import { quickAlarm, quickAlarmTime } from '../src/alarms/quickAlarm';
-import { builtInDefaults } from '../src/settings/creationDefaults';
-import { alarmSource, eventAlarms, freshEntry, newEventAlarm, nextAlarmFiring, passedAlarmJob, type Entry } from '../src/model';
+} from '../core/alarms/alarmList';
+import { againToday, moveTarget, ringLabel, ringMoves } from '../core/alarms/move';
+import { dismissNextRing, alarmChanges, changedAlarms, changesInBulk, editAlarm, editAlarmInBulk, saveAlarmEdits, setAlarmActive } from '../core/alarms/alarmEdits';
+import { dismissedCards } from '../core/alarms/dismissals';
+import { quickAlarm, quickAlarmTime } from '../core/alarms/quickAlarm';
+import { builtInDefaults } from '../core/settings/creationDefaults';
+import { alarmSource, eventAlarms, freshEntry, newEventAlarm, nextAlarmFiring, passedAlarmJob, type Entry } from '../core/model';
 
 const zone = 'America/Sao_Paulo';
 const now = DateTime.fromISO('2027-01-07T23:05', { zone }); // quinta-feira

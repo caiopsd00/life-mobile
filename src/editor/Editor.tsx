@@ -2,57 +2,57 @@ import { randomUUID } from 'expo-crypto';
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, ScrollView, TextInput, View } from 'react-native';
-import type { RemovedDecoration } from '../airDomo/panelApi';
-import { decorationCode } from '../airDomo/reservations';
+import type { RemovedDecoration } from '../../core/airDomo/panelApi';
+import { decorationCode } from '../../core/airDomo/reservations';
 import { AlarmControls } from '../alarms/AlarmSettings';
 import { WeekdayCircles } from '../alarms/AlarmFields';
 import { CalendarPicker } from '../calendars/CalendarFields';
-import type { AlarmActions } from '../alarms/alarmActions';
+import type { AlarmActions } from '../../core/alarms/alarmActions';
 import { MoveButton } from '../alarms/MoveAlarm';
 import { RingAgainButton } from '../alarms/RingAgain';
-import { nextRingLabel, offLabel, repeatLabel } from '../alarms/alarmLabels';
-import { alarmGroupName } from '../alarms/alarmGroups';
-import { onItsRing, ringIfOn, saveAlarmEdits, setAlarmActive, withoutEventAlarm } from '../alarms/alarmEdits';
-import { heldRings, pendingSnooze } from '../alarms/alarms';
-import { type ProposalEdit, reviewedProposal, withoutLimits } from '../assistant/actions';
-import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
-import { applyGoogleReminders } from '../googleCalendar/projection';
-import { editingRights, outOfOfficeBlock } from '../googleCalendar/rights';
+import { nextRingLabel, offLabel, repeatLabel } from '../../core/alarms/alarmLabels';
+import { alarmGroupName } from '../../core/alarms/alarmGroups';
+import { onItsRing, ringIfOn, saveAlarmEdits, setAlarmActive, withoutEventAlarm } from '../../core/alarms/alarmEdits';
+import { heldRings, pendingSnooze } from '../../core/alarms/alarms';
+import { type ProposalEdit, reviewedProposal, withoutLimits } from '../../core/assistant/actions';
+import { isWorkspaceAccount, preferredOutOfOfficeCalendar } from '../../core/googleCalendar/create';
+import { applyGoogleReminders } from '../../core/googleCalendar/projection';
+import { editingRights, outOfOfficeBlock } from '../../core/googleCalendar/rights';
 import {
   editedGoogleEntry, editReachesGoogle, googleColorId, googleEventColors, googleGuestEmails, googleGuestPermissions,
   googleReminderLimit, mergedGoogleEdit, selfAttendee,
-} from '../googleCalendar/update';
-import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../model/guests';
-import { settleEdit } from '../model/edits';
-import { editImportedTiming, type RepeatValues } from '../model/icalSchedule';
+} from '../../core/googleCalendar/update';
+import { type ContactSuggestion, guestEmails, isGuestEmail, rememberGuests } from '../../core/model/guests';
+import { settleEdit } from '../../core/model/edits';
+import { editImportedTiming, type RepeatValues } from '../../core/model/icalSchedule';
 import {
   alarmPauseWindow, alarmTitle, type Attendance, attendanceFor, type Calendar, calendarNotifies, canCreateIn, type CreationDefaults, changeEntryAlert, dayKey, defaultAlarmTitle, defaultGuestPermissions,
   type Entry, entryAlerts, type EventAlarm, eventAlarms, type EventStatus, eventStatus, eventStatuses, type GoogleResponse,
   type GuestPermissions, labels, lastDay, newEventAlarm, isAlarmPaused, nextAlarmFiring, occurrenceStatusKey, repeats, alarmToSave, standaloneWeekdays,
   type RecurrencePoint, timelineTitleOptions, validateEntry, withCountedUntil,
-} from '../model';
-import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../model/recurringEvents';
+} from '../../core/model';
+import { occurrenceDraft, type RecurringAction, recurringOccurrence, recurringRange, type RecurringScope } from '../../core/model/recurringEvents';
 import type { ReviewField } from '../review/review';
-import { daysStartingOver, loadGuestSuggestions } from '../storage';
-import { builtInDefaults, calendarDefaults, eventAlarmDefaults, switchDefaults } from '../settings/creationDefaults';
-import { saveError } from '../shared/text';
+import { daysStartingOver, loadGuestSuggestions } from '../../core/storage';
+import { builtInDefaults, calendarDefaults, eventAlarmDefaults, switchDefaults } from '../../core/settings/creationDefaults';
+import { saveError } from '../../core/shared/text';
 import {
   Button, Card, Chip, ChoiceField, ConfirmDialog, DateField, Field, FormActions, Icon, s, Section, TimeField, Toggle, Txt, useTheme,
 } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { AdvanceList } from './AdvanceList';
-import { afterMove, type AllDayMemory, canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, openedDraft, type PutOff, putOffText, startingOn, startingScope, statusOrAlarms, switchAllDay } from './decisions';
-import { copyToSave } from './duplicateEntry';
+import { afterMove, type AllDayMemory, canDuplicate, changedByUser, changeRule, changeStart, leavesLife, momentText, onChosenDay, openedDraft, type PutOff, putOffText, startingOn, startingScope, statusOrAlarms, switchAllDay } from '../../core/editor/decisions';
+import { copyToSave } from '../../core/editor/duplicateEntry';
 import { DescriptionLinks } from './DescriptionLinks';
 import { otherZoneText } from './eventZone';
 import { AlarmRemovalDialog, DecorationRemovalDialog, InviteDialog, NotifyGuestsDialog, RecurringScopeDialog, StartOverDialog } from './EditorDialogs';
 import { EventAlarmCards } from './EventAlarmCards';
 import { EventColorField, RepeatField } from './EventPickers';
-import { repeatSummary, seriesLimit, seriesRepeat } from './repeatSummary';
+import { repeatSummary, seriesLimit, seriesRepeat } from '../../core/editor/repeatSummary';
 import { GoogleGuestPicker, SyncedGoogleDetails } from './GoogleGuests';
 import { useUnsavedChanges } from './editorBack';
-import type { EntryChanges } from './editorDraft';
-import type { MovedEvent } from '../workspace/recordActions';
+import type { EntryChanges } from '../../core/editor/editorDraft';
+import type { MovedEvent } from '../../core/records/recordActions';
 
 const noGuests: ContactSuggestion[] = [];
 const kinds = ['event', 'away'] as const;

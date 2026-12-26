@@ -17,12 +17,12 @@ import { googleReading } from '../server/reading';
 import { onlyInAgenda } from '../server/testAgenda';
 import { phoneMirror } from '../server/mirror';
 import { lifeView } from '../server/viewing';
-import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../src/lifeServer/mirrorFormat';
+import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../core/protocol/mirrorFormat';
 import { webPage } from '../server/webPage';
 import { testAgendas, writingTest } from '../server/writingTest';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { countedTables } from '../src/lifeServer/copyFormat';
-import type { Phase } from '../src/lifeServer/phaseFormat';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { countedTables } from '../core/protocol/copyFormat';
+import type { Phase } from '../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from '../src/lifeServer/phaseRun';
 import { FakeGoogle } from './support/fakeGoogle';
 
@@ -299,7 +299,7 @@ const run = promisify(execFile);
 async function phoneDatabase(accounts = [mail], use = '') {
   const path = join(folder, 'celular');
   mkdirSync(path, { recursive: true });
-  const root = new URL('../', import.meta.url).href;
+  const root = new URL('..', import.meta.url).href;
   await run(process.execPath, ['--input-type=module', '-e', `
     await import('${root}server/loader.ts');
     (await import('${root}server/phone/sqlite.ts')).useDatabaseFolder(${JSON.stringify(path)});
@@ -308,11 +308,11 @@ async function phoneDatabase(accounts = [mail], use = '') {
     accounts.useAccounts(allow);
     // Unlike the server, the phone may write.
     accounts.requireOptionalNativeModule('LifeGoogleCalendar').authorizeCreate = allow;
-    const storage = await import('${root}src/storage/index.ts');
-    const model = await import('${root}src/model/index.ts');
+    const storage = await import('${root}core/storage/index.ts');
+    const model = await import('${root}core/model/index.ts');
     for (const email of ${JSON.stringify(accounts)}) { await storage.connectGoogleAccount(email); await storage.setGoogleWritePermission(email, true); }
     ${use}
-    await (await import('${root}src/googleCalendar/sync.ts')).syncGoogleCalendars();
+    await (await import('${root}core/googleCalendar/sync.ts')).syncGoogleCalendars();
     process.exit();`]);
   const db = new DatabaseSync(join(path, 'life.db'));
   db.exec("INSERT OR IGNORE INTO google_outbox (entry_id, body) VALUES ('espera', '{}'); PRAGMA journal_mode = DELETE;");

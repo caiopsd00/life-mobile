@@ -1,12 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { NotifyGuestsDialog, StartOverDialog } from '../editor/EditorDialogs';
-import { editingRights } from '../googleCalendar/rights';
-import { googleGuestEmails } from '../googleCalendar/update';
-import { type Entry, occurrenceStatusKey, repeats } from '../model';
-import { guestEmails } from '../model/guests';
-import { type RecurringScope, recurringScopes } from '../model/recurringEvents';
-import { errorMessage } from '../shared/text';
+import { editingRights } from '../../core/googleCalendar/rights';
+import { googleGuestEmails } from '../../core/googleCalendar/update';
+import { type Entry, occurrenceStatusKey, repeats } from '../../core/model';
+import { guestEmails } from '../../core/model/guests';
+import { type RecurringScope, recurringScopes } from '../../core/model/recurringEvents';
+import { errorMessage } from '../../core/shared/text';
 import { Button, Chip, ErrorLabel, ModalCard, RadioRow, s } from '../ui';
 import type { Drop } from './DraggableCard';
 import type { ShownOccurrence } from './agendaView';

@@ -1,19 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Entry } from '../src/model';
+import type { Entry } from '../core/model';
 
 const mocks = vi.hoisted(() => ({ calls: [] as string[], googleFails: false }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'novo' }));
 vi.mock('../src/airDomo/addressStore', () => ({ readPanelAddress: async () => 'https://painel.exemplo.ts.net/' }));
-vi.mock('../src/googleCalendar/sync', () => ({ stopGoogleCreation: async () => undefined }));
-vi.mock('../src/googleCalendar/eventActions', () => ({ removeGoogleEvent: async (id: string) => {
+vi.mock('../core/googleCalendar/sync', () => ({ stopGoogleCreation: async () => undefined }));
+vi.mock('../core/googleCalendar/eventActions', () => ({ removeGoogleEvent: async (id: string) => {
   if (mocks.googleFails) throw new Error('Sem internet.');
   mocks.calls.push(`google ${id}`);
 } }));
-vi.mock('../src/storage', () => ({ deleteEntry: async (id: string) => { mocks.calls.push(`life ${id}`); },
+vi.mock('../core/storage', () => ({ deleteEntry: async (id: string) => { mocks.calls.push(`life ${id}`); },
   forgetDecorationRemoval: async (code: string) => { mocks.calls.push(`respondida ${code}`); }, restoreDecorationRemoval: async ({ code }: { code: string }) => { mocks.calls.push(`de volta ${code}`); } }));
 
-import { freshEntry } from '../src/model/entries';
-import { recordActions } from '../src/workspace/recordActions';
+import { freshEntry } from '../core/model/entries';
+import { recordActions } from '../core/records/recordActions';
 
 const nothing = () => undefined;
 const records = recordActions({ write: async job => { await job(); }, refresh: nothing, reload: async () => undefined, calendars: [], sendOutbox: nothing, syncNow: nothing, seriesContinued: nothing });

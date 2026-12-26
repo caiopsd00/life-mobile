@@ -1,13 +1,13 @@
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { freshEntry, type Calendar } from '../src/model';
-import { addGoogleMeetConference, createGoogleEvent } from '../src/googleCalendar/api';
-import type { GoogleEvent } from '../src/googleCalendar/types';
+import { freshEntry, type Calendar } from '../core/model';
+import { addGoogleMeetConference, createGoogleEvent } from '../core/googleCalendar/api';
+import type { GoogleEvent } from '../core/googleCalendar/types';
 import {
   confirmedOutOfOffice, googleCreateBody, isLifeCreation, isWorkspaceAccount, preferredOutOfOfficeCalendar,
-} from '../src/googleCalendar/create';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { googleAllDayOffsets } from '../src/googleCalendar/update';
+} from '../core/googleCalendar/create';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { googleAllDayOffsets } from '../core/googleCalendar/update';
 
 const entry = {
   ...freshEntry('life-local', 'calendar', '2028-04-05'), title: 'Novo evento',
@@ -183,7 +183,7 @@ it('restricts Workspace automation to the configured domain', () => {
 });
 
 it('acha no Google a ocorrência pelo início original quando o id calculado não existe', async () => {
-  const { patchGoogleEvent } = await import('../src/googleCalendar/api');
+  const { patchGoogleEvent } = await import('../core/googleCalendar/api');
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ error: { errors: [{ reason: 'notFound' }] } }, { status: 404 }))
     .mockResolvedValueOnce(Response.json({ items: [{ id: 'series_r1' }] }))
@@ -195,7 +195,7 @@ it('acha no Google a ocorrência pelo início original quando o id calculado nã
 });
 
 it('avisa os participantes só quando pedido, ao excluir e ao alterar, e aceita evento já excluído', async () => {
-  const { deleteGoogleEvent, moveGoogleEvent, patchGoogleEvent } = await import('../src/googleCalendar/api');
+  const { deleteGoogleEvent, moveGoogleEvent, patchGoogleEvent } = await import('../core/googleCalendar/api');
   const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })).mockResolvedValueOnce(new Response(null, { status: 410 }))
     .mockResolvedValueOnce(Response.json({ id: 'once' })).mockResolvedValueOnce(Response.json({ id: 'once' }));
   vi.stubGlobal('fetch', fetch);
@@ -214,8 +214,8 @@ it('avisa os participantes só quando pedido, ao excluir e ao alterar, e aceita 
 });
 
 it('cria no Google com avisos por e-mail, convidados opcionais, permissões e repetição por vezes ou dia da semana', async () => {
-  const { countedUntil, monthlyWeekOptions, occurrences } = await import('../src/model');
-  const { repeatLabel } = await import('../src/alarms/alarmLabels');
+  const { countedUntil, monthlyWeekOptions, occurrences } = await import('../core/model');
+  const { repeatLabel } = await import('../core/alarms/alarmLabels');
   const timed = { ...entry, allDay: false, frequency: 'none' as const, weekdays: [], until: '', startTime: '10:00', endTime: '11:00', endDay: entry.startDay };
   const invited = googleCreateBody({ ...timed, guests: 'ana@example.com, bia@example.com', optionalGuests: ['BIA@example.com'],
     guestPermissions: { modify: true, invite: false, seeList: true }, emailReminders: [1440] }, false, true);
@@ -234,7 +234,7 @@ it('cria no Google com avisos por e-mail, convidados opcionais, permissões e re
 });
 
 it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcionais, permissões e a resposta a um convite', async () => {
-  const { pushBody, stageGoogleEdit } = await import('../src/googleCalendar/update');
+  const { pushBody, stageGoogleEdit } = await import('../core/googleCalendar/update');
   const prior = { ...freshEntry('g', 'calendar', '2028-04-12'), title: 'Reunião', endDay: '2028-04-12', zone: 'America/Sao_Paulo',
     startTime: '10:00', endTime: '11:00', googleSource: 'work', googleEventId: 'ev', meeting: 'https://meet.google.com/abc', googleAlertOverride: false,
     googleDetails: { reminders: [{ method: 'email', minutes: 60 }], usesDefaultReminders: false,
@@ -258,7 +258,7 @@ it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcion
 });
 
 it('trata como organizador o evento de uma agenda secundária, que o Google assina com o endereço da própria agenda', async () => {
-  const { editingRights } = await import('../src/googleCalendar/rights');
+  const { editingRights } = await import('../core/googleCalendar/rights');
   const family = { id: 'familia', name: 'Família', color: '#60a5fa', mode: 'silent' as const, visible: true,
     googleSource: 'familia@group.calendar.google.com', googleWritable: true, googleWriteAccount: 'eu@empresa.com' };
   const event = { ...freshEntry('jantar', family.id, '2027-01-07'), googleSource: family.googleSource, googleEventId: 'jantar',
@@ -270,8 +270,8 @@ it('trata como organizador o evento de uma agenda secundária, que o Google assi
 });
 
 it('segue as permissões do Google: convidado sem permissão e evento travado não mudam título nem horário', async () => {
-  const { googleEditBlock, googleEventEditable } = await import('../src/googleCalendar/rights');
-  const { stageGoogleEdit } = await import('../src/googleCalendar/update');
+  const { googleEditBlock, googleEventEditable } = await import('../core/googleCalendar/rights');
+  const { stageGoogleEdit } = await import('../core/googleCalendar/update');
   const owners = ['eu@empresa.com', 'eu@empresa.com'];
   const guest = { organizer: { email: 'Chefe@Empresa.com', displayName: 'Chefe' } };
   expect(googleEventEditable(undefined, owners)).toBe(true);
@@ -291,7 +291,7 @@ it('segue as permissões do Google: convidado sem permissão e evento travado n�
 });
 
 it('troca os participantes do Google mantendo as respostas de quem fica, o organizador e as salas', async () => {
-  const { guestChange, withGuestChange } = await import('../src/googleCalendar/update');
+  const { guestChange, withGuestChange } = await import('../core/googleCalendar/update');
   const current = [{ email: 'me@example.com', organizer: true }, { email: 'Ana@example.com', responseStatus: 'accepted' },
     { email: 'bia@example.com' }, { email: 'sala@resource.calendar.google.com', resource: true }];
   expect(guestChange(current, ['ana@example.com', 'bia@example.com'], [])).toBeUndefined();

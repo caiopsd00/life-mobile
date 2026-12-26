@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { assistantCostRecord } from '../storage';
-import { errorMessage } from '../shared/text';
+import { assistantCostRecord } from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
 import { Button, ConfirmDialog, ErrorLabel, Field, ModalCard, Txt, s, useTheme } from '../ui';
-import { costByModel, costTotals, type CostPeriod, type CostRecord } from './costs';
+import { costByModel, costTotals, type CostPeriod, type CostRecord } from '../../core/assistant/costs';
 import {
   limitNames, limitStatuses, parseLimit, readLimits, renewLabel, saveLimits, type LimitKind, type LimitStatus, type UsageLimits,
-} from './limits';
-import type { ChatScope } from './history';
-import { fetchCredits, fetchKeyInfo, readApiKey, readManagementKey, type AccountCredits, type KeyInfo } from './keys';
-import { shortModel } from './models';
-import { formatCost } from './prices';
+} from '../../core/assistant/limits';
+import type { ChatScope } from '../../core/assistant/history';
+import { fetchCredits, fetchKeyInfo, readApiKey, readManagementKey, type AccountCredits, type KeyInfo } from '../../core/assistant/keys';
+import { shortModel } from '../../core/assistant/models';
+import { formatCost } from '../../core/assistant/prices';
 
 const periods: { key: CostPeriod; label: string; openRouter: keyof Pick<KeyInfo, 'daily' | 'weekly' | 'monthly' | 'usage'> }[] = [
   { key: 'day', label: 'Hoje', openRouter: 'daily' }, { key: 'week', label: 'Esta semana', openRouter: 'weekly' },

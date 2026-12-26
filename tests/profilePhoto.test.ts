@@ -12,7 +12,7 @@ const mock = vi.hoisted(() => ({
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorizeProfile: mock.authorize }) }));
-vi.mock('../src/storage', () => ({ listGoogleAccounts: async () => mock.accounts.map(email => ({ email })) }));
+vi.mock('../core/storage', () => ({ listGoogleAccounts: async () => mock.accounts.map(email => ({ email })) }));
 
 vi.mock('expo-file-system', () => ({
   Paths: { document: 'file:///documents' },
