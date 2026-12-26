@@ -6,8 +6,11 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import type { ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
 import type { MirrorBatch } from '../core/protocol/mirrorFormat.ts';
+import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import { dataFolder, readConfig } from './config.ts';
+import { releaseStore } from './phases.ts';
 
 /**
  * node server/publicar.ts: puts the server of this commit in a folder of its own, tries it there with made-up data and only then
@@ -57,21 +60,32 @@ async function until(expected: (answer: { status: number; text: string }) => boo
   throw new Error(`O servidor não respondeu o que devia: ${last}`);
 }
 
-/** Runs the version apart, with a phone that has one agenda, up to the page showing it. Gives the version of its database. */
+/**
+ * Runs the version apart, with a phone that has one agenda: the page shows it and then, as if every step was released, changes it.
+ * What nobody uses yet has to work too, for the day it is released. Gives the version of its database.
+ */
 async function tryOut(folder: string) {
   const data = mkdtempSync(join(tmpdir(), 'life-publicar-'));
   const where = { port: 4329, host: 'life.teste', device: '100.64.0.1' };
   writeFileSync(join(data, 'config.json'), JSON.stringify({ port: where.port, hosts: [where.host], devices: [where.device], mac: '' }));
-  writeFileSync(join(data, 'fase.json'), JSON.stringify({ released: 4 }));
+  const { save: release } = releaseStore(join(data, 'fase.json'));
+  release(4);
   const server = spawn(process.execPath, [join(folder, 'server/main.ts')], { cwd: data, stdio: 'inherit', env: { ...process.env, LIFE_SERVER_DATA: data, LIFE_SERVER_CONFIG: join(data, 'config.json') } });
   try {
     const line = '0'.repeat(32);
-    const phone: MirrorBatch = { line, version: 1, from: 0, to: 1, last: true, changes: [['calendars', ['teste'], { id: 'teste', body: JSON.stringify({ id: 'teste', name: 'Agenda de teste', color: '#123456', mode: 'silent' }) }]] };
+    const agenda = { id: 'teste', name: 'Agenda de teste', color: '#123456', mode: 'silent' };
+    const phone: MirrorBatch = { line, version: 1, from: 0, to: 1, last: true, changes: [['calendars', ['teste'], { id: 'teste', body: JSON.stringify(agenda) }]] };
     const good = ({ status }: { status: number }) => status === 200;
+    const showing = (name: string) => until(({ status, text }) => status === 200 && text.includes(name), () => ask(where, 'POST', '/api/vida', { read: 'overview' }));
     await until(good, () => ask(where, 'GET', '/api/fases'));
     await until(good, () => ask(where, 'POST', '/api/espelho', phone));
-    await until(({ status, text }) => status === 200 && text.includes('Agenda de teste'), () => ask(where, 'POST', '/api/vida', { read: 'overview' }));
+    await showing(agenda.name);
     await until(({ status, text }) => status === 200 && text.includes('<script'), () => ask(where, 'GET', '/'));
+    release(5);
+    const passed: ExchangeRequest = { ...phone, asked: [], sides: [{ part: 'life', side: 'server', epoch: 1 }], phone: { zone: 'America/Sao_Paulo', preferences: {}, alarms: { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [] } } };
+    await until(good, () => ask(where, 'POST', '/api/troca', passed));
+    await until(good, () => ask(where, 'POST', '/api/vida/saveCalendar', { id: 'mudar', args: [{ ...agenda, name: 'Agenda mudada' }] } satisfies ActionRequest));
+    await showing('Agenda mudada');
     return databaseVersion(join(data, 'espelho', line, 'life.db'));
   } finally {
     const ended = new Promise(resolve => server.once('exit', resolve));
