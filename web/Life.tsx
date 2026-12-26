@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
 import { Agenda } from '../src/agenda/Agenda';
+import { isPanelArea, type PanelArea, panelAreas } from '../src/airDomo/areas';
 import { agendaGridCache } from '../src/agenda/agendaQueries';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
 import type { AlarmActions } from '../src/alarms/alarmActions';
@@ -17,6 +18,7 @@ import { ScreenBoundary } from '../src/workspace/ScreenBoundary';
 import { Chip, ErrorLabel, Icon, IconButton, type IconName, LoadState, s, Txt, useTheme } from '../src/ui';
 import { type Choices, choose, readChoices, saveChoices, withChoices } from './choices';
 import { Details, type Opened } from './Details';
+import { Panel } from './Panel';
 import { Area } from './phone/area';
 import { hasUnassignedEntries, loadAlarmEntries } from './storage';
 import { type LifeData, useLife } from './useLife';
@@ -24,7 +26,10 @@ import { type LifeData, useLife } from './useLife';
 const pages: { id: FilteredScreen; label: string; icon: IconName }[] = [
   { id: 'agenda', label: 'Agenda', icon: 'calendar-outline' }, { id: 'timeline', label: 'Cronograma', icon: 'git-commit-outline' }, { id: 'alarms', label: 'Despertador', icon: 'alarm-outline' },
 ];
-const pageOf = () => pages.find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
+const areas = (Object.keys(panelAreas) as PanelArea[]).map(id => ({ id, label: panelAreas[id].name, icon: panelAreas[id].icon }));
+type Page = FilteredScreen | PanelArea;
+const pageOf = (): Page => [...pages, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
+const goTo = (page: Page) => { location.hash = page; };
 const spans = [{ days: 1, label: 'Dia' }, { days: 3, label: '3 dias' }, { days: 7, label: 'Semana' }];
 const menuWidth = 232;
 
@@ -49,6 +54,17 @@ export function Life() {
   </View>;
 }
 
+/** `children`: what goes beside the name of the screen on view. */
+function MenuItem({ id, label, icon, shown, children }: { id: Page; label: string; icon: IconName; shown: boolean; children?: ReactNode }) {
+  const t = useTheme();
+  return <View style={[s.row, { gap: 0, borderRadius: 13, backgroundColor: shown ? t.alt : 'transparent' }]}>
+    <Pressable accessibilityRole="link" aria-current={shown ? 'page' : undefined} onPress={() => goTo(id)} style={[s.row, { flex: 1, minHeight: 46, gap: 12, paddingLeft: 12 }]}>
+      <Icon name={icon} size={21} color={shown ? t.accent : t.muted} /><Txt bold={shown}>{label}</Txt>
+    </Pressable>
+    {shown && children}
+  </View>;
+}
+
 /** Tells the screens how much room they have, beside the menu. */
 function Room({ children }: { children: ReactNode }) {
   const [size, setSize] = useState<{ width: number; height: number }>();
@@ -61,7 +77,9 @@ function Room({ children }: { children: ReactNode }) {
 function Screens({ data: { overview, display: phone, state, revision }, error }: { data: LifeData; error?: string }) {
   const t = useTheme();
   const { calendars } = overview;
-  const [page, setPage] = useState(pageOf);
+  const [shownPage, setPage] = useState(pageOf);
+  const area = isPanelArea(shownPage) ? shownPage : undefined;
+  const page = isPanelArea(shownPage) ? undefined : shownPage;
   useEffect(() => {
     const follow = () => setPage(pageOf());
     addEventListener('hashchange', follow);
@@ -126,19 +144,19 @@ function Screens({ data: { overview, display: phone, state, revision }, error }:
       <View style={[s.row, { gap: 10, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 14 }]}>
         <img src={icon} width={32} height={32} alt="" style={{ borderRadius: 8 }} /><Txt size={20} bold>Life</Txt>
       </View>
-      {pages.map(({ id, label, icon }) => <View key={id} style={[s.row, { gap: 0, borderRadius: 13, backgroundColor: page === id ? t.alt : 'transparent' }]}>
-        <Pressable accessibilityRole="link" aria-current={page === id ? 'page' : undefined} onPress={() => { location.hash = id; }} style={[s.row, { flex: 1, minHeight: 46, gap: 12, paddingLeft: 12 }]}>
-          <Icon name={icon} size={21} color={page === id ? t.accent : t.muted} /><Txt bold={page === id}>{label}</Txt>
-        </Pressable>
-        {page === id && <IconButton icon="options-outline" label="Configurações desta tela" onPress={() => setSettingsOpen(true)} />}
-      </View>)}
+      {pages.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id}>
+        <IconButton icon="options-outline" label="Configurações desta tela" onPress={() => setSettingsOpen(true)} />
+      </MenuItem>)}
+      <View style={{ height: 1, margin: 8, backgroundColor: t.border }} />
+      {areas.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id} />)}
       <View style={{ flex: 1 }} />
       <View style={{ gap: 6, paddingHorizontal: 6, paddingBottom: 4 }}>
-        {error ? <ErrorLabel message={`${error} O que está na tela pode ter mudado.`} /> : freshness(state).map(part => <Txt key={part} size={12} muted>{part}</Txt>)}
-        <Txt size={12} muted>Só para ver: por enquanto, mudanças só pelo celular.</Txt>
+        {!!area && !error ? null : error ? <ErrorLabel message={`${error} O que está na tela pode ter mudado.`} /> : freshness(state).map(part => <Txt key={part} size={12} muted>{part}</Txt>)}
+        {!!page && <Txt size={12} muted>Só para ver: por enquanto, mudanças só pelo celular.</Txt>}
       </View>
     </View>
-    <Room key={page}>
+    <Panel area={area} show={goTo} />
+    {!!page && <Room key={page}>
         {page === 'agenda' && <Agenda defaultGridCache={grid} revision={revision} calendars={agendaCalendars} selection={selection} day={place.day} turn={place.turn} onDay={onDay} open={open}
           display={settings.agenda} changeDisplay={({ days, step }) => change(current => ({ ...current, agenda: { ...current.agenda, days, step } }))} covered={covered} back={back} tools={tools} />}
         {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars} selection={screenSelection('timeline', screens.timeline)} open={open} filters={settings.timeline}
@@ -150,6 +168,6 @@ function Screens({ data: { overview, display: phone, state, revision }, error }:
         {opened && <Details key={`${opened.entry.id}:${opened.day}`} opened={opened} calendars={calendars} revision={revision} close={() => setOpened(undefined)} />}
         {settingsOpen && unassigned.value !== undefined && <ViewSettings onComputer page={page} settings={settings} calendars={calendars} hasUnassigned={unassigned.value}
           apply={async next => change(() => next)} close={() => setSettingsOpen(false)} />}
-    </Room>
+    </Room>}
   </View>;
 }

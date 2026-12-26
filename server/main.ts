@@ -19,7 +19,7 @@ const testFolder = join(dataFolder, 'teste');
 const reading = googleReading(join(dataFolder, 'leitura'), copies, google, testAgendas(testFolder).all);
 const writing = writingTest(testFolder, copies, google);
 const view = lifeView(reading.shown);
-const web = webPage(fileURLToPath(new URL('../web/dist', import.meta.url)));
+const web = webPage(fileURLToPath(new URL('../web/dist', import.meta.url)), hosts[0]);
 createLifeServer({ copies, released, hosts, devices, google, reading, writing, view, web }).listen(port, '127.0.0.1', () => console.log(`Servidor do Life na porta ${port}.`));
 // Opening the database takes a few seconds: done now, the page on the computer does not wait for it.
 view.state().catch(console.error);
