@@ -18,6 +18,16 @@ export const AppState = {
     return { remove: () => window.removeEventListener(event, told) };
   },
 };
-/** The keyboard of a computer never covers the page, and its back button is the browser's. */
+/** The keyboard of a computer never covers the page. */
 export const Keyboard = { ...WebKeyboard, dismiss: () => WebKeyboard.dismiss(), metrics: () => undefined, addListener: () => ({ remove: () => undefined }) };
-export const BackHandler = { addEventListener: () => ({ remove: () => undefined }), exitApp: () => undefined };
+/** What the back button closes on the phone, Esc closes here. A dialog has its own way out, and the button of the browser is of the browser. */
+export const BackHandler = {
+  addEventListener(_event: string, listener: () => boolean | null | undefined) {
+    const press = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.querySelector('[aria-modal="true"]') && listener()) event.preventDefault();
+    };
+    addEventListener('keydown', press);
+    return { remove: () => removeEventListener('keydown', press) };
+  },
+  exitApp: () => undefined,
+};

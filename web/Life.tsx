@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { BackHandler, Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
 import { Agenda } from '../src/agenda/Agenda';
 import { isPanelArea, type PanelArea, panelAreas } from '../src/airDomo/areas';
@@ -125,6 +125,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const onDay = useCallback((day: string) => setPlace(current => current.day === day ? current : { ...current, day }), []);
   const go = useCallback((to: (day: DateTime) => DateTime) => setPlace(({ day, turn }) => ({ day: dayKey(to(DateTime.fromISO(day))), turn: turn + 1 })), []);
   const back = useRef<(() => void) | undefined>(undefined);
+  const unselect = useRef<(() => void) | undefined>(undefined);
   const step = settings.agenda.days;
   const [timelineAt, setTimelineAt] = useState<number>();
   const [alarmTab, setAlarmTab] = useState<AlarmTab>('all');
@@ -164,6 +165,15 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     addEventListener('keydown', press);
     return () => removeEventListener('keydown', press);
   }, [page, inAgendas, covered, step, go, editable, create]);
+  useEffect(() => {
+    if (covered) return;
+    const pressed = BackHandler.addEventListener('hardwareBackPress', () => {
+      const leave = page === 'agenda' ? back.current : page === 'alarms' ? unselect.current : undefined;
+      leave?.();
+      return !!leave;
+    });
+    return () => pressed.remove();
+  }, [page, covered]);
 
   /** What new commitments start with is of every device; the rest of what is chosen here, of this browser. */
   const apply = async (next: DisplaySettings) => {
@@ -225,7 +235,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
           {!!onTheWay && <View style={{ margin: 12, marginBottom: 0, padding: 12, borderRadius: 13, backgroundColor: t.tint }}><Txt size={13} bold>{onTheWay}</Txt></View>}
           <AlarmList readOnly={editable ? onlyShown : true} entries={visibleAlarms} allEntries={alarmList.value} calendars={calendars} tab={alarmTab} changeTab={setAlarmTab} openGroup={group} changeGroup={setGroup}
             created={createdAlarm} moved={() => setCreatedAlarm(undefined)} open={(entry, alarmId) => { if (!editable || onlyShown(entry)) open(entry); else openAlarm(entry, alarmId); }}
-            actions={editable ? editing.actions.alarms : noActions} queueRevision={queue} report={editing.tell} onSelection={() => undefined} /></View>
+            actions={editable ? editing.actions.alarms : noActions} queueRevision={queue} report={editing.tell} onSelection={clear => { unselect.current = clear; }} /></View>
           : <LoadState error={alarmList.error} retry={alarmList.retry} />)}
         {opened && <Details key={`${opened.entry.id}:${opened.day}`} opened={opened} calendars={calendars} revision={revision} close={() => setOpened(undefined)} />}
         {settingsOpen && unassigned.value !== undefined && <ViewSettings onComputer onlyView={!editable} page={page} settings={settings} calendars={calendars} hasUnassigned={unassigned.value}
