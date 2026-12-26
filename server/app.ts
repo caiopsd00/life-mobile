@@ -11,6 +11,7 @@ import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';
 import type { KeptLife } from './keptLife.ts';
+import type { LifePhase } from './life/life.ts';
 import type { PhoneMirror } from './mirror.ts';
 import { deviceAddresses, isPrivateIPv6 } from './network.ts';
 import { describePhases, lifeActions, testActions } from './phases.ts';
@@ -61,19 +62,28 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
   }
 
   /** The accounts the server uses to change the agendas it keeps. */
-  const writers = () => { const allowed = new Set(google.connected('write')); return reading.accounts().map(({ email }) => ({ email, connected: allowed.has(email), until: google.until(email, 'write') })); };
+  function writers({ accounts }: LifePhase) {
+    const allowed = new Set(google.connected('write'));
+    return (accounts ?? reading.accounts().map(({ email }) => email)).map(email => ({ email, connected: allowed.has(email), until: google.until(email, 'write') }));
+  }
+  /** Without its database, the server still shows the other steps, with the copies to go back to. */
+  const lifeNow = (): Promise<LifePhase> => life.phase().catch((error: unknown) => {
+    console.error(error);
+    return { stopped: false, problems: [], broken: error instanceof Unanswered ? 'O servidor ainda está abrindo o Life dele. Tente de novo em um instante.' : 'O servidor não conseguiu abrir o Life dele. O Claude confere.' };
+  });
   async function describeLife() {
-    const accounts = writers();
+    const phase = await lifeNow();
+    const accounts = writers(phase);
     const of = (connected: boolean) => accounts.filter(account => account.connected === connected).map(({ email }) => email);
-    return { ...await life.phase(), authorized: of(true), missing: of(false) };
+    return { ...phase, authorized: of(true), missing: of(false) };
   }
 
   /** The pages the browser opens to connect Google; closed until that step is released. */
   async function page(request: IncomingMessage, url: URL): Promise<{ status?: number; html?: string; location?: string }> {
     if (released() < 2) return { status: 404, html: notReleased };
-    const show = (message?: string) => ({ html: googlePage({ hasClient: google.hasClient(), accounts: reading.accounts(), test: released() >= 3 ? writing.state() : undefined, writers: released() >= 5 ? writers() : undefined, redirect: `${origin}/google/retorno`, message }) });
+    const show = async (message?: string) => ({ html: googlePage({ hasClient: google.hasClient(), accounts: reading.accounts(), test: released() >= 3 ? writing.state() : undefined, writers: released() >= 5 ? writers(await lifeNow()) : undefined, redirect: `${origin}/google/retorno`, message }) });
     try {
-      if (request.method === 'GET' && url.pathname === '/google') return show();
+      if (request.method === 'GET' && url.pathname === '/google') return await show();
       if (request.method === 'GET' && url.pathname === '/google/retorno') {
         const code = url.searchParams.get('code');
         if (!code) return show('O Google não liberou o acesso. Se for a conta do trabalho, a empresa pode ter bloqueado.');
@@ -81,7 +91,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
         if (purpose === 'test') return show(`Agenda de teste autorizada. Volte ao Life e toque em “${testActions.first}”.`);
         if (purpose === 'write') {
           await life.connected();
-          return show(writers().every(account => account.connected) ? 'Tudo permitido. Volte ao Life do celular e escolha as agendas.' : 'Conta permitida. Falta a próxima.');
+          return await show(writers(await lifeNow()).every(account => account.connected) ? 'Tudo permitido. Volte ao Life do celular e escolha as agendas.' : 'Conta permitida. Falta a próxima.');
         }
         const all = reading.accounts().every(account => account.connected);
         if (all) void reading.run();
@@ -92,7 +102,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       if (url.pathname === '/google/cliente') { google.saveClient((form.get('id') ?? '').trim(), (form.get('secret') ?? '').trim()); return show('Acesso salvo. Agora conecte cada conta.'); }
       const test = url.pathname === '/google/teste' && released() >= 3 && writing.state().email;
       if (test) return { location: google.start(test, 'test') };
-      const writer = url.pathname === '/google/escrever' && released() >= 5 && writers().find(({ email }) => email === form.get('email'));
+      const writer = url.pathname === '/google/escrever' && released() >= 5 && writers(await lifeNow()).find(({ email }) => email === form.get('email'));
       if (writer) return { location: google.start(writer.email, 'write') };
       const account = url.pathname === '/google/conectar' && reading.accounts().find(({ email }) => email === form.get('email'));
       return account ? { location: google.start(account.email) } : { status: 404, html: 'Endereço desconhecido.' };

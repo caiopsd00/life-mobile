@@ -15,6 +15,7 @@ import { writeAccountJoin } from './googleAccess';
 import { changedInSync, parseReminders, readGoogleEvent, saveGoogleEvent, storedGoogleEvent } from './googleEventRows';
 import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
 import { drawnPoint, googleStartMs, newRuleLeavesOut, pointMs, seriesGoesFirst } from './seriesPoints';
+import { isHeld } from './keptHere';
 
 /** Google's copy of the event behind an entry, and of its series; an occurrence Google does not keep apart yet has only the series'. */
 export async function confirmedGoogleEvent(db: Database, entry: Entry): ReturnType<typeof storedGoogleEvent> {
@@ -96,7 +97,7 @@ export async function listGooglePushJobs(sourceId: string): Promise<GooglePushJo
       AND coalesce(json_extract(body, '$.googlePush.blocked'), 0) = 0 AND json_extract(body, '$.googlePush.moving') IS NULL
       AND NOT EXISTS (SELECT 1 FROM json_each(entries.body, '$.googlePush.after') part JOIN google_outbox o ON o.entry_id = part.value)
     ORDER BY json_extract(body, '$.googlePush.problem') IS NOT NULL, json_extract(body, '$.icalParentId') IS NULL, rowid`, sourceId);
-  const entries = rows.map(row => JSON.parse(row.body) as Entry & { googlePush: GooglePush });
+  const entries = rows.map(row => JSON.parse(row.body) as Entry & { googlePush: GooglePush }).filter(({ id }) => !isHeld(id));
   const drawn = new Set<string>();
   const later = new Set<string>();
   const masters = new Map<string, Entry | undefined>();

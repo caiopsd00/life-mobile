@@ -16,6 +16,7 @@ import { createLifeServer } from '../server/app';
 import { copiesStore } from '../server/copies';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
+import { most } from '../server/life/brake';
 import { phoneMirror } from '../server/mirror';
 import { fakeAndroid } from './support/fakeAndroid';
 import { at, FakeGoogle } from './support/fakeGoogle';
@@ -75,7 +76,7 @@ beforeEach(async () => {
   const reading = { run: async () => undefined, phoneChanged: () => undefined, accounts: () => [{ email: me, connected: true }], state: () => ({ accounts: [], running: false }) };
   copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, undefined, () => Infinity);
   server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access(), reading: reading as never,
-    writing: { state: () => undefined } as never, mirror, view: { state: async () => undefined } as never, life, web: () => undefined });
+    writing: { state: () => undefined } as never, mirror, view: { state: async () => undefined } as never, life: new Proxy({} as typeof life, { get: (_, name) => life[name as keyof typeof life] }), web: () => undefined });
   phone.port = await listen(server);
 });
 afterEach(async () => {
@@ -97,7 +98,7 @@ async function open() {
   vi.resetModules();
   vi.stubGlobal('fetch', google.fetch);
   await import('../src/phone/device');
-  const parts = { storage: await import('../core/storage'), model: await import('../core/model'), sync: await import('../core/googleCalendar/sync'), events: await import('../core/googleCalendar/eventActions'),
+  const parts = { storage: await import('../core/storage'), model: await import('../core/model'), recurring: await import('../core/model/recurringEvents'), sync: await import('../core/googleCalendar/sync'), events: await import('../core/googleCalendar/eventActions'),
     backup: await import('../src/lifeServer/backup'), restore: await import('../src/lifeServer/restore'), exchange: await import('../src/lifeServer/exchange'), follow: await import('../src/lifeServer/follow'), waiting: await import('../core/storage/exchangePhone') };
   const entries = async () => parts.storage.loadEntriesBetween('0001-01-01', '9999-12-31', (await parts.storage.loadOverview()).revision);
   return { ...parts, entries, titles: async () => (await entries()).map(({ title }) => title).sort(), find: async (title: string) => (await entries()).find(entry => entry.title === title)!,
@@ -281,16 +282,95 @@ it('sem servidor o celular continua, e o servidor que caiu no meio volta e termi
   expect(await app.events.removeGoogleEvent(lunch.id).catch((error: Error) => error.message) ?? '').not.toContain('Nada foi mudado');
   expect([drawn(family), await app.titles()]).toEqual([[], ['Dentista', 'Só no Life']]);
 }, 60_000);
+
+it('servidor que volta depois de o celular retomar tudo não manda ao Google o que tinha esperando', async () => {
+  const app = await connected();
+  await app.exchange.passParts([family]);
+  const back = google.fail('offline', item => item.by === 'servidor');
+  const lunch = await app.find('Almoço');
+  await run('saveEntry', [{ ...lunch, title: 'Do computador' }, lunch]);
+  await app.follow.sendToServer();
+  const { port } = phone;
+  phone.port = 1;
+  await life.close();
+  back();
+  await app.exchange.stayWithPhone();
+  await app.sync.syncGoogleCalendars();
+  const mine = await app.find('Almoço');
+  await app.storage.saveEntry({ ...mine, title: 'Do celular' }, mine);
+  await app.sync.syncGoogleCalendars();
+  who();
+
+  life = keptLife(central(), access(), 50);
+  life.start();
+  // It reads Google as soon as it opens, and says why the rest waits.
+  await until(() => google.requests.some(({ by, path }) => by === 'servidor' && path.includes('/events')));
+  expect((await life.state())?.google?.problem).toContain('esperando o celular');
+  expect([who(), drawn(family)]).toEqual([[], ['Do celular']]);
+  phone.port = port;
+  await until(async () => { await app.follow.sendToServer(); return JSON.stringify(rowsOf(join(central(), 'life.db'))) === JSON.stringify(rowsOf(join(phone.folder, 'life.db'))); });
+  expect((await life.state())?.google?.problem).toBeUndefined();
+  expect([who(), drawn(family)]).toEqual([[], ['Do celular']]);
+}, 60_000);
+
+it('com uma agenda no servidor, o Desfazer continua valendo no celular, e nada dele espera pelo servidor que não responde', async () => {
+  google.put(me, { ...event('Treino'), recurrence: ['RRULE:FREQ=DAILY;COUNT=5'] });
+  const app = await connected();
+  await app.exchange.passParts([family]);
+  who();
+  const series = await app.find('Treino');
+  const letGo = app.sync.holdSending();
+  await app.storage.saveEntry({ ...series, title: 'Corrida' }, series);
+  await app.sync.syncGoogleCalendars();
+  expect(who()).toEqual([]);
+  letGo();
+  await app.sync.syncGoogleCalendars();
+  expect(who()).toEqual([`celular PATCH ${me}`]);
+
+  const { device } = await import('../core/device');
+  const real = device.server!;
+  const silent = Promise.withResolvers<never>();
+  device.server = { ...real, run: () => silent.promise };
+  const sync = app.sync.syncGoogleCalendars();
+  await app.events.removeGoogleEvent((await app.find('Dentista')).id);
+  expect(who()).toEqual([`celular DELETE ${me}`]);
+  silent.reject(new Error('Não consegui falar com o servidor.'));
+  expect(await sync).toMatchObject({ problems: 1 });
+  device.server = real;
+}, 60_000);
+
+it('com o app aberto e nada mudando, o celular deixa uma pergunta só com o servidor', async () => {
+  const app = await connected();
+  const talks = vi.fn();
+  server.on('request', ({ url }) => { if (url === '/api/troca') talks(); });
+  stopFollowing = app.follow.followWithServer();
+  await app.follow.sendToServer(true);
+  await new Promise(resolve => { setTimeout(resolve, 3500); });
+  expect(talks.mock.calls.length).toBeLessThan(5);
+}, 60_000);
+
+it('se o banco do servidor não abre, as outras fases continuam na tela, com as cópias', async () => {
+  await connected();
+  await life.close();
+  writeFileSync(join(central(), 'life.db'), 'estragado');
+  for (const end of ['-wal', '-shm']) rmSync(join(central(), `life.db${end}`), { force: true });
+  life = keptLife(central(), access(), 50);
+  const { phases } = await call<{ phases: Phase[] }>('GET', 'fases');
+  expect(phases).toHaveLength(5);
+  expect(phases[4]).toMatchObject({ state: 'failed', note: expect.stringMatching(/não conseguiu abrir|ainda está abrindo/), actions: [] });
+}, 60_000);
 const centralProcess = () => Number(readFileSync(join(central(), 'processo'), 'utf8'));
 
 it('para sozinho quando são mudanças demais, e só continua quando o usuário manda', async () => {
-  for (let count = 0; count < 70; count++) google.put(family, { ...event(`Evento ${count}`), id: `evento${count}` });
+  for (let count = 0; count < 170; count++) google.put(family, { ...event(`Evento ${count}`), id: `evento${count}` });
   const app = await connected();
   await app.exchange.passParts([family]);
   who();
   const removals = (await app.entries()).filter(({ title }) => title.startsWith('Evento')).map(({ id }) => run('removeGoogleEvent', [id]).catch((error: Error) => error.message));
   expect([...new Set((await Promise.all(removals)).filter(Boolean))]).toEqual([expect.stringContaining('eram muitas de uma vez')]);
-  expect(who()).toHaveLength(60);
+  expect(who()).toHaveLength(most.removals);
+  // The longest range of days the screen deletes at once goes whole.
+  expect(most.removals).toBeGreaterThan(app.recurring.maxRangeOccurrences);
   expect(await step()).toMatchObject({ state: 'failed', note: expect.stringContaining('parou de mandar'), actions: [{ label: 'Continuar mandando' }] });
   expect((await call<ViewState>('GET', 'vida')).google?.problem).toContain('parou de mandar');
   await call('POST', 'fases/5', { action: 'Continuar mandando' });

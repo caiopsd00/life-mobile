@@ -33,7 +33,7 @@ export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRa
 /** A copy of the database in a file of its own, and what the phone keeps outside it. */
 export type LifeCopy = { path: string; phone: MirrorPhone };
 /** How it goes, for the step to say. */
-export type LifePhase = Pick<Kept, 'at' | 'check'> & { stopped: boolean; problems: string[] };
+export type LifePhase = Pick<Kept, 'at' | 'check'> & { stopped: boolean; problems: string[]; /** The ones connected on the phone. */ accounts?: string[]; /** Why nothing of it can be told. */ broken?: string };
 
 const minute = 60_000;
 const CHECK_EVERY = 20 * 60 * minute;
@@ -60,11 +60,13 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   follow();
   await db.prepareDatabase();
   await beServer(kept.told);
+  await db.holdEarlierChanges();
   const own = join(folder, copyDatabase);
   const copies = databaseCopies(join(folder, 'copias'), own);
 
   let used = 0;
   let read = 0;
+  let copyFailed = -Infinity;
   const failed = (error: unknown) => console.error(error);
   let soon: NodeJS.Timeout | undefined;
   /** What the phone or the page left for Google goes right after it, all of it together. */
@@ -75,7 +77,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   function lookAround() {
     if (now() - read >= (now() - used < 2 * minute ? minute : 5 * minute)) { read = now(); void syncGoogleCalendars().catch(failed); }
     const today = DateTime.local().toISODate();
-    if (kept.line && !copies.has(today)) void copies.save(today).catch(failed);
+    if (kept.line && !copies.has(today) && now() - copyFailed > 60 * minute) void copies.save(today).catch((error: unknown) => { copyFailed = now(); failed(error); });
   }
   // At once too: the process before this one may have stopped with something on its way to Google.
   lookAround();
@@ -101,7 +103,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     // With nothing new to say of itself, the phone is as it was: also after an order that changed nothing there.
     const carried = request.last ? { carried: (await db.loadAlarmOrders()).flatMap(({ id, done }) => done === undefined ? [] : id) } : {};
     if (request.phone || whole) save({ ...carried, ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now(), told: answer.upto } : {}) });
-    if (request.asked.length) sendSoon();
+    if (whole && db.letEarlierChangesGo() || request.asked.length) sendSoon();
     const complete = (given: ExchangeAnswer): ExchangeAnswer => {
       const check = whole && !given.more && (compareNow || now() - (kept.check?.at ?? 0) > CHECK_EVERY);
       return { ...given, ...(network.braked() ? { stopped: true } : {}), ...(check ? { check } : {}) };
@@ -149,8 +151,11 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     used = now();
     if (!kept.line || !kept.at) return;
     const accounts = await db.listGoogleAccounts();
-    const reads = accounts.flatMap(({ syncedAt }) => syncedAt ?? []);
-    const problem = network.braked() ? 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda e libere no celular, em “Life no servidor”.' : accounts.find(account => account.problem)?.problem;
+    // Of the agendas still on the phone, only what it had read when it last spoke is here.
+    const [here, sources] = [await db.agendasKeptHere(), await db.listGoogleSources()];
+    const reads = [...accounts.flatMap(({ syncedAt }) => syncedAt ?? []), ...(sources.some(({ id }) => !here(id)) ? [kept.at] : [])];
+    const problem = network.braked() ? 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda e libere no celular, em “Life no servidor”.' : accounts.find(account => account.problem)?.problem
+      ?? (db.holdsEarlierChanges() ? 'Há mudanças esperando o celular para ir ao Google. Abra o Life nele.' : undefined);
     const [overview, changed, editable, every] = [await answerRead({ read: 'overview' }), await lastChangeIn(alsoShown), await keepsLife(), await db.loadAlarmOrders()];
     // Read last and all at once: what the phone told and what it had carried out by then go together.
     const { at, phone, carried } = kept;
@@ -167,7 +172,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       if ('state' in question) return state();
       // The phone asks it asleep, every few minutes: that is not someone using the Life.
       if ('mark' in question) return readAlarmsMark();
-      if ('phase' in question) return { at: kept.line ? kept.at : undefined, check: kept.check, stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
+      if ('phase' in question) return { accounts: kept.phone?.accounts, at: kept.line ? kept.at : undefined, check: kept.check, stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
       if ('run' in question) return run(question.run, question);
       if ('compare' in question) {
         const { different, ...answer } = await compareWithPhone(question.compare, digest);

@@ -71,15 +71,18 @@ export function followWithServer() {
   async function wait() {
     if (over || staying || pause || !together || AppState.currentState !== 'active') return;
     staying = true;
+    let holding: boolean | undefined;
     try {
       const address = await addressNow();
-      const { check } = await talk(address, longestWait);
+      const { check, holding: held } = await talk(address, longestWait);
+      holding = held;
       failures = 0;
       if (check) void sendToServer(true);
     } catch {
       if (!over) pause = setTimeout(() => { pause = undefined; void wait(); }, pauses[Math.min(failures++, pauses.length - 1)]);
     } finally { staying = false; }
-    if (!running) void wait();
+    // Asked again now, it would only say the same: once let go, what waits is sent, and this goes on after it.
+    if (!running && !holding) void wait();
   }
   stay = () => void wait();
   const back = () => { clearTimeout(pause); pause = undefined; failures = 0; void sendToServer(true); };

@@ -30,6 +30,8 @@ export type MirrorPhone = {
   workspace?: { domain?: string; label?: string };
   /** Who uses the Life on it, by the id that phone gave. */
   profile?: string;
+  /** The accounts of Google connected on it. */
+  accounts?: string[];
   preferences: Record<string, string>;
   alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: AlarmSpot[]; dismissals: Dismissal[]; reactivated: string[] };
 };

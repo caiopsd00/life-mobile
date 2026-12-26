@@ -19,7 +19,7 @@ export type ReadingOrder = { folder: string; copy: string; copied: string; live?
 /** The last comparison, beside the server's database. */
 export const comparisonFile = 'ultima.json';
 /** Which database the page shows, once the phone tells its changes, and when Google was read over it. */
-const liveFile = 'agora.json';
+export const liveFile = 'agora.json';
 type Live = { name: string; googleAt?: number };
 /** What of a change the screens show. */
 const onScreen: MirrorTable[] = ['calendars', 'entries', 'display_settings'];

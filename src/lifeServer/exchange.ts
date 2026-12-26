@@ -38,6 +38,8 @@ export function onServerNews(listener: () => void) {
 type Talked = {
   /** The server wants the two compared. */
   check?: boolean;
+  /** A change here can still be undone, and with it on hold what the server has waits too. */
+  holding?: boolean;
 };
 let apart: PartSide[] | undefined;
 /** Who keeps each part, for the server, when this phone does not have what it keeps: until the user chooses which of the two goes on, nothing goes or comes. */
@@ -77,7 +79,8 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       if (!left && !answer.more) {
         if ((await agendasKeptHere())(lifePart)) forgetServer(); else talked({ address, line: answer.line, cursor: answer.upto, held });
       }
-      if (back && left || !left && !answer.more) return { check: answer.check };
+      if (back && left) return { holding: true };
+      if (!left && !answer.more) return { check: answer.check };
     }
   // Only once, and with all that came: the screens and the alarms read everything again.
   } finally { if (news) for (const listener of listeners) listener(); }
@@ -121,8 +124,8 @@ const addressNow = async () => {
 export const lifeServer: LifeServer = {
   async run<T>(action: Parameters<LifeServer['run']>[0], ...args: unknown[]) {
     const address = await addressNow();
-    // What is about to be done there counts on everything that was done here.
-    releaseSending();
+    // What is about to be done there counts on everything that was done here. A sync only goes by, and what can still be undone waits.
+    if (action !== 'sendQueuedGoogleCreation') releaseSending();
     await talk(address);
     const request = { id: device.newId(), args: toWire(args) };
     const began = Date.now();

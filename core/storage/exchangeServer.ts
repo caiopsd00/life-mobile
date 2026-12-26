@@ -243,5 +243,10 @@ export const returnToPhone = (parts: string[]) => writeTransaction(async db => {
   const named = here.filter(({ part }) => parts.includes(part) || parts.includes(lifePart));
   // An agenda that appeared after all the others were passed is here without being named.
   const unnamed = here.some(({ part }) => part === restPart) ? parts.filter(part => !own.some(item => item.part === part)).map(part => ({ part, epoch: 0 })) : [];
+  const back = new Set([...named, ...unnamed].map(({ part }) => part));
+  // Between two agendas until Google says where it is, it would be on one side and its settings on the other.
+  const moving = await db.getAllAsync<{ source: string; destination: string }>(`SELECT json_extract(body, '$.googleSource') AS source, json_extract(body, '$.googlePush.moving') AS destination
+    FROM entries WHERE json_extract(body, '$.googlePush.moving') IS NOT NULL`);
+  if (moving.some(({ source, destination }) => back.has(source) !== back.has(destination))) throw new Refused('Um evento está mudando de uma agenda para outra, e o Google ainda não confirmou. Espere um pouco e tente de novo.');
   for (const { part, epoch } of [...named, ...unnamed]) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
 });

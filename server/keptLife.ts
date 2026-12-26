@@ -15,14 +15,16 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
   let worker: Worker | undefined;
   let closed = false;
   let whole = false;
+  let resting = false;
   const open = () => {
+    resting = false;
     if (worker) return worker;
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const mine = worker = startWorker('./life/main.ts', [folder], (question: { credential: string } | { forget: string }) =>
       'credential' in question ? google.current(question.credential, 'write') : google.forget(question.forget), () => {
       worker = undefined;
       // It also follows Google with nobody asking.
-      if (!closed) setTimeout(() => { if (!closed) open(); }, pause);
+      if (!closed && !resting) setTimeout(() => { if (!closed && !resting) open(); }, pause);
     });
     void mine.ask({ accounts: google.connected('write') } satisfies LifeQuestion).catch(console.error);
     return mine;
@@ -45,12 +47,14 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     state: () => ask<ViewState | undefined>({ state: true }),
     /** Whether it is what the page shows: from then on, what the phone told before is no longer followed. */
     async whole() { return whole ||= !!await this.state(); },
-    phase: () => ask<LifePhase>({ phase: true }),
+    phase: () => ask<LifePhase>({ phase: true }, 8000),
     run: (name: string, { id, args, opening }: ActionRequest) => ask<ActionAnswer>({ run: name, id, args, opening }, ACTION_LIMIT),
     /** An account was just authorized to write. */
     connected: () => ask<void>({ accounts: google.connected('write') }),
     /** Goes on writing to Google after the brake. */
     release: () => ask<void>({ release: true }),
+    /** Its step is not released any more: nothing goes on until someone asks again. */
+    rest() { resting = true; whole = false; worker?.close(); },
     async close() { closed = true; const mine = worker; mine?.close(); await mine?.stopped; },
   };
 }

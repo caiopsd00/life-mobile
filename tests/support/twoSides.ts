@@ -56,6 +56,7 @@ export async function twoSides(google?: FakeGoogle, me = 'eu@exemplo.com') {
   /** What the phone asks the server to do at once: everything it has goes first, and what came of it is there at the end. */
   const live: LifeServer = { async run<T>(action: ServerAction, ...args: unknown[]) {
     if (sides.offline) throw new TypeError('Network request failed');
+    if (action !== 'sendQueuedGoogleCreation') sides.phone.sync.releaseSending();
     await sides.talk();
     const { sync, events } = sides.server;
     const does = { ...events, sendQueuedGoogleCreation: sync.sendQueuedGoogleCreation, stopGoogleCreation: sync.stopGoogleCreation }[action] as (...given: unknown[]) => Promise<unknown>;

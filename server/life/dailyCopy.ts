@@ -1,8 +1,10 @@
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
+import { Refused } from '../../core/storage/sides.ts';
+import { freeBytes, SPARE_BYTES } from '../copies.ts';
 
 /** Leaves a whole copy of a database that is in use in another file, checked. */
 export async function copyDatabaseTo(source: string, target: string) {
@@ -19,17 +21,20 @@ export async function copyDatabaseTo(source: string, target: string) {
 }
 
 /** Copies of the server's own database, each checked and packed. None is changed or deleted once it is there. */
-export function databaseCopies(folder: string, source: string) {
+export function databaseCopies(folder: string, source: string, free = freeBytes) {
   const pathOf = (name: string) => join(folder, `${name}.db.gz`);
   let turn: Promise<unknown> = Promise.resolve();
   async function save(name: string) {
     if (existsSync(pathOf(name))) return;
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const [whole, packed] = [join(folder, 'fazendo.db'), join(folder, 'fazendo.db.gz')];
-    await copyDatabaseTo(source, whole);
-    await pipeline(createReadStream(whole), createGzip(), createWriteStream(packed, { mode: 0o600, flush: true }));
-    renameSync(packed, pathOf(name));
-    rmSync(whole);
+    // Both the whole one and the packed one are there for a moment.
+    if (free(folder) < 2 * statSync(source).size + SPARE_BYTES) throw new Refused('Falta espaço no servidor para guardar uma cópia do Life dele.');
+    try {
+      await copyDatabaseTo(source, whole);
+      await pipeline(createReadStream(whole), createGzip(), createWriteStream(packed, { mode: 0o600, flush: true }));
+      renameSync(packed, pathOf(name));
+    } finally { for (const made of [whole, packed]) rmSync(made, { force: true }); }
   }
   return {
     has: (name: string) => existsSync(pathOf(name)),

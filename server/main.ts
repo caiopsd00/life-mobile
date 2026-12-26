@@ -32,4 +32,5 @@ keeps().then(async kept => { if (!kept) await view.state(); }).catch(console.err
 void copies.deliverPending();
 setInterval(() => void copies.deliverPending(), 15 * 60_000);
 // Only once the step is released, and only reading: it follows Google as it changes, as the server will have to do later.
+setInterval(() => { if (released() < 5) life.rest(); }, 60_000);
 setInterval(() => void keeps().then(kept => { if (released() >= 2 && !kept) void reading.run(); }, console.error), 10 * 60_000);

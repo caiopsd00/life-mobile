@@ -2,9 +2,9 @@ import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NotSent } from '../../core/googleCalendar/http.ts';
 
-/** More than this in a few minutes is not someone using the Life. */
+/** More than this in a few minutes is not someone using the Life, who can delete a whole range of days at once. */
 const window = 10 * 60_000;
-const most = { removals: 60, changes: 400 };
+export const most = { removals: 150, changes: 400 };
 
 /**
  * What goes from the server to Google: each request that changes something is noted, without what is in it, and too many of them

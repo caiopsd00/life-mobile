@@ -22,11 +22,11 @@ const MAX_BYTES = 1_000_000_000;
 /** How much of a file goes back to the phone at a time. */
 const PIECE_BYTES = 2_000_000;
 /** What a copy leaves free: the package for the Mac, the database a reading works on and the rest of the computer use the same disk. */
-const SPARE_BYTES = 2_000_000_000;
+export const SPARE_BYTES = 2_000_000_000;
 const ARRIVING = 'chegando-';
 const hash = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const total = (files: CopyFile[]) => files.reduce((sum, file) => sum + file.bytes, 0);
-const freeBytes = (folder: string) => { const { bavail, bsize } = statfsSync(folder); return bavail * bsize; };
+export const freeBytes = (folder: string) => { const { bavail, bsize } = statfsSync(folder); return bavail * bsize; };
 const run = promisify(execFile);
 /** Waits until a file or folder is on the disk, so a power cut right after does not leave it empty. */
 const settle = (path: string) => { const file = openSync(path, 'r'); try { fsyncSync(file); } finally { closeSync(file); } };

@@ -85,7 +85,8 @@ function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }
 /** What the buttons of the last step say. */
 export const lifeActions = { compare: 'Conferir agora', release: 'Continuar mandando' };
 
-function lifePhase({ authorized, missing, at, check, stopped, problems }: LifePhase & { authorized: string[]; missing: string[] }, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
+function lifePhase({ authorized, missing, at, check, stopped, problems, broken }: LifePhase & { authorized: string[]; missing: string[] }, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
+  if (broken) return { state: 'failed', note: broken, actions: [] };
   const permit = missing.length ? [{ kind: 'open' as const, label: 'Permitir mudanças no Google', url: googleUrl }] : [];
   if (stopped) {
     return { state: 'failed', note: 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda antes de continuar.',

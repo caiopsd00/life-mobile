@@ -16,6 +16,7 @@ import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
 import { writableGoogleCalendar } from './googleAccess';
 import { changedInSync, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
+import { isHeld } from './keptHere';
 
 export async function queueCreation(transaction: Database, entry: Entry, { addMeet = false, sendInvites = false, inviteEmail, schedule }: {
   addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string;
@@ -72,7 +73,7 @@ export async function listGoogleCreateJobs(sourceId: string): Promise<GoogleCrea
   const rows = await (await database()).getAllAsync<Omit<GoogleCreateJob, 'body'> & { body: string }>(`SELECT c.entry_id AS entryId, c.source_id AS sourceId,
     c.remote_id AS remoteId, o.attempted, o.body, o.invite_email AS inviteEmail FROM google_outbox o JOIN google_creations c ON c.entry_id = o.entry_id
     WHERE c.source_id = ? AND o.blocked = 0 ORDER BY o.problem IS NOT NULL, o.rowid`, sourceId);
-  return rows.map(row => ({ ...row, body: JSON.parse(row.body) as GoogleCreateBody }));
+  return rows.filter(({ entryId }) => !isHeld(entryId)).map(row => ({ ...row, body: JSON.parse(row.body) as GoogleCreateBody }));
 }
 
 /** Notes that a creation goes to Google now and gives the request as it is at this moment; nothing if the user has stopped it. */

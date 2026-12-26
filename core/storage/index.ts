@@ -29,7 +29,7 @@ export { seriesGoesFirst } from './seriesPoints';
 export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
 export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
 export { googleMeetTarget } from './googleAccess';
-export { accountUsedThere, agendasKeptHere, recordKeptHere, waitsForGoogle } from './keptHere';
+export { accountUsedThere, agendasKeptHere, holdEarlierChanges, holdsEarlierChanges, letEarlierChangesGo, recordKeptHere, waitsForGoogle } from './keptHere';
 export { changeRecurringEvent, trackRecurringChange } from './recurringWrites';
 export { undoChanges, type RecordChange, type Undone } from './changeUndo';
 export { queueGoogleCreation, queueGoogleSeries } from './localSeries';

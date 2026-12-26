@@ -11,6 +11,7 @@ import type { MirrorBatch } from '../core/protocol/mirrorFormat.ts';
 import type { ActionRequest } from '../core/protocol/pageActions.ts';
 import { dataFolder, readConfig } from './config.ts';
 import { releaseStore } from './phases.ts';
+import { liveFile } from './reading.ts';
 
 /**
  * node server/publicar.ts: puts the server of this commit in a folder of its own, tries it there with made-up data and only then
@@ -83,7 +84,9 @@ async function tryOut(folder: string) {
     await until(({ status, text }) => status === 200 && text.includes('<script'), () => ask(where, 'GET', '/'));
     release(5);
     const passed: ExchangeRequest = { ...phone, asked: [], sides: [{ part: 'life', side: 'server', epoch: 1 }], phone: { zone: 'America/Sao_Paulo', preferences: {}, alarms: { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [] } } };
-    await until(good, () => ask(where, 'POST', '/api/troca', passed));
+    // As the phone does it: first it hears from the server, and only then something passes.
+    const { line: own } = JSON.parse((await until(good, () => ask(where, 'POST', '/api/troca', { ...passed, sides: [] }))).text) as { line: string };
+    await until(({ status, text }) => status === 200 && !text.includes('"apart"'), () => ask(where, 'POST', '/api/troca', { ...passed, from: 1, changes: [], seen: { line: own, cursor: 0 } }));
     await until(good, () => ask(where, 'POST', '/api/vida/saveCalendar', { id: 'mudar', args: [{ ...agenda, name: 'Agenda mudada' }] } satisfies ActionRequest));
     await showing('Agenda mudada');
     return databaseVersion(join(data, 'espelho', line, 'life.db'));
@@ -124,26 +127,40 @@ async function activate(folder: string, newest: number) {
     const place = join(dataFolder, name);
     return existsSync(place) && ['.', ...readdirSync(place)].some(line => older(join(place, line, 'life.db')));
   });
-  if (changes.length) {
-    systemd('stop');
-    rmSync(saved, { recursive: true, force: true });
-    for (const name of changes) cpSync(join(dataFolder, name), join(saved, name), { recursive: true, preserveTimestamps: true });
-  }
   const answers = () => until(({ status }) => status === 200, () => ask({ port, host: hosts[0], device: devices[0] }, 'GET', '/api/fases'));
-  use(folder);
-  install(folder);
-  systemd('restart');
-  try { await answers(); } catch (error) {
+  let copied = false;
+  // Stopped by hand, it still leaves a server running.
+  const { promise: stopped, reject: stop } = Promise.withResolvers<never>();
+  stopped.catch(() => undefined);
+  const interrupt = () => stop(new Error('Publicação interrompida.'));
+  process.on('SIGINT', interrupt).on('SIGTERM', interrupt);
+  try {
+    if (changes.length) {
+      systemd('stop');
+      rmSync(saved, { recursive: true, force: true });
+      for (const name of changes) cpSync(join(dataFolder, name), join(saved, name), { recursive: true, preserveTimestamps: true });
+      copied = true;
+    }
+    use(folder);
+    install(folder);
+    systemd('restart');
+    await Promise.race([answers(), stopped]);
+  } catch (error) {
     if (!before) throw error;
     systemd('stop');
-    for (const name of changes) { rmSync(join(dataFolder, name), { recursive: true }); cpSync(join(saved, name), join(dataFolder, name), { recursive: true, preserveTimestamps: true }); }
+    if (copied) {
+      for (const name of changes) { rmSync(join(dataFolder, name), { recursive: true }); cpSync(join(saved, name), join(dataFolder, name), { recursive: true, preserveTimestamps: true }); }
+      // Made out of the phone's database, by the version that did not work: the next reading makes it again.
+      const readings = join(dataFolder, 'leitura');
+      if (existsSync(readings)) for (const name of readdirSync(readings)) if (name.startsWith('espelho-') || name === liveFile) rmSync(join(readings, name), { recursive: true });
+    }
     use(before);
     install(before);
     systemd('restart');
-    rmSync(folder, { recursive: true });
+    if (folder !== before) rmSync(folder, { recursive: true });
     await answers();
-    throw new Error(`A versão nova não respondeu, e a anterior (${basename(before)}) voltou.`, { cause: error });
-  }
+    throw new Error(`A versão nova não entrou em uso, e a anterior (${basename(before)}) voltou.`, { cause: error });
+  } finally { process.off('SIGINT', interrupt).off('SIGTERM', interrupt); }
 }
 
 if (run('git', 'status', '--porcelain')) throw new Error('Há mudanças sem commit. O servidor só é publicado a partir de um commit.');

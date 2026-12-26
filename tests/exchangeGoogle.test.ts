@@ -172,3 +172,54 @@ it('sem o servidor, o celular retoma tudo e só manda ao Google o que foi mudado
   await life.server.sync.syncGoogleCalendars();
   expect(asked(google)).toEqual([]);
 });
+
+it('servidor de volta a uma cópia mais antiga não manda ao Google o que ela ainda esperava mandar', async () => {
+  const google = both();
+  google.put(family, event('Almoço'));
+  const life = await twoSides(google);
+  await life.pass([family]);
+  const online = google.fail('offline');
+  await change(life.server, 'Almoço', { title: 'Antigo' });
+  online();
+  // Of what came after it, only what the phone was told is known.
+  await life.server.server.beServer(1_000_000);
+  google.requests.length = 0;
+  await life.server.sync.syncGoogleCalendars();
+  expect(asked(google)).toEqual([]);
+  expect((await entries(life.server)).map(({ title, googlePush }) => [title, googlePush])).toEqual([['Almoço', undefined]]);
+});
+
+it('evento a caminho de outra agenda não se separa das escolhas dele quando só uma das duas volta para o celular', async () => {
+  const google = both();
+  google.put(family, event('Remédio'));
+  const life = await twoSides(google);
+  await life.pass([me, family]);
+  await change(life.phone, 'Remédio', { status: 'done', mode: 'alarm', googleAlertOverride: true, offsets: [15] });
+  await life.talk();
+  let gone = false;
+  const lost = google.fail('lost', ({ path }) => { const move = path.endsWith('/move'); gone ||= move; return move; });
+  const offline = google.fail('offline', ({ path }) => gone && !path.endsWith('/move'));
+  await life.phone.events.moveGoogleEventToAgenda((await entry(life.phone, 'Remédio')).id, (await agenda(life.server, me)).id).catch(() => undefined);
+  await expect(life.server.server.returnToPhone([family])).rejects.toThrow('mudando de uma agenda para outra');
+  lost();
+  offline();
+  await life.server.sync.syncGoogleCalendars();
+  await life.server.server.returnToPhone([family]);
+  await life.talk();
+  expect(await entries(life.phone)).toMatchObject([{ title: 'Remédio', status: 'done', mode: 'alarm', offsets: [15], googleSource: me }]);
+  life.expectSame();
+});
+
+it('decoração excluída no Google é perguntada também com as agendas divididas, mas não a que foi para a agenda do outro lado', async () => {
+  const google = both();
+  const decoration = (code: string) => ({ ...event(code.toLowerCase()), summary: code, description: `Decoração de R$100\nDecoração do Código Airbnb: ${code}` });
+  for (const code of ['HMFORA', 'HMMUDOU']) google.put(family, decoration(code));
+  const life = await twoSides(google);
+  await life.pass([family]);
+  for (const id of ['hmfora', 'hmmudou']) google.put(family, { id, status: 'cancelled' });
+  // The phone has not read its own agenda since.
+  google.put(me, decoration('HMMUDOU'));
+  await life.server.sync.syncGoogleCalendars();
+  await life.talk();
+  for (const side of [life.server, life.phone]) expect((await side.storage.loadDecorationRemovals()).map(({ code }) => code)).toEqual(['HMFORA']);
+});
