@@ -11,7 +11,8 @@ export class GoogleCalendarHttpError extends Error {
     super(status === 401 ? 'Autorize novamente esta conta do Google no Life.' :
       limited ? 'O Google limitou as consultas temporariamente. Tente mais tarde.' :
         status === 403 ? 'O Google recusou a leitura da agenda. Confira as permissões e a configuração da API.' :
-          'O Google Agenda não respondeu à atualização. Tente novamente.');
+          status === 404 || status === 410 ? 'Isto não existe mais nesta agenda do Google. Sincronize para atualizar.' :
+            'O Google Agenda não respondeu à atualização. Tente novamente.');
     this.limited = limited;
     this.status = status;
   }
