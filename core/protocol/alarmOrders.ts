@@ -5,7 +5,8 @@ import type { AlarmSpot } from '../alarms/phoneAlarms';
  * knows, and it carries them out one after another, with the agenda that comes along. The order only leaves the list once it is done.
  */
 export type AlarmOrders = {
-  dismissAlarm: [source: string, at: number];
+  /** `original`: when the alarm rang, of a snooze, which the phone can have joined to another one meanwhile. */
+  dismissAlarm: [source: string, at: number, original?: number];
   /** `own`: the alarm's own time, of a ring that had been moved from it. */
   undoDismissal: [source: string, at: number, own?: number];
   /** `apart`: it had already been snoozed or moved, and was not at the alarm's own time. */

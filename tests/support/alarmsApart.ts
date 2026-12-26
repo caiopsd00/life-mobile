@@ -58,7 +58,8 @@ export function computerOf(sides: TwoSides) {
   sides.phone.device.alarms = android.native;
   sides.server.device.alarms = sides.server.far.farAlarms({
     told: () => told, waiting: () => waiting,
-    keeps: ring => !!sides.server.alarmPlan.ringAmong(screen.entries(), ring.source, ring.original, ring.again, ring.zone),
+    nameOf: ring => sides.server.alarmPlan.ringAmong(screen.entries(), ring.source, ring.original, ring.again, ring.zone)?.ring.source,
+    silent: (source, at) => sides.server.far.silentAt(screen.entries(), source, at),
     order: async (name, args) => { waiting.push(await sides.server.storage.orderAlarm(name, args)); },
   }) as unknown as typeof android.native;
   // What went along with a change is only known by asking the server again.

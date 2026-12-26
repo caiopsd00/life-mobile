@@ -110,7 +110,7 @@ O Life roda em três lugares, e o que eles dividem fica num núcleo que não con
 
 - `core/`: as regras, sem tela e sem nada do Android. O que elas precisam de fora (abrir o banco, contas do Google, despertadores, chaves) está em `core/device.ts`, e cada lugar entrega o seu.
   - `model/`: compromissos, agendas, recorrência, importação de iCal e plano de alertas.
-  - `storage/`: o SQLite. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
+  - `storage/`: o SQLite, com o SQL das telas e das regras (o servidor e as cópias de segurança têm o deles); `migrations.ts` guarda a estrutura e as versões do banco.
   - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
   - `assistant/`: conversa, propostas e custos do Assistente.
   - `alarms/`, `editor/`, `records/`, `settings/` e `airDomo/`: as regras de cada área. `protocol/` é o que o celular, o servidor e a página trocam.

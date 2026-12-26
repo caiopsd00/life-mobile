@@ -1,5 +1,5 @@
 /**
- * The Life's database. Screens and services import only from here; the files next to this one are its parts:
+ * The Life's database, as the screens and the rules import it; what the phone and the server tell each other goes straight to its files. The parts:
  * `connection` opens the database and lines up the writes, `migrations` evolves its tables, and each other file keeps one subject.
  */
 export { onWritten, prepareDatabase } from './connection';

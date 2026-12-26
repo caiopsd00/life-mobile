@@ -10,7 +10,7 @@
     "start": "expo start",
     "android": "expo run:android",
     "web": "vite build --config web/vite.config.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.phone.json",
     "test": "vitest run",
     "start:dev": "LIFE_ANDROID_VARIANT=development LIFE_ANDROID_TARGET=samsung expo start --dev-client --scheme life-mobile-dev"
   },

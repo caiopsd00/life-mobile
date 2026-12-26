@@ -170,7 +170,7 @@ it('uma ordem que chega tarde ou não dá mais para fazer nunca segura o plano, 
   vi.setSystemTime(at('06:37'));
   android.ring(10);
   await deliver();
-  expect(await notDone()).toEqual([['dismissAlarm', 'diario', at('06:36')]]);
+  expect(await notDone()).toEqual([['dismissAlarm', 'diario', at('06:36'), at('07:00')]]);
   expect(android.native.snoozes()).toMatchObject([{ source: 'diario', at: at('06:47') }]);
   // One that was moved and turned off is in the phone's list, and comes back from there.
   await screen.actions.move([{ source: 'outro', at: at('08:00'), to: at('08:30'), waiting: false }]);
@@ -237,4 +237,135 @@ it('o toque adiado segue a série dividida no computador, volta com o Desfazer e
   expect(today()).toEqual(['aula:alarm:a0 12:55 de 12:45', 'coral:alarm:a0 22:45']);
   // Told once: the next plan no longer takes anything from one to the other.
   expect(await sides.phone.phone.readHanded()).toEqual([]);
+});
+
+const daily = { frequency: 'daily' as const, startDay: '2027-01-04', endDay: '2027-01-04' };
+/** From 6:00, with this agenda; what is asked on the computer only gets to the phone when a test delivers it. */
+async function morning(entries: Entry[]) {
+  vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
+  const made = await apart(entries);
+  const { sides, android, screen } = made;
+  const { storage, recurring } = sides.server;
+  return {
+    ...made, storage,
+    until(time: string) { while (Date.now() < at(time)) { vi.setSystemTime(Date.now() + 10_000); android.ring(); } },
+    /** What rang since the last time asked: when, and of which time. */
+    heard: () => android.rang.splice(0).map(ring => `${DateTime.fromMillis(ring.at).toFormat('HH:mm')} (${DateTime.fromMillis(ring.own).toFormat('HH:mm')})`),
+    card: async (id: string) => (await screen.cards()).find(item => item.source === id)!,
+    move: (source: string, from: string, to: string) => screen.actions.move([{ source, at: at(from), to: at(to), waiting: false }]),
+    edit: async (id: string) => screen.actions.edit([(await screen.cards()).find(item => item.source === id)!], entry => ({ ...entry, vibrate: !entry.vibrate })),
+    async rename(id: string, scope: 'this' | 'following') {
+      const series = (await storage.loadEntryContext(id)).entry!;
+      const occurrence = recurring.recurringOccurrence(series, day)!;
+      await screen.write(() => storage.trackRecurringChange({ series, original: series, occurrence, scope, newId: `${id}-nova`, edited: { ...recurring.occurrenceDraft(series, occurrence), title: 'Outro nome' } }));
+    },
+  };
+}
+type Morning = Awaited<ReturnType<typeof morning>>;
+
+it.each<[string, (life: Morning) => Promise<unknown>, string, string[]]>([
+  ['adiantado e desfeito', async life => { await life.move('acordar', '07:00', '06:20'); await life.screen.undo(); }, '06:25', ['07:00 (07:00)']],
+  ['adiantado e depois adiado', async life => { await life.move('acordar', '07:00', '06:20'); await life.move('acordar', '06:20', '08:00'); }, '06:25', ['08:00 (07:00)']],
+  ['o mesmo, tarde demais para o primeiro', async life => { await life.move('acordar', '07:00', '06:20'); await life.move('acordar', '06:20', '08:00'); }, '06:55', ['08:00 (07:00)']],
+  ['adiantado e dispensado', async life => { await life.move('acordar', '07:00', '06:20'); await life.screen.actions.dismiss([await life.card('acordar')]); }, '06:25', []],
+  ['adiantado, dispensado e desfeito', async life => { await life.move('acordar', '07:00', '06:20'); await life.screen.actions.dismiss([await life.card('acordar')]); await life.screen.undo(); }, '06:25', ['06:25 (07:00)']],
+  ['reativado e desfeito', async life => { await life.screen.actions.ringAgain([await life.card('cedo')], at('06:20')); await life.screen.undo(); }, '06:25', ['07:00 (07:00)']],
+])('o que foi feito em seguida no mesmo toque vale pelo último, mesmo se a hora do primeiro passou no caminho: %s', async (_name, ask, arrives, rings) => {
+  const life = await morning([clock('acordar', '07:00', daily), clock('cedo', '05:00', daily)]);
+  await ask(life);
+  life.until(arrives);
+  await life.deliver();
+  life.until('08:30');
+  expect(life.heard()).toEqual(rings);
+});
+
+it.each(['this', 'following'] as const)('o toque mudado hoje vale também se a série mudou depois, com tudo chegando junto: %s', async scope => {
+  const life = await morning([event('aula', '10:00', [15], daily), event('coral', '10:30', [15], daily)]);
+  await life.screen.write(() => life.storage.saveEntry(clock('outro', '22:00')));
+  await life.move('aula:alarm:a0', '09:45', '09:00');
+  await life.rename('aula', scope);
+  await life.move('coral:alarm:a0', '10:15', '09:30');
+  await life.screen.actions.dismiss([await life.card('coral:alarm:a0')]);
+  await life.rename('coral', scope);
+  await life.deliver();
+  life.until('11:00');
+  expect(life.heard()).toEqual(['09:00 (09:45)']);
+});
+
+it('o que a pessoa fez no celular depois da mudança do computador fica: o toque dispensado no aviso não volta, e o que já tocou não toca de novo', async () => {
+  const life = await morning([clock('acordar', '07:00', daily), event('aula', '10:00', [15], daily)]);
+  await life.edit('acordar');
+  life.until('06:30');
+  life.android.dismissNotice('acordar', at('07:00'));
+  life.until('06:40');
+  await life.deliver();
+  life.until('07:30');
+  expect(life.heard()).toEqual([]);
+  // The day of a series gets a name of its own while its ring sounds.
+  life.until('09:44');
+  await life.rename('aula', 'this');
+  vi.setSystemTime(at('09:46'));
+  await life.deliver();
+  expect(life.android.native.heldRings()).toMatchObject([{ at: at('09:45') }]);
+  life.until('10:30');
+  expect(life.heard()).toEqual(['09:46 (09:45)']);
+  // Changed on the computer after it was turned off on the phone, it is on again.
+  vi.setSystemTime(at('06:30', '2027-01-08'));
+  await life.deliver();
+  life.android.dismissNotice('acordar', at('07:00', '2027-01-08'));
+  await life.deliver();
+  await life.edit('acordar');
+  await life.deliver();
+  expect(life.android.ahead(at('07:01', '2027-01-08')).join()).toContain('acordar');
+});
+
+it('muitas mudanças viram poucos planos, e o que já foi feito não se repete se o Life fecha no meio', async () => {
+  const many = Array.from({ length: 12 }, (_item, index) => clock(`d${index}`, '22:00', daily));
+  const life = await morning([clock('cedo', '05:00', daily), event('aula', '10:00', [15], daily), ...many]);
+  const { replacePlan } = life.android.native;
+  let plans = 0;
+  life.android.native.replacePlan = (...args) => { plans++; return replacePlan(...args); };
+  for (const { id } of many) await life.edit(id);
+  await life.deliver();
+  expect(plans).toBe(1);
+
+  await life.screen.actions.ringAgain([await life.card('cedo')], at('06:20'));
+  await life.edit('d0');
+  await life.screen.actions.ringAgain([await life.card('cedo')], at('06:40')).catch(() => undefined);
+  life.until('06:15');
+  await life.sides.talk();
+  life.android.native.replacePlan = async () => { throw new Error('Life fechado'); };
+  await expect(life.sides.phone.alarms.configureAlerts()).rejects.toThrow('Life fechado');
+  life.android.native.replacePlan = replacePlan;
+  await life.sides.reopen('phone');
+  life.sides.phone.device.alarms = life.android.native;
+  life.until('06:25');
+  await life.deliver();
+  life.until('07:30');
+  expect(life.heard()).toEqual(['06:20 (05:00)']);
+});
+
+it('uma soneca juntada a outra é desativada, na pausa o computador diz que não dá, e um celular que ainda não tinha plano faz o que esperava', async () => {
+  const life = await morning([clock('remedio', '07:00', daily), clock('reuniao', '07:05', daily), clock('noite', '23:30', { ...daily, alarmPause: { startDay: '2027-01-08', endDay: '2027-01-10' } })]);
+  life.until('06:59');
+
+  vi.setSystemTime(at('07:00'));
+  life.android.ring(10);
+  await life.deliver();
+  vi.setSystemTime(at('07:05'));
+  life.android.ring(10);
+  await life.screen.actions.stopSnooze(await life.card('remedio'));
+  await life.deliver();
+  expect(life.android.native.snoozes()).toMatchObject([{ source: 'reuniao', at: at('07:15') }]);
+
+  const toPause = [{ source: 'noite', at: at('23:30'), to: at('00:30', '2027-01-08'), waiting: false }];
+  await expect(life.screen.actions.move(toPause)).rejects.toThrow('Nenhum despertador deslocado');
+
+  // The phone begins with what the server had, and Android there was never told of any alarm.
+  await life.move('noite', '23:30', '23:50');
+  await life.sides.talk();
+  const other = fakeAndroid();
+  life.sides.phone.device.alarms = other.native;
+  await life.sides.phone.alarms.configureAlerts();
+  expect(other.native.heldRings()).toMatchObject([{ source: 'noite', at: at('23:50'), postponedFrom: at('23:30') }]);
 });

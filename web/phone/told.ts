@@ -27,9 +27,9 @@ export function noteOrder(order: AlarmOrder) {
   if (order.name === 'plan') takeMovedSeries();
 }
 
-/** Whether the agenda still has a ring that waits. */
-export const keeps = ({ source, original, again, zone }: Snooze) => !!ringAmong(phone.entries.filter(entry =>
-  entryAlerts(entry, phone.calendars.find(({ id }) => id === entry.calendarId)).alarm), source, original, again, zone);
+/** The alarm a ring that waits is of now; nothing once the agenda does not have it. */
+export const nameOf = ({ source, original, again, zone }: Snooze) => ringAmong(phone.entries.filter(entry =>
+  entryAlerts(entry, phone.calendars.find(({ id }) => id === entry.calendarId)).alarm), source, original, again, zone)?.ring.source;
 
 /** The commitments of every ring the phone told of: which of them still wait is only known with these at hand. */
 export const ringingEntries = (device = phone.now) =>

@@ -2,7 +2,7 @@ import type { Entry } from '../model';
 import type { AlarmOrder } from './alarmOrders';
 import type { MirrorPhone } from './mirrorFormat';
 
-/** What the page of the Life on a computer asks its server, agreed between the two. It only reads. */
+/** What the page of the Life on a computer asks its server, agreed between the two. What it changes is in `pageActions.ts`. */
 
 /**
  * The reads there are; those of commitments answer with `entries`, the others with `value`. `records`: these ids, as they are now;

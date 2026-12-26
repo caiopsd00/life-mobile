@@ -8,11 +8,14 @@ import { createGoogleEvent, googleAgendaHas, listGoogleCalendars, listGoogleChan
 import { confirmedOutOfOffice, isLifeCreation, isWorkspaceAccount } from './create';
 import { dropStrandedOccurrences } from './eventActions';
 import { onItsSide } from './itsSide';
+import { keepsBack } from './holdSending';
 import { GoogleCalendarHttpError, googleRefused, googleUnavailable } from './http';
 import { forgetPeople } from './peopleSearch';
 import { changedGoogleGroups, mergeGoogleEvents, projectGoogleCalendar, projectGoogleCalendarInBatches } from './projection';
 import type { GoogleCalendar, GoogleEvent } from './types';
 import { hasGoogleFields } from './update';
+
+export { holdSending, keepsBack, onLetGo, releaseSending } from './holdSending';
 
 export type GoogleSyncResult = { changed: boolean; accounts: number; problems: number };
 const noResult: GoogleSyncResult = { changed: false, accounts: 0, problems: 0 };
@@ -24,45 +27,6 @@ export function onGoogleSync(listener: (changed: boolean) => void) {
   return () => void listeners.delete(listener);
 }
 
-/** Until when each hold lasts. */
-const holds = new Map<symbol, number>();
-/** Longer than any "Desfazer" stays on screen: past it, what waits goes even if nobody let it go. */
-const longestHold = 30_000;
-/** Whether a sync went by without sending what waits. */
-let keptBack = false;
-/** Whether what waits stays here for now, because a change can still be undone. */
-export const keepsBack = () => [...holds.values()].some(until => until > Date.now()) && (keptBack = true);
-const freed = new Set<() => void>();
-/** Calls back once nothing is kept back any more; returns how to stop. */
-export function onLetGo(listener: () => void) {
-  freed.add(listener);
-  return () => void freed.delete(listener);
-}
-const free = () => { for (const listener of freed) listener(); };
-/**
- * Keeps in the Life what waits to go to Google while a change just made can still be undone; gives how to let it go, which says
- * whether a sync has kept something back. The agendas keep being read meanwhile, and what waits is saved: if the app closes, the
- * next sync sends it.
- */
-export function holdSending() {
-  const hold = Symbol();
-  holds.set(hold, Date.now() + longestHold);
-  return () => {
-    holds.delete(hold);
-    if (holds.size) return false;
-    const kept = keptBack;
-    keptBack = false;
-    free();
-    return kept;
-  };
-}
-/** Lets go of everything held; whether there was something. The next sync sends it. */
-export function releaseSending() {
-  const held = holds.size > 0;
-  holds.clear();
-  if (held) free();
-  return held;
-}
 /** Takes back a change to a series once nothing is on its way to Google. */
 export const undoSeriesChange = (...args: Parameters<typeof db.undoChanges>) => queue(() => db.undoChanges(...args));
 

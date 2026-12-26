@@ -5,7 +5,7 @@ import { preProcessFile } from 'typescript';
 import { expect, it } from 'vitest';
 
 /** Who may import whom: `core/` is what the app, the server and the page share, and knows none of them. */
-const mayImport: Record<string, string[]> = { core: [], server: ['core'], web: ['core', 'src'], src: ['core'] };
+const mayImport: Record<string, string[]> = { core: [], server: ['core'], web: ['core', 'src', 'assets'], src: ['core', 'modules', 'assets'] };
 type Manifest = { dependencies: Record<string, string> };
 const manifest = (path: string) => (JSON.parse(readFileSync(path, 'utf8')) as Manifest).dependencies;
 
@@ -17,7 +17,7 @@ it('o núcleo não conhece o app, o servidor nem a página, e cada lado só usa 
   const wrong = imports.filter(({ part, path, name }) => {
     if (!name.startsWith('.')) return false;
     const [target] = posix.join(posix.dirname(path), name).split('/');
-    return target !== part && target in mayImport && !mayImport[part].includes(target);
+    return target !== part && !mayImport[part].includes(target);
   });
   expect(wrong).toEqual([]);
 });

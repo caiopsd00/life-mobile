@@ -55,7 +55,7 @@ export function fakeAndroid() {
         else { if ('id' in item) item.id = ring.id; item.source = ring.source; }
       }
       const stays = (job: Job) => job.source in next && !finished(job)
-        && (apart.has(`${job.source}@${own(job)}`) || verdictOf(job) !== false && (!(job.signature ?? signatures[job.source]) || (job.signature ?? signatures[job.source]) === next[job.source]));
+        && (apart.has(`${job.source}@${own(job)}`) || typeof verdictOf(job) === 'object' || verdictOf(job) !== false && (!(job.signature ?? signatures[job.source]) || (job.signature ?? signatures[job.source]) === next[job.source]));
       handled = handled.filter(item => item.dispensed ? item.at > generatedAt : true);
       const kept = jobs.filter(job => job.mode === 'alarm' && stays(job) && !((from => !!from && job.at >= (from.startAt ?? -Infinity) && job.at < (from.endBefore ?? Infinity))(nextPauses[job.source])) && (job.snoozed || job.at <= generatedAt));
       for (const job of jobs) if (finished(job) && own(job) <= generatedAt) turnOff(job, 'finished', true);
@@ -124,9 +124,20 @@ export function fakeAndroid() {
     native: native as unknown as PhoneAlarms, rang,
     /** The rings to come, by the time they ring, up to a day. */
     ahead: (until: number) => alarmsOnly().filter(job => job.at > now() && job.at < until).map(job => `${job.source} ${new Date(job.at).toISOString()}${job.snoozed ? ` de ${new Date(own(job)).toISOString()}` : ''}`).sort(),
+    /** "Dispensar" on the notice of an alarm still to come, with the Life closed: `dismissPending` in AlarmTurns.kt. */
+    dismissNotice(source: string, at: number) {
+      const job = alarmsOnly().find(item => !item.snoozed && spot(source, at)(item))!;
+      jobs = jobs.filter(item => item !== job);
+      turnOff(job, 'upcoming', false);
+      handled.push({ id: job.id, source, at, dispensed: true });
+    },
     /** What is due rings, and the user turns it off, or snoozes it for these minutes. */
     ring(snooze?: number) {
-      for (const job of alarmsOnly().filter(item => item.at <= now()).sort((a, b) => a.at - b.at)) {
+      const due = alarmsOnly().filter(item => item.at <= now());
+      // The one that rings brings the snoozes due within the app's default snooze, as `collect` in AlarmTurns.kt.
+      const reach = Math.max(...due.map(job => job.groupSnooze ?? 10));
+      const near = due.length ? waits().filter(job => job.postponedFrom === undefined && !due.includes(job) && job.at <= now() + reach * minute) : [];
+      for (const job of [...due, ...near].sort((a, b) => a.at - b.at)) {
         rang.push({ source: job.source, at: now(), own: own(job) });
         jobs = jobs.filter(item => item !== job);
         handled.push({ id: job.id, source: job.source, at: job.at });

@@ -29,7 +29,10 @@ function columnsOf(db: DatabaseSync, table: MirrorTable, names: string[]) {
   if (!names.length || names.some(name => !known.has(name))) throw new CopyError('O celular mandou uma parte que o servidor não conhece.');
   return names;
 }
-/** Leaves a row as the phone has it now, or without it. */
+/**
+ * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` does the same where the server keeps the
+ * Life: what changes here may have to change there.
+ */
 export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: MirrorRow | null) {
   db.prepare(`DELETE FROM ${table} WHERE ${same(table)}`).run(...key);
   if (!row) return;
