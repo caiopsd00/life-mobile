@@ -103,9 +103,11 @@ export function sendToServer(greet = false): Promise<void> {
 /** Keeps the server with what this phone has while the app is open: right after each change, when it opens or comes back, and at each minute. Returns how to stop. */
 export function followWithServer() {
   let soon: ReturnType<typeof setTimeout> | undefined;
-  const changed = () => { soon ??= setTimeout(() => { soon = undefined; void sendToServer(); }, afterWrite); };
+  const sendNow = () => { clearTimeout(soon); soon = undefined; void sendToServer(); };
+  // Android stops the timers of an app that left the screen: what was changed just before leaving goes right away.
+  const changed = () => { if (AppState.currentState === 'background') sendNow(); else soon ??= setTimeout(sendNow, afterWrite); };
   const forget = onWritten(changed);
-  const listener = AppState.addEventListener('change', state => { if (state === 'active') void sendToServer(true); });
+  const listener = AppState.addEventListener('change', state => { if (state === 'active') void sendToServer(true); else if (soon) sendNow(); });
   const timer = setInterval(() => { if (AppState.currentState === 'active') changed(); }, everyMinute);
   // The opening screen reads the phone's own data first.
   const first = setTimeout(() => void sendToServer(true), 5000);

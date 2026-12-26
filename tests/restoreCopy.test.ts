@@ -26,7 +26,9 @@ vi.mock('expo', () => {
     : name === 'LifeAlarms' ? { heldRings: () => [], dismissals: () => [], dispensed: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [],
       replacePlan: async (jobs: string) => { phone.plan = JSON.parse(jobs); return {}; } } : null };
 });
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
+const screen = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
+vi.mock('react-native', () => ({ AppState: { get currentState() { return screen.currentState; },
+  addEventListener: (_: string, listener: (state: string) => void) => { screen.listeners.add(listener); return { remove: () => screen.listeners.delete(listener) }; } } }));
 vi.mock('expo-crypto', async () => ({ ...await import('node:crypto'), CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
   digest: (name: string, bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest(name, bytes) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async (key: string) => phone.store.get(key) ?? null, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
@@ -476,4 +478,28 @@ it('o servidor fica com o mesmo banco do celular a cada mudança, mesmo perdendo
   app = await life(google);
   await (await import('../src/lifeServer/mirror')).sendToServer(true);
   await expectSame();
+});
+
+it('manda na hora o que mudou logo antes ou logo depois de sair do Life, quando o Android já parou os relógios do app', async () => {
+  const app = await life(new FakeGoogle({ id: me }));
+  phone.store.set('life.air-domo.address.v1', address);
+  released = 4;
+  const { followWithServer, sendToServer } = await import('../src/lifeServer/mirror');
+  await sendToServer();
+  noticed = [];
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const stop = followWithServer();
+  const show = (state: string) => { screen.currentState = state; for (const listener of screen.listeners) listener(state); };
+  const add = (id: string) => app.storage.saveEntry({ ...app.model.freshEntry(id, null, '2035-03-05', 'alarm'), title: id, startTime: '07:00' });
+  const arrived = async (count: number) => { for (let turn = 0; turn < 2000 && noticed.length < count; turn++) await new Promise(setImmediate); };
+  try {
+    await add('antes');
+    show('background');
+    await arrived(1);
+    expect(noticed.map(([, key]) => key)).toEqual([['antes']]);
+    await add('depois');
+    await arrived(2);
+    expect(noticed.map(([, key]) => key)).toEqual([['antes'], ['depois']]);
+  } finally { stop(); show('active'); vi.useRealTimers(); }
+  expect(screen.listeners.size).toBe(0);
 });
