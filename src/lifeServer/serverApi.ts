@@ -70,3 +70,8 @@ export const readCopy = (address: string, name: string) => ask<CopyManifest>(add
 /** What a file of a copy has from `offset` on, up to the size of a piece. */
 export const readPiece = (address: string, name: string, file: number, offset: number) =>
   send(address, `copia/${name}?arquivo=${file}&de=${offset}`, {}, response => response.bytes());
+
+/** The files of the conversation with the Assistant, one by one. */
+export const listAttachments = async (address: string) => (await askLife<{ keys: string[] }>(address, 'anexos')).keys;
+export const sendAttachment = (address: string, key: string, bytes: Uint8Array<ArrayBuffer>) => askLife<{ ok: true }>(address, `anexos/${key}`, { method: 'PUT', body: bytes });
+export const readAttachment = (address: string, key: string) => { checkLife(); return send(address, `anexos/${key}`, {}, response => response.bytes()); };

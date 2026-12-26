@@ -125,7 +125,7 @@ beforeEach(async () => {
   mkdirSync(join(page, 'assets'), { recursive: true });
   writeFileSync(join(page, 'index.html'), '<title>Life</title>');
   writeFileSync(join(page, 'assets/life-1.js'), 'life()');
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, life: central, web: webPage(page, 'life.teste'),
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, life: central, web: webPage(page, 'life.teste'),
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });

@@ -5,14 +5,16 @@ import { alarmSource, eventAlarms, type Calendar, type Entry } from '../../core/
 import {
   assistantCostRecord, chatCost, clearAssistantChat, loadAssistantRecords, resolveAssistantBatch, readChatPage, restartChatTurn, startChatTurn, undoApproval,
 } from '../../core/storage';
+import { sameValue } from '../../core/model/joinEdits';
 import { errorMessage } from '../../core/shared/text';
+import { onComputer } from '../shared/pointer';
 import { useStableCallback } from '../shared/useStableCallback';
 import { Button, Card, ConfirmDialog, Icon, LoadState, ModalCard, Txt, s, useTheme } from '../ui';
 import { AssistantComposer } from './AssistantComposer';
 import type { Approval } from '../../core/assistant/actions';
 import type { AlarmActions } from '../../core/alarms/alarmActions';
 import { approveAction } from '../../core/assistant/approveAction';
-import { attachmentUri, pickDocuments, pickPhotos, removeAttachment } from './attachments';
+import { attachmentUri, followGivenFiles, pickDocuments, pickPhotos, type PickProgress, removeAttachment } from './attachments';
 import { changeDraft, chatDraft, openDraft, useChatDraft } from './chatDraft';
 import { canAskAgain, emptyDraft, pendingAssistantAction, type Attachment, type CardDraft, type ChatDraft, type ChatMessage, type ChatScope } from '../../core/assistant/history';
 import { readApiKey, removeApiKey } from '../../core/assistant/keys';
@@ -22,6 +24,7 @@ import { currentMessage, liveAnswer, runAnswer, useLiveAnswer, watchAnswers } fr
 import { formatCost } from '../../core/assistant/prices';
 import { answerTurn } from '../../core/assistant/turn';
 import { bringRingsBack, editsOf, keepingRings } from '../../core/assistant/undo';
+import { lifeIcon } from '../ui/lifeIcon';
 import { useDictation } from './useDictation';
 import { readSettings, saveSettings, type AssistantSettings } from '../../core/assistant/settings';
 import { CostControl } from './AssistantCosts';
@@ -31,7 +34,9 @@ import { ChatBubble } from './AssistantMessage';
 
 type ChatProps = { calendars: Calendar[]; eventSaved: () => void | Promise<void>; viewEvent: (entry: Entry) => void;
   /** Makes an edit keeping how the rings it takes away come back. */
-  editingRings: AlarmActions['editingRings'] };
+  editingRings: AlarmActions['editingRings'];
+  /** Goes up when something may have come from the other device. */
+  news: number };
 
 /** An alarm changed by an approval is on again, also for a ring dismissed in its notification. */
 async function restoreChangedAlarms(message: ChatMessage) {
@@ -51,22 +56,28 @@ export function Assistant({ profile, ...chatProps }: ChatProps & { profile: stri
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
 
+  const saving = useRef(0);
   useEffect(() => {
     let active = true;
+    const before = saving.current;
     setError(undefined);
     void Promise.all([readApiKey(profile), readSettings(profile)]).then(([key, saved]) => {
-      if (active) { setHasKey(!!key); setSettings(saved); }
+      if (!active) return;
+      setHasKey(!!key);
+      // One made here meanwhile is newer.
+      if (saving.current === before) setSettings(current => sameValue(current, saved) ? current : saved);
     }, () => { if (active) setError('Não consegui abrir as configurações do Assistente.'); });
     return () => { active = false; };
-  }, [profile, attempt]);
+  }, [profile, attempt, chatProps.news]);
 
   if (hasKey === undefined || !settings) return <LoadState error={error} retry={() => setAttempt(value => value + 1)} />;
   if (!hasKey) return <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
     <Card><KeySetup profile={profile} saved={() => setHasKey(true)} /></Card>
   </ScrollView>;
   const change = (next: AssistantSettings) => {
+    saving.current++;
     setSettings(next);
-    void saveSettings(profile, next).catch(() => setError('Não consegui salvar a escolha do modelo.'));
+    void saveSettings(profile, next, settings).catch(() => setError('Não consegui salvar a escolha do modelo.'));
   };
   return <View style={s.screen}>
     <Chat key={profile} scope={{ profile, account: openRouterAccount }} settings={settings} {...chatProps}
@@ -85,7 +96,7 @@ const newFirst = (data: ChatMessage[], message: ChatMessage) => {
   return data.map(item => item.id === message.id ? message : item);
 };
 
-function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings, openSettings, settingsOpen }: ChatProps & {
+function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings, news, openSettings, settingsOpen }: ChatProps & {
   scope: ChatScope; settings: AssistantSettings; openSettings: () => void; settingsOpen: boolean;
 }) {
   const t = useTheme();
@@ -131,6 +142,30 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
   const missing = answeringId !== undefined && !!messages && !messages.some(message => message.id === answeringId);
   useEffect(() => { if (missing) reload(); }, [missing]);
 
+  /** The other device wrote in the conversation, or decided something of it: what is shown is read again as far back as it goes. */
+  const stale = useRef(false);
+  const readAgain = useStableCallback(async () => {
+    if (!messages) return;
+    // What is being done here comes first; its end reads it.
+    stale.current = pending.current || pageLoading.current;
+    if (stale.current) return;
+    const oldest = messages.at(-1)?.id ?? 0;
+    try {
+      let page = await readChatPage(scope);
+      const found = [...page.messages];
+      while (page.hasMore && found.at(-1)!.id > oldest) {
+        page = await readChatPage(scope, found.at(-1)!.id);
+        found.push(...page.messages);
+      }
+      if (!alive.current) return;
+      if (pending.current || pageLoading.current) { stale.current = true; return; }
+      setMessages(found); setHasMore(page.hasMore);
+      readCost();
+    } catch { /* What is on screen stays, until something else comes. */ }
+  });
+  useEffect(() => { void readAgain(); }, [news]);
+  const caughtUp = () => { if (stale.current && alive.current) void readAgain(); };
+
   const loadOlder = async () => {
     const before = messages?.at(-1)?.id;
     if (!before || !hasMore || pageLoading.current || clear || busy === 'clear') return;
@@ -143,7 +178,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
         setHasMore(page.hasMore);
       }
     } catch (error) { if (alive.current) setError(messageOf(error)); }
-    finally { pageLoading.current = false; if (alive.current) setLoadingMore(false); }
+    finally { pageLoading.current = false; if (alive.current) setLoadingMore(false); caughtUp(); }
   };
 
   const run = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
@@ -152,7 +187,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
     setBusy(kind); setError(undefined);
     try { await work(); }
     catch (error) { if (alive.current) setError(messageOf(error)); }
-    finally { pending.current = false; if (alive.current) setBusy(undefined); }
+    finally { pending.current = false; if (alive.current) setBusy(undefined); caughtUp(); }
   };
 
   const publish = (message: ChatMessage) => {
@@ -171,7 +206,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
     if (!messages || (body === '' && !attachments.length)) return;
     // What was dictated stays in the field until it goes out, so a limit or a failure never loses it.
     if (spokenText !== undefined) void write({ text: body, dictated: true });
-    Keyboard.dismiss();
+    if (!onComputer) Keyboard.dismiss();
     void run('send', async () => {
       await checkLimits();
       const { attachments, dictated } = chatDraft(scope)!;
@@ -193,16 +228,18 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
     await runAnswer(scope, turn, answerTurn);
   });
 
-  const selectFiles = (kind: Attachment['kind']) => void run('pick', async () => {
+  const takeFiles = (pick: (existing: Attachment[], progress: PickProgress) => Promise<Attachment[]>) => void run('pick', async () => {
     try {
-      const picked = kind === 'image'
-        ? await pickPhotos((done, total) => { if (alive.current) setPreparing({ done, total }); })
-        : await pickDocuments(attachments);
+      const picked = await pick(attachments, (done, total) => { if (alive.current) setPreparing({ done, total }); });
       await changeDraft(scope, current => ({ ...current, attachments: [...current.attachments, ...picked] }));
     } finally {
       if (alive.current) setPreparing(undefined);
     }
   });
+
+  const selectFiles = (kind: Attachment['kind']) => takeFiles((existing, progress) => kind === 'image' ? pickPhotos(progress) : pickDocuments(existing));
+  const takeGiven = useStableCallback(takeFiles);
+  useEffect(() => followGivenFiles(takeGiven), []);
 
   const dictate = async () => {
     if (pending.current || liveAnswer(profile).running) return;
@@ -324,7 +361,7 @@ function Chat({ scope, settings, calendars, eventSaved, viewEvent, editingRings,
       sendDictation={() => speech.finish(true)} cancelDictation={speech.cancel}
       send={() => send()} stop={() => live.running?.stop()} />}
     {clear && <ConfirmDialog title="Começar uma nova conversa?" confirmLabel="Apagar e começar" danger icon="create-outline"
-      description="O histórico, os anexos e o resumo desta conversa serão apagados do aparelho. Eventos já salvos continuam na agenda."
+      description={`O histórico, os anexos e o resumo desta conversa serão apagados ${onComputer ? 'daqui e do celular' : 'do aparelho'}. Eventos já salvos continuam na agenda.`}
       close={() => setClear(false)} confirm={() => void run('clear', async () => {
         (await clearAssistantChat(scope)).forEach(removeAttachment);
         void write({ cards: {} });
@@ -353,7 +390,7 @@ function PhotoViewer({ photos, index, move, close }: { photos: Attachment[]; ind
 function Welcome() {
   return <View accessible accessibilityRole="header" accessibilityLabel="Como posso ajudar?"
     style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, paddingVertical: 24 }}>
-    <Image source={require('../../assets/life-icon.png')} style={{ width: 56, height: 56, borderRadius: 14 }} accessible={false} />
+    <Image source={lifeIcon} style={{ width: 56, height: 56, borderRadius: 14 }} accessible={false} />
     <Txt bold size={24}>Como posso ajudar?</Txt>
   </View>;
 }

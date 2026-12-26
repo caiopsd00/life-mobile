@@ -7,6 +7,7 @@ import { costByModel, costTotals, type CostPeriod, type CostRecord } from '../..
 import {
   limitNames, limitStatuses, parseLimit, readLimits, renewLabel, saveLimits, type LimitKind, type LimitStatus, type UsageLimits,
 } from '../../core/assistant/limits';
+import { onComputer } from '../shared/pointer';
 import type { ChatScope } from '../../core/assistant/history';
 import { fetchCredits, fetchKeyInfo, readApiKey, readManagementKey, type AccountCredits, type KeyInfo } from '../../core/assistant/keys';
 import { shortModel } from '../../core/assistant/models';
@@ -72,11 +73,11 @@ export function CostControl({ scope, close }: { scope: ChatScope; close: () => v
   useEffect(() => { void readLimits(scope.profile).then(setLimits, () => setError('Não consegui ler os limites de uso.')); }, [scope.profile]);
   const changeLimits = (next: UsageLimits) => {
     setLimits(next);
-    void saveLimits(scope.profile, next).catch(() => setError('Não consegui salvar os limites de uso.'));
+    void saveLimits(scope.profile, next, limits).catch(() => setError('Não consegui salvar os limites de uso.'));
   };
   const load = () => {
     setLoading(true); setError(undefined); setNow(Date.now());
-    const local = assistantCostRecord(scope).then(setRecord, () => { setRecord([]); setError('Não consegui ler o registro de custos do aparelho.'); });
+    const local = assistantCostRecord(scope).then(setRecord, () => { setRecord([]); setError('Não consegui ler o registro de custos.'); });
     const remote = readApiKey(scope.profile).then(key => key ? fetchKeyInfo(key) : null)
       .then(setInfo, failure => { setInfo(null); setError(errorMessage(failure, 'Não consegui consultar o OpenRouter.')); });
     const account = readManagementKey(scope.profile).then(key => key ? fetchCredits(key) : null)
@@ -132,7 +133,7 @@ export function CostControl({ scope, close }: { scope: ChatScope; close: () => v
             <View style={cell}><Txt bold>{remote(info?.[openRouter])}</Txt></View>
           </View>;
         })}
-        <View style={{ marginTop: 6 }}><Txt muted size={12}>No Life: a soma do custo de cada resposta do Assistente neste aparelho, também das conversas já apagadas com Nova. OpenRouter: tudo o que a chave gastou, em qualquer app. Dia, semana (de segunda a domingo) e mês contam em UTC, como no OpenRouter, então o dia vira às 21:00 de Brasília.</Txt></View>
+        <View style={{ marginTop: 6 }}><Txt muted size={12}>{`No Life: a soma do custo de cada resposta do Assistente ${onComputer ? 'no celular e no computador' : 'neste aparelho'}, também das conversas já apagadas com Nova. OpenRouter: tudo o que a chave gastou, em qualquer app. Dia, semana (de segunda a domingo) e mês contam em UTC, como no OpenRouter, então o dia vira às 21:00 de Brasília.`}</Txt></View>
         {unknown > 0 && <Txt muted size={12}>* {unknown} {unknown === 1 ? 'resposta veio' : 'respostas vieram'} sem o preço completo do provedor; só a parte conhecida entra na soma.</Txt>}
       </View>
 

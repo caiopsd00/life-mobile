@@ -1,5 +1,5 @@
 import nodeCrypto from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -71,6 +71,7 @@ class File {
   write(bytes: Uint8Array) { appendFileSync(this.path, bytes); }
   async bytes() { return new Uint8Array(readFileSync(this.path)); }
   delete() { rmSync(this.path); }
+  move(to: { path: string }) { renameSync(this.path, to.path); this.path = to.path; }
 }
 class Directory {
   path: string;

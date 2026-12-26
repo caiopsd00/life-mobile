@@ -115,9 +115,9 @@ const encodeForRequest = (signal: AbortSignal) => {
 };
 
 /** The assistant's access to the agenda: reads run at once, writes only become proposals. */
-const agendaTools: AgendaTools = {
+const agendaTools = (profile: string): AgendaTools => ({
   async read(tool, input) {
-    if (!await readAssistantLookups()) throw new Error('O usuário desligou a consulta da agenda pelo Assistente. Trabalhe com o que ele informar.');
+    if (!await readAssistantLookups(profile)) throw new Error('O usuário desligou a consulta da agenda pelo Assistente. Trabalhe com o que ele informar.');
     const parsed = readTools[tool].schema.safeParse(input);
     if (!parsed.success) throw new Error(invalidInputMessage(parsed.error.issues));
     const now = DateTime.local();
@@ -141,7 +141,7 @@ const agendaTools: AgendaTools = {
     const [{ calendars }, display, records] = await Promise.all([loadOverview(), loadDisplaySettings(), loadAssistantRecords(batchTargets(tool, input))]);
     return prepareBatch(tool, input, { now: DateTime.local(), calendars, defaults: creationDefaults(display?.defaults), newId: device.newId, records, held: heldRings() });
   },
-};
+});
 
 /** `onData` hears of everything that arrives, also while the older messages are being summed up. */
 export async function requestChat(scope: ChatScope, userMessageId: number, signal: AbortSignal,
@@ -191,7 +191,7 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
     }
     if (signal.aborted) throw new Error('Envio interrompido.');
     return await answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: device.newId(), now: DateTime.local(), onProgress, meter,
-      saveTrace, agenda: agendaTools });
+      saveTrace, agenda: agendaTools(scope.profile) });
   } catch (error) {
     // Stopped, refused or broken on the way.
     await saveCost();

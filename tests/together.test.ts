@@ -75,7 +75,7 @@ beforeEach(async () => {
   life = keptLife(join(folder, 'central'), access(), 50);
   const reading = { run: async () => undefined, phoneChanged: () => undefined, accounts: () => [{ email: me, connected: true }], state: () => ({ accounts: [], running: false }) };
   copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, undefined, () => Infinity);
-  server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access(), reading: reading as never,
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access(), reading: reading as never,
     writing: { state: () => undefined } as never, mirror, view: { state: async () => undefined } as never, life: new Proxy({} as typeof life, { get: (_, name) => life[name as keyof typeof life] }), web: () => undefined });
   phone.port = await listen(server);
 });

@@ -417,7 +417,7 @@ function Workspace({ account, accountChanged, leave }: {
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
             open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} />}
-          {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars} editingRings={actions.alarms.editingRings}
+          {page === 'assistant' && <Assistant profile={account.id} news={alarmQueueRevision} calendars={data.calendars} editingRings={actions.alarms.editingRings}
             eventSaved={async () => {
               void plan.send(await readLocal());
               // Commitments the assistant saved in a Google agenda wait in the outbox.

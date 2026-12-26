@@ -1,5 +1,7 @@
 import { runOn } from '../core/device';
 import { alarms } from '../src/phone/alarms';
+import { encodeAttachment } from './attachments';
+import { askThrough, isOpenRouter, keepKey, keyKind, readMark } from './openRouter';
 import { phone } from './phone/told';
 
 const onlyOnPhone = async () => { throw new Error('Por enquanto, só pelo celular.'); };
@@ -8,15 +10,16 @@ const onlyOnPhone = async () => { throw new Error('Por enquanto, só pelo celula
 runOn({
   place: 'computer',
   newId: () => crypto.randomUUID(),
-  fetch: (url, init) => fetch(url, init),
+  fetch: (url, init) => isOpenRouter(url) ? askThrough(url, init) : fetch(url, init),
   choices: {
     // A choice made on this computer stays in this browser and never reaches the phone; what was not chosen here follows it.
-    read: async key => localStorage.getItem(key) ?? phone.now?.preferences[key] ?? null,
-    save: async (key, value) => localStorage.setItem(key, value),
-    forget: async key => localStorage.removeItem(key),
+    // The keys of OpenRouter never stay in the browser: they are the server's.
+    read: async key => { const kind = keyKind(key); return kind ? readMark(kind) : localStorage.getItem(key) ?? phone.now?.preferences[key] ?? null; },
+    save: async (key, value) => { const kind = keyKind(key); return kind ? keepKey(kind, value) : localStorage.setItem(key, value); },
+    forget: async key => { const kind = keyKind(key); return kind ? keepKey(kind, null) : localStorage.removeItem(key); },
   },
   openDatabase: onlyOnPhone,
   google: null,
   alarms,
-  readAttachment: onlyOnPhone,
+  readAttachment: encodeAttachment,
 });

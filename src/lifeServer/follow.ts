@@ -4,6 +4,7 @@ import { onLetGo } from '../../core/googleCalendar/sync';
 import { notReleased } from '../../core/protocol/phaseFormat';
 import { agendasKeptHere, onWritten } from '../../core/storage';
 import { lifePart } from '../../core/protocol/exchangeFormat';
+import { exchangeAttachments } from './attachmentExchange';
 import { compareWithServer, talk } from './exchange';
 import { compareMirror, sendMirror } from './mirror';
 import { serverAddress } from './serverApi';
@@ -13,6 +14,8 @@ const afterWrite = 1000;
 const everyMinute = 60_000;
 /** How long the server may take to answer when it has nothing to tell. */
 const longestWait = 25_000;
+/** How long the photos of a message just sent hold what changed. */
+const photosFirst = 10_000;
 /** Between the tries of a phone that cannot reach the server, longer and longer. */
 const pauses = [5000, 15_000, 60_000];
 
@@ -30,7 +33,11 @@ async function once(greet: boolean) {
   }
   together = true;
   try {
-    if ((await talk(address)).check) await compareWithServer(address);
+    // A photo goes before the message it is in, for the computer to find it, but the rest does not wait long for it.
+    if (passed) await Promise.race([exchangeAttachments(address), new Promise(resolve => { setTimeout(resolve, photosFirst); })]);
+    const { check } = await talk(address);
+    if (passed) void exchangeAttachments(address);
+    if (check) await compareWithServer(address);
   } catch (error) {
     // The server went back to the step before, where the phone keeps everything.
     if (!passed && error instanceof Error && error.message === notReleased) together = false;
@@ -77,6 +84,7 @@ export function followWithServer() {
       const { check, holding: held } = await talk(address, longestWait);
       holding = held;
       failures = 0;
+      if (!(await agendasKeptHere())(lifePart)) void exchangeAttachments(address);
       if (check) void sendToServer(true);
     } catch {
       if (!over) pause = setTimeout(() => { pause = undefined; void wait(); }, pauses[Math.min(failures++, pauses.length - 1)]);

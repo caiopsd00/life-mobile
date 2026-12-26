@@ -9,3 +9,7 @@ body { overflow: hidden; font-family: system-ui, sans-serif; background: #f3f5f2
   [role="button"]:hover, [role="link"]:hover, [role="radio"]:hover, [role="tab"]:hover { filter: brightness(1.12); }
   :focus-visible { outline-color: #cbe614; }
 }
+/* A field of many lines grows with what is written in it, up to the height the screen gives it. */
+textarea { field-sizing: content; }
+/* Its round border is what shows that the keyboard is there. */
+textarea[aria-label="Mensagem para o Assistente"]:focus-visible { outline: none; }

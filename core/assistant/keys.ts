@@ -2,13 +2,19 @@ import { z } from 'zod';
 import { device } from '../device';
 import { askOpenRouter } from './openrouter';
 
-/** The user's OpenRouter keys, kept only in the phone's secure storage, and what OpenRouter says about each. */
+/**
+ * The user's OpenRouter keys, and what OpenRouter says about each. The phone's stay only in its secure storage; the computer's, only in
+ * the Life's server, and what the page has in the place of one is a mark that it is there.
+ */
 const keyName = (profile: string) => `life.openrouter.key.${profile}`;
+
+/** What the phone cannot read is as if it was not there; without an answer of the server, the page does not know. */
+const readKey = (name: string) => device.choices.read(name).catch((error: unknown) => { if (device.place === 'computer') throw error; return null; });
 
 const validKeyFormat = (key: string) => /^sk-or-[A-Za-z0-9_-]{16,}$/.test(key.trim());
 
 export async function readApiKey(profile: string) {
-  return device.choices.read(keyName(profile)).catch(() => null);
+  return readKey(keyName(profile));
 }
 
 /** What OpenRouter says about the key, in US$: everything it spent, by UTC day, week and month, and its own limit. */
@@ -56,7 +62,7 @@ export type AccountCredits = { purchased: number; used: number; remaining: numbe
 const creditsSchema = z.object({ data: z.object({ total_credits: z.number(), total_usage: z.number() }) });
 
 export async function readManagementKey(profile: string) {
-  return device.choices.read(managementKeyName(profile)).catch(() => null);
+  return readKey(managementKeyName(profile));
 }
 
 /** The credits bought for the account, what was used and what is left, in US$, as OpenRouter's "Credits" page shows. */

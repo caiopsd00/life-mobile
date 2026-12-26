@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { device } from '../device';
+import { readChosen, saveChosen } from './choices';
 import type { CostRecord } from './costs';
 
 /**
@@ -24,15 +24,12 @@ const validLimit = (value: unknown, fallback: UsageLimit): UsageLimit => {
 };
 
 export async function readLimits(profile: string): Promise<UsageLimits> {
-  const saved = await device.choices.read(keyName(profile)).catch(() => null);
-  let parsed: Partial<UsageLimits> = {};
-  try { parsed = saved ? JSON.parse(saved) as Partial<UsageLimits> : {}; } catch { parsed = {}; }
-  return { session: validLimit(parsed.session, defaultLimits.session), week: validLimit(parsed.week, defaultLimits.week) };
+  const { session, week } = await readChosen(profile, keyName(profile));
+  return { session: validLimit(session, defaultLimits.session), week: validLimit(week, defaultLimits.week) };
 }
 
-export async function saveLimits(profile: string, limits: UsageLimits) {
-  await device.choices.save(keyName(profile), JSON.stringify(limits));
-}
+/** `shown`: as they were on the screen where they changed. */
+export const saveLimits = (profile: string, { session, week }: UsageLimits, shown?: UsageLimits) => saveChosen(profile, { session, week }, shown);
 
 /** A typed amount in US$, with comma or dot; empty or invalid is undefined. */
 export function parseLimit(text: string): number | undefined {

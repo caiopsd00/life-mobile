@@ -10,6 +10,9 @@ export const storageActions = [
   'saveEntry', 'applyEdits', 'undoEntries', 'deleteEntry', 'changeRecurringEvent', 'trackRecurringChange', 'undoChanges',
   'queueGoogleCreation', 'queueGoogleSeries', 'loadDecorationRemovals', 'forgetDecorationRemoval', 'restoreDecorationRemoval',
   'loadReviewProgress', 'saveReviewProgress', 'saveDefaults', 'orderAlarm', 'loadAlarmOrders',
+  'readChatPage', 'chatContext', 'chatCost', 'assistantCostRecord', 'loadAssistantRecords', 'loadAssistantParent', 'loadAssistantTargets', 'loadStandaloneAlarms', 'googleDeletionToConfirm',
+  'startChatTurn', 'restartChatTurn', 'updateChatReply', 'keepAnswering', 'saveChatMemory', 'clearAssistantChat', 'resolveAssistantAction', 'resolveAssistantBatch', 'undoApproval',
+  'confirmGoogleDeletion', 'readAssistantChoices', 'saveAssistantChoices',
 ] as const;
 export const googleActions = [
   'sendQueuedGoogleCreation', 'syncGoogleCalendars', 'requireAgendaRead', 'undoSeriesChange', 'stopGoogleCreation', 'removeGoogleEvent', 'moveGoogleEventToAgenda',

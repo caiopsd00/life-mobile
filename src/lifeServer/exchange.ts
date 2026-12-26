@@ -36,6 +36,9 @@ export function onServerNews(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
+/** Something else of the server came in, which the screens show too. */
+export const tellNews = () => { for (const listener of listeners) listener(); };
+
 type Talked = {
   /** The server wants the two compared. */
   check?: boolean;
@@ -104,7 +107,7 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       if (!left && !answer.more) return { check: answer.check };
     }
   // Only once, and with all that came: the screens and the alarms read everything again.
-  } finally { if (news) for (const listener of listeners) listener(); }
+  } finally { if (news) tellNews(); }
 }
 
 /** Takes each side up to what the other has. `wait`: with nothing to tell, stays until the server has something, for up to this long. `limit`: gives up after it. */

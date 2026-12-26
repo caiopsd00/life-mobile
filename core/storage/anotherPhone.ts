@@ -1,4 +1,5 @@
 import type { PartSide } from '../protocol/exchangeFormat';
+import { assistantChoicesId } from './assistantChoices';
 import type { Database } from './database';
 import { forgetGoogleQueue, readAgain, waitingRecords } from './googleQueue';
 import { lastChange, lineOf } from './mirrorChanges';
@@ -44,6 +45,11 @@ export async function takeProfile(db: Database, copied: string, current: string)
       await settle(db);
     }
   }
+  const [before, now] = [assistantChoicesId(copied), assistantChoicesId(current)];
+  if (!await db.getFirstAsync('SELECT 1 FROM life_settings WHERE id = ?', before)) return;
+  await db.runAsync('DELETE FROM life_settings WHERE id = ?', now);
+  await db.runAsync('UPDATE life_settings SET id = ? WHERE id = ?', now, before);
+  await settle(db);
 }
 
 /** The numbers of the parts only grow: a copy that is all of the phone still says who keeps each one as of now. */

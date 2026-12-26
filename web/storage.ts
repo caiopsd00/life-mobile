@@ -1,3 +1,4 @@
+import { type ChatDraft, emptyDraft } from '../core/assistant/history';
 import type { EditorDraft } from '../core/editor/editorDraft';
 import { sameValue } from '../core/model/joinEdits';
 import { storageActions } from '../core/protocol/pageActions';
@@ -16,6 +17,9 @@ export const {
   saveEntry, applyEdits, undoEntries, deleteEntry, changeRecurringEvent, trackRecurringChange, undoChanges,
   queueGoogleCreation, queueGoogleSeries, loadDecorationRemovals, forgetDecorationRemoval, restoreDecorationRemoval,
   loadReviewProgress, saveReviewProgress, saveDefaults, orderAlarm, loadAlarmOrders,
+  readChatPage, chatContext, chatCost, assistantCostRecord, loadAssistantRecords, loadAssistantParent, loadAssistantTargets, loadStandaloneAlarms, googleDeletionToConfirm,
+  startChatTurn, restartChatTurn, keepAnswering, saveChatMemory, clearAssistantChat, resolveAssistantAction, resolveAssistantBatch, undoApproval,
+  confirmGoogleDeletion, readAssistantChoices, saveAssistantChoices,
 } = Object.fromEntries(storageActions.map(name => [name, (...args: unknown[]) => act(name, args)])) as unknown as Asked;
 
 export const loadHome = () => read<{ overview: life.Overview; display?: DisplaySettings }>('overview');
@@ -79,4 +83,26 @@ export const markDraftSaving = async (profile: string) => {
   const { revision } = await loadOverview();
   const found = keptDraft(profile);
   if (found) localStorage.setItem(draftKey(profile), JSON.stringify({ ...found, saving: revision } satisfies KeptDraft));
+};
+
+/** Between the tries of saving an answer. */
+const pauses = [2000, 8000, 20_000, 40_000];
+/** What an answer brought was paid for, and saving it twice is the same as once: also with the server just started again, it is not lost. */
+export const updateChatReply: typeof life.updateChatReply = async (...args) => {
+  for (let tries = 0; ; tries++) {
+    try { return await act('updateChatReply', args); } catch (error) {
+      if (tries === pauses.length) throw error;
+      await new Promise(resolve => { setTimeout(resolve, pauses[tries]); });
+    }
+  }
+};
+
+/** The message being written in the conversation stays in this browser too. */
+const chatKey = ({ profile, account }: { profile: string; account: string }) => `life.conversa.v1.${account}.${profile}`;
+export const readChatDraft: typeof life.readChatDraft = async scope => {
+  try { return { ...emptyDraft, ...JSON.parse(localStorage.getItem(chatKey(scope)) ?? '{}') as Partial<ChatDraft> }; } catch { return emptyDraft; }
+};
+export const saveChatDraft: typeof life.saveChatDraft = async (scope, draft) => {
+  if (draft.text || draft.attachments.length || Object.keys(draft.cards).length) localStorage.setItem(chatKey(scope), JSON.stringify(draft));
+  else localStorage.removeItem(chatKey(scope));
 };

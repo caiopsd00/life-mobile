@@ -6,10 +6,19 @@ const enabled = ':not([aria-disabled="true"])';
 /** What the dialog is for; one that erases something has none, and begins at the way out. */
 const main = `[data-testid="primary"]${enabled}`;
 const buttons = (within: HTMLElement) => [...within.querySelectorAll<HTMLElement>(`[role="button"]${enabled}`)].filter(button => button.tabIndex >= 0 && button.ariaLabel !== 'Fechar');
+/** Whether it is seen without rolling the dialog, which opens at its beginning. */
+function inSight(element: HTMLElement) {
+  const { bottom } = element.getBoundingClientRect();
+  for (let around = element.parentElement; around; around = around.parentElement) {
+    if (around.scrollHeight > around.clientHeight && /auto|scroll/.test(getComputedStyle(around).overflowY) && bottom > around.getBoundingClientRect().bottom) return false;
+  }
+  return true;
+}
 function firstFocus(within: HTMLElement) {
   const all = buttons(within);
-  return within.querySelector<HTMLElement>('input:not([type="checkbox"]), textarea')
-    ?? (within.querySelector('[data-testid="danger"]') ? all.at(-1) : within.querySelector<HTMLElement>(main) ?? all[0]);
+  const seen = (selector: string) => { const found = within.querySelector<HTMLElement>(selector); return found && inSight(found) ? found : undefined; };
+  return seen('input:not([type="checkbox"]), textarea')
+    ?? (seen('[data-testid="danger"]') ? all.at(-1) : seen(main) ?? all.find(inSight) ?? within.querySelector<HTMLElement>('[aria-label="Fechar"]'));
 }
 
 /** With a keyboard: a dialog opens with the first field or its main button at hand, and Enter in a field or on a choice does what it is for. */

@@ -1,10 +1,11 @@
 import { device } from '../device';
+import { openRouterUrl } from '../protocol/openRouterPassage';
 
 /**
- * The assistant talks to OpenRouter with the user's own API key, kept only in the phone's secure storage.
- * The model, the reasoning level and the zero-retention requirement are the user's choices.
+ * The assistant talks to OpenRouter with the user's own API key: the phone's stays in its secure storage, and the computer's in the
+ * Life's server. The model, the reasoning level and the zero-retention requirement are the user's choices.
  */
-export const openRouterUrl = 'https://openrouter.ai/api/v1';
+export { openRouterUrl };
 /** Conversations are kept per Life profile; this account groups the ones held with OpenRouter. */
 export const openRouterAccount = 'openrouter';
 

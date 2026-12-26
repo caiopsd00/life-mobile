@@ -145,6 +145,12 @@ export async function attachmentsInUse() {
   return new Set(rows.map(row => row.key));
 }
 
+/** The files of the messages already sent, of all profiles, for the phone and the server to have the same ones. */
+export async function sentAttachments() {
+  return (await database()).getAllAsync<{ key: string; size: number }>(`SELECT DISTINCT json_extract(item.value, '$.key') AS key, json_extract(item.value, '$.size') AS size
+    FROM assistant_messages, json_each(assistant_messages.body, '$.attachments') item`);
+}
+
 export async function clearAssistantChat(scope: ChatScope) {
   return writeTransaction(async db => {
     const files = await db.getAllAsync<{ body: string }>(`SELECT body FROM assistant_messages WHERE ${chatWhere}

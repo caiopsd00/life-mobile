@@ -28,7 +28,7 @@ import { copyDatabaseTo, databaseCopies } from './dailyCopy.ts';
 type Kept = { line?: string; at?: number; told?: number; phone?: MirrorPhone; carried?: number[]; check?: MirrorCheck };
 /** What `keptLife.ts` asks of this process. */
 export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] } | { copyFor: 'phone' }
-  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string } & ActionRequest | { accounts: string[] } | { release: true };
+  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string } & ActionRequest | { accounts: string[] } | { release: true } | { attachments: true };
 
 /** A copy of the database in a file of its own, and what the phone keeps outside it. */
 export type LifeCopy = { path: string; phone: MirrorPhone };
@@ -40,7 +40,7 @@ const CHECK_EVERY = 20 * 60 * minute;
 /** The answer that waits for something to tell never takes longer than this, for the connection not to be taken for dead. */
 const LONGEST_WAIT = 25_000;
 /** What the page shows that is not in the agendas nor in the commitments. */
-const alsoShown = ['decoration_removals', 'review_progress', 'assistant_messages', 'alarm_orders'] as const;
+const alsoShown = ['decoration_removals', 'review_progress', 'assistant_messages', 'life_settings', 'alarm_orders'] as const;
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /**
@@ -178,6 +178,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       // The phone asks it asleep, every few minutes: that is not someone using the Life.
       if ('mark' in question) return readAlarmsMark();
       if ('phase' in question) return { accounts: kept.phone?.accounts, at: kept.line ? kept.at : undefined, check: kept.check, keeps: await keepsLife(), stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
+      if ('attachments' in question) return (await db.sentAttachments()).map(({ key }) => key);
       if ('run' in question) return run(question.run, question);
       if ('compare' in question) {
         const { different, ...answer } = await compareWithPhone(question.compare, digest);

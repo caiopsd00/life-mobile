@@ -44,8 +44,9 @@ export {
 } from './googleCreations';
 export { cancelGoogleCreation } from './googleUndo';
 export {
-  readChatPage, startChatTurn, restartChatTurn, updateChatReply, keepAnswering, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, clearAssistantChat,
+  readChatPage, startChatTurn, restartChatTurn, updateChatReply, keepAnswering, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, sentAttachments, clearAssistantChat,
 } from './assistantChat';
+export { type AssistantChoices, readAssistantChoices, saveAssistantChoices } from './assistantChoices';
 export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction, googleDeletionToConfirm, confirmGoogleDeletion } from './assistantActions';
 export { undoApproval } from './assistantUndo';
 export { resolveAssistantBatch } from './assistantBatch';

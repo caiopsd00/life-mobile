@@ -23,11 +23,6 @@ const bytesPerFileToken = 25;
 export const documentTokens = (message: Message) => message.role !== 'user' ? 0 : message.attachments.reduce((total, { kind, mime, size }) =>
   kind === 'file' ? total + Math.ceil(size / (/^text\/|\/json$/.test(mime) ? charactersPerToken : bytesPerFileToken)) : total, 0);
 
-/** Documents go inline in the request, so their size stays bounded: 2 MB together per message. */
-export const maxAttachmentBytes = 2 * 1024 * 1024;
-/** Photos are reduced on the phone before they join a message. */
-export const maxPhotoBytes = 2 * 1024 * 1024;
-
 export type ChatScope = { profile: string; account: string };
 export type Attachment = { key: string; name: string; mime: string; kind: 'image' | 'file'; size: number };
 export type ToolFailureCode = 'MISSING_FIELDS' | 'INVALID_INPUT' | 'INVALID_ACTION' | 'TOOL_RUNTIME';

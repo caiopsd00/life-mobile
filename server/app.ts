@@ -1,10 +1,14 @@
 import { rmSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { gzipSync } from 'node:zlib';
+import { attachmentType, maxAttachmentBytes } from '../core/assistant/attachmentFormat.ts';
 import type { KeptCopy } from '../core/protocol/copyFormat.ts';
 import type { MirrorBatch, MirrorRange } from '../core/protocol/mirrorFormat.ts';
 import { notReleased } from '../core/protocol/phaseFormat.ts';
 import type { ViewQuestion } from '../core/protocol/viewFormat.ts';
+import type { KeyKind } from '../core/protocol/openRouterPassage.ts';
+import type { AttachmentStore } from './attachments.ts';
+import { readBytes } from './bytes.ts';
 import { CopyError, type Copies } from './copies.ts';
 import type { ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
 import type { ActionRequest } from '../core/protocol/pageActions.ts';
@@ -14,6 +18,7 @@ import type { KeptLife } from './keptLife.ts';
 import type { LifePhase } from './life/life.ts';
 import type { PhoneMirror } from './mirror.ts';
 import { deviceAddresses, isPrivateIPv6 } from './network.ts';
+import type { OpenRouterPassage } from './openRouter.ts';
 import { describePhases, lifeActions, testActions } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
 import type { LifeView } from './viewing.ts';
@@ -26,24 +31,12 @@ const MAX_JSON = 4_000_000;
 const MAX_EXCHANGE = 16_000_000;
 const MAX_PIECE = 8_000_000;
 
-async function readBytes(request: IncomingMessage, limit: number) {
-  const pieces: Buffer[] = [];
-  let size = 0;
-  for await (const piece of request as AsyncIterable<Buffer>) {
-    size += piece.length;
-    if (size <= limit) pieces.push(piece);
-  }
-  // Only once all of it was sent: who is still sending would not hear the answer.
-  if (size > limit) throw new CopyError('O pedido é grande demais.');
-  return Buffer.concat(pieces);
-}
-
 /**
  * The Life's server. It listens only on this computer; the private network brings the requests in and says which device
  * each one came from. Only the listed devices are answered, and `hosts` keeps a site open in a browser from reaching it by another name.
  */
-export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, web, addressesOf = deviceAddresses }: {
-  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; life: KeptLife; web: WebPage; addressesOf?: typeof deviceAddresses;
+export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, life, openRouter, attachments, web, addressesOf = deviceAddresses }: {
+  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; life: KeptLife; openRouter: OpenRouterPassage; attachments: AttachmentStore; web: WebPage; addressesOf?: typeof deviceAddresses;
 }) {
   const origin = `https://${hosts[0]}`;
 
@@ -112,14 +105,31 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
   }
 
-  /** `body` goes as JSON; a piece of a copy goes as it is. */
-  async function answer(request: IncomingMessage, url: URL): Promise<{ status?: number; body: unknown } | { bytes: Buffer }> {
+  /** A photo on the page is asked for by the browser itself, which says that it is this page asking. */
+  const fromHere = (request: IncomingMessage) => request.headers['x-life'] === '1' || request.method === 'GET' && request.headers['sec-fetch-site'] === 'same-origin';
+  async function attachment(request: IncomingMessage, key: string): Promise<Answer> {
+    if (!key) return { body: { keys: attachments.list() } };
+    if (request.method === 'PUT') { attachments.keep(key, await readBytes(request, maxAttachmentBytes)); return { body: { ok: true } }; }
+    if (request.method === 'DELETE') { attachments.drop(key); return { body: { ok: true } }; }
+    const bytes = request.method === 'GET' ? attachments.read(key) : undefined;
+    if (!bytes) return { status: 404, body: { error: 'Este anexo não está no servidor do Life.' } };
+    const type = attachmentType(key)!;
+    return { bytes, headers: { 'Content-Type': type, 'Cache-Control': 'private, max-age=3600', 'Cross-Origin-Resource-Policy': 'same-origin', ...(type.startsWith('image/') ? {} : { 'Content-Disposition': 'attachment' }) } };
+  }
+
+  /** `body` goes as JSON; a piece of a copy goes as it is; `by` answers on its own, in parts. */
+  type Answer = { status?: number; body: unknown } | { bytes: Buffer; headers?: Record<string, string> } | { by: (response: ServerResponse) => Promise<void> };
+  async function answer(request: IncomingMessage, url: URL): Promise<Answer> {
     const readJson = async (limit = MAX_JSON) => {
       try { return JSON.parse((await readBytes(request, limit)).toString('utf8')) as unknown; } catch (error) { if (error instanceof CopyError) throw error; throw new CopyError('Pedido inválido.'); }
     };
     const [, root, what, id, action] = url.pathname.split('/');
     if (root !== 'api') return { status: 404, body: { error: 'Endereço desconhecido.' } };
     if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`, released() >= 3 ? writing.state() : undefined, released() >= 4 ? { address: origin, mirror: await mirror.state() } : undefined, released() >= 5 ? await describeLife() : undefined) } };
+    if (what === 'anexos' && fromHere(request)) {
+      if (released() < 5) throw new CopyError(notReleased);
+      return attachment(request, id);
+    }
     // A page of another site cannot send this header without this server's permission.
     if (request.headers['x-life'] !== '1') return { status: 403, body: { error: 'Pedido recusado.' } };
     if (request.method === 'POST' && what === 'fases' && id === '2') {
@@ -167,6 +177,12 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       else if (asked === lifeActions.release) await life.release();
       else throw new CopyError('Pedido inválido.');
       return { body: { ok: true } };
+    }
+    if (what === 'openrouter') {
+      if (!kept) throw new CopyError(notReleased);
+      if (id !== 'chaves') return { by: response => openRouter.pass(url.pathname.slice('/api/openrouter/'.length), url.search, request, response) };
+      if (request.method === 'POST') { const { kind, key } = await readJson() as { kind: KeyKind; key: string | null }; openRouter.keep(kind, key); }
+      return { body: openRouter.keys() };
     }
     if (request.method === 'GET' && what === 'troca' && id === 'marca') {
       if (!kept) throw new CopyError(notReleased);
@@ -248,9 +264,12 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       });
       return;
     }
-    answer(request, url).then(result => 'bytes' in result
-      ? response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).end(result.bytes)
-      : send(result.status ?? 200, result.body, /^\/api\/(vida|troca)/.test(url.pathname)), error => {
+    answer(request, url).then(async result => {
+      if ('by' in result) await result.by(response);
+      else if ('bytes' in result) response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...result.headers }).end(result.bytes);
+      else send(result.status ?? 200, result.body, /^\/api\/(vida|troca)/.test(url.pathname));
+    }).catch((error: unknown) => {
+      if (response.headersSent) { console.error(error); response.destroy(); return; }
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
       // Without words, who asked takes it for no answer at all: it asks again, or says that it does not know.

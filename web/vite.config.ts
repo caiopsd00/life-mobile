@@ -9,8 +9,10 @@ const engine = (name: string) => core(`googleCalendar/${name}.ts`);
 /** What in the Life's rules reaches the database or Google, and what asks the server for it in the page. */
 const asked = new Map([[core('storage/index.ts'), 'storage.ts'], ...['sync', 'eventActions', 'seriesFirst', 'peopleSearch'].map(name => [engine(name), 'google.ts'] as const)]
   .map(([path, inPage]) => [path, resolve(here, inPage)]));
+/** What of the screens is done with the phone, and how it is done in a browser. */
+const instead = new Map([['assistant/attachments', 'attachments.ts'], ['ui/lifeIcon', 'phone/lifeIcon.ts']].map(([name, inPage]) => [resolve(here, `../src/${name}.ts`), resolve(here, inPage)]));
 /** One of these in the page would only fail in the browser. */
-const neverHere = (id: string) => id.startsWith(core('storage/')) || [...asked.keys(), ...['api', 'http', 'access', 'people'].map(engine)].includes(id);
+const neverHere = (id: string) => id.startsWith(core('storage/')) || [...asked.keys(), ...instead.keys(), ...['api', 'http', 'access', 'people'].map(engine)].includes(id);
 const words = (names: string) => names.split(',').map(name => name.trim()).filter(name => /^\w+$/.test(name));
 /** The names a file gives to the others. */
 const namesIn = (code: string) => [...code.matchAll(/^export (?:(?:async )?(?:const|function|class) (\w+)|(?:const )?\{([^}]*)\})/gm)].flatMap(([, one, several]) => one ? [one] : words(several));
@@ -29,7 +31,7 @@ const life = (): Plugin => ({
     if (replaced[source] && !importer?.startsWith(resolve(here, 'phone'))) return resolve(here, 'phone', replaced[source]);
     if (!source.startsWith('.') || !importer) return;
     const found = await this.resolve(source, importer, { ...options, skipSelf: true });
-    return found && asked.get(found.id) || found;
+    return found && (asked.get(found.id) ?? instead.get(found.id)) || found;
   },
   /** What can only be done on the phone: the screens may name it, and asking for it fails. */
   transform(code, id) {

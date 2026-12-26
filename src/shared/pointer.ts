@@ -1,4 +1,4 @@
-import { type GestureResponderEvent, Platform, type ViewProps } from 'react-native';
+import { type GestureResponderEvent, Platform, type TextInputProps, type ViewProps } from 'react-native';
 
 /** Where in the pressed view a press was. In a browser the click of a mouse only tells where it was on the page, and one of the keyboard was nowhere. */
 export function pressedAt({ nativeEvent, currentTarget }: GestureResponderEvent): { x: number; y: number } | undefined {
@@ -36,3 +36,19 @@ export const asButton = (open: () => void) => (onComputer ? {
     open();
   },
 } : {}) as ViewProps;
+
+type Typed = { nativeEvent: { key: string; shiftKey?: boolean; isComposing?: boolean }; preventDefault: () => void };
+/** In a message, Enter sends it and Shift+Enter breaks the line. An accent still being composed takes the Enter to itself. */
+export const sendsWithEnter = (send: () => void) => (onComputer ? {
+  onKeyPress: (event: Typed) => {
+    const { key, shiftKey, isComposing } = event.nativeEvent;
+    if (key !== 'Enter' || shiftKey || isComposing) return;
+    event.preventDefault();
+    send();
+  },
+} : {}) as TextInputProps;
+/** Takes the keyboard to a field, unless it is somewhere else by the user's choice. */
+export function focusWhenFree(field: { focus: () => void } | null) {
+  const { document } = globalThis as unknown as { document: { activeElement: unknown; body: unknown } };
+  if (!document.activeElement || document.activeElement === document.body) field?.focus();
+}

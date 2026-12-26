@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
 import { Agenda } from '../src/agenda/Agenda';
@@ -28,6 +28,8 @@ import { usable } from './editingRules';
 import { useOnTheWay } from './onTheWay';
 import { Panel } from './Panel';
 import { Area } from './phone/area';
+import { useLiveAnswer, useUnseenAnswer } from '../src/assistant/liveAnswers';
+import { useClosingAsks } from './useClosingAsks';
 import { hasUnassignedEntries, loadAlarmEntries, saveCalendarOrder, saveDefaults, savePreferredCalendar } from './storage';
 import { useEditing } from './useEditing';
 import { type LifeData, useLife } from './useLife';
@@ -37,8 +39,10 @@ const pages: { id: FilteredScreen; label: string; icon: IconName }[] = [
 ];
 const areas = (Object.keys(panelAreas) as PanelArea[]).map(id => ({ id, label: panelAreas[id].name, icon: panelAreas[id].icon }));
 const agendas = { id: 'calendars', label: 'Agendas', icon: 'albums-outline' } as const;
-type Page = FilteredScreen | PanelArea | 'calendars';
-const pageOf = (): Page => [...pages, agendas, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
+const assistant = { id: 'assistant', label: 'Assistente', icon: 'sparkles-outline' } as const;
+const AssistantPage = lazy(() => import('./AssistantPage'));
+type Page = FilteredScreen | PanelArea | 'calendars' | 'assistant';
+const pageOf = (): Page => [...pages, assistant, agendas, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
 const goTo = (page: Page) => { location.hash = page; };
 const spans = [{ days: 1, label: 'Dia' }, { days: 3, label: '3 dias' }, { days: 7, label: 'Semana' }];
 const scales = [{ zoom: 1, label: 'Meses' }, { zoom: 4, label: 'Dias' }, { zoom: 7, label: 'Horas' }];
@@ -93,7 +97,11 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const area = isPanelArea(shownPage) ? shownPage : undefined;
   // The agendas are only for who can change them.
   const inAgendas = shownPage === 'calendars' && !!editable;
-  const page = isPanelArea(shownPage) || inAgendas ? undefined : shownPage === 'calendars' ? 'agenda' : shownPage;
+  const inAssistant = shownPage === 'assistant' && !!editable;
+  const page = isPanelArea(shownPage) || inAgendas || inAssistant ? undefined : shownPage === 'calendars' || shownPage === 'assistant' ? 'agenda' : shownPage;
+  const profile = state.device?.profile ?? '';
+  useClosingAsks(!!useLiveAnswer(profile).running);
+  const unseen = useUnseenAnswer(profile);
   useEffect(() => {
     const follow = () => setPage(pageOf());
     addEventListener('hashchange', follow);
@@ -191,6 +199,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
         {editable && <IconButton icon="list-outline" label={reviewTitles[item.id]} onPress={() => review.start(item.id)} />}
         <IconButton icon="options-outline" label="Configurações desta tela" onPress={() => setSettingsOpen(true)} />
       </MenuItem>)}
+      {editable && <MenuItem {...assistant} label={unseen ? 'Assistente · nova' : 'Assistente'} shown={inAssistant} />}
       {editable && <MenuItem {...agendas} shown={inAgendas} />}
       <View style={{ height: 1, margin: 8, backgroundColor: t.border }} />
       {areas.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id} />)}
@@ -202,6 +211,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
       </View>
     </View>
     <Panel area={area} show={goTo} />
+    {inAssistant && <Room><Suspense fallback={<LoadState retry={() => undefined} />}><AssistantPage data={data} editing={editing} open={openEntry} /></Suspense></Room>}
     {inAgendas && <Room><View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
       <CalendarList calendars={data.overview.calendars} open={editing.openCalendar} add={() => create()} reorder={ids => editing.write(() => saveCalendarOrder(ids))} choosePreferred={id => editing.write(() => savePreferredCalendar(id))} />
     </View></Room>}

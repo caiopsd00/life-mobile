@@ -63,7 +63,8 @@ vi.mock('expo-image-manipulator', () => {
   return { ImageManipulator: { manipulate }, SaveFormat: { JPEG: 'jpeg' } };
 });
 
-import { photoScale, pickPhotos, removeLostAttachments } from '../src/assistant/attachments';
+import { photoScale } from '../core/assistant/attachmentFormat';
+import { pickPhotos, removeLostAttachments } from '../src/assistant/attachments';
 import { answerChat, messagesWithPhotos, type Respond } from '../core/assistant/chat';
 import { reply } from './support/steps';
 import { contextText, type Attachment, type Message, type UserMessage } from '../core/assistant/history';

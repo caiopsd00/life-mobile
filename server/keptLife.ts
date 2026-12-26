@@ -49,6 +49,8 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     async whole() { return whole ||= !!await this.state(); },
     phase: () => ask<LifePhase>({ phase: true }, 8000),
     run: (name: string, { id, args, opening }: ActionRequest) => ask<ActionAnswer>({ run: name, id, args, opening }, ACTION_LIMIT),
+    /** The names of the files its messages have. */
+    attachments: () => ask<string[]>({ attachments: true }),
     /** An account was just authorized to write. */
     connected: () => ask<void>({ accounts: google.connected('write') }),
     /** Goes on writing to Google after the brake. */
