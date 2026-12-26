@@ -10,7 +10,6 @@ import { type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart
 import type { MirrorPhone } from '../../core/protocol/mirrorFormat.ts';
 import type { ViewQuestion, ViewState } from '../../core/protocol/viewFormat.ts';
 import { fromWire, toWire } from '../../core/protocol/wire.ts';
-import { tellHanded } from '../../core/shared/takenOver.ts';
 import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../../core/storage/exchangeServer.ts';
 import * as db from '../../core/storage/index.ts';
 import { lastChangeIn } from '../../core/storage/mirrorChanges.ts';
@@ -55,7 +54,6 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     follow();
   }
   follow();
-  tellHanded();
   await db.prepareDatabase();
   await beServer(kept.told);
   const own = join(folder, copyDatabase);

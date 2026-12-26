@@ -1,6 +1,7 @@
 import type { Database } from './database';
 import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { tellHanded } from '../shared/takenOver';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
 import { databaseVersion } from './migrations';
@@ -195,11 +196,17 @@ export async function compareWithPhone({ line, cursor, seen, table, after, upto,
   return { same: false, different: wrong.map(at => `${table} ${at}: ${!here.has(at) ? 'só no celular' : !there.has(at) ? 'só no servidor' : 'diferente'}`) };
 }
 
-/** This database is the server's from now on. `told`: up to which of its changes the phone has; one with fewer is an older copy, put in its place. */
-export const beServer = (told = 0) => writeTransaction(async db => {
-  if (await lastChange(db) < told) await db.execAsync(startNewLine);
-  await db.runAsync("UPDATE this_side SET side = 'server', noting = 1");
-});
+/**
+ * This process keeps the server's database, each time it opens. `told`: up to which of its changes the phone has; one with fewer is an
+ * older copy, put in its place.
+ */
+export async function beServer(told = 0) {
+  tellHanded();
+  await writeTransaction(async db => {
+    if (await lastChange(db) < told) await db.execAsync(startNewLine);
+    await db.runAsync("UPDATE this_side SET side = 'server', noting = 1");
+  });
+}
 
 /**
  * Gives parts back to the phone: nothing here changes them any more, but for what the phone still asks without knowing. The Life's own

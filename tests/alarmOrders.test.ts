@@ -205,3 +205,36 @@ it('uma ordem que chega tarde ou não dá mais para fazer nunca segura o plano, 
   expect(await storage.loadAlarmOrders(true)).toEqual([]);
   expect(android.ahead(at('11:01')).join()).toContain('mais');
 });
+
+it('o toque adiado segue a série dividida no computador, volta com o Desfazer e fica com o horário normal quando os dias mudam', async () => {
+  vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
+  const daily = { frequency: 'daily' as const, startDay: '2027-01-04', endDay: '2027-01-04' };
+  const { sides, android, screen, deliver } = await apart([event('aula', '10:00', [15], daily), event('coral', '20:00', [15], daily)]);
+  const { storage, recurring } = sides.server;
+  const change = async (id: string, scope: 'following' | 'all', extra: Partial<Entry>) => {
+    const series = (await storage.loadEntryContext(id)).entry!;
+    const occurrence = recurring.recurringOccurrence(series, day)!;
+    let made: Awaited<ReturnType<typeof storage.trackRecurringChange>> | undefined;
+    await screen.write(async () => { made = await storage.trackRecurringChange({ series, original: series, occurrence, scope, newId: `${id}-nova`, edited: { ...recurring.occurrenceDraft(series, occurrence), ...extra } }); });
+    return made!.changes;
+  };
+  /** The phone receives it and closes before Android has the plan. */
+  const deliverClosing = async () => {
+    await sides.talk();
+    await sides.reopen('phone');
+    sides.phone.device.alarms = android.native;
+    await deliver();
+  };
+  const today = () => android.ahead(at('23:59')).map(line => line.replace(/ .*T(\d\d:\d\d).*? de .*T(\d\d:\d\d).*/, ' $1 de $2').replace(/ \S*T(\d\d:\d\d)\S*$/, ' $1'));
+  await screen.actions.move([{ source: 'aula:alarm:a0', at: at('09:45'), to: at('09:55'), waiting: false }, { source: 'coral:alarm:a0', at: at('19:45'), to: at('19:55'), waiting: false }]);
+  await deliver();
+  const split = await change('aula', 'following', { title: 'Aula nova' });
+  await change('coral', 'all', { startDay: '2027-01-08', endDay: '2027-01-08' });
+  await deliverClosing();
+  expect(today()).toEqual(['aula-nova:alarm:a0 12:55 de 12:45', 'coral:alarm:a0 22:45']);
+  await screen.write(() => storage.undoChanges(split));
+  await deliverClosing();
+  expect(today()).toEqual(['aula:alarm:a0 12:55 de 12:45', 'coral:alarm:a0 22:45']);
+  // Told once: the next plan no longer takes anything from one to the other.
+  expect(await sides.phone.phone.readHanded()).toEqual([]);
+});

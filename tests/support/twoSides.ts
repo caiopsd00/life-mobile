@@ -45,9 +45,13 @@ export type Lost = 'request' | 'answer' | undefined;
 export async function twoSides(google?: FakeGoogle, me = 'eu@exemplo.com') {
   if (google) vi.stubGlobal('fetch', google.fetch);
   const connect = async (side: Side) => { await side.storage.connectGoogleAccount(me); await side.storage.setGoogleWritePermission(me, true); };
-  const server = await openSide(undefined, google && 'servidor');
-  await server.storage.prepareDatabase();
-  await server.server.beServer();
+  const openServer = async (folder?: string) => {
+    const side = await openSide(folder, google && 'servidor');
+    await side.storage.prepareDatabase();
+    await side.server.beServer();
+    return side;
+  };
+  const server = await openServer();
   if (google) await connect(server);
   /** What the phone asks the server to do at once: everything it has goes first, and what came of it is there at the end. */
   const live: LifeServer = { async run<T>(action: ServerAction, ...args: unknown[]) {
@@ -83,7 +87,7 @@ export async function twoSides(google?: FakeGoogle, me = 'eu@exemplo.com') {
     },
     async reopen(which: 'phone' | 'server') {
       const { folder } = sides[which];
-      sides[which] = which === 'phone' ? await openPhone(folder) : await openSide(folder, google && 'servidor');
+      sides[which] = which === 'phone' ? await openPhone(folder) : await openServer(folder);
       if (which === 'phone') sides.cursor = -1;
     },
     expectSame() {
