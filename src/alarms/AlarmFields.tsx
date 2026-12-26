@@ -6,6 +6,7 @@ import { loadAlarmGroupNames } from '../../core/storage';
 import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, RadioRow, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { alarmGroupName } from '../../core/alarms/alarmGroups';
+import { device } from '../../core/device';
 import { alarms } from '../phone/alarms';
 import type { AlarmTone } from '../../core/alarms/phoneAlarms';
 import { alarmPauseSummary, weekdayNames } from '../../core/alarms/alarmLabels';
@@ -162,8 +163,10 @@ export function AlarmSoundField({ value, tone, change, row }: {
     setDraft({ sound, tone });
     void (sound === 'silent' ? alarms?.stopAlarmSound() : alarms?.playAlarmSound(tone?.uri ?? null))?.catch(() => undefined);
   };
+  // The sounds are of the phone: from the computer, besides the usual ones, there is only the one chosen there.
+  const onComputer = device.place === 'computer';
   const options: (SoundChoice & { title: string })[] = [
-    ...sounds, ...deviceTones.map(option => ({ sound: 'custom' as const, title: option.title, tone: option })),
+    ...sounds, ...(onComputer && value === 'custom' && tone ? [tone] : deviceTones).map(option => ({ sound: 'custom' as const, title: option.title, tone: option })),
   ];
   return <View style={{ gap: row ? 0 : 7 }}>
     {row ? <SettingRow icon="musical-notes-outline" label="Som" value={name} onPress={start} /> : <>
@@ -173,7 +176,7 @@ export function AlarmSoundField({ value, tone, change, row }: {
       <View style={s.screen}><Txt lines={2} bold>{name}</Txt></View><Icon name="chevron-down" color={t.muted} size={16} />
     </Pressable></>}
     {draft && <ModalCard title="Som do despertador" icon="volume-high-outline" close={close}>
-      <Txt muted size={13}>Toque num som para ouvir, no volume do alarme. Ele só muda depois de confirmar.</Txt>
+      <Txt muted size={13}>{onComputer ? 'O som toca no celular. Os outros sons dele, escolha por lá.' : 'Toque num som para ouvir, no volume do alarme. Ele só muda depois de confirmar.'}</Txt>
       <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">
         {options.map(option => {
           const selected = option.sound === draft.sound && option.tone?.uri === draft.tone?.uri;

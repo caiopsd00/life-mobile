@@ -19,12 +19,14 @@ const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconNa
 // The parts left open stay open the next time, until the app closes.
 const openParts = new Set<string>();
 
-export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer }: {
+export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer, onlyView }: {
   page: SettingsView; settings: DisplaySettings; calendars: Calendar[]; hasUnassigned: boolean;
   /** `shown`: how they were when this opened. */
   apply: (next: DisplaySettings, shown: DisplaySettings) => Promise<void>; close: () => void;
-  /** On the computer nothing is created, so there are no defaults to choose, and no fingers to pinch with. */
+  /** On the computer there are no fingers to pinch with. */
   onComputer?: boolean;
+  /** Nothing is created from here, so there are no defaults to choose. */
+  onlyView?: boolean;
 }) {
   const { height } = useWindowDimensions();
   const [shown] = useState(settings);
@@ -113,11 +115,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         }]} />}
         {groupList(['others'])}
       </Fold>}
-      {page === 'agenda' && !onComputer && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
+      {page === 'agenda' && !onlyView && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
         <EventDefaultsFields defaults={defaults} change={changeDefaults} />
         <Txt muted size={12}>Uma agenda pode ter o próprio padrão, em Agendas. O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </Fold>}
-      {inAlarms && !onComputer && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
+      {inAlarms && !onlyView && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
         <AlarmDefaultsFields defaults={defaults} change={changeDefaults} lead />
         <Txt muted size={12}>Valem para despertadores e compromissos criados daqui em diante. Cada um ainda pode ser ajustado.</Txt>
       </Fold>}

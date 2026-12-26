@@ -2,10 +2,11 @@ import type { AppStateEvent, AppStateStatus } from 'react-native';
 import { Animated as WebAnimated, AppState as WebAppState, Keyboard as WebKeyboard } from 'react-native-web';
 import { useArea } from './area';
 import { FlatList, ScrollView, SectionList } from './ScrollView';
+import { Switch } from './Switch';
 
 export * from 'react-native-web';
 /** These take the place of the ones above, with what a mouse and a page beside a menu need. */
-export { FlatList, ScrollView, SectionList, useArea as useWindowDimensions };
+export { FlatList, ScrollView, SectionList, Switch, useArea as useWindowDimensions };
 export const Animated = { ...WebAnimated, ScrollView: WebAnimated.createAnimatedComponent(ScrollView) };
 export const AppState = {
   get currentState() { return WebAppState.currentState; },

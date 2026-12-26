@@ -79,7 +79,8 @@ export function recordEdits({ write, records, alarmActions, notify, leaving }: {
     remove: closing(async (entry: Entry, notifyGuests?: boolean, decoration?: RemovedDecoration) => {
       if (entry.kind === 'alarm') { await alarmActions.remove([{ entry, alarm: eventAlarms(entry)[0] }]); return; }
       await records.remove(entry, notifyGuests, decoration);
-      if (decoration) notify({ text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
+      // The "Desfazer" of a change to it, still on screen, would have nothing to undo.
+      notify(decoration && { text: `Decoração excluída. O valor ${decoration.counted ? 'continua no' : 'saiu do'} faturamento.` });
     }),
     /** Sends to Google what is only in the Life; `series` when it is a change to a whole series. */
     publish: closing(async (entry: Entry, addMeet: boolean, sendInvites?: boolean, inviteEmail?: string, quiet?: boolean, series?: RecurringAction) => {

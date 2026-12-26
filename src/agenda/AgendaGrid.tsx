@@ -181,7 +181,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const drag = useMemo<DragControl | undefined>(() => move && ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
     drop: moving.request }), [!move, columnWidth, hourHeight, moving.request]);
   const openEvent = useCallback((item: ShownOccurrence) => actions.current.open(item.entry, item.day, occurrenceStatusKey(item)), []);
-  const addEvent = useCallback((day: string, time: string) => actions.current.add?.(day, time), []);
+  const addEvent = useCallback((day: string, time?: string) => actions.current.add?.(day, time), []);
   const updateVisible = useCallback((x: number) => {
     const next = { ...agendaDayRange(x, viewport, columnWidth), focused: agendaFocusedDay(x, viewport, columnWidth, !!centered) };
     if (lastRange.current.first === next.first && lastRange.current.end === next.end && lastRange.current.focused === next.focused) return;

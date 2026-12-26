@@ -85,6 +85,7 @@ export function Details({ opened, calendars, revision, close }: { opened: Opened
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel="Fechar" onPress={close} style={[s.iconButton, { borderRadius: 22, backgroundColor: t.alt }]}><Icon name="close" size={19} color={t.muted} /></Pressable>
     </View>
+    {calendar?.keptByPhone && <Txt muted>Esta agenda ainda é cuidada pelo celular. Mude por lá.</Txt>}
     {gone && <Txt color={t.danger}>Este compromisso foi excluído ou mudou de lugar.</Txt>}
     <ScrollView style={{ maxHeight: Math.max(160, area.height * 0.68) }} contentContainerStyle={{ gap: 4, paddingBottom: 4 }}>
       {!!repetition && <Line icon="repeat-outline" text={repetition} />}

@@ -273,8 +273,8 @@ it('sem servidor o celular continua, e o servidor que caiu no meio volta e termi
   const down = google.fail(() => { down(); process.kill(centralProcess(), 'SIGKILL'); }, item => item.by === 'servidor' && item.method === 'PATCH');
   await app.follow.sendToServer();
   await until(async () => { await app.follow.sendToServer(); return !(await app.find('Jantar')).googlePush && !(await app.waiting.readWaiting()).asked; });
-  await app.follow.sendToServer();
-  expectSame();
+  // The server reads Google again on its own, right after the answer.
+  await until(async () => { await app.follow.sendToServer(); expectSame(); return true; });
   expect(drawn(family)).toEqual(['Jantar']);
 
   // The same with something the phone waits for: asked again, the other process finishes it or finds it done, and it is not said that nothing changed.

@@ -2,8 +2,11 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Vibration, View, type ViewStyle } from 'react-native';
 import { useTheme } from '../ui';
 import type { ShownOccurrence } from './agendaView';
+import { asButton, withMouse } from '../shared/pointer';
 
 const holdToDrag = 450;
+/** How far a mouse pulls a card before it goes along: less is still a click. */
+const pullToDrag = 5;
 const dragSnapMinutes = 15;
 export type Drop = { item: ShownOccurrence; days: number; minutes: number };
 export type DragControl = { columnWidth: number; hourHeight: number; start: (stamp: number) => void; end: () => void; drop: (drop: Drop) => void;
@@ -14,7 +17,7 @@ export type DragControl = { columnWidth: number; hourHeight: number; start: (sta
 
 /**
  * A card that opens on a tap and, held for a moment, can be dragged to another time or day, as in calendar apps.
- * Before the hold completes, moving the finger scrolls the grid as usual.
+ * Before the hold completes, moving the finger scrolls the grid as usual; a mouse pulls the card at once.
  */
 export function DraggableCard({ item, label, style, open, drag, stamp, children }: {
   item: ShownOccurrence; label: string; style: ViewStyle; open: (item: ShownOccurrence) => void; drag?: DragControl; stamp: number;
@@ -46,6 +49,12 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
         open(item);
       }
     };
+    const lift = () => {
+      gesture.current.active = true;
+      Vibration.vibrate(20);
+      props.current.drag?.start(props.current.stamp);
+      setMoved({ days: 0, minutes: 0 });
+    };
     return PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       // Until the hold completes, the grid may still take the touch to scroll.
@@ -56,17 +65,12 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
         Object.assign(current, { active: false, travelled: false, days: 0, minutes: 0 });
         setPressed(true);
         if (!props.current.drag) return;
-        current.timer = setTimeout(() => {
-          if (current.travelled) return;
-          current.active = true;
-          Vibration.vibrate(20);
-          props.current.drag?.start(props.current.stamp);
-          setMoved({ days: 0, minutes: 0 });
-        }, holdToDrag);
+        if (!withMouse) current.timer = setTimeout(() => { if (!current.travelled) lift(); }, holdToDrag);
       },
       onPanResponderMove: (_, { dx, dy }) => {
         const current = gesture.current;
         const drag = props.current.drag;
+        if (withMouse && drag && !current.active && Math.hypot(dx, dy) >= pullToDrag) lift();
         if (!current.active || !drag) {
           if (Math.abs(dx) > 8 || Math.abs(dy) > 8) { current.travelled = true; clearTimeout(current.timer); setPressed(false); }
           return;
@@ -86,7 +90,7 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
     const end = item.end.toLocal().plus(moved);
     return `${moved.days ? `${start.setLocale('pt-BR').toFormat('ccc dd/MM')} · ` : ''}${start.toFormat('HH:mm')} – ${end.toFormat('HH:mm')}`;
   })();
-  return <View {...responder.panHandlers} accessible accessibilityRole="button" accessibilityLabel={label}
+  return <View {...responder.panHandlers} {...asButton(() => open(item))} accessible accessibilityRole="button" accessibilityLabel={label}
     accessibilityHint={drag ? `Toque para abrir. Segure e arraste para mudar ${drag.snap ? 'de lugar' : 'o horário ou o dia'}.` : undefined}
     accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => open(item)}
     style={[style, { opacity: (Number(style.opacity ?? 1)) * (pressed && !moved ? 0.75 : 1) }, moved && {

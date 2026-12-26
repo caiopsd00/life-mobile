@@ -9,6 +9,7 @@ import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } 
 import { cardLook, inviteResponse, washLook } from './cardColors';
 import { Stripes } from './Stripes';
 import type { ShownOccurrence } from './agendaView';
+import { pressedAt } from '../shared/pointer';
 
 const horizontalCardGap = 2;
 const verticalCardGap = 2;
@@ -36,7 +37,7 @@ export const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
 export const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
-  add?: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
+  add?: (day: string, time?: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
   drag?: DragControl; lifted: boolean;
 }) {
   const t = useTheme();
@@ -64,8 +65,9 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
     {!add ? lines : <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
       accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
       onPress={event => {
-        const slot = Math.max(0, Math.min(ticks.length - 1, Math.floor(event.nativeEvent.locationY / slotHeight)));
-        add(dayKey(day), clockFormat(ticks[slot]));
+        const at = pressedAt(event);
+        const slot = at && Math.max(0, Math.min(ticks.length - 1, Math.floor(at.y / slotHeight)));
+        add(dayKey(day), slot === undefined ? undefined : clockFormat(ticks[slot]));
       }}>{lines}</Pressable>}
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
       const title = item.entry.title || '(Sem título)';

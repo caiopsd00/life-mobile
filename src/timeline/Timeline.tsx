@@ -15,6 +15,7 @@ import { DraggableCard, type DragControl } from '../agenda/DraggableCard';
 import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
 import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from '../../core/model';
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
+import { pressedAt } from '../shared/pointer';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import { barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow, timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from './timelineView';
 
@@ -206,7 +207,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   /** A tap on a visible arrow scrolls to the start of its bar; anywhere else on the row, it opens the commitment. */
   const tapRow = (event: GestureResponderEvent, left: number, barWidth: number, openItem: () => void) => {
     const side = offscreenSide(left, barWidth, scrolled.current, viewport);
-    const x = event.nativeEvent.locationX - scrolled.current;
+    const x = (pressedAt(event)?.x ?? NaN) - scrolled.current;
     const onArrow = side === 'left' ? x <= arrowSize + 12 : side === 'right' ? x >= viewport - arrowSize - 12 : false;
     if (!onArrow) return openItem();
     scroller.current?.scrollTo({ x: barScrollTarget(left, width, viewport), animated: true });
