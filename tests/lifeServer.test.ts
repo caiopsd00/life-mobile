@@ -15,6 +15,8 @@ import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
 import { onlyInAgenda } from '../server/testAgenda';
+import { lifeView } from '../server/viewing';
+import { webPage } from '../server/webPage';
 import { testAgendas, writingTest } from '../server/writingTest';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
 import { countedTables } from '../src/lifeServer/copyFormat';
@@ -34,11 +36,14 @@ let free: number;
 let copies: ReturnType<typeof copiesStore>;
 let reading: ReturnType<typeof googleReading>;
 let writing: ReturnType<typeof writingTest>;
+let view: ReturnType<typeof lifeView>;
 
 const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
   start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
 /** Google as it is now: the events of each account, which has one agenda with its own address, and also uses it as its access. */
 let agendas: Record<string, ReturnType<typeof event>[]>;
+/** What Google answers to who already read everything. */
+let changes: ReturnType<typeof event>[];
 /** The accounts Google no longer lets in, and the requests that go wrong, by the end of their address: with 599, whoever asked dies there. */
 let expired: string[];
 let failing: Record<string, number>;
@@ -58,7 +63,7 @@ function answer(method: string, { pathname, searchParams }: URL, account: string
     return agendas[account].at(-1)!;
   }
   if (pathname.endsWith('/calendarList')) return { items: [{ id: account, summary: 'Agenda', primary: true, accessRole: 'owner', backgroundColor: '#123456', timeZone: 'America/Sao_Paulo' }] };
-  return { items: searchParams.has('syncToken') ? [] : agendas[account], nextSyncToken: 'marca' };
+  return { items: searchParams.has('syncToken') ? changes : agendas[account], nextSyncToken: 'marca' };
 }
 /** The network of the server itself, which only asks for authorizations. */
 const network: typeof fetch = async (input, init) => {
@@ -80,6 +85,7 @@ const childNetwork = `const send = fetch;
   };`;
 
 beforeEach(async () => {
+  changes = [];
   folder = mkdtempSync(join(tmpdir(), 'life-servidor-'));
   mac.ready.mockReset();
   mac.send.mockReset();
@@ -107,13 +113,19 @@ beforeEach(async () => {
   const access = googleAccess(join(folder, 'google.json'), 'https://life.teste/google/retorno', network);
   reading = googleReading(join(folder, 'leitura'), copies, access);
   writing = writingTest(join(folder, 'teste'), copies, access, { pause: 5, fetcher: written.fetch as typeof fetch });
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing,
+  view = lifeView(reading.shown);
+  const page = join(folder, 'pagina');
+  mkdirSync(join(page, 'assets'), { recursive: true });
+  writeFileSync(join(page, 'index.html'), '<title>Life</title>');
+  writeFileSync(join(page, 'assets/life-1.js'), 'life()');
+  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, view, web: webPage(page),
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  view.close();
   await copies.deliverPending();
   await Promise.all([server, google].map(item => new Promise(resolve => item.close(resolve))));
   rmSync(folder, { recursive: true, force: true });
@@ -407,6 +419,52 @@ it('starts over from each new copy, and a reading that dies halfway leaves nothi
   const all = (same: number) => ({ same, explained: 0, unexplained: 0 });
   expect(reading.state()).toMatchObject({ problem: undefined, last: { copy: second.name, agendas: all(2), events: all(4), entries: all(4), samples: [] } });
   expect(readdirSync(join(folder, 'leitura')).sort()).toEqual([second.name, 'ultima.json']);
+}, 30_000);
+
+it('shows on the computer what the last reading left, without a way to change it', async () => {
+  const ask = async (question: object) => JSON.parse((await call('POST', 'vida', JSON.stringify(question))).text);
+  expect((await call('GET', 'vida')).body.error).toContain('faça a cópia');
+  expect(await call('GET', '/')).toMatchObject({ status: 200, text: '<title>Life</title>' });
+  expect((await call('GET', '/assets/life-1.js')).text).toBe('life()');
+  expect((await call('GET', '/assets/../../google.json')).status).toBe(404);
+  expect((await call('GET', '/', undefined, { 'x-forwarded-for': '100.64.0.9' })).status).toBe(403);
+
+  releaseStore(join(folder, 'fase.json')).save(2);
+  agendas = { [mail]: [event('a', 'Um'), event('b', 'Dois')] };
+  await send(phoneCopy(await phoneDatabase()));
+  await post('/google/cliente', client);
+  await connect(mail);
+  await reading.run();
+  const shown = async () => {
+    const { entries } = await ask({ read: 'between', args: ['2030-01-01', '2030-12-31'] }) as { entries: [string, string][] };
+    const { bodies } = await ask({ bodies: entries.map(([id]) => id) }) as { bodies: [string, string, { title: string }][] };
+    return { entries, titles: bodies.map(([,, { title }]) => title).sort() };
+  };
+  const state = async () => JSON.parse((await call('GET', 'vida')).text) as { version: string; phone: { at: number; live: boolean }; google: { at: number } };
+  const before = await state();
+  expect(before).toMatchObject({ phone: { at: copies.list()[0].at, live: false }, google: { at: reading.state().last!.at } });
+  const first = await shown();
+  expect(first.titles).toEqual(['Dois', 'Um']);
+
+  // Only what changed goes again.
+  changes = [event('b', 'Outro nome', 'v2')];
+  await reading.run();
+  expect((await state()).version).not.toBe(before.version);
+  const second = await shown();
+  expect(second.titles).toEqual(['Outro nome', 'Um']);
+  expect(second.entries.filter(([, mark]) => first.entries.some(([, old]) => old === mark))).toHaveLength(1);
+
+  // A new copy that could not be read over yet leaves on the page what was there.
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const newer = phoneCopy(await phoneDatabase());
+  failing = { [`${mail}/events`]: 599 };
+  await send(newer);
+  await reading.run();
+  expect(await state()).toMatchObject({ phone: { at: copies.list()[0].at }, google: { problem: expect.stringContaining('parou no meio') } });
+  expect((await shown()).titles).toEqual(second.titles);
+
+  expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(500);
+  expect((await call('POST', 'vida', '{}', { 'x-life': '' })).status).toBe(403);
 }, 30_000);
 
 /** A daily series, and one of its days as Google keeps it apart. */

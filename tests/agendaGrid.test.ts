@@ -206,6 +206,8 @@ it('para sempre em dias inteiros e arredonda a pinça lateral para o dia mais pr
   const offset = agendaPinchOffset(column * 10, column, nextColumn, 4, column * 1.5);
   expect(Number.isInteger(Math.round(offset / nextColumn * 1e6) / 1e6)).toBe(true);
   expect(Math.floor((offset + column * 1.5) / nextColumn)).toBe(11);
+  // Stopped a fraction of a pixel before the day it shows, it keeps that day.
+  expect(agendaPinchOffset(column * 10 - 0.4, column, nextColumn, 4, 0)).toBe(nextColumn * 10);
 });
 
 it('muda o intervalo da grade com a pinça vertical e mantém a hora sob os dedos', () => {

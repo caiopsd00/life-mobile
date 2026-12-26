@@ -57,12 +57,16 @@ function useLocalClock() {
 type Zoom = { days: number; step: AgendaStep };
 type Pinch = { axis: 'x' | 'y'; span: number; days: number; step: AgendaStep; focusX: number; focusY: number };
 
-export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, move, zoom, onVisiblePeriod }: {
+export function AgendaGrid({ day, revision, cache, dayCount, width, step, centered, open, add, move, zoom, onVisiblePeriod, fill }: {
   day: string; revision: number; cache: AgendaDayCache; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
-  open: (entry: Entry, occurrence?: string, statusKey?: string) => void; add: (day: string, time?: string) => void; move: MoveEvent;
+  open: (entry: Entry, occurrence?: string, statusKey?: string) => void;
+  /** Without these two, nothing is created or dragged. */
+  add?: (day: string, time?: string) => void; move?: MoveEvent;
   /** Saves the days and the interval chosen by pinching. */
   zoom: (next: Zoom) => void;
   onVisiblePeriod: (from: string, to: string, selected: string) => void;
+  /** Late in the day it opens on its last hours, with nothing empty below them. */
+  fill?: boolean;
 }) {
   const t = useTheme();
   const now = useLocalClock();
@@ -80,7 +84,6 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
     const clock = DateTime.local();
     return day === dayKey(clock) ? Math.max(0, clock.hour - 1) : 7;
   });
-  const openingOffset = hourHeight * openingHour;
   const totalWidth = gutter + agendaCanvasDays * columnWidth;
   const initialOffset = useRef({ x: agendaStartOffset(viewport, columnWidth, !!centered), y: 0 }).current;
   const [scrollX] = useState(() => new Animated.Value(initialOffset.x));
@@ -97,12 +100,13 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const verticallyFocused = useRef(false);
   const horizontallyFocused = useRef(false);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const openingOffset = fill ? Math.max(0, Math.min(hourHeight * openingHour, height - viewportHeight)) : hourHeight * openingHour;
   const [contentHeight, setContentHeight] = useState(0);
   const [openedPile, setOpenedPile] = useState<ShownOccurrence[]>();
   // While a card is held and dragged, the grid stops scrolling and its day sits above the others.
   const [draggedDay, setDraggedDay] = useState<number>();
   const [, updateCache] = useState(0);
-  const bottomPadding = Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
+  const bottomPadding = fill ? 0 : Math.max(22, Math.ceil(viewportHeight + openingOffset - height) + 1);
   const ticks = useMemo(() => Array.from({ length: 1440 / shown.step }, (_, index) => index * shown.step), [shown.step]);
   const [loadError, setLoadError] = useState(false);
   const [retry, retryLoad] = useState(0);
@@ -173,11 +177,11 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   }, [origin, scrollX]);
   const actions = useRef({ open, add });
   actions.current = { open, add };
-  const moving = useMoveFlow(move);
-  const drag = useMemo<DragControl>(() => ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
-    drop: moving.request }), [columnWidth, hourHeight, moving.request]);
+  const moving = useMoveFlow(move ?? (async () => undefined));
+  const drag = useMemo<DragControl | undefined>(() => move && ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
+    drop: moving.request }), [!move, columnWidth, hourHeight, moving.request]);
   const openEvent = useCallback((item: ShownOccurrence) => actions.current.open(item.entry, item.day, occurrenceStatusKey(item)), []);
-  const addEvent = useCallback((day: string, time: string) => actions.current.add(day, time), []);
+  const addEvent = useCallback((day: string, time: string) => actions.current.add?.(day, time), []);
   const updateVisible = useCallback((x: number) => {
     const next = { ...agendaDayRange(x, viewport, columnWidth), focused: agendaFocusedDay(x, viewport, columnWidth, !!centered) };
     if (lastRange.current.first === next.first && lastRange.current.end === next.end && lastRange.current.focused === next.focused) return;
@@ -360,7 +364,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
             </Animated.View>
             {columns.map(({ day, index, list }) => <DayHours key={+day} stamp={+day} left={gutter + index * columnWidth}
               width={columnWidth} height={height} hourHeight={hourHeight} slotHeight={slotHeight} ticks={ticks} list={list}
-              minute={currentMinute(now, day)} openEvent={openEvent} add={addEvent} setOpenedPile={setOpenedPile} light={light}
+              minute={currentMinute(now, day)} openEvent={openEvent} add={add && addEvent} setOpenedPile={setOpenedPile} light={light}
               drag={drag} lifted={draggedDay === +day} />)}
           </View>
         </ScrollView>

@@ -22,9 +22,9 @@ function prepareBase({ folder, copy, copied }: ReadingOrder) {
   const base = join(folder, copy);
   if (existsSync(base)) return base;
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  // What is there came from earlier copies, or from a preparation that stopped halfway.
-  for (const name of readdirSync(folder)) if (name !== comparisonFile) rmSync(join(folder, name), { recursive: true });
   const preparing = join(folder, 'preparando');
+  // One that stopped halfway.
+  rmSync(preparing, { recursive: true, force: true });
   mkdirSync(preparing, { mode: 0o700 });
   copyFileSync(copied, join(preparing, copyDatabase));
   const db = new DatabaseSync(join(preparing, copyDatabase));
@@ -73,6 +73,8 @@ async function read(order: ReadingOrder) {
   const path = join(order.folder, comparisonFile);
   writeFileSync(`${path}.novo`, JSON.stringify(last, null, 1), { mode: 0o600 });
   renameSync(`${path}.novo`, path);
+  // The database of an earlier copy was what the page on the computer showed until now.
+  for (const name of readdirSync(order.folder)) if (name !== comparisonFile && name !== order.copy) rmSync(join(order.folder, name), { recursive: true });
 }
 
 process.stdout.write(await read(await json(process.stdin) as ReadingOrder) ?? '');

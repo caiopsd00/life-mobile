@@ -1,0 +1,17 @@
+import type { Entry } from '../src/model';
+import type { Overview } from '../src/storage/calendars';
+import type { DisplaySettings } from '../src/settings/displaySettings';
+import { read, readEntries } from './server';
+
+/** Takes the place of `src/storage` in the page: the same reads, asked to the server, and nothing that writes. */
+export const loadHome = () => read<{ overview: Overview; display?: DisplaySettings }>('overview');
+export const loadEntriesBetween = (earliest: string, latest: string, _revision: number, timeline = false) => readEntries('between', earliest, latest, timeline);
+export const loadTimelineCandidates = (latest: string) => readEntries('timeline', latest);
+export const loadAlarmEntries = () => readEntries('alarms');
+export const hasUnassignedEntries = (alarmsOnly: boolean) => read<boolean>('unassigned', alarmsOnly);
+export async function loadEntryContext(id: string): Promise<{ entry?: Entry; parent?: Entry }> {
+  const items = await readEntries('context', id);
+  const entry = items.find(item => item.id === id);
+  return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
+}
+export const keepAlarmEntries = () => undefined;

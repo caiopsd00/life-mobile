@@ -36,8 +36,8 @@ export const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
 export const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
-  add: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
-  drag: DragControl; lifted: boolean;
+  add?: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
+  drag?: DragControl; lifted: boolean;
 }) {
   const t = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -61,12 +61,12 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
 
   return <View style={{ position: 'absolute', top: 0, left, width, height, backgroundColor: minute !== undefined ? t.surface : t.background,
     zIndex: lifted ? 10 : 0, elevation: lifted ? 10 : 0 }}>
-    <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
+    {!add ? lines : <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
       accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
       onPress={event => {
         const slot = Math.max(0, Math.min(ticks.length - 1, Math.floor(event.nativeEvent.locationY / slotHeight)));
         add(dayKey(day), clockFormat(ticks[slot]));
-      }}>{lines}</Pressable>
+      }}>{lines}</Pressable>}
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
       const title = item.entry.title || '(Sem título)';
       const cardHeight = end - start - verticalCardGap;

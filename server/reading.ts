@@ -8,6 +8,7 @@ import { ownMessage } from '../src/shared/text.ts';
 import type { Comparison } from './compare.ts';
 import type { Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
+import type { Shown } from './viewing.ts';
 
 /** `until`: when Google ends the access to the account by itself, if it said so. */
 export type Reading = { accounts: { email: string; connected: boolean; until?: number }[]; running: boolean; problem?: string; last?: Comparison };
@@ -52,6 +53,14 @@ export function googleReading(folder: string, copies: Copies, google: GoogleAcce
   return {
     accounts,
     state: (): Reading => ({ accounts: accounts(), running: !!running, problem, last: existsSync(comparisonPath) ? JSON.parse(readFileSync(comparisonPath, 'utf8')) as Comparison : undefined }),
+    /** The database of the last reading, for the page to show. */
+    shown(): Shown | undefined {
+      if (!existsSync(comparisonPath)) return;
+      const { copy, at } = JSON.parse(readFileSync(comparisonPath, 'utf8')) as Comparison;
+      const copied = copies.list().find(({ name }) => name === copy);
+      if (!existsSync(join(folder, copy, copyDatabase)) || !copied) return;
+      return { folder: join(folder, copy), phone: { at: copied.at, live: false }, google: { at, problem } };
+    },
     run() {
       return running ??= read().catch((error: unknown) => {
         console.error(error);
