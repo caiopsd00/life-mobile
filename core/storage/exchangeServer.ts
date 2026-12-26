@@ -34,12 +34,14 @@ async function meet(line: string, keep: () => Promise<unknown>) {
   });
 }
 
+/** Whether this database is the one the phone was hearing from, with all it was told. */
+const isKnown = (seen: ExchangeRequest['seen'], own: string, last: number): seen is NonNullable<ExchangeRequest['seen']> => seen?.line === own && (seen.got ?? seen.cursor) <= last;
 /**
  * Whether one of the two does not have what the server keeps: the phone is a new one, or one of the two databases went back to an
  * older copy. A phone that took everything back says so, and is right.
  */
 const isApart = async (db: Database, { seen, sides }: ExchangeRequest) => {
-  if (seen?.line === await lineOf(db) && seen.cursor <= await lastChange(db)) return false;
+  if (isKnown(seen, await lineOf(db), await lastChange(db))) return false;
   // It counts on this server for what this database may never have had: compared, it would leave the phone too.
   if (sides.some(({ side }) => side === 'server')) return true;
   const told = new Map(sides.map(item => [item.part, item]));
@@ -134,20 +136,22 @@ const readAnswer = ({ line, seen, asked }: ExchangeRequest) => readBetweenWrites
   const other = (await heard(db, line))!;
   const sides = await listSides(db);
   const [own, last] = [await lineOf(db), await lastChange(db)];
-  const known = seen?.line === own && seen.cursor <= last;
-  const { to, changes } = known ? await changesAfter(db, seen.cursor, rowsAtOnce, last, sharedTables) : { to: last, changes: [] };
+  const known = isKnown(seen, own, last);
+  const from = known ? seen.got ?? seen.cursor : last;
+  const { to, changes } = known ? await changesAfter(db, from, rowsAtOnce, last, sharedTables) : { to: last, changes: [] };
   const rows: ExchangeAnswer['rows'] = [];
   for (const [table, key, row] of changes) {
     if (!row || await keeperOf(db, table as SharedTable, row, true) === 'server') rows.push([table as SharedTable, key, row]);
   }
   // Those it no longer asks about, it knows of.
   await db.runAsync('DELETE FROM refused WHERE id < ?', asked[0]?.id ?? other.asked + 1);
+  // What only came can still get lost with the Life closed, and be asked for again.
   if (known) await db.runAsync('DELETE FROM handed WHERE at <= ?', seen.cursor);
   const refused = new Map((await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused')).map(({ id, text }) => [id, text]));
   return {
     cursor: other.cursor, answered: asked.filter(({ id }) => id <= other.asked).map(({ id }) => ({ id, ...(refused.has(id) ? { refused: refused.get(id) } : {}) })),
     sides: sides.map(({ part, side, epoch }) => ({ part, side, epoch })), line: own, upto: to, more: to < last, rows,
-    handed: await db.getAllAsync('SELECT id, former FROM handed WHERE at > ? AND at <= ? ORDER BY rowid', known ? seen.cursor : last, to),
+    handed: await db.getAllAsync('SELECT id, former FROM handed WHERE at > ? AND at <= ? ORDER BY rowid', from, to),
     accounts: await listAccounts(db),
   };
 });

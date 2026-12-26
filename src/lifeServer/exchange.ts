@@ -62,7 +62,8 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       const now = JSON.stringify(phone);
       if (phone && now !== toldPhone) request.phone = phone;
       if (limit > 1 && JSON.stringify(request.changes).length > largest) { limit = Math.ceil(limit / 4); continue; }
-      const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
+      // With a part of the server's news here, the rest is not something to wait for.
+      const quiet = request.last && !request.seen?.got && !request.changes.length && !request.asked.length && !request.phone;
       const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
       apart = answer.apart ? answer.sides : undefined;
       if (apart) { forgetServer(); throw new Error(apartError); }

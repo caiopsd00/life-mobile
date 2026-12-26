@@ -248,3 +248,28 @@ it('a recusa só aparece no celular quando ele já voltou ao que era, mesmo com 
   expect(await refused(life.phone)).toHaveLength(1);
   expect(await titles(life.phone)).toContain('Dentista às nove');
 });
+
+it('uma novidade grande só entra inteira no celular, e o que veio dela para os despertadores não se perde com o Life fechado no meio', async () => {
+  const life = await twoSides();
+  await life.pass(['life']);
+  await add(life.server, 'Aula', { frequency: 'weekly' });
+  await life.talk();
+  const series = await entry(life.server, 'Aula');
+  const occurrence = life.server.recurring.recurringOccurrence(series, '2035-03-19')!;
+  await life.server.storage.changeRecurringEvent({ series, original: series, occurrence, scope: 'following', newId: 'nova', edited: { ...life.server.recurring.occurrenceDraft(series, occurrence), title: 'Aula nova' } });
+  const handed = life.server.ask<{ id: string; former: string }>('SELECT id, former FROM handed');
+  expect(handed).not.toEqual([]);
+  for (let number = 0; number < 420; number++) await add(life.server, `Compromisso ${number}`);
+  const before = life.phone.rows();
+  const ask = async () => life.server.server.answerExchange(await life.phone.phone.readExchange(life.cursor, 60, false));
+  const first = await ask();
+  expect(first.more).toBe(true);
+  await life.phone.phone.takeAnswer(first);
+  expect(life.phone.rows()).toEqual(before);
+  // The rest is told, and lost with the Life closed: all of it comes again.
+  expect(await ask()).toMatchObject({ more: false });
+  await life.reopen('phone');
+  await life.talk();
+  life.expectSame();
+  expect(life.phone.ask('SELECT id, former FROM handed')).toEqual(handed);
+});

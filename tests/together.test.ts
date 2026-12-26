@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -495,3 +495,33 @@ it('com o Life fechado, o que muda no computador chega ao Android, volta contado
   expect(phone.follows).toMatchObject({ address: '' });
 }, 90_000);
 const silent = createServer(() => undefined);
+
+it('com muita novidade e a conversa cortada no meio, os despertadores ficam como estavam, e o que foi adiado no computador chega depois', async () => {
+  const app = await connected();
+  const android = fakeAndroid();
+  phone.alarms = { ...android.native };
+  await app.exchange.passParts([family, me]);
+  const alarm = { ...app.model.freshEntry('acordar', null, '2035-03-05', 'alarm'), title: 'Acordar', startTime: '07:00' };
+  await run('saveEntry', [alarm]);
+  const at = Date.parse('2035-03-05T07:00:00');
+  await run('orderAlarm', ['moveAlarm', [app.model.alarmSource(alarm, app.model.eventAlarms(alarm)[0]), at, at + 600_000]]);
+  for (let number = 0; number < 420; number++) await run('saveEntry', [{ ...app.model.freshEntry(`compromisso-${number}`, null, '2035-03-07', 'event'), title: `Compromisso ${number}` }]);
+  // Each row goes by its last change: the order is in what comes first, and the alarm in what comes last.
+  await run('saveEntry', [{ ...alarm, title: 'Acordar cedo' }, alarm]);
+
+  const orders = await run('loadAlarmOrders', [true]);
+  expect(orders).toContainEqual(expect.objectContaining({ name: 'moveAlarm' }));
+  let talks = 0;
+  const cut = (request: IncomingMessage) => { if (request.url === '/api/troca' && ++talks > 1) request.destroy(); };
+  server.prependListener('request', cut);
+  expect(await renew()).toBe(true);
+  server.off('request', cut);
+  expect(talks).toBeGreaterThan(1);
+  expect(await run('loadAlarmOrders', [true])).toEqual(orders);
+  expect(await wants()).toBe(true);
+
+  expect(await renew()).toBe(true);
+  expect(android.ahead(at + 3_600_000).filter(line => line.startsWith('acordar'))).toEqual([expect.stringContaining(`${new Date(at + 600_000).toISOString()} de ${new Date(at).toISOString()}`)]);
+  expect(await run('loadAlarmOrders', [true])).toEqual([]);
+  expect(await wants()).toBe(false);
+}, 90_000);

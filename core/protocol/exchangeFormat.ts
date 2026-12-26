@@ -27,8 +27,8 @@ export type ExchangeRequest = {
   /** The rows the phone keeps that changed after `from`, up to `to`; the rest only comes with the `last` of them. */
   from: number; to: number; last: boolean; changes: [MirrorTable, MirrorKey, MirrorRow | null][];
   asked: Asked[]; sides: PartSide[];
-  /** The server's database, and up to which of its changes the phone has. */
-  seen?: { line: string; cursor: number };
+  /** The server's database, and up to which of its changes the phone has; `got`: up to which came, still out of its database until the rest does. */
+  seen?: { line: string; cursor: number; got?: number };
   phone?: MirrorPhone;
   /** How long the answer may wait for something to tell, in milliseconds. */
   wait?: number;

@@ -12,6 +12,14 @@ import { forgetServerRows, listSides, setSide, tellAgain } from './sides';
 /** How much of the requests goes at once; a request always goes whole. */
 const askedAtOnce = 3_000_000;
 
+/**
+ * What came of the server after `from`, up to `upto`, with more to come. It only enters the database whole: with a part of it, the
+ * alarms would be planned, and what the computer asked of them done, over an agenda that never was.
+ */
+type Arrived = Pick<ExchangeAnswer, 'upto' | 'rows' | 'handed'> & { line?: string; from: number };
+const arrivedNone = (seen?: { line: string; cursor: number } | null): Arrived => ({ line: seen?.line, from: seen?.cursor ?? 0, upto: seen?.cursor ?? 0, rows: [], handed: [] });
+let arrived = arrivedNone();
+
 /** What goes to the server now, after what it has. `held`: a change can still be taken back on the screen, and no request goes. */
 export const readExchange = (from: number, limit: number, held: boolean): Promise<ExchangeRequest> => readBetweenWrites(async db => {
   const batch = await nextBatch(db, from, limit);
@@ -26,7 +34,10 @@ export const readExchange = (from: number, limit: number, held: boolean): Promis
     if (asked.length) await db.runAsync('UPDATE asked SET sent = 1 WHERE id <= ?', asked.at(-1)!.id);
   }
   const seen = await db.getFirstAsync<{ line: string; cursor: number }>('SELECT line, cursor FROM other_side');
-  return { ...batch, asked, sides: (await listSides(db)).map(({ part, side, epoch }) => ({ part, side, epoch })), ...(seen ? { seen } : {}) };
+  // A request can change there what already came: with one to make, all of it comes again.
+  if (asked.length || arrived.line !== seen?.line || arrived.from !== (seen?.cursor ?? 0)) arrived = arrivedNone(seen);
+  return { ...batch, asked, sides: (await listSides(db)).map(({ part, side, epoch }) => ({ part, side, epoch })),
+    ...(seen ? { seen: { ...seen, ...(arrived.upto > seen.cursor ? { got: arrived.upto } : {}) } } : {}) };
 });
 
 /** What tells this database and up to which change of the server it has. */
@@ -47,27 +58,29 @@ export type Exchanged = {
   changed: boolean;
 };
 
-/** Takes what the server answered. What it has goes over what is here only when nothing here is still to go, or it would be lost. */
+/**
+ * Takes what the server answered. What it has goes over what is here only once all of it came, and when nothing here is still to go,
+ * or it would be lost.
+ */
 export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
   const refused = new Map(answer.answered.flatMap(({ id, refused: text }) => text ? [[id, text] as const] : []));
-  return writeReceived(async db => {
+  const taken = await writeReceived(async db => {
     for (const { id } of answer.answered) {
       if (refused.has(id)) await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) SELECT id, ?, rows FROM asked WHERE id = ?', refused.get(id)!, id);
       await db.runAsync('DELETE FROM asked WHERE id = ?', id);
     }
     if (await db.getFirstAsync('SELECT 1 FROM asked')) return { left: true, changed: false };
+    if (answer.more) return { left: false, changed: false };
     let changed = 0;
-    for (const [table, key, row] of answer.rows) {
+    for (const [table, key, row] of [...arrived.rows, ...answer.rows]) {
       // Written again as they are, the rows would only make the screens read everything again.
       if (holds(await readRow(db, table, key), row)) continue;
       await putRow(db, table, key, row);
       changed++;
     }
-    const handed = [...answer.handed];
-    if (!answer.more) {
-      for (const { rows } of await db.getAllAsync<{ rows: string }>('SELECT rows FROM refused WHERE undone = 0')) { handed.push(...handedBack(JSON.parse(rows) as AskedRow[])); changed++; }
-      await db.runAsync('UPDATE refused SET undone = 1');
-    }
+    const handed = [...arrived.handed, ...answer.handed];
+    for (const { rows } of await db.getAllAsync<{ rows: string }>('SELECT rows FROM refused WHERE undone = 0')) { handed.push(...handedBack(JSON.parse(rows) as AskedRow[])); changed++; }
+    await db.runAsync('UPDATE refused SET undone = 1');
     for (const { id, former } of handed) await db.runAsync('INSERT INTO handed VALUES (0, ?, ?)', id, former);
     await db.runAsync('DELETE FROM other_side');
     await db.runAsync('INSERT INTO other_side VALUES (?, ?, 0, 1, ?)', answer.line, answer.upto, JSON.stringify(answer.accounts ?? []));
@@ -75,6 +88,8 @@ export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
   }, async (db, { left }) => {
     if (!left && !answer.more) await takeSides(db, answer.sides);
   });
+  if (!taken.left) arrived = answer.more ? { ...arrived, upto: answer.upto, rows: [...arrived.rows, ...answer.rows], handed: [...arrived.handed, ...answer.handed] } : arrivedNone();
+  return taken;
 }
 
 /** Learns who keeps each part, with everything the server had of it already here. */
@@ -108,6 +123,7 @@ export const passToServer = (parts: string[], delivered: number) => writeTransac
  * from here: gives how many of the others had something.
  */
 export const takeBack = (told: PartSide[] = []) => writeReceived(async db => {
+  arrived = arrivedNone();
   const own = new Set((await db.getAllAsync<{ id: string }>(`SELECT json_extract(r.value, '$[1][0]') AS id FROM asked, json_each(asked.rows) r WHERE json_extract(r.value, '$[0]') IN ('entries', 'google_outbox')`)).map(({ id }) => id));
   const others = (await waitingRecords(db, 'server')).filter(id => !own.has(id));
   await forgetGoogleQueue(db, others);
