@@ -30,7 +30,7 @@ const partOf: Record<SharedTable, (row: string) => string> = {
   google_events: bySource, google_creations: bySource, decoration_removals: bySource,
   google_outbox: row => `coalesce((SELECT ${entryPart('calendar_id')} FROM (SELECT calendar_id FROM entries WHERE id = json_extract(${row}, '$.entry_id')
     UNION ALL SELECT json_extract(before, '$.calendar_id') FROM touched WHERE tbl = 'entries' AND before IS NOT NULL AND key = json_array(json_extract(${row}, '$.entry_id')) LIMIT 1)), '${restPart}')`,
-  assistant_messages: ofLife, assistant_memory: ofLife, assistant_costs: ofLife, review_progress: ofLife,
+  assistant_messages: ofLife, assistant_memory: ofLife, assistant_costs: ofLife, review_progress: ofLife, life_settings: ofLife,
 };
 
 /** Notes each row a change touches as it was before it, with every column the tables have now. */

@@ -3,12 +3,13 @@ import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import { DateTime } from 'luxon';
 import { creationEdits, type GoogleCreateBody, isLifeCreation } from '../googleCalendar/create';
 import type { PeopleSource } from '../googleCalendar/people';
-import { type Calendar, type Entry, nextOccurrence, type RecurrencePoint, type SavedDefaults } from '../model';
+import { type Calendar, type Entry, nextOccurrence, type RecurrencePoint } from '../model';
 import { calendarDefaults, creationDefaults } from '../settings/creationDefaults';
 import { takeOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
 import { database, runWrite, writeTransaction } from './connection';
 import { noteDecorationRemovals } from './decorationRemovals';
+import { savedDefaults } from './displaySettings';
 import { deleteEntryRow } from './entryRows';
 import { adoptGoogleEntry, confirmCreation } from './googleCreations';
 import { deleteGoogleEvent } from './googleEventRows';
@@ -137,9 +138,7 @@ export async function saveGoogleSource(source: GoogleSource, calendar: Calendar,
       await transaction.runAsync('INSERT INTO calendars VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body', linked.id, JSON.stringify(linked));
     }
     if (!snapshot) return;
-    const general = followed ? await transaction.getFirstAsync<{ defaults: string | null }>(
-      "SELECT json_extract(body, '$.defaults') AS defaults FROM display_settings WHERE id = 1") : null;
-    const defaults = followed ? calendarDefaults(creationDefaults(general?.defaults ? JSON.parse(general.defaults) as SavedDefaults : undefined),
+    const defaults = followed ? calendarDefaults(creationDefaults(await savedDefaults(transaction)),
       // The saved agenda does not carry its accounts, which tell the user's own agendas from those of contacts.
       { ...local, googleSource: source.id, googlePrimaryAccount: source.primaryEmail ?? undefined, googleReadAccount: source.email }) : undefined;
     const projected = new Set(snapshot.entries.map(entry => entry.id));

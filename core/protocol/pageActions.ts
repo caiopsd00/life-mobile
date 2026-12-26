@@ -7,7 +7,7 @@ export const storageActions = [
   'loadSeries', 'findOccurrence', 'loadAlarmGroupNames', 'loadGuestSuggestions', 'daysStartingOver', 'listGoogleAccounts', 'listGoogleSources',
   'saveEntry', 'applyEdits', 'undoEntries', 'deleteEntry', 'changeRecurringEvent', 'trackRecurringChange', 'undoChanges',
   'queueGoogleCreation', 'queueGoogleSeries', 'loadDecorationRemovals', 'forgetDecorationRemoval', 'restoreDecorationRemoval',
-  'loadReviewProgress', 'saveReviewProgress',
+  'loadReviewProgress', 'saveReviewProgress', 'saveDefaults',
 ] as const;
 export const googleActions = [
   'sendQueuedGoogleCreation', 'syncGoogleCalendars', 'requireAgendaRead', 'undoSeriesChange', 'stopGoogleCreation', 'removeGoogleEvent', 'moveGoogleEventToAgenda',

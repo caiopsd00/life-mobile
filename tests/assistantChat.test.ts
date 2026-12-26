@@ -146,7 +146,7 @@ it('consulta a agenda, devolve o resultado ao modelo e só então propõe a edi�
   expect(tools.read).toHaveBeenCalledWith('search', { text: 'dentista' });
   expect(respond.mock.calls[1][0].messages.at(-1)).toMatchObject({ tool_call_id: 'busca', content: expect.stringContaining('Dentista') });
   expect(respond).toHaveBeenCalledTimes(2);
-  expect(result.batch?.items[0]).toMatchObject({ operation: 'edit', targetId: 'dentista', targetRevision: 7,
+  expect(result.batch?.items[0]).toMatchObject({ operation: 'edit', targetId: 'dentista',
     entry: { startTime: '16:00', endTime: '17:00' }, changes: ['Hora inicial: 15:00 → 16:00', 'Hora final: 16:00 → 17:00'] });
 });
 

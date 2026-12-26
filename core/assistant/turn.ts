@@ -1,4 +1,4 @@
-import { updateChatReply } from '../storage';
+import { keepAnswering, updateChatReply } from '../storage';
 import { errorMessage } from '../shared/text';
 import { requestChat } from './request';
 import { type AssistantMessage, type ChatMessage, type ChatScope, joinCosts, photoCount } from './history';
@@ -8,6 +8,8 @@ import { AnswerError } from './stream';
 const silentLimit = 180_000;
 /** Each photo adds a few seconds before the first sign of life, while they upload. */
 const photoUpload = 6_000;
+/** While it is being written, the other device hears of it this often. */
+const heardEvery = 60_000;
 
 type Reply = ChatMessage & AssistantMessage;
 
@@ -26,6 +28,13 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
   let silence: ReturnType<typeof setTimeout> | undefined;
   let gaveUp = false;
   const listen = (ms = silentLimit) => { clearTimeout(silence); silence = setTimeout(() => { gaveUp = !job.signal.aborted; job.abort(); }, ms); };
+  let heard = Date.now();
+  const alive = () => {
+    listen();
+    if (Date.now() - heard < heardEvery) return;
+    heard = Date.now();
+    void keepAnswering(scope, reply.id).catch(() => undefined);
+  };
   /** Back to the last saved step: what had arrived after it will come again. */
   const drop = (stage: string) => { clearFrame(); text = ''; show.reply(reply); show.stage(stage); };
   /** Asked again, the answer keeps what the tries before it cost. */
@@ -55,7 +64,7 @@ export async function answerTurn(scope: ChatScope, { sent, pending }: { sent: Ch
         frame = undefined;
         show.reply({ ...reply, text, reasoning: [reply.reasoning, reasoning].filter(Boolean).join('\n\n') });
       });
-    }, save, () => listen());
+    }, save, alive);
     clearFrame();
     // An answer that got to the end stays, even if the user stopped it at the last moment: it was paid in full.
     await save(result);

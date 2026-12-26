@@ -235,6 +235,14 @@ const migrations: Migration[] = [
       await db.execAsync(`DROP TRIGGER IF EXISTS mirror_${table}_moved;
         CREATE TRIGGER mirror_${table}_moved AFTER UPDATE OF ${columns.join(', ')} ON ${table} WHEN ${key('OLD.')} <> ${key('NEW.')} BEGIN ${note('OLD.')} ${note('NEW.')} END;`);
     }
+    // What new commitments start with is chosen for the Life, and not for the screens of one device, as the rest that is saved with it.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS life_settings (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);
+      ${['INSERT', 'DELETE', 'UPDATE'].map(kind => `DROP TRIGGER IF EXISTS mirror_life_settings_${kind.toLowerCase()};
+        CREATE TRIGGER mirror_life_settings_${kind.toLowerCase()} AFTER ${kind} ON life_settings BEGIN
+          DELETE FROM mirror_changes WHERE tbl = 'life_settings' AND key = json_array(${kind === 'DELETE' ? 'OLD' : 'NEW'}.id);
+          INSERT INTO mirror_changes (tbl, key) VALUES ('life_settings', json_array(${kind === 'DELETE' ? 'OLD' : 'NEW'}.id)); END;`).join('\n')}
+      INSERT OR IGNORE INTO life_settings SELECT 'defaults', json_extract(body, '$.defaults') FROM display_settings WHERE json_type(body, '$.defaults') = 'object';
+      UPDATE display_settings SET body = json_remove(body, '$.defaults') WHERE json_type(body, '$.defaults') IS NOT NULL;`);
     await noteTouched(db);
   },
 ];

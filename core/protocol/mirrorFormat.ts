@@ -10,7 +10,7 @@ export const mirrored = {
   calendars: ['id'], entries: ['id'], google_accounts: ['email'], google_sources: ['id'], google_events: ['source_id', 'event_id'],
   google_creations: ['source_id', 'remote_id'], google_outbox: ['entry_id'], display_settings: ['id'],
   assistant_messages: ['id'], assistant_memory: ['profile', 'account'], assistant_costs: ['profile', 'account', 'message_id'],
-  decoration_removals: ['code'], review_progress: ['screen'],
+  decoration_removals: ['code'], review_progress: ['screen'], life_settings: ['id'],
 } as const;
 export type MirrorTable = keyof typeof mirrored;
 export const mirrorTables = Object.keys(mirrored) as MirrorTable[];

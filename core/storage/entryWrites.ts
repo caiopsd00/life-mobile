@@ -29,7 +29,11 @@ export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
       return false;
     });
   }
-  return writeTransaction(db => writeEntry(db, e));
+  return writeTransaction(async db => {
+    // The same here: it may have been changed on the computer, or on the phone, while it was open.
+    const current = original?.id === e.id ? await readEntry(db, e.id) : undefined;
+    return writeEntry(db, current ? keepUntouched(current, original!, e) : e);
+  });
 }
 
 /** What a change did to a record: without `after`, it was deleted. */

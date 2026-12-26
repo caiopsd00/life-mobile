@@ -368,7 +368,7 @@ function Workspace({ account, accountChanged, leave }: {
     void db.changeDisplaySettings(change).catch(() => undefined);
   };
   const applySettings = async (next: DisplaySettings) => {
-    await db.saveDisplaySettings(next);
+    await db.saveDisplaySettings(next, display);
     // The plan in Android carries the default alarm.
     if (!samePlannedAlarm(creationDefaults(next.defaults).alarm, defaults.alarm)) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.

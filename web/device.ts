@@ -6,6 +6,7 @@ const onlyOnPhone = async () => { throw new Error('Por enquanto, só pelo celula
 
 /** What the page gives the Life's rules. The database and Google are the server's: the page only asks it. */
 runOn({
+  place: 'computer',
   newId: () => crypto.randomUUID(),
   fetch: (url, init) => fetch(url, init),
   choices: {

@@ -1,5 +1,6 @@
 import type { Database } from './database';
 import type { CostRecord } from '../assistant/costs';
+import { device } from '../device';
 import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, type Message, type UserMessage } from '../assistant/history';
 import { database, readBetweenWrites, runWrite, writeTransaction } from './connection';
 
@@ -27,17 +28,24 @@ export async function readChatPage(scope: ChatScope, before?: number) {
   return { messages: rows.slice(0, 30).map(chatMessage), hasMore: rows.length > 30 };
 }
 
+/** An answer goes on without a word for as long as a silent model is waited for, and a little more. */
+const answeringFor = 5 * 60_000;
+const answeringHere = () => ({ place: device.place, until: Date.now() + answeringFor });
+
 /** The message sent leaves the draft in the same step, so the app closing meanwhile neither loses it nor brings it twice. */
 export async function startChatTurn(scope: ChatScope, user: UserMessage) {
   return writeTransaction(async db => {
+    // Named here and not by the table: the phone and the computer can each write one before knowing of the other's.
+    const last = await db.getFirstAsync<{ id: number }>('SELECT coalesce(max(id), 0) AS id FROM assistant_messages');
+    let id = Math.max(Date.now() * 1000 + Math.floor(Math.random() * 1000), last!.id + 1);
     const insert = async <M extends Message>(message: M): Promise<M & { id: number; at: number }> => {
-      const at = Date.now();
-      const result = await db.runAsync('INSERT INTO assistant_messages (profile, account, at, body) VALUES (?, ?, ?, ?)',
-        scope.profile, scope.account, at, JSON.stringify(message));
-      return { ...message, id: result.lastInsertRowId, at };
+      const named = { ...message, id: id++, at: Date.now() };
+      await db.runAsync('INSERT INTO assistant_messages (id, profile, account, at, body) VALUES (?, ?, ?, ?, ?)',
+        named.id, scope.profile, scope.account, named.at, JSON.stringify(message));
+      return named;
     };
     const sent = await insert(user);
-    const pending = await insert<AssistantMessage>({ role: 'assistant', text: '', status: 'pending' });
+    const pending = await insert<AssistantMessage>({ role: 'assistant', text: '', status: 'pending', answering: answeringHere() });
     await db.runAsync(`UPDATE assistant_drafts SET message = NULL WHERE ${chatWhere}`, scope.profile, scope.account);
     return { sent, pending };
   });
@@ -49,15 +57,20 @@ export async function restartChatTurn(scope: ChatScope, replyId: number) {
     const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} ORDER BY id DESC LIMIT 2`, scope.profile, scope.account);
     const [reply, sent] = rows.map(chatMessage);
     if (reply?.id !== replyId || reply.role !== 'assistant' || !canAskAgain(reply) || sent?.role !== 'user') throw new Error('Esta mensagem já foi respondida.');
-    const body: AssistantMessage = { role: 'assistant', text: '', status: 'pending', ...(reply.cost ? { cost: reply.cost } : {}) };
+    const body: AssistantMessage = { role: 'assistant', text: '', status: 'pending', answering: answeringHere(), ...(reply.cost ? { cost: reply.cost } : {}) };
     const at = Date.now();
     await db.runAsync('UPDATE assistant_messages SET at = ?, body = ? WHERE id = ?', at, JSON.stringify(body), replyId);
     return { sent, pending: { ...body, id: replyId, at } };
   });
 }
 
+/** The answer goes on, though it has nothing new to save. */
+export const keepAnswering = (scope: ChatScope, id: number) => runWrite(`UPDATE assistant_messages SET body = json_set(body, '$.answering', json(?))
+  WHERE ${chatWhere} AND id = ? AND json_extract(body, '$.status') = 'pending'`, JSON.stringify(answeringHere()), scope.profile, scope.account, id);
+
 export async function updateChatReply(scope: ChatScope, message: AssistantMessage & { id: number; at?: number }) {
-  const { id, at: _at, ...body } = message;
+  const { id, at: _at, ...reply } = message;
+  const body: AssistantMessage = { ...reply, answering: reply.status === 'pending' ? answeringHere() : undefined };
   await writeTransaction(async db => {
     await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?
       AND coalesce(json_extract(body, '$.action.state'), 'pending') = 'pending'

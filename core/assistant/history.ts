@@ -1,3 +1,4 @@
+import { device, type Device } from '../device';
 import { withoutOrganizer } from '../googleCalendar/rights';
 import { onClock, type Entry } from '../model';
 import type { AssistantAction, DraftReview } from './actions';
@@ -73,6 +74,8 @@ export type AssistantMessage = {
   /** What the provider or Android said about the error, in its own words. */
   errorDetail?: string;
   cost?: MessageCost;
+  /** While it is pending: who writes it, and until when it is taken as going on without another word from there. */
+  answering?: { place: Device['place']; until: number };
 };
 export function pendingAssistantAction(message: AssistantMessage): AssistantAction | undefined {
   if (message.action) return message.action.state === 'pending' ? message.action : undefined;
@@ -82,8 +85,11 @@ export function pendingAssistantAction(message: AssistantMessage): AssistantActi
 
 export type Message = UserMessage | AssistantMessage;
 export type ChatMessage = Message & { id: number; at: number };
+/** The answer is being written in the other device right now. In this one, whoever writes it knows. */
+export const answeredElsewhere = (message: Message) => message.role === 'assistant' && message.status === 'pending'
+  && !!message.answering && message.answering.place !== device.place && message.answering.until > Date.now();
 /** An answer that failed or was interrupted can be asked again, unless something it proposed was already decided. */
-export const canAskAgain = (message: Message) => message.role === 'assistant' && message.status !== 'complete'
+export const canAskAgain = (message: Message) => message.role === 'assistant' && message.status !== 'complete' && !answeredElsewhere(message)
   && (message.action?.state ?? message.batch?.state ?? 'pending') === 'pending';
 /** What the user chose in a card and did not decide yet: the items unmarked in a batch, or a proposal changed in the editor. */
 export type CardDraft = { unmarked?: number[]; review?: DraftReview };

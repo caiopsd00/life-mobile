@@ -12,6 +12,7 @@ import { openDatabase } from './database';
 /** What the phone gives the Life's rules. `index.ts` brings it first: Android also wakes the app with no screen, to renew the alarms. */
 const kept = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 runOn({
+  place: 'phone',
   newId: randomUUID,
   fetch,
   choices: {

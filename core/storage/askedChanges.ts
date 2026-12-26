@@ -112,6 +112,9 @@ async function join(db: Database, steps: Step[]) {
       case 'assistant_memory':
         if (after && (!current && before || current && Number(current.through_id) > Number(after.through_id))) step.after = current;
         break;
+      case 'life_settings':
+        if (current && after) step.after = withBody(after, joinValues(bodyOf(current), before ? bodyOf(before) : {}, bodyOf(after)));
+        break;
       // The last one is right.
       case 'assistant_costs': case 'review_progress': case 'decoration_removals':
     }
@@ -120,7 +123,7 @@ async function join(db: Database, steps: Step[]) {
 }
 
 const order: SharedTable[] = ['calendars', 'google_sources', 'google_events', 'entries', 'google_creations', 'google_outbox', 'decoration_removals',
-  'assistant_messages', 'assistant_memory', 'assistant_costs', 'review_progress'];
+  'assistant_messages', 'assistant_memory', 'assistant_costs', 'review_progress', 'life_settings'];
 
 /** Makes a change of the phone, whole, or throws why it cannot be made. */
 export async function makeAsked(db: Database, rows: AskedRow[]) {

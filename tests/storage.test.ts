@@ -106,12 +106,17 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   await storage.saveCalendar(calendar);
   const entry = freshEntry('original', calendar.id, '2027-01-01');
   await storage.saveEntry(entry);
+  const defaults = (await import('../core/settings/creationDefaults')).creationDefaults({ alarm: { snooze: 7 } });
+  await storage.saveDisplaySettings({ ...(await import('../core/settings/displaySettings')).defaultDisplaySettings, defaults });
   const writer = opened.connections[0];
   writer.exec(beforeSides + 'PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
   storage = await reopen();
   const { entries } = await snapshotForTest(storage);
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({ id: 'original', calendarId: null, startDay: '2027-01-01' });
+  // What new commitments start with was kept along with the screens.
+  expect((await storage.loadDisplaySettings())!.defaults).toEqual(defaults);
+  expect(opened.connections[1].prepare('SELECT count(*) AS total FROM life_settings').get()).toEqual({ total: 1 });
   expect(opened.connections[1].prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 

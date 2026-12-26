@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { type Side, twoSides } from './support/twoSides';
+
+afterEach(() => vi.restoreAllMocks());
 
 const day = '2035-03-05';
 const titles = async (side: Side) => {
@@ -64,6 +66,14 @@ it('junta o que cada lado mudou no mesmo compromisso e recusa, com aviso, só o 
   expect(await entry(life.phone, 'Reunião')).toMatchObject({ location: 'Sala 2', description: 'Levar o contrato' });
   expect(await entry(life.phone, 'Remédio')).toMatchObject({ occurrenceStatuses: { '2035-03-06': 'done', '2035-03-07': 'done' }, completed: ['2035-03-07', '2035-03-06'] });
   expect(await refused(life.phone)).toEqual([]);
+  // Open on the phone while the computer changed it: only what was changed here goes over it.
+  const open = await entry(life.phone, 'Reunião');
+  await change(life.server, 'Reunião', { location: 'Sala 1' });
+  await life.talk();
+  await life.phone.storage.saveEntry({ ...open, color: '#00ff00' }, open);
+  await life.talk();
+  life.expectSame();
+  expect(await entry(life.server, 'Reunião')).toMatchObject({ location: 'Sala 1', color: '#00ff00' });
 
   // Both changed the time: the phone's does not go in, and it is told. What it changed after that in something else does.
   await change(life.server, 'Reunião', { startTime: '15:00', endTime: '16:00' });
@@ -110,4 +120,46 @@ it('não perde nem repete nada com mensagens perdidas e com os dois lados fechan
   life.expectSame();
   expect(await entry(life.phone, 'Dois no computador')).toMatchObject({ location: 'Aqui' });
   expect(await refused(life.phone)).toEqual([expect.stringContaining('também mudou')]);
+});
+
+it('os Padrões e a conversa com o Assistente são dos dois; como as telas aparecem é de cada um', async () => {
+  const { creationDefaults } = await import('../core/settings/creationDefaults');
+  const { defaultDisplaySettings } = await import('../core/settings/displaySettings');
+  const life = await twoSides();
+  const snooze = (minutes: number) => creationDefaults({ alarm: { snooze: minutes } });
+  const list = { ...defaultDisplaySettings, agenda: { ...defaultDisplaySettings.agenda, view: 'list' as const }, defaults: snooze(7) };
+  await life.phone.storage.saveDisplaySettings(list);
+  await life.pass(['life']);
+  await life.server.storage.saveDefaults(snooze(12));
+  await life.talk();
+  expect(await life.phone.storage.loadDisplaySettings()).toMatchObject({ agenda: { view: 'list' }, defaults: { alarm: { snooze: 12 } } });
+  // A screen of the phone still open on what they were does not take them back.
+  await life.phone.storage.saveDisplaySettings({ ...list, agenda: defaultDisplaySettings.agenda }, list);
+  await life.talk();
+  expect(await life.server.storage.loadDisplaySettings()).toMatchObject({ agenda: { view: defaultDisplaySettings.agenda.view }, defaults: { alarm: { snooze: 12 } } });
+
+  const scope = { profile: 'eu', account: 'conta' };
+  const say = (side: Side, text: string) => side.storage.startChatTurn(scope, { role: 'user', text, attachments: [] });
+  const there = await say(life.server, 'Do computador');
+  const here = await say(life.phone, 'Do celular');
+  await life.talk();
+  life.expectSame();
+  const page = async (side: Side) => (await side.storage.readChatPage(scope)).messages;
+  expect((await page(life.phone)).map(({ id }) => id)).toEqual([here.pending.id, here.sent.id, there.pending.id, there.sent.id]);
+  // An answer is only taken as interrupted where it was being written, or when nothing more is heard of it.
+  const { canAskAgain } = await import('../core/assistant/history');
+  const { device } = await import('../core/device');
+  const interrupted = async (place: typeof device.place) => { device.place = place; return (await page(life.phone)).filter(canAskAgain).map(({ id }) => id); };
+  expect(await interrupted('phone')).toEqual([here.pending.id]);
+  expect(await interrupted('computer')).toEqual([there.pending.id]);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000);
+  expect(await interrupted('phone')).toEqual([here.pending.id, there.pending.id]);
+  await life.server.storage.keepAnswering(scope, there.pending.id);
+  await life.server.storage.updateChatReply(scope, { ...there.pending, status: 'complete', text: 'Pronto' });
+  await life.server.storage.keepAnswering(scope, there.pending.id);
+  await life.talk();
+  life.expectSame();
+  const answer = (await page(life.phone)).find(({ id }) => id === there.pending.id);
+  expect(answer).toMatchObject({ status: 'complete', text: 'Pronto' });
+  expect(answer).not.toHaveProperty('answering');
 });

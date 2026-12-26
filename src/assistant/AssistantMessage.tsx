@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { memo, useEffect, useState } from 'react';
 import { Animated, Easing, Image, Pressable, Text, View } from 'react-native';
+import { device } from '../../core/device';
 import type { Calendar, Entry } from '../../core/model';
 import { Button, Card, ErrorLabel, Icon, ModalCard, Txt, s, useTheme } from '../ui';
 import { AssistantActionCard } from './AssistantActionCard';
@@ -8,7 +9,7 @@ import { AssistantBatchCard } from './AssistantBatchCard';
 import type { Approval } from '../../core/assistant/actions';
 import { attachmentUri } from './attachments';
 import {
-  explainToolFailure, pendingAssistantAction, type Attachment, type CardDraft, type ChatMessage, type MessageCost, type Proposal, type ToolTrace,
+  answeredElsewhere, explainToolFailure, pendingAssistantAction, type Attachment, type CardDraft, type ChatMessage, type MessageCost, type Proposal, type ToolTrace,
 } from '../../core/assistant/history';
 import { undoReach } from '../../core/assistant/undo';
 import { effortLabel, shortModel, type Effort } from '../../core/assistant/models';
@@ -31,9 +32,10 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
   const fromUser = message.role === 'user';
   const author = fromUser ? message.dictated ? 'Você · Ditado' : 'Você' : 'Assistente';
   const openTime = () => setShowTime(true);
-  const interrupted = !fromUser && message.status === 'pending' && !working;
+  const elsewhere = answeredElsewhere(message) ? `Respondendo no ${device.place === 'phone' ? 'computador' : 'celular'}…` : undefined;
+  const interrupted = !fromUser && message.status === 'pending' && !working && !elsewhere;
   const details = !fromUser && !!(message.reasoning || message.traces?.length || message.cost || message.errorDetail || message.text && (message.error || interrupted));
-  const info = fromUser ? undefined : working ?? (!message.text
+  const info = fromUser ? undefined : working ?? elsewhere ?? (!message.text
     ? message.error ?? (interrupted ? 'Resposta interrompida.' : undefined)
     : undefined);
   const reach = fromUser ? { back: 0, text: undefined } : undoReach(message);
@@ -46,7 +48,7 @@ export const ChatBubble = memo(function ChatBubble({ message, working, disabled,
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === 'longpress') openTime(); }}>
       {!!message.text && (fromUser ? <Text selectable style={{ color: t.text, fontSize: 15, lineHeight: 21 }}>{message.text}</Text> : <AssistantText text={message.text} />)}
       {!!info && <View style={[s.row, { marginTop: message.text ? 6 : 0, gap: 8 }]}>
-        {working && <Typing />}
+        {(working ?? elsewhere) && <Typing />}
         <Txt muted size={13}>{info}</Txt>
       </View>}
     </Pressable>}

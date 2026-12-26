@@ -14,6 +14,7 @@ const refuse = async () => { throw new Error('Aqui o servidor só lê o Google A
  * database brings it to this version. Without `accounts` they do not reach Google; without `write` they only read it.
  */
 export const runHere = (folder: string, accounts?: { read: Authorize; write?: Authorize; forget?: (token: string) => Promise<void> }) => runOn({
+  place: 'computer',
   newId: randomUUID,
   fetch,
   // The phone keeps its choices to itself, such as the panel's address: the server has none of them.

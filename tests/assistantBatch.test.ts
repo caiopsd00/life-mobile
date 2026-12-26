@@ -163,7 +163,7 @@ describe('propostas em lote', () => {
     const before = alarm('acordar', 'Acordar', '06:30', [1, 2, 3, 4, 5]);
     const [item] = prepareBatch('update_alarms', { items: [{ id: 'acordar', startTime: '06:00', rampSeconds: 60, pauseFrom: '2027-03-10', pauseUntil: '2027-03-12' }] },
       context({ acordar: before }));
-    expect(item).toMatchObject({ operation: 'edit', targetRevision: 3, entry: { title: 'Acordar', startTime: '06:00', rampSeconds: 60,
+    expect(item).toMatchObject({ operation: 'edit', entry: { title: 'Acordar', startTime: '06:00', rampSeconds: 60,
       alarmPause: { startDay: '2027-03-10', endDay: '2027-03-12' } } });
     expect(item.changes).toEqual(expect.arrayContaining(['Hora inicial: 06:30 → 06:00', 'Aumento gradual: Desligado → 1 min', 'Pausa: Sem pausa → Pausa de 10/03/2027 a 12/03/2027 · 3 dias']));
     expect(item.changes).toHaveLength(3);

@@ -50,8 +50,8 @@ export type BatchItem = {
   operation: 'create' | 'edit' | 'delete'; kind: 'event' | 'alarm';
   /** The record as it will be saved (create and edit). */
   entry?: Entry;
-  /** The record as it is now (edit and delete), with the revision the approval is checked against. */
-  before?: Entry; targetId?: string; targetRevision?: number;
+  /** The record as it was read (edit and delete): the approval is only for it as it is here. */
+  before?: Entry; targetId?: string;
   calendarName?: string; google?: boolean; series?: boolean;
   /** Human-readable differences for an edit. */
   changes?: string[];
@@ -163,11 +163,13 @@ function target(record: BatchRecord | undefined, kind: 'event' | 'alarm' | undef
 /** The standalone alarms an edit takes into the commitment. */
 const takenAlarms = (fields: Record<string, unknown>) => (fields.alarms as EventAlarmInput[] | null | undefined)?.flatMap(alarm => alarm.copyFrom ?? []);
 
+/** A commitment as a proposal shows it: a part of a divided series is seen from where it begins, as the approval takes it. One of Google keeps the dates Google knows. */
+export const asProposed = (entry: Entry) => entry.googleSource || entry.googlePending ? entry : occurrenceDraft(entry, partStart(entry));
+
 function updateEvent(fields: Record<string, unknown>, context: BatchContext): BatchItem {
   const record = target(context.records.get(String(fields.id)), 'event', String(fields.id));
   const google = !!record.entry.googleSource || !!record.entry.googlePending;
-  // A part of a divided series is seen from where it begins, as the approval takes it. One of Google keeps the dates Google knows.
-  const before = google ? record.entry : occurrenceDraft(record.entry, partStart(record.entry));
+  const before = asProposed(record.entry);
   const calendar = context.calendars.find(item => item.id === before.calendarId);
   const { id: _id, calendar: hint, alarms, ...rest } = fields;
   const writable = !!before.googlePending || !!before.googleSource && sendsToGoogle(calendar);
@@ -204,7 +206,7 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
   const changes = describeChanges(before, after, context);
   // Nothing to wait for here: an alarm this commitment would take is already in it.
   if (!changes.length) return { operation: 'edit', kind: 'event', before, targetId: before.id, problem: 'Nada mudaria neste compromisso.' };
-  return { operation: 'edit', kind: 'event', before, entry: after, targetId: before.id, targetRevision: record.revision,
+  return { operation: 'edit', kind: 'event', before, entry: after, targetId: before.id,
     calendarName: context.calendars.find(item => item.id === after.calendarId)?.name, series: repeats(before), changes,
     takes: takenAlarms(fields),
     ...(editReachesGoogle(before, after, sendsToGoogle(calendar)) ? { google: true } : {}) };
@@ -224,7 +226,7 @@ function updateAlarm(fields: Record<string, unknown>, context: BatchContext): Ba
   after = validateActionEntry(after);
   const changes = describeChanges(before, after, context);
   if (!changes.length) throw new Error('Nada mudaria neste despertador.');
-  return { operation: 'edit', kind: 'alarm', before, entry: after, targetId: before.id, targetRevision: record.revision,
+  return { operation: 'edit', kind: 'alarm', before, entry: after, targetId: before.id,
     series: before.frequency !== 'none', changes };
 }
 
@@ -236,7 +238,7 @@ function deleteRecord(itemId: string, context: BatchContext): BatchItem {
     throw new Error(repeats(before) ? 'Numa série do Google, o Assistente exclui um dia de cada vez. Diga o dia, ou exclua a série pela Agenda.'
       : 'Exclua este evento na Agenda do Life ou no Google Agenda.');
   }
-  return { operation: 'delete', kind, before, targetId: before.id, targetRevision: record.revision,
+  return { operation: 'delete', kind, before, targetId: before.id,
     calendarName: context.calendars.find(item => item.id === before.calendarId)?.name, series: repeats(before) };
 }
 

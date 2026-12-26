@@ -22,7 +22,7 @@ export async function openSide(folder?: string, name = '', server?: LifeServer) 
   if (!folder) folders.push(folder = mkdtempSync(join(tmpdir(), 'life-lado-')));
   (await import('../../server/device')).runHere(folder);
   const authorize = async (email: string) => ({ email, accessToken: `teste:${email}:${name}` });
-  Object.assign((await import('../../core/device')).device, { server, google: name ? { authorize, authorizeCreate: authorize, forgetToken: async () => undefined } as Partial<GoogleAccounts> : null });
+  Object.assign((await import('../../core/device')).device, { place: server ? 'phone' : 'computer', server, google: name ? { authorize, authorizeCreate: authorize, forgetToken: async () => undefined } as Partial<GoogleAccounts> : null });
   const parts = {
     storage: await import('../../core/storage'), phone: await import('../../core/storage/exchangePhone'), server: await import('../../core/storage/exchangeServer'),
     model: await import('../../core/model'), recurring: await import('../../core/model/recurringEvents'), taken: await import('../../core/shared/takenOver'),

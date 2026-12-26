@@ -11,7 +11,7 @@ export {
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
-export { loadDisplaySettings, changeDisplaySettings, saveDisplaySettings } from './displaySettings';
+export { loadDisplaySettings, changeDisplaySettings, saveDefaults, saveDisplaySettings } from './displaySettings';
 export { loadReviewProgress, saveReviewProgress } from './reviewProgress';
 export { markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
 export { saveEntry, changeEntries, applyEdits, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
@@ -42,7 +42,7 @@ export {
 } from './googleCreations';
 export { cancelGoogleCreation } from './googleUndo';
 export {
-  readChatPage, startChatTurn, restartChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, clearAssistantChat,
+  readChatPage, startChatTurn, restartChatTurn, updateChatReply, keepAnswering, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, clearAssistantChat,
 } from './assistantChat';
 export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction, googleDeletionToConfirm, confirmGoogleDeletion } from './assistantActions';
 export { undoApproval } from './assistantUndo';

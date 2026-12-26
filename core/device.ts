@@ -7,6 +7,8 @@ import type { Database } from './storage/database';
 
 /** What the Life's rules need from where they run. The app, the server and the page on the computer each give their own. */
 export type Device = {
+  /** Where the user is when something of the Life runs here: what is done for the page on the computer is of the computer. */
+  place: 'phone' | 'computer';
   newId: () => string;
   /** For answers that come in parts, as the Assistant's. */
   fetch: (url: string, init?: RequestInit) => Promise<Response>;

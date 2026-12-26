@@ -1,10 +1,11 @@
 import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
-import { applyOrder, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
+import { applyOrder, asProposed, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
 import type { ChatScope } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
-import { type Entry, repeats } from '../model';
+import { atPhoneZone, type Entry, repeats } from '../model';
+import { sameValue } from '../model/joinEdits';
 import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import { partStart } from '../model/recurringEvents';
@@ -62,6 +63,14 @@ export async function resolveAssistantBatch(scope: ChatScope, messageId: number,
   });
 }
 
+/** What Google and the sending to it write in a record by themselves. */
+const written = ['googleDetails', 'googlePush', 'googlePending', 'googleMeetStatus'];
+/** Whether a record is still what the proposal showed. By its content, as the proposal can come from the other device, where the changes have other numbers. */
+const sameContent = (a: Entry, b: Entry) => {
+  const [one, other] = [a, b].map(entry => Object.fromEntries(Object.entries(entry).filter(([key]) => !written.includes(key))));
+  return sameValue(one, other);
+};
+
 /** An alarm that rings once must still have its time ahead when it is approved. */
 function checkAhead(alarm: Entry) {
   if (alarm.enabled && alarm.frequency === 'none' && +DateTime.fromISO(`${alarm.startDay}T${alarm.startTime}`, { zone: alarm.zone }) <= Date.now()) {
@@ -82,8 +91,9 @@ async function applyBatchItem(db: Database, item: BatchItem): Promise<{ message:
     return { message: toGoogle ? 'Criado no Life e na fila de envio ao Google Agenda.' : 'Criado no Life.', toGoogle };
   }
   const current = item.targetId ? await assistantRow(db, item.targetId) : undefined;
-  if (!current || current.revision !== item.targetRevision) throw new Error('O registro mudou depois da proposta. Peça uma nova proposta.');
-  const target = decodeEntry(current);
+  const target = current && decodeEntry(current);
+  const shown = target && (item.operation === 'edit' && target.kind !== 'alarm' ? asProposed(target) : target);
+  if (!target || !shown || !item.before || !sameContent(shown, atPhoneZone(item.before))) throw new Error('O registro mudou depois da proposta. Peça uma nova proposta.');
   if (item.operation === 'delete') {
     if (target.googleSource || target.googlePending) throw new Error('Exclua este evento na Agenda do Life ou no Google Agenda.');
     await deleteLocalEntry(db, target.id);
