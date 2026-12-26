@@ -1,0 +1,10 @@
+# O servidor do Life: só neste computador (porta 4320), publicado pela rede privada. Quem instala é `node server/publicar.ts`.
+[Unit]
+Description=Servidor do Life
+[Service]
+ExecStart=/usr/bin/node %h/.local/opt/life-servidor/atual/server/main.ts
+Restart=on-failure
+RestartSec=10
+UMask=0077
+[Install]
+WantedBy=default.target

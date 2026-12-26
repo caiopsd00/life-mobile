@@ -1,0 +1,149 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import type { MirrorBatch } from '../src/lifeServer/mirrorFormat.ts';
+import { dataFolder, readConfig } from './config.ts';
+
+/**
+ * node server/publicar.ts: puts the server of this commit in a folder of its own, tries it there with made-up data and only then
+ * leaves it in the place of the one in use. The server never runs from the repository: a change made there, or half of one, does not
+ * reach it. If the new one does not answer, the one before comes back.
+ */
+const repository = fileURLToPath(new URL('..', import.meta.url));
+const home = join(homedir(), '.local/opt/life-servidor');
+const versions = join(home, 'versoes');
+const inUse = join(home, 'atual');
+const service = 'life-servidor';
+const kept = 3;
+
+const run = (command: string, ...args: string[]) => execFileSync(command, args, { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1e9 }).trim();
+const systemd = (action: string) => run('systemctl', '--user', action, service);
+
+function prepare(folder: string) {
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder, { recursive: true });
+  run('npm', 'run', '--silent', 'web', '--', '--logLevel', 'error');
+  const archive = `${folder}.tar`;
+  run('git', 'archive', '--output', archive, 'HEAD', 'server', 'src');
+  run('tar', '-xf', archive, '-C', folder);
+  rmSync(archive);
+  cpSync(join(repository, 'web/dist'), join(folder, 'web/dist'), { recursive: true });
+  writeFileSync(join(folder, 'package.json'), '{ "private": true, "type": "module" }');
+  const { dependencies } = JSON.parse(readFileSync(join(folder, 'server/package.json'), 'utf8')) as { dependencies: Record<string, string> };
+  for (const name of Object.keys(dependencies)) cpSync(join(repository, 'node_modules', name), join(folder, 'node_modules', name), { recursive: true, dereference: true });
+}
+
+type Where = { port: number; host: string; device: string };
+/** Asks a server on this computer, as the private network brings the requests to it. */
+const ask = ({ port, host, device }: Where, method: string, path: string, body?: unknown) => new Promise<{ status: number; text: string }>((done, fail) => {
+  const asked = request({ port, method, path, timeout: 30_000, headers: { host, 'x-forwarded-for': device, 'x-life': '1' } }, response => {
+    let text = '';
+    response.setEncoding('utf8').on('data', (piece: string) => { text += piece; }).on('end', () => done({ status: response.statusCode!, text }));
+  });
+  asked.on('timeout', () => asked.destroy(new Error('O servidor demorou demais.'))).on('error', fail).end(body && JSON.stringify(body));
+});
+/** Asks until it gives what is expected; the last answer tells what went wrong. */
+async function until(expected: (answer: { status: number; text: string }) => boolean, asking: () => ReturnType<typeof ask>, seconds = 60) {
+  let last = 'sem resposta';
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(250)) {
+    const answer = await asking().catch((error: NodeJS.ErrnoException) => { last = error.message || String(error.code); });
+    if (answer && expected(answer)) return answer;
+    if (answer) last = `${answer.status} ${answer.text.slice(0, 200)}`;
+  }
+  throw new Error(`O servidor não respondeu o que devia: ${last}`);
+}
+
+/** Runs the version apart, with a phone that has one agenda, up to the page showing it. Gives the version of its database. */
+async function tryOut(folder: string) {
+  const data = mkdtempSync(join(tmpdir(), 'life-publicar-'));
+  const where = { port: 4329, host: 'life.teste', device: '100.64.0.1' };
+  writeFileSync(join(data, 'config.json'), JSON.stringify({ port: where.port, hosts: [where.host], devices: [where.device], mac: '' }));
+  writeFileSync(join(data, 'fase.json'), JSON.stringify({ released: 4 }));
+  const server = spawn(process.execPath, [join(folder, 'server/main.ts')], { cwd: data, stdio: 'inherit', env: { ...process.env, LIFE_SERVER_DATA: data, LIFE_SERVER_CONFIG: join(data, 'config.json') } });
+  try {
+    const line = '0'.repeat(32);
+    const phone: MirrorBatch = { line, version: 1, from: 0, to: 1, last: true, changes: [['calendars', ['teste'], { id: 'teste', body: JSON.stringify({ id: 'teste', name: 'Agenda de teste', color: '#123456', mode: 'silent' }) }]] };
+    const good = ({ status }: { status: number }) => status === 200;
+    await until(good, () => ask(where, 'GET', '/api/fases'));
+    await until(good, () => ask(where, 'POST', '/api/espelho', phone));
+    await until(({ status, text }) => status === 200 && text.includes('Agenda de teste'), () => ask(where, 'POST', '/api/vida', { read: 'overview' }));
+    await until(({ status, text }) => status === 200 && text.includes('<script'), () => ask(where, 'GET', '/'));
+    return databaseVersion(join(data, 'espelho', line, 'life.db'));
+  } finally {
+    const ended = new Promise(resolve => server.once('exit', resolve));
+    if (server.exitCode === null) { server.kill(); await ended; }
+    rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+function databaseVersion(path: string) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version; } finally { db.close(); }
+}
+
+/** The service itself comes with the version. */
+function install(folder: string) {
+  const [from, to] = [join(folder, 'server', `${service}.service`), join(homedir(), '.config/systemd/user', `${service}.service`)];
+  if (existsSync(to) && readFileSync(to, 'utf8') === readFileSync(from, 'utf8')) return;
+  mkdirSync(join(to, '..'), { recursive: true });
+  cpSync(from, to);
+  run('systemctl', '--user', 'daemon-reload');
+  run('systemctl', '--user', 'enable', service);
+}
+function use(folder: string) {
+  rmSync(`${inUse}.novo`, { force: true });
+  symlinkSync(folder, `${inUse}.novo`);
+  renameSync(`${inUse}.novo`, inUse);
+}
+
+/** Leaves the version in use. A newer database cannot be read by the version before: what there was is kept, to go back with it. */
+async function activate(folder: string, newest: number) {
+  const { port, hosts, devices } = readConfig();
+  const before = existsSync(inUse) ? realpathSync(inUse) : undefined;
+  const mirror = join(dataFolder, 'espelho');
+  const saved = join(home, 'espelho-antes');
+  const changes = existsSync(mirror) && readdirSync(mirror).some(line => existsSync(join(mirror, line, 'life.db')) && databaseVersion(join(mirror, line, 'life.db')) < newest);
+  if (changes) {
+    systemd('stop');
+    rmSync(saved, { recursive: true, force: true });
+    cpSync(mirror, saved, { recursive: true, preserveTimestamps: true });
+  }
+  const answers = () => until(({ status }) => status === 200, () => ask({ port, host: hosts[0], device: devices[0] }, 'GET', '/api/fases'));
+  use(folder);
+  install(folder);
+  systemd('restart');
+  try { await answers(); } catch (error) {
+    if (!before) throw error;
+    systemd('stop');
+    if (changes) { rmSync(mirror, { recursive: true }); cpSync(saved, mirror, { recursive: true, preserveTimestamps: true }); }
+    use(before);
+    install(before);
+    systemd('restart');
+    rmSync(folder, { recursive: true });
+    await answers();
+    throw new Error(`A versão nova não respondeu, e a anterior (${basename(before)}) voltou.`, { cause: error });
+  }
+}
+
+if (run('git', 'status', '--porcelain')) throw new Error('Há mudanças sem commit. O servidor só é publicado a partir de um commit.');
+const commit = run('git', 'rev-parse', '--short=12', 'HEAD');
+const folder = join(versions, commit);
+if (!existsSync(folder)) {
+  const preparing = join(home, 'preparando');
+  prepare(preparing);
+  mkdirSync(versions, { recursive: true });
+  renameSync(preparing, folder);
+}
+let newest: number;
+try { newest = await tryOut(folder); } catch (error) { if (!existsSync(inUse) || realpathSync(inUse) !== folder) rmSync(folder, { recursive: true }); throw error; }
+if (process.argv.includes('--so-conferir')) console.log(`Versão ${commit} conferida, sem entrar em uso.`);
+else {
+  await activate(folder, newest);
+  const old = readdirSync(versions).map(name => join(versions, name)).filter(path => path !== realpathSync(inUse)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  for (const path of old.slice(kept - 1)) rmSync(path, { recursive: true });
+  console.log(`Servidor na versão ${commit}.`);
+}
