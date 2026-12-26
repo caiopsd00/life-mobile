@@ -275,6 +275,11 @@ it('sem servidor o celular continua, e o servidor que caiu no meio volta e termi
   await app.follow.sendToServer();
   expectSame();
   expect(drawn(family)).toEqual(['Jantar']);
+
+  // The same with something the phone waits for: asked again, the other process finishes it or finds it done, and it is not said that nothing changed.
+  const fallen = google.fail(() => { fallen(); process.kill(centralProcess(), 'SIGKILL'); }, ({ by, method }) => by === 'servidor' && method === 'DELETE');
+  expect(await app.events.removeGoogleEvent(lunch.id).catch((error: Error) => error.message) ?? '').not.toContain('Nada foi mudado');
+  expect([drawn(family), await app.titles()]).toEqual([[], ['Dentista', 'Só no Life']]);
 }, 60_000);
 const centralProcess = () => Number(readFileSync(join(central(), 'processo'), 'utf8'));
 

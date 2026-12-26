@@ -339,6 +339,31 @@ it('o toque adiado segue a parte nova da série, some com a série que mudou de 
   expect(arrived).not.toContain('dismissAlarm');
 }, 60_000);
 
+const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
+it('se o servidor para com a mudança já no Google, a página não diz que nada mudou; e não repete a que ficou velha', async () => {
+  google.put(me, event('Dentista'));
+  await openPhone();
+  const pc = await openPage();
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const down = google.fail(() => { down(); process.kill(central(), 'SIGKILL'); }, ({ method }) => method === 'DELETE');
+  await expect(pc.rules().records.remove(await pc.find('Dentista'))).rejects.toThrow('reiniciou no meio');
+  expect(drawn(me)).toEqual([]);
+
+  // The computer slept with the answer on its way, and meanwhile the same was changed elsewhere.
+  await pc.page.reload();
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Um' };
+  await pc.storage.saveEntry(entry);
+  const clock = vi.spyOn(Date, 'now');
+  network = async action => {
+    if (action !== 'saveEntry' || clock.getMockImplementation()) return;
+    const now = Date.now() + 11 * 60_000;
+    clock.mockImplementation(() => now);
+    return 'lost';
+  };
+  try { await expect(pc.storage.saveEntry({ ...entry, title: 'Dois' }, entry)).rejects.toThrow('pode não ter sido feita'); } finally { clock.mockRestore(); }
+  expect(arrived.filter(action => action === 'saveEntry')).toHaveLength(2);
+}, 60_000);
+
 it('a resposta que se perde não repete a mudança, os pedidos seguem a ordem e uma falha não trava os próximos', async () => {
   await openPhone();
   const pc = await openPage();
@@ -367,7 +392,6 @@ it('a resposta que se perde não repete a mudança, os pedidos seguem a ordem e 
   expect([edit.after, await pc.find('Dois!')]).toEqual([expect.objectContaining({ location: 'Sala 2' }), expect.objectContaining({ location: 'Sala 2' })]);
 
   // The server that begins again in the middle cannot tell whether it was done.
-  const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
   await pc.page.reload();
   vi.spyOn(console, 'error').mockReturnValue(undefined);
   network = action => action === 'deleteEntry' && arrived.at(-1) !== 'deleteEntry' ? 'lost' : undefined;

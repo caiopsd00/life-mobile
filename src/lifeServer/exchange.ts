@@ -4,6 +4,7 @@ import { keepsBack, releaseSending } from '../../core/googleCalendar/sync';
 import { readPanelAddress } from '../../core/airDomo/address';
 import type { MirrorTable } from '../../core/protocol/mirrorFormat';
 import { mirrorTables } from '../../core/protocol/mirrorFormat';
+import { askAgainFor } from '../../core/protocol/pageActions';
 import type { LifeServer } from '../../core/protocol/serverActions';
 import { fromWire, toWire } from '../../core/protocol/wire';
 import { serialQueue } from '../../core/shared/serialQueue';
@@ -124,9 +125,10 @@ export const lifeServer: LifeServer = {
     releaseSending();
     await talk(address);
     const request = { id: device.newId(), args: toWire(args) };
+    const began = Date.now();
     const ask = async () => fromWire(await runAction(address, action, request)) as T;
     // The answer can get lost with the thing already done: asked again by the same id, it is only told what came of it.
-    try { return await ask().catch(error => { if (error instanceof Unreachable) return ask(); throw error; }); }
+    try { return await ask().catch(error => { if (error instanceof Unreachable && Date.now() - began < askAgainFor) return ask(); throw error; }); }
     finally { await talk(address); }
   },
   async catchUp(limit) {

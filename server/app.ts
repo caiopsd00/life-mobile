@@ -17,6 +17,7 @@ import { describePhases, lifeActions, testActions } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
 import type { LifeView } from './viewing.ts';
 import type { WebPage } from './webPage.ts';
+import { Unanswered } from './worker.ts';
 import type { WritingTests } from './writingTest.ts';
 
 const MAX_JSON = 4_000_000;
@@ -242,7 +243,9 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       : send(result.status ?? 200, result.body, /^\/api\/(vida|troca)/.test(url.pathname)), error => {
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
-      send(500, { error: 'O servidor do Life falhou. Nada foi mudado no celular.' });
+      // Without words, who asked takes it for no answer at all: it asks again, or says that it does not know.
+      if (error instanceof Unanswered) { send(503, {}); return; }
+      send(500, { error: url.pathname.startsWith('/api/vida/') ? 'O servidor do Life falhou no meio desta mudança. Confira como ficou antes de tentar de novo.' : 'O servidor do Life falhou. Nada foi mudado no celular.' });
     });
   });
 }

@@ -6,6 +6,8 @@ import { CopyError } from './copies.ts';
 /** `failed`: what went wrong, in words for the user, or nothing when it is not for them. */
 type Message = { turn: number; question: unknown } | { turn: number; result: unknown } | { turn: number; failed: string };
 const LONGEST = 60_000;
+/** The other process stopped, or took too long: what was asked of it may have been done or not. */
+export class Unanswered extends Error {}
 
 /** Two processes that ask things of each other. `answer`: what this one does with what the other one asks. */
 export function talkWith(other: ChildProcess | NodeJS.Process, answer: (question: never) => unknown) {
@@ -30,14 +32,14 @@ export function talkWith(other: ChildProcess | NodeJS.Process, answer: (question
       const mine = ++turn;
       let timer: NodeJS.Timeout;
       return new Promise<T>((done, fail) => {
-        if (!other.connected) throw new Error('O outro processo parou.');
-        timer = setTimeout(() => { fail(new Error('O outro processo demorou demais.')); late?.(); }, limit);
+        if (!other.connected) throw new Unanswered('O outro processo parou.');
+        timer = setTimeout(() => { fail(new Unanswered('O outro processo demorou demais.')); late?.(); }, limit);
         waiting.set(mine, { done, fail });
         say({ turn: mine, question });
       }).finally(() => { clearTimeout(timer); waiting.delete(mine); });
     },
     /** The other one is gone, and what waits for it has no answer. */
-    end() { for (const { fail } of waiting.values()) fail(new Error('O outro processo parou no meio.')); },
+    end() { for (const { fail } of waiting.values()) fail(new Unanswered('O outro processo parou no meio.')); },
   };
 }
 

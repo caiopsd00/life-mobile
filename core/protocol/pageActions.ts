@@ -21,5 +21,7 @@ export type PageAction = typeof storageActions[number] | typeof googleActions[nu
  * them. `opening`: on asking again, the opening of the server it was first asked of (`ViewState`); another one cannot tell whether it was done.
  */
 export type ActionRequest = { id: string; args: unknown; opening?: string };
+/** For how long after the first time the same thing can be asked again. The server remembers it for longer: asked later still, it would be done over what came after it. */
+export const askAgainFor = 5 * 60_000;
 /** `handed`: what this took from one record to another, for who asked to follow the alarms. */
 export type ActionAnswer = { result: unknown; handed?: Handed[] };

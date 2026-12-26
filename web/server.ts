@@ -1,5 +1,5 @@
 import type { Entry } from '../core/model';
-import type { ActionAnswer, ActionRequest, PageAction } from '../core/protocol/pageActions';
+import { type ActionAnswer, type ActionRequest, askAgainFor, type PageAction } from '../core/protocol/pageActions';
 import type { ViewAnswer, ViewQuestion, ViewRead, ViewState } from '../core/protocol/viewFormat';
 import { fromWire, toWire } from '../core/protocol/wire';
 import { moveDays, takeOver } from '../core/shared/takenOver';
@@ -47,7 +47,7 @@ export const readEntries = async (name: ViewRead, ...args: unknown[]) => (await 
 const pauses = [500, 2000, 6000];
 const unsure = 'O servidor do Life não respondeu, e a mudança pode não ter sido feita. Confira a conexão e como ficou antes de tentar de novo.';
 async function carry(action: PageAction, request: ActionRequest): Promise<unknown> {
-  const first = opening;
+  const [first, began] = [opening, Date.now()];
   for (let tries = 0; ; tries++) {
     try {
       const { result, handed = [] } = await send<ActionAnswer>(tries ? { ...request, opening: first } : request, `/${action}`);
@@ -56,8 +56,9 @@ async function carry(action: PageAction, request: ActionRequest): Promise<unknow
       return fromWire(result);
     } catch (error) {
       if (!(error instanceof NoAnswer)) throw error;
-      if (tries === pauses.length) throw new Error(unsure);
-      await new Promise(resolve => { setTimeout(resolve, pauses[tries]); });
+      if (tries < pauses.length) await new Promise(resolve => { setTimeout(resolve, pauses[tries]); });
+      // The computer may have slept meanwhile.
+      if (tries === pauses.length || Date.now() - began > askAgainFor) throw new Error(unsure);
     }
   }
 }

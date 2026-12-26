@@ -8,7 +8,7 @@ import { sendQueuedGoogleCreation, syncGoogleCalendars } from '../../core/google
 import { copyDatabase } from '../../core/protocol/copyFormat.ts';
 import { type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, type Handed, lifePart } from '../../core/protocol/exchangeFormat.ts';
 import type { MirrorPhone } from '../../core/protocol/mirrorFormat.ts';
-import type { ActionAnswer, ActionRequest } from '../../core/protocol/pageActions.ts';
+import { type ActionAnswer, type ActionRequest, askAgainFor } from '../../core/protocol/pageActions.ts';
 import type { ViewQuestion, ViewState } from '../../core/protocol/viewFormat.ts';
 import { fromWire, toWire } from '../../core/protocol/wire.ts';
 import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../../core/storage/exchangeServer.ts';
@@ -133,7 +133,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   }
   function run(name: string, { id, args, opening: first }: ActionRequest) {
     used = now();
-    for (const [old, { at }] of asked) if (now() - at > 10 * minute) asked.delete(old);
+    for (const [old, { at }] of asked) if (now() - at > 2 * askAgainFor) asked.delete(old);
     const before = asked.get(id);
     if (before) return before.result;
     if (first !== undefined && first !== opening) throw new Refused('O servidor reiniciou no meio desta mudança e não sabe se ela foi feita. Confira como ficou antes de tentar de novo.');
