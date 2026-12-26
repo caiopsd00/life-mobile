@@ -88,8 +88,17 @@ async function run(seed: number, steps: number) {
         log.push('passa');
         const answer = await life.talk(lose);
         if (answer) await life.phone.phone.passToServer(['life'], life.cursor);
-      } else if (turn < 0.995) { log.push('volta'); await life.server.server.returnToPhone(['life']); }
-      else { log.push('toma de volta'); await life.phone.phone.takeBack(); }
+      } else if (turn < 0.99) { log.push('volta'); await life.server.server.returnToPhone(['life']); }
+      else {
+        log.push('toma de volta');
+        await life.phone.phone.takeBack();
+        const kept = life.phone.rows();
+        // What is on the phone is right, whatever the server did meanwhile and whatever gets lost.
+        for (let tries = 0; tries < 4; tries++) { await life.talk(lose, among([3, 20, 60])); if (under(0.3)) await life.reopen(under(0.5) ? 'phone' : 'server'); }
+        await life.talk();
+        life.expectSame();
+        expect(life.phone.rows()).toEqual(kept);
+      }
     } catch (error) {
       if (!told.test((error as Error).message)) throw new Error(`semente ${seed}, passo ${step}: ${(error as Error).message}\n${log.slice(-12).join('\n')}`, { cause: error });
       log.push(`  recusado na hora: ${(error as Error).message.slice(0, 60)}`);

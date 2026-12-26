@@ -36,20 +36,32 @@ async function successor(db: Database, id: string) {
 
 const ofGoogle = (entry: Entry) => !!entry.googleSource;
 
+/** What went with a change that is not made: only one of them did not fit, and the others go back too. */
+function together(steps: Step[]) {
+  const records = steps.filter(({ table, before }) => table === 'entries' && !(before && bodyOf<Entry>(before).icalParentId));
+  // A series that is divided is one change, though it leaves two records.
+  return records.length > 1 && records.every(({ before }) => before) ? ` As ${records.length} mudanças feitas juntas voltaram ao que eram.` : '';
+}
+
 /** Joins what does not fit; nothing is written yet. */
 async function join(db: Database, steps: Step[]) {
-  const name = named(steps);
   const made = steps.map(step => ({ ...step }));
   // Records made out of others, or gone with them, only make sense with those as they were.
   const whole = steps.some(({ table, before, after }) => (!before || !after) && (table === 'entries' || table === 'google_creations' || table === 'google_outbox'));
   const entry = (id: string) => made.find(({ table, key }) => table === 'entries' && key[0] === id);
   for (const step of made) if (!step.fits) {
     const { table, key, before, after, current } = step;
+    const record = table === 'google_outbox' ? entry(key[0] as string) : undefined;
+    const name = named([record ?? step]);
+    /** What of it changed on both sides, said with its own name. */
+    const either = <T>(join: () => T) => {
+      try { return join(); } catch (error) { throw error instanceof ChangedInBoth ? new Refused(`${name} ${elsewhere}`) : error; }
+    };
     switch (table) {
       case 'entries': {
         if (!after) {
           // Gone on both sides, or a commitment of the Life alone: the phone deletes it whatever changed in it.
-          if (current && ofGoogle(bodyOf(current))) joinEdits(bodyOf(current), bodyOf(before!), bodyOf(before!), true);
+          if (current && ofGoogle(bodyOf(current))) either(() => joinEdits(bodyOf(current), bodyOf(before!), bodyOf(before!), true));
           break;
         }
         if (!before) throw new Refused(`${name} ${elsewhere}`);
@@ -59,7 +71,7 @@ async function join(db: Database, steps: Step[]) {
           if (next?.row) { step.key = [next.id]; now = next.row; }
         }
         if (!now) throw new Refused(`${name} ${gone}`);
-        const joined = joinEdits(bodyOf(now), bodyOf(before), bodyOf(after), whole);
+        const joined = either(() => joinEdits(bodyOf(now), bodyOf(before), bodyOf(after), whole));
         const invalid = validateEntry(joined);
         if (invalid) throw new Refused(`${name} ${elsewhere}`);
         step.after = { ...withBody(now, joined), calendar_id: joined.calendarId };
@@ -74,7 +86,7 @@ async function join(db: Database, steps: Step[]) {
         if (current) {
           const now = bodyOf<GoogleCreateBody>(current);
           const plain = ({ edited: _edited, ...body }: GoogleCreateBody) => body as GoogleCreateBody;
-          const body = changed ? changedCreation(now, joinRequest(plain(now), plain(was), plain(then)), !!current.attempted) : now;
+          const body = changed ? changedCreation(now, either(() => joinRequest(plain(now), plain(was), plain(then))), !!current.attempted) : now;
           // With what the user changed, it goes again even if Google had refused it before.
           step.after = withBody({ ...joinValues(current, before, after) as MirrorRow, attempted: current.attempted, ...(changed ? { problem: null, blocked: 0 } : {}) }, body);
           break;
@@ -145,7 +157,7 @@ export async function makeAsked(db: Database, rows: AskedRow[]) {
     }
     await keepOne(db, of('calendars'));
   } catch (error) {
-    if (error instanceof ChangedInBoth) throw new Refused(`${named(steps)} ${elsewhere}`);
+    if (error instanceof Refused) throw new Refused(error.message + together(steps));
     if (error instanceof Error && /constraint failed/i.test(error.message)) throw new Refused(`${named(steps)} ${steps.some(({ table, after }) => table === 'calendars' && !after)
       ? 'não foi excluída: tem compromissos novos no computador.' : gone}`);
     throw error;

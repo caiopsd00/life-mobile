@@ -76,32 +76,36 @@ export async function deleteCalendar(id: string) {
   await runWrite("DELETE FROM calendars WHERE id = ? AND json_extract(body, '$.googleSource') IS NULL", id);
 }
 
+/** Each part of a file is a change of its own: one with years in it would not fit in a request to the server. */
+const groupsAtOnce = 300;
 export async function importCalendars(calendars: ImportedCalendar[]): Promise<CalendarImportResult> {
   const result = { calendars: 0, entries: 0, duplicates: 0 };
-  await writeTransaction(async transaction => {
-    const linked = await transaction.getAllAsync<{ canonicalId: string }>(`SELECT c.canonical_id AS canonicalId FROM google_creations c
-      JOIN entries e ON e.id = c.entry_id WHERE c.canonical_id IS NOT NULL`);
-    const published = new Set(linked.map(row => row.canonicalId));
-    const insert = await transaction.prepareAsync('INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING');
-    try {
-      for (const { calendar, groups } of calendars) {
-        const { changes } = await transaction.runAsync('INSERT INTO calendars (id, body) VALUES (?, ?) ON CONFLICT(id) DO NOTHING', calendar.id, JSON.stringify(calendar));
-        result.calendars += changes;
-        for (const [first, ...overrides] of groups) {
-          if (published.has(first.id)) { result.duplicates += 1 + overrides.length; continue; }
-          const { changes } = await insert.executeAsync(first.id, first.calendarId, JSON.stringify(first));
-          if (!changes) { result.duplicates += 1 + overrides.length; continue; }
-          result.entries++;
-          for (const entry of overrides) {
-            const saved = await insert.executeAsync(entry.id, entry.calendarId, JSON.stringify(entry));
-            result.entries += saved.changes;
-            result.duplicates += 1 - saved.changes;
-          }
-        }
-      }
-    } finally {
-      await insert.finalizeAsync();
-    }
-  });
+  for (const { calendar, groups } of calendars) {
+    for (let from = 0; from === 0 || from < groups.length; from += groupsAtOnce) await importPart(calendar, groups.slice(from, from + groupsAtOnce), result);
+  }
   return result;
 }
+
+const importPart = (calendar: Calendar, groups: ImportedCalendar['groups'], result: CalendarImportResult) => writeTransaction(async transaction => {
+  const linked = await transaction.getAllAsync<{ canonicalId: string }>(`SELECT c.canonical_id AS canonicalId FROM google_creations c
+    JOIN entries e ON e.id = c.entry_id WHERE c.canonical_id IS NOT NULL`);
+  const published = new Set(linked.map(row => row.canonicalId));
+  const { changes } = await transaction.runAsync('INSERT INTO calendars (id, body) VALUES (?, ?) ON CONFLICT(id) DO NOTHING', calendar.id, JSON.stringify(calendar));
+  result.calendars += changes;
+  const insert = await transaction.prepareAsync('INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING');
+  try {
+    for (const [first, ...overrides] of groups) {
+      if (published.has(first.id)) { result.duplicates += 1 + overrides.length; continue; }
+      const { changes } = await insert.executeAsync(first.id, first.calendarId, JSON.stringify(first));
+      if (!changes) { result.duplicates += 1 + overrides.length; continue; }
+      result.entries++;
+      for (const entry of overrides) {
+        const saved = await insert.executeAsync(entry.id, entry.calendarId, JSON.stringify(entry));
+        result.entries += saved.changes;
+        result.duplicates += 1 - saved.changes;
+      }
+    }
+  } finally {
+    await insert.finalizeAsync();
+  }
+});

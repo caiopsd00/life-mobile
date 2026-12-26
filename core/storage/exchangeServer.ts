@@ -4,6 +4,7 @@ import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsT
 import { tellHanded } from '../shared/takenOver';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
+import { forgetGoogleQueue, readAgain, waitingRecords } from './googleQueue';
 import { databaseVersion } from './migrations';
 import { changesAfter, lastChange, lineOf, startNewLine } from './mirrorChanges';
 import { columnsOf, putRow, readRow } from './rows';
@@ -68,7 +69,12 @@ async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () =>
   // Taken back without a word from here, what the phone has is right, also about what is no longer there: all of it comes again.
   if (news.some(({ part, side: to, epoch }) => to === 'phone' && own.has(part) && epoch > own.get(part)!.epoch)) {
     await keep?.();
-    await writeReceived(db => dropRows(db, 'server', true));
+    await writeReceived(async db => {
+      await dropRows(db, 'server', true);
+      // Nor does what was done here, as what was deleted, go to it any more.
+      await db.runAsync('DELETE FROM mirror_changes');
+      await db.runAsync('DELETE FROM handed');
+    });
   }
   await writeTransaction(async db => { for (const item of news) await setSide(db, item, true); });
 }
@@ -143,8 +149,8 @@ const readAnswer = ({ line, seen, asked }: ExchangeRequest) => readBetweenWrites
   for (const [table, key, row] of changes) {
     if (!row || await keeperOf(db, table as SharedTable, row, true) === 'server') rows.push([table as SharedTable, key, row]);
   }
-  // Those it no longer asks about, it knows of.
-  await db.runAsync('DELETE FROM refused WHERE id < ?', asked[0]?.id ?? other.asked + 1);
+  // Those before the first it asks about, it knows of. Asking about none, it may only be holding them back, or have lost the answer.
+  if (asked[0]) await db.runAsync('DELETE FROM refused WHERE id < ?', asked[0].id);
   // What only came can still get lost with the Life closed, and be asked for again.
   if (known) await db.runAsync('DELETE FROM handed WHERE at <= ?', seen.cursor);
   const refused = new Map((await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused')).map(({ id, text }) => [id, text]));
@@ -217,7 +223,12 @@ export async function compareWithPhone({ line, cursor, seen, table, after, upto,
 export async function beServer(told = 0) {
   tellHanded();
   await writeTransaction(async db => {
-    if (await lastChange(db) < told) await db.execAsync(startNewLine);
+    if (await lastChange(db) < told) {
+      await db.execAsync(startNewLine);
+      // What it still had to send to Google went since, or was changed there.
+      await forgetGoogleQueue(db, await waitingRecords(db, 'server'));
+      await readAgain(db, 'server');
+    }
     await db.runAsync("UPDATE this_side SET side = 'server', noting = 1");
   });
 }

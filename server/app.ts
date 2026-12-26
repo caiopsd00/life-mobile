@@ -29,9 +29,10 @@ async function readBytes(request: IncomingMessage, limit: number) {
   let size = 0;
   for await (const piece of request as AsyncIterable<Buffer>) {
     size += piece.length;
-    if (size > limit) throw new CopyError('O pedido é grande demais.');
-    pieces.push(piece);
+    if (size <= limit) pieces.push(piece);
   }
+  // Only once all of it was sent: who is still sending would not hear the answer.
+  if (size > limit) throw new CopyError('O pedido é grande demais.');
   return Buffer.concat(pieces);
 }
 

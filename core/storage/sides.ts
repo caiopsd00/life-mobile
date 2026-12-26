@@ -114,9 +114,12 @@ function goesAcross(touched: Touched[]) {
 const parsed = (row: string | null) => row === null ? null : JSON.parse(row) as MirrorRow;
 /** What tells a row from any other. */
 const nameOf = ([table, key]: readonly [string, MirrorKey, ...unknown[]]) => `${table} ${JSON.stringify(key)}`;
-/** Leaves a change for the server. One over the same rows as the last, still here, joins it, as an answer of the Assistant that comes in parts. */
+/**
+ * Leaves a change for the server. An answer of the Assistant, which comes in parts, joins the part still here; any other change goes on
+ * its own, for one that is refused not to take the next ones with it.
+ */
 async function ask(db: Database, rows: AskedRow[]) {
-  const last = await db.getFirstAsync<{ id: number; rows: string }>('SELECT id, rows FROM asked WHERE sent = 0 ORDER BY id DESC LIMIT 1');
+  const last = !rows.every(([table]) => table.startsWith('assistant_')) ? undefined : await db.getFirstAsync<{ id: number; rows: string }>('SELECT id, rows FROM asked WHERE sent = 0 ORDER BY id DESC LIMIT 1');
   const earlier = last ? JSON.parse(last.rows) as AskedRow[] : [];
   const after = new Map(rows.map(row => [nameOf(row), row[3]]));
   if (!last || earlier.length !== rows.length || !earlier.every(row => after.has(nameOf(row)))) {

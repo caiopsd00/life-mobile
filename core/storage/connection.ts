@@ -57,10 +57,11 @@ export function onWritten(listener: () => void) {
   writeListeners.add(listener);
   return () => void writeListeners.delete(listener);
 }
+const written = () => { for (const listener of writeListeners) listener(); };
 /** What is saved outside a change, as a whole copy of the database. */
 export function write<T>(operation: (db: Database) => Promise<T>): Promise<T> {
   const result = readBetweenWrites(operation);
-  void result.then(() => { for (const listener of writeListeners) listener(); }, () => undefined);
+  void result.then(written, () => undefined);
   return result;
 }
 
@@ -87,21 +88,27 @@ export const writeTransaction = <T>(operation: (db: Database) => Promise<T>, ask
 export const runWrite = (sql: string, ...params: SqlValue[]) => writeTransaction(db => db.runAsync(sql, ...params));
 
 /**
- * Brings what the other side has: here it is not a change to be told back. The rows of one thing can come apart, so only the whole
- * of them has to agree. `finish`: what this side has to say after it.
+ * Brings what the other side has: here it is not a change to be told back, and only what `finish` leaves to be told counts as one.
+ * The rows of one thing can come apart, so only the whole of them has to agree.
  */
-export const writeReceived = <T>(operation: (db: Database) => Promise<T>, finish?: (db: Database, result: T) => Promise<unknown>): Promise<T> => write(async db => {
-  await db.execAsync('PRAGMA foreign_keys = OFF;');
-  try {
-    return await whole(db, async () => {
-      const { noting } = (await db.getFirstAsync<{ noting: number }>('SELECT noting FROM this_side'))!;
-      const last = (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
-      await db.runAsync('UPDATE this_side SET noting = 0');
-      const result = await operation(db);
-      await db.runAsync('DELETE FROM mirror_changes WHERE seq > ?', last);
-      if (noting) await db.runAsync('UPDATE this_side SET noting = 1');
-      await finish?.(db, result);
-      return result;
-    });
-  } finally { await db.execAsync('PRAGMA foreign_keys = ON;'); }
-});
+export async function writeReceived<T>(operation: (db: Database) => Promise<T>, finish?: (db: Database, result: T) => Promise<unknown>): Promise<T> {
+  let tells = false;
+  const result = await readBetweenWrites(async db => {
+    await db.execAsync('PRAGMA foreign_keys = OFF;');
+    try {
+      return await whole(db, async () => {
+        const { noting } = (await db.getFirstAsync<{ noting: number }>('SELECT noting FROM this_side'))!;
+        const last = (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
+        await db.runAsync('UPDATE this_side SET noting = 0');
+        const received = await operation(db);
+        await db.runAsync('DELETE FROM mirror_changes WHERE seq > ?', last);
+        if (noting) await db.runAsync('UPDATE this_side SET noting = 1');
+        await finish?.(db, received);
+        tells = !!await db.getFirstAsync('SELECT 1 FROM mirror_changes WHERE seq > ?', last);
+        return received;
+      });
+    } finally { await db.execAsync('PRAGMA foreign_keys = ON;'); }
+  });
+  if (tells) written();
+  return result;
+}

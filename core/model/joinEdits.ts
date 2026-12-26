@@ -126,6 +126,10 @@ function join(now: Entry, was: Entry, then: Entry, whole: Join): Entry {
 /** A record as it is now, with only what changed from `shown` to `edited` on top. Without a change, the record itself. */
 export const keepUntouched = (current: Entry, shown: Entry, edited: Entry): Entry => sameValue(shown, edited) ? current : join(current, shown, edited, last);
 
+/** Which days a series has; each of the marks is of one of them. */
+const pattern = ['startDay', 'recurrenceShift', ...repetition.filter(key => key !== 'until' && key !== 'count')];
+const marks = ['completed', 'occurrenceStatuses', 'skipDay', 'alarmSkipDay'];
+
 /** What Google and the sending to it write in a record by themselves. */
 const written = ['googleDetails', 'googlePush', 'googleMeetStatus'];
 /**
@@ -133,7 +137,10 @@ const written = ['googleDetails', 'googlePush', 'googleMeetStatus'];
  * this one as it was, as the new part of a divided series, so it has to be the same still.
  */
 export function joinEdits(now: Entry, was: Entry, then: Entry, whole: boolean): Entry {
-  const [here, before] = [now, was] as unknown as Values[];
+  const [here, before, after] = [now, was, then] as unknown as Values[];
+  const differ = (one: Values, other: Values, keys: string[]) => keys.some(key => !sameValue(one[key], other[key]));
+  // A day marked on one side would be left behind by the days the other one gave the series.
+  if (was.frequency !== 'none' && (differ(before, after, pattern) && differ(before, here, marks) || differ(before, here, pattern) && differ(before, after, marks))) throw new ChangedInBoth();
   if (whole && Object.keys({ ...here, ...before }).some(key => !written.includes(key) && !sameValue(here[key], before[key]))) throw new ChangedInBoth();
   return join(now, was, then, only);
 }

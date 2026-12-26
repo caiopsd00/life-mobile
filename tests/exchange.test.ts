@@ -15,6 +15,10 @@ const entry = async (side: Side, title: string) => {
   return (await side.storage.loadEntriesBetween('0001-01-01', '9999-12-31', revision)).find(item => item.title === title)!;
 };
 const add = (side: Side, title: string, fields = {}) => side.storage.saveEntry({ ...side.model.freshEntry(title.toLowerCase(), null, day, 'event'), title, startTime: '10:00', endTime: '11:00', endDay: day, ...fields });
+const many = { id: 'muitos', name: 'Muitos', color: '#00ff00', mode: 'silent', visible: true } as const;
+/** At once, as from a file. */
+const addMany = (side: Side, count: number) => side.storage.importCalendars([{ calendar: { ...many }, ignored: 0, groups: Array.from({ length: count }, (_, number) =>
+  [{ ...side.model.freshEntry(`c${number}`, many.id, day, 'event'), title: `Compromisso ${number}` }]) }]);
 const refused = async (side: Side) => (await side.phone.readWaiting()).refused.map(({ text }) => text);
 
 it('sem nada passado, o servidor só acompanha o celular; depois de passar, cada lado muda e o outro recebe', async () => {
@@ -238,7 +242,7 @@ it('a recusa só aparece no celular quando ele já voltou ao que era, mesmo com 
   await life.pass(['life']);
   await life.server.storage.saveEntry({ ...await entry(life.server, 'Dentista'), title: 'Dentista às nove' });
   await life.phone.storage.saveEntry({ ...await entry(life.phone, 'Dentista'), title: 'Dentista às dez' });
-  for (let number = 0; number < 420; number++) await add(life.server, `Compromisso ${number}`);
+  await addMany(life.server, 420);
   const ask = async () => life.server.server.answerExchange(await life.phone.phone.readExchange(life.cursor, 60, false));
   const first = await ask();
   expect(first).toMatchObject({ more: true, answered: [{ refused: expect.stringContaining('também mudou') as string }] });
@@ -259,7 +263,7 @@ it('uma novidade grande só entra inteira no celular, e o que veio dela para os 
   await life.server.storage.changeRecurringEvent({ series, original: series, occurrence, scope: 'following', newId: 'nova', edited: { ...life.server.recurring.occurrenceDraft(series, occurrence), title: 'Aula nova' } });
   const handed = life.server.ask<{ id: string; former: string }>('SELECT id, former FROM handed');
   expect(handed).not.toEqual([]);
-  for (let number = 0; number < 420; number++) await add(life.server, `Compromisso ${number}`);
+  await addMany(life.server, 420);
   const before = life.phone.rows();
   const ask = async () => life.server.server.answerExchange(await life.phone.phone.readExchange(life.cursor, 60, false));
   const first = await ask();
@@ -272,4 +276,89 @@ it('uma novidade grande só entra inteira no celular, e o que veio dela para os 
   await life.talk();
   life.expectSame();
   expect(life.phone.ask('SELECT id, former FROM handed')).toEqual(handed);
+});
+
+it('retomado no celular, vale o que está nele, também para o que o servidor tinha excluído sem ele saber', async () => {
+  const life = await twoSides();
+  for (const id of ['velha', 'nova']) await life.phone.storage.saveCalendar({ id, name: id, color: '#00ff00', mode: 'silent', visible: true });
+  await add(life.phone, 'Dentista', { calendarId: 'velha' });
+  await add(life.phone, 'Academia');
+  await life.pass(['life']);
+  const was = await entry(life.server, 'Dentista');
+  await life.server.storage.saveEntry({ ...was, calendarId: 'nova' }, was);
+  await life.server.storage.deleteCalendar('velha');
+  await life.server.storage.deleteEntry('academia');
+  await life.phone.phone.takeBack();
+  const kept = life.phone.rows();
+  await life.reopen('phone');
+  await life.talk();
+  await life.talk();
+  life.expectSame();
+  expect(life.phone.rows()).toEqual(kept);
+});
+
+it('a recusa chega ao celular mesmo com a resposta perdida e o Life fechado, e não aparece depois de ele retomar tudo', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Dentista');
+  await life.pass(['life']);
+  const move = async (side: Side, startTime: string) => { const was = await entry(side, 'Dentista'); await side.storage.saveEntry({ ...was, startTime, endTime: '18:00' }, was); };
+  await move(life.server, '14:00');
+  await move(life.phone, '08:00');
+  await life.talk(() => 'answer');
+  expect(await refused(life.phone)).toEqual([]);
+  await life.reopen('phone');
+  await life.talk();
+  life.expectSame();
+  expect((await entry(life.phone, 'Dentista')).startTime).toBe('14:00');
+  expect(await refused(life.phone)).toHaveLength(1);
+
+  await move(life.server, '15:00');
+  await move(life.phone, '09:00');
+  const request = await life.phone.phone.readExchange(life.cursor, 60, false);
+  await add(life.phone, 'No meio');
+  expect(await life.phone.phone.takeAnswer(await life.server.server.answerExchange(request))).toMatchObject({ left: true });
+  await life.phone.phone.takeBack();
+  await life.talk();
+  life.expectSame();
+  expect((await entry(life.phone, 'Dentista')).startTime).toBe('09:00');
+  expect(await refused(life.phone)).toHaveLength(1);
+});
+
+it('sem internet, uma mudança recusada não leva junto a que veio depois dela no mesmo compromisso', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Dentista');
+  await life.pass(['life']);
+  await life.server.storage.changeEntries(['dentista'], item => ({ ...item, title: 'Dentista (canal)' }));
+  await life.phone.storage.changeEntries(['dentista'], item => ({ ...item, title: 'Dr. Exemplo' }));
+  await life.phone.storage.changeEntries(['dentista'], item => ({ ...item, status: 'done', enabled: false }));
+  await life.talk();
+  life.expectSame();
+  expect(await entry(life.phone, 'Dentista (canal)')).toMatchObject({ status: 'done', enabled: false });
+  expect(await refused(life.phone)).toHaveLength(1);
+});
+
+it('quando uma de várias mudanças feitas juntas não entra, o aviso diz qual foi e quantas voltaram', async () => {
+  const life = await twoSides();
+  for (const title of ['Academia', 'Banco', 'Dentista']) await add(life.phone, title);
+  await life.pass(['life']);
+  await life.server.storage.changeEntries(['dentista'], item => ({ ...item, startTime: '15:00', endTime: '16:00' }));
+  await life.phone.storage.changeEntries(['academia', 'banco', 'dentista'], item => ({ ...item, startTime: '12:00', endTime: '13:00' }));
+  await life.talk();
+  life.expectSame();
+  expect(await refused(life.phone)).toEqual(['“Dentista” também mudou no computador, e ficou como está lá. As 3 mudanças feitas juntas voltaram ao que eram.']);
+});
+
+it('um dia marcado no computador não fica para trás quando a série muda de dia no celular: a mudança volta, com aviso', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Remédio', { frequency: 'weekly', weekdays: [1], until: '2035-05-20' });
+  await life.pass(['life']);
+  await life.server.storage.changeEntries(['remédio'], item => ({ ...item, completed: ['2035-03-12'], occurrenceStatuses: { '2035-03-12': 'done' } }));
+  const series = await entry(life.phone, 'Remédio');
+  const { recurringOccurrence, occurrenceDraft } = life.phone.recurring;
+  const occurrence = recurringOccurrence(series, '2035-03-12')!;
+  await life.phone.storage.changeRecurringEvent({ series, original: series, occurrence, scope: 'all', edited: { ...occurrenceDraft(series, occurrence), startDay: '2035-03-13', endDay: '2035-03-13' } });
+  await life.talk();
+  life.expectSame();
+  expect(await entry(life.phone, 'Remédio')).toMatchObject({ startDay: day, occurrenceStatuses: { '2035-03-12': 'done' } });
+  expect(await refused(life.phone)).toHaveLength(1);
 });

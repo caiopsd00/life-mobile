@@ -27,7 +27,8 @@ export const readExchange = (from: number, limit: number, held: boolean): Promis
   if (batch.last && !held) {
     let size = 0;
     for (const { id, rows } of await db.getAllAsync<{ id: number; rows: string }>('SELECT id, rows FROM asked ORDER BY id')) {
-      if (asked.length && (size += rows.length) > askedAtOnce) break;
+      size += rows.length;
+      if (asked.length && size > askedAtOnce) break;
       asked.push({ id, rows: JSON.parse(rows) as AskedRow[] });
     }
     // One that went is not changed any more: the server may have made it even if the answer gets lost.
@@ -128,12 +129,17 @@ export const takeBack = (told: PartSide[] = []) => writeReceived(async db => {
   const others = (await waitingRecords(db, 'server')).filter(id => !own.has(id));
   await forgetGoogleQueue(db, others);
   await readAgain(db, 'server');
+  // The server may have made what got to it: it goes again, but the guests are not told twice.
+  await db.runAsync(`UPDATE entries SET body = json_remove(body, '$.googlePush.notify') WHERE json_type(body, '$.googlePush.notify') IS NOT NULL AND id IN (
+    SELECT json_extract(r.value, '$[1][0]') FROM asked, json_each(asked.rows) r WHERE asked.sent AND json_extract(r.value, '$[0]') = 'entries')`);
   return others.length;
 }, async db => {
   const parts = new Map([...await listSides(db), ...told].filter(({ side }) => side === 'server').map(({ part }) => [part, 0]));
   for (const { part, epoch } of [...await listSides(db), ...told]) if (parts.has(part)) parts.set(part, Math.max(parts.get(part)!, epoch));
   for (const [part, epoch] of parts) await setSide(db, { part, side: 'phone', epoch: epoch + 2 }, false);
   await db.runAsync('DELETE FROM asked');
+  // What was refused and not put back yet stays as it is here.
+  await db.runAsync('DELETE FROM refused WHERE undone = 0');
   await tellAgain(db, 'phone');
 });
 
