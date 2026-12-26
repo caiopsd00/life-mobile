@@ -24,6 +24,8 @@ let toldPhone = '';
 const inTurn = serialQueue();
 /** The request that waits for the server to have something to tell: any other one takes its place. */
 let waiting: AbortController | undefined;
+/** How many wait for their turn: one of them would only go after the long wait of the one before. */
+let queued = 0;
 
 const listeners = new Set<() => void>();
 /** Calls back each time something of the server came in; returns how to stop. */
@@ -84,10 +86,12 @@ export function talk(address: string, wait?: number, limit?: number): Promise<Ta
   waiting?.abort();
   const stop = new AbortController();
   const late = limit === undefined ? undefined : setTimeout(() => stop.abort(), limit);
+  queued++;
   return inTurn(async () => {
+    queued--;
     if (stop.signal.aborted) return {};
     if (wait) waiting = stop;
-    try { return await goThrough(address, wait, stop.signal); }
+    try { return await goThrough(address, queued ? undefined : wait, stop.signal); }
     // Another one took its place, and says the same.
     catch (error) { if (stop.signal.aborted) return {}; throw error; }
     finally { clearTimeout(late); if (waiting === stop) waiting = undefined; }

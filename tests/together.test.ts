@@ -415,6 +415,10 @@ it('com o Life fechado, o que muda no computador chega ao Android, volta contado
   expect(phone.follows).toMatchObject({ address: '' });
 
   await app.exchange.passParts([family, me]);
+  // The open app, which leaves a question with the server, does not hold who comes after it.
+  const asking = Date.now();
+  await Promise.all([app.exchange.talk(address), app.exchange.talk(address, 25_000), app.exchange.talk(address)]);
+  expect(Date.now() - asking).toBeLessThan(10_000);
   expect(await renew()).toBe(true);
   expect(phone.follows).toMatchObject({ address: 'https://life.teste:10443/' });
   expect(await wants()).toBe(false);

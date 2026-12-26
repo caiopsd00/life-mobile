@@ -210,7 +210,7 @@ function Workspace({ account, accountChanged, leave }: {
   const google = useGoogleSync(refresh);
   const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
   const queueChanged = () => setAlarmQueueRevision(value => value + 1);
-  useServerNews({ readLocal, sendPlan: plan.send, queueChanged, readDefaults });
+  useServerNews({ readLocal, refresh, sendPlan: plan.send, queueChanged, readDefaults });
   // The Life Dev has a database of its own, which must not take the place of this one on the server.
   useEffect(() => __DEV__ ? undefined : followWithServer(), []);
   const revision = data?.revision ?? 0;

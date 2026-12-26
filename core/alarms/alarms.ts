@@ -70,7 +70,7 @@ export async function loadAlarm(source: string) {
   return entry && alarm && { entry, alarm };
 }
 
-/** Android gives the whole renewal a minute, starting the app included. */
+/** Android gives a renewal a minute, and the plan needs its part of it. */
 const talkLimit = 8000;
 /** How many plans one renewal makes at most, if the server always has more. */
 const mostPlans = 3;
