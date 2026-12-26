@@ -164,7 +164,7 @@ it('os Padrões e a conversa com o Assistente são dos dois; como as telas apare
   // An answer is only taken as interrupted where it was being written, or when nothing more is heard of it.
   const { canAskAgain } = await import('../core/assistant/history');
   const { device } = await import('../core/device');
-  const interrupted = async (place: typeof device.place) => { device.place = place; return (await page(life.phone)).filter(canAskAgain).map(({ id }) => id); };
+  const interrupted = async (place: typeof device.place) => { device.place = place; return (await page(life.phone)).filter(message => canAskAgain(message)).map(({ id }) => id); };
   expect(await interrupted('phone')).toEqual([here.pending.id]);
   expect(await interrupted('computer')).toEqual([there.pending.id]);
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000);
