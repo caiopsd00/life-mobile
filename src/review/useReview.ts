@@ -25,10 +25,12 @@ type Shown = {
   alarms?: Entry[];
   agendaCalendars?: Calendar[]; agendaSelection: AgendaSelection;
   timelineCalendars?: Calendar[]; timelineScreen: ScreenFilter; timelineStatuses: EventStatus[];
+  /** What is on screen and cannot be changed from here. */
+  leftOut?: (entry: Entry) => boolean;
 };
 
 /** One pass through the commitments or alarms of a screen. The queue follows what changes along the way. */
-export function useReview({ data, alarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses }: Shown) {
+export function useReview({ data, alarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, leftOut }: Shown) {
   const [session, setSession] = useState<ReviewSession>();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -47,12 +49,13 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
     const idle = requestIdleCallback(() => {
       const now = DateTime.local();
       const read = async (): Promise<ReviewItem[] | undefined> => {
-        if (reviewedAlarms) return alarmReviewQueue(reviewedAlarms, now);
+        if (reviewedAlarms) return alarmReviewQueue(leftOut ? reviewedAlarms.filter(entry => !leftOut(entry)) : reviewedAlarms, now);
+        const inReview = (shows: (entry: Entry) => boolean) => leftOut ? (entry: Entry) => !leftOut(entry) && shows(entry) : shows;
         if (screen === 'agenda') {
-          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), agendaReviewFilter(agendaCalendars!, agendaSelection), now, request.signal);
+          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), inReview(agendaReviewFilter(agendaCalendars!, agendaSelection)), now, request.signal);
         }
         const entries = await db.loadTimelineCandidates('9999-12-31');
-        return reviewFromPages([withSeries(entries)], timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', timelineScreen)),
+        return reviewFromPages([withSeries(entries)], inReview(timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', timelineScreen))),
           now, request.signal, timelineStatuses);
       };
       void read().then(async items => {
@@ -67,7 +70,7 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
       }).catch(() => { if (!request.signal.aborted) setFailed(true); });
     }, { timeout: 700 });
     return () => { request.abort(); cancelIdleCallback(idle); };
-  }, [key, screen, data, reviewedAlarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, attempt]);
+  }, [key, screen, data, reviewedAlarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, leftOut, attempt]);
 
   const kind = screen === 'alarms' ? 'alarms' : 'events';
   const retry = () => setAttempt(value => value + 1);

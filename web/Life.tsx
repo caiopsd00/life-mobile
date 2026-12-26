@@ -10,19 +10,25 @@ import { AlarmList, type AlarmTab } from '../src/alarms/AlarmListView';
 import type { ViewState } from '../core/protocol/viewFormat';
 import { dayKey, type Entry, today } from '../core/model';
 import { sameValue } from '../core/model/joinEdits';
-import { type DisplaySettings, type FilteredScreen, screenSelection } from '../core/settings/displaySettings';
+import { CalendarList } from '../src/calendars/CalendarList';
+import { agendaSteps, type DisplaySettings, type FilteredScreen, screenSelection } from '../core/settings/displaySettings';
 import { ViewSettings } from '../src/settings/ViewSettings';
 import { useLocalQuery } from '../src/shared/useLocalQuery';
-import { Timeline } from '../src/timeline/Timeline';
+import { reviewTitles } from '../src/review/review';
+import { useReview } from '../src/review/useReview';
+import { Timeline, type TimelineControl } from '../src/timeline/Timeline';
+import { timelineZoom, timelineZooms } from '../src/timeline/timelineView';
 import { ScreenBoundary } from '../src/workspace/ScreenBoundary';
 import { useScreenFilters } from '../src/workspace/useScreenFilters';
 import { Button, Chip, ErrorLabel, Icon, IconButton, type IconName, LoadState, s, Txt, useTheme } from '../src/ui';
 import { type Choices, choose, readChoices, saveChoices, withChoices } from './choices';
 import { Details, type Opened } from './Details';
 import { EditingLayer, writing } from './EditorPanel';
+import { usable } from './editingRules';
+import { useOnTheWay } from './onTheWay';
 import { Panel } from './Panel';
 import { Area } from './phone/area';
-import { hasUnassignedEntries, loadAlarmEntries, saveDefaults } from './storage';
+import { hasUnassignedEntries, loadAlarmEntries, saveCalendarOrder, saveDefaults, savePreferredCalendar } from './storage';
 import { useEditing } from './useEditing';
 import { type LifeData, useLife } from './useLife';
 
@@ -30,11 +36,13 @@ const pages: { id: FilteredScreen; label: string; icon: IconName }[] = [
   { id: 'agenda', label: 'Agenda', icon: 'calendar-outline' }, { id: 'timeline', label: 'Cronograma', icon: 'git-commit-outline' }, { id: 'alarms', label: 'Despertador', icon: 'alarm-outline' },
 ];
 const areas = (Object.keys(panelAreas) as PanelArea[]).map(id => ({ id, label: panelAreas[id].name, icon: panelAreas[id].icon }));
-type Page = FilteredScreen | PanelArea;
-const pageOf = (): Page => [...pages, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
+const agendas = { id: 'calendars', label: 'Agendas', icon: 'albums-outline' } as const;
+type Page = FilteredScreen | PanelArea | 'calendars';
+const pageOf = (): Page => [...pages, agendas, ...areas].find(({ id }) => `#${id}` === location.hash)?.id ?? 'agenda';
 const goTo = (page: Page) => { location.hash = page; };
 const spans = [{ days: 1, label: 'Dia' }, { days: 3, label: '3 dias' }, { days: 7, label: 'Semana' }];
-const menuWidth = 232;
+const scales = [{ zoom: 1, label: 'Meses' }, { zoom: 4, label: 'Dias' }, { zoom: 7, label: 'Horas' }];
+const menuWidth = 252;
 
 const clock = (at: number) => {
   const moment = DateTime.fromMillis(at);
@@ -83,7 +91,9 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const { editable } = state;
   const [shownPage, setPage] = useState(pageOf);
   const area = isPanelArea(shownPage) ? shownPage : undefined;
-  const page = isPanelArea(shownPage) ? undefined : shownPage;
+  // The agendas are only for who can change them.
+  const inAgendas = shownPage === 'calendars' && !!editable;
+  const page = isPanelArea(shownPage) || inAgendas ? undefined : shownPage === 'calendars' ? 'agenda' : shownPage;
   useEffect(() => {
     const follow = () => setPage(pageOf());
     addEventListener('hashchange', follow);
@@ -111,23 +121,31 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const [timelineAt, setTimelineAt] = useState<number>();
   const [alarmTab, setAlarmTab] = useState<AlarmTab>('all');
   const [group, setGroup] = useState<string>();
+  const alarmList = useLocalQuery(page === 'alarms' ? 'alarms' : undefined, revision, loadAlarmEntries);
   const [createdAlarm, setCreatedAlarm] = useState<string>();
-  const editing = useEditing({ data, settings, page, day: place.day, days: step, leftTimeline: () => setTimelineAt(undefined),
+  const calendars = useMemo(() => usable(data.overview.calendars), [data.overview.calendars]);
+  const onlyShown = useCallback((entry: Entry) => !!calendars.find(({ id }) => id === entry.calendarId)?.keptByPhone, [calendars]);
+  const { agendaCalendars, timelineCalendars, visibleAlarms } = useScreenFilters(calendars, screens, alarmList.value);
+  const selection = screens.agenda.selection;
+  const review = useReview({ data: data.overview, alarms: alarmList.value && visibleAlarms, agendaCalendars, agendaSelection: selection, timelineCalendars,
+    timelineScreen: screens.timeline, timelineStatuses: settings.timeline.statuses, leftOut: onlyShown });
+  const editing = useEditing({ data, calendars, review, settings, page: inAgendas ? 'calendars' : page, day: place.day, days: step, leftTimeline: () => setTimelineAt(undefined),
     showAlarm: entry => { setAlarmTab('all'); setCreatedAlarm(entry.id); } });
-  const { calendars, create, onlyShown, openEntry, openAlarm } = editing;
+  const { create, openEntry, openAlarm } = editing;
+  const onTheWay = useOnTheWay(state, revision);
   const open = useCallback((entry: Entry, day?: string, statusKey?: string) => {
     if (!editable || onlyShown(entry)) setOpened({ entry, day, statusKey }); else openEntry(entry, day, statusKey);
   }, [editable, onlyShown, openEntry]);
-  const alarmList = useLocalQuery(page === 'alarms' ? 'alarms' : undefined, revision, loadAlarmEntries);
-  const { agendaCalendars, timelineCalendars, visibleAlarms } = useScreenFilters(calendars, screens, alarmList.value);
-  const selection = screens.agenda.selection;
   const grid = useMemo(() => agendaGridCache(agendaCalendars, selection, '', t.accent), [agendaCalendars, selection, t.accent]);
   const covered = !!opened || settingsOpen || editing.open.covered || !!editing.quickAlarm;
+  const timeline = useRef<TimelineControl>(undefined);
   useEffect(() => {
-    if (!page || covered) return;
+    if (!page && !inAgendas || covered) return;
     const press = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || writing(event) || document.querySelector('[aria-modal="true"]')) return;
       if (editable && event.key.toLowerCase() === 'n') create();
+      else if (page === 'timeline' && event.key === 'ArrowLeft') timeline.current?.step(-1);
+      else if (page === 'timeline' && event.key === 'ArrowRight') timeline.current?.step(1);
       else if (page !== 'agenda') return;
       else if (event.key === 'ArrowLeft') go(day => day.minus({ days: step }));
       else if (event.key === 'ArrowRight') go(day => day.plus({ days: step }));
@@ -137,7 +155,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     };
     addEventListener('keydown', press);
     return () => removeEventListener('keydown', press);
-  }, [page, covered, step, go, editable, create]);
+  }, [page, inAgendas, covered, step, go, editable, create]);
 
   /** What new commitments start with is of every device; the rest of what is chosen here, of this browser. */
   const apply = async (next: DisplaySettings) => {
@@ -145,36 +163,56 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     if (editable && defaults && !sameValue(defaults, settings.defaults)) await editing.write(() => saveDefaults(defaults));
     change(() => next);
   };
+  /** A finer grid has taller hours. */
+  const heighten = (by: number) => change(current => ({ ...current, agenda: { ...current.agenda, step: agendaSteps[agendaSteps.indexOf(current.agenda.step) + by] ?? current.agenda.step } }));
   const tools = <View style={[s.row, { gap: 6, paddingRight: 4 }]}>
     {spans.map(({ days, label }) => <Chip key={days} text={label} selected={step === days} onPress={() => change(current => ({ ...current, agenda: { ...current.agenda, days } }))} />)}
-    <IconButton icon="chevron-back" label="Dias anteriores" onPress={() => go(day => day.minus({ days: step }))} />
-    <IconButton icon="chevron-forward" label="Próximos dias" onPress={() => go(day => day.plus({ days: step }))} />
+    <IconButton icon="remove-outline" label="Horas mais juntas" onPress={() => heighten(1)} />
+    <IconButton icon="add-outline" label="Horas mais altas" onPress={() => heighten(-1)} />
+    <IconButton icon="chevron-back" label="Dias anteriores (seta para a esquerda)" onPress={() => go(day => day.minus({ days: step }))} />
+    <IconButton icon="chevron-forward" label="Próximos dias (seta para a direita)" onPress={() => go(day => day.plus({ days: step }))} />
+  </View>;
+  const { zoom } = timelineZoom(settings.timeline);
+  const closer = (by: number) => { if (timelineZooms[zoom + by]) timeline.current?.zoom(zoom + by); };
+  const timelineTools = <View style={[s.row, { gap: 6, paddingRight: 4 }]}>
+    {scales.map(({ zoom: middle, label }) => <Chip key={label} text={label} selected={timelineZooms[zoom].scale === timelineZooms[middle].scale} onPress={() => timeline.current?.zoom(middle)} />)}
+    <IconButton icon="remove-outline" label="Ver mais tempo" onPress={() => closer(-1)} />
+    <IconButton icon="add-outline" label="Ver mais de perto" onPress={() => closer(1)} />
+    <IconButton icon="chevron-back" label="Período anterior (seta para a esquerda)" onPress={() => timeline.current?.step(-1)} />
+    <IconButton icon="chevron-forward" label="Próximo período (seta para a direita)" onPress={() => timeline.current?.step(1)} />
   </View>;
   return <Room whole><View style={{ flex: 1, flexDirection: 'row' }}>
     <View role="navigation" style={{ width: menuWidth, padding: 14, gap: 4, borderRightWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <View style={[s.row, { gap: 10, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 14 }]}>
         <img src={icon} width={32} height={32} alt="" style={{ borderRadius: 8 }} /><Txt size={20} bold>Life</Txt>
       </View>
-      {editable && !!page && <div title="Atalho: N" style={{ paddingBottom: 10 }}><Button title={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} icon="add" onPress={() => create()} /></div>}
-      {pages.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id}>
+      {editable && !area && <div title="Atalho: N" style={{ paddingBottom: 10 }}><Button title={inAgendas ? 'Nova agenda local' : page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} icon="add" onPress={() => create()} /></div>}
+      {pages.map(item => <MenuItem key={item.id} {...item} shown={page === item.id}>
+        {editable && <IconButton icon="list-outline" label={reviewTitles[item.id]} onPress={() => review.start(item.id)} />}
         <IconButton icon="options-outline" label="Configurações desta tela" onPress={() => setSettingsOpen(true)} />
       </MenuItem>)}
+      {editable && <MenuItem {...agendas} shown={inAgendas} />}
       <View style={{ height: 1, margin: 8, backgroundColor: t.border }} />
       {areas.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id} />)}
       <View style={{ flex: 1 }} />
       <View style={{ gap: 6, paddingHorizontal: 6, paddingBottom: 4 }}>
         {!!area && !error ? null : error ? <ErrorLabel message={`${error} O que está na tela pode ter mudado.`} /> : freshness(state).map(part => <Txt key={part} size={12} muted>{part}</Txt>)}
+        {!!onTheWay && page !== 'alarms' && <Txt size={12} bold>{onTheWay}</Txt>}
         {!!page && !editable && <Txt size={12} muted>Só para ver: por enquanto, mudanças só pelo celular.</Txt>}
       </View>
     </View>
     <Panel area={area} show={goTo} />
+    {inAgendas && <Room><View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+      <CalendarList calendars={data.overview.calendars} open={editing.openCalendar} add={() => create()} reorder={ids => editing.write(() => saveCalendarOrder(ids))} choosePreferred={id => editing.write(() => savePreferredCalendar(id))} />
+    </View></Room>}
     {!!page && <Room key={page}>
         {page === 'agenda' && <Agenda defaultGridCache={grid} revision={revision} calendars={agendaCalendars} selection={selection} day={place.day} turn={place.turn} onDay={onDay} open={open}
           display={settings.agenda} changeDisplay={({ days, step }) => change(current => ({ ...current, agenda: { ...current.agenda, days, step } }))} covered={covered} back={back} tools={tools}
           {...(editable ? { add: create, move: editing.actions.move } : {})} />}
-        {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars} selection={screenSelection('timeline', screens.timeline)} open={open} filters={settings.timeline}
+        {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars} selection={screenSelection('timeline', screens.timeline)} open={open} filters={settings.timeline} tools={timelineTools} control={timeline}
           position={timelineAt} changePosition={setTimelineAt} move={editable ? editing.actions.move : undefined} changeZoom={zoom => change(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
         {page === 'alarms' && (alarmList.value ? <View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+          {!!onTheWay && <View style={{ margin: 12, marginBottom: 0, padding: 12, borderRadius: 13, backgroundColor: t.tint }}><Txt size={13} bold>{onTheWay}</Txt></View>}
           <AlarmList readOnly={editable ? onlyShown : true} entries={visibleAlarms} allEntries={alarmList.value} calendars={calendars} tab={alarmTab} changeTab={setAlarmTab} openGroup={group} changeGroup={setGroup}
             created={createdAlarm} moved={() => setCreatedAlarm(undefined)} open={(entry, alarmId) => { if (!editable || onlyShown(entry)) open(entry); else openAlarm(entry, alarmId); }}
             actions={editable ? editing.actions.alarms : noActions} queueRevision={queue} report={editing.tell} onSelection={() => undefined} /></View>
@@ -183,6 +221,6 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
         {settingsOpen && unassigned.value !== undefined && <ViewSettings onComputer onlyView={!editable} page={page} settings={settings} calendars={calendars} hasUnassigned={unassigned.value}
           apply={apply} close={() => setSettingsOpen(false)} />}
     </Room>}
-    {editable && <EditingLayer editing={editing} revision={revision} busy={!!opened || settingsOpen} />}
+    {editable && <EditingLayer editing={editing} revision={revision} busy={!!opened || settingsOpen} alarmsError={alarmList.error} retryAlarms={alarmList.retry} />}
   </View></Room>;
 }

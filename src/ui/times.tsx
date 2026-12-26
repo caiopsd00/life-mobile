@@ -149,7 +149,7 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error }: 
   return <ModalCard title={title} close={close} dismissible={!busy}
     action={mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
       label={dial ? 'Usar rolagem' : 'Usar relógio circular'} onPress={toggle} /> : undefined}>
-    {onComputer && <TypedField label="Digite a hora" value={parts.map(twoDigits).join(':')} read={typedTime} confirm={confirm}
+    {onComputer && <TypedField label="Digite a hora" value={parts.map(twoDigits).join(':')} read={typedTime} confirm={confirm} step={direction => step(direction * 5)}
       change={time => { setParts(time.split(':').map(Number)); setJump(n => n + 1); }} />}
     {!mode ? <ActivityIndicator /> : dial ? <View style={{ gap: 10 }}>
       <ClockDial value={parts[active]} hours={active === 0} pick={n => change(active, n)}

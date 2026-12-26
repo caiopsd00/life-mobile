@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, ScrollView, View } from 'react-native';
 import { calendarNotifies, canCreateIn, creationCalendars, type Calendar } from '../../core/model';
-import { Button, Card, ChoiceField, ErrorLabel, Icon, SettingsGroup, Txt, s, useTheme, type IconName } from '../ui';
+import { onComputer, withMouse } from '../shared/pointer';
+import { Button, Card, ChoiceField, ErrorLabel, Icon, IconButton, SettingsGroup, Txt, s, useTheme, type IconName } from '../ui';
 
 const rowHeight = 74;
 const rowGap = 8;
@@ -17,7 +18,9 @@ export function calendarOrigin(calendar: Calendar) {
 }
 
 export function CalendarList({ calendars, open, add, connectGoogle, reorder, choosePreferred }: {
-  calendars: Calendar[]; open: (calendar: Calendar) => void; add: () => void; connectGoogle: () => void;
+  calendars: Calendar[]; open: (calendar: Calendar) => void; add: () => void;
+  /** Without it, a Google account is connected elsewhere: on the phone. */
+  connectGoogle?: () => void;
   reorder: (ids: string[]) => Promise<void>; choosePreferred: (id: string | null) => Promise<void>;
 }) {
   const t = useTheme();
@@ -107,7 +110,7 @@ export function CalendarList({ calendars, open, add, connectGoogle, reorder, cho
 
   return <ScrollView scrollEnabled={!drag} contentContainerStyle={[s.body, { gap: 14 }]}>
     {!calendars.length ? <Card><Txt bold>Nenhuma agenda ainda</Txt>
-      <Txt muted>Conecte o Google Agenda ou crie uma agenda local para começar a adicionar compromissos.</Txt></Card> : <SettingsGroup title="Novos compromissos">
+      <Txt muted>{connectGoogle ? 'Conecte o Google Agenda ou crie' : 'Crie'} uma agenda local para começar a adicionar compromissos.</Txt></Card> : <SettingsGroup title="Novos compromissos">
       {choices.length ? <ChoiceField row icon="star-outline" label="Agenda preferencial" value={preferred?.id ?? ''}
         options={[{ id: '', label: 'Primeira agenda visível' }, ...choices.map(calendar => ({ id: calendar.id, label: calendar.name,
           leading: <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: calendar.color }} /> }))]}
@@ -115,7 +118,7 @@ export function CalendarList({ calendars, open, add, connectGoogle, reorder, cho
         : <View style={{ padding: 16, gap: 8 }}>
           <Txt bold>Nenhuma agenda recebe compromissos</Txt>
           <Txt muted size={13}>Compromissos novos vão para agendas do Google com envio autorizado ou para agendas criadas no Life.</Txt>
-          <View style={s.wrap}><Button title="Autorizar no Google" icon="logo-google" variant="secondary" onPress={connectGoogle} />
+          <View style={s.wrap}>{connectGoogle && <Button title="Autorizar no Google" icon="logo-google" variant="secondary" onPress={connectGoogle} />}
             <Button title="Criar agenda local" icon="add" variant="secondary" onPress={add} /></View>
         </View>}
     </SettingsGroup>}
@@ -123,7 +126,7 @@ export function CalendarList({ calendars, open, add, connectGoogle, reorder, cho
     {!!list.length && <View style={{ gap: 6 }}>
       <View style={[s.between, { flexWrap: 'wrap' }]}>
         <Txt bold size={13} color={t.muted}>MINHAS AGENDAS</Txt>
-        {list.length > 1 && <View style={[s.row, { gap: 4 }]}><Txt size={12} muted>Segure</Txt>
+        {list.length > 1 && <View style={[s.row, { gap: 4 }]}><Txt size={12} muted>{withMouse ? 'Pegue' : 'Segure'}</Txt>
           <Icon name="reorder-three-outline" size={16} color={t.muted} /><Txt size={12} muted>e arraste para ordenar</Txt></View>}
       </View>
       <View style={{ height: list.length * step - rowGap }}>
@@ -140,6 +143,7 @@ export function CalendarList({ calendars, open, add, connectGoogle, reorder, cho
       </View>
       <Txt size={12} muted>A ordem vale para a lista de agendas, os filtros e a escolha da agenda dos compromissos.</Txt>
     </View>}
+    {!connectGoogle && <Txt size={12} muted>Conectar uma conta do Google e mudar as permissões dela é no celular, em Agendas.</Txt>}
     <Button title="Nova agenda local" icon="add" onPress={add} />
   </ScrollView>;
 }
@@ -170,6 +174,8 @@ function CalendarRow({ calendar, lifted, open, handle, position, moveUp, moveDow
       </View>
       <Icon name="chevron-forward" size={16} color={t.muted} />
     </Pressable>
+    {onComputer && <><IconButton icon="chevron-up" label={`Mover ${calendar.name} para cima`} onPress={() => moveUp?.()} />
+      <IconButton icon="chevron-down" label={`Mover ${calendar.name} para baixo`} onPress={() => moveDown?.()} /></>}
     <View {...handle} accessible={false} hitSlop={{ left: 6, right: 6 }}
       style={{ width: 48, height: '100%', alignItems: 'center', justifyContent: 'center', borderLeftWidth: 1, borderColor: t.border }}>
       <Icon name="reorder-three-outline" size={24} color={lifted ? t.accent : t.muted} />

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { type Calendar, creationCalendars, preferredCreationCalendar } from '../core/model';
 import type { AlarmOrder } from '../core/protocol/alarmOrders';
-import { notDone, usable } from '../web/editingRules';
+import { notDone, usable, waitingText } from '../web/editingRules';
 
 const agenda = (id: string, more: Partial<Calendar> = {}): Calendar => ({ id, name: id, color: '#123456', mode: 'silent', visible: true, googleSource: id, googleWritable: true, ...more });
 
@@ -21,4 +21,12 @@ it('o que o celular não conseguiu fazer com um despertador é dito, menos quand
   expect(notDone([1, 2], [move(1, false), move(2, true)])).toBeUndefined();
   expect(notDone([1, 3], [move(1, true), again])).toContain('não reativou');
   expect(notDone([], [move(1, false)])).toBeUndefined();
+});
+
+it('enquanto a mudança não chega ao celular, a página diz desde quando ele não fala e se um despertador toca logo', () => {
+  const now = new Date(2035, 2, 5, 14, 0).getTime();
+  const minute = 60_000;
+  expect(waitingText(now, now - minute)).toBe('Mudança nos despertadores a caminho do celular.');
+  expect(waitingText(now, now - minute, now + 10 * minute)).toContain('Falta pouco');
+  expect(waitingText(now, now - 40 * minute, now + 60 * minute)).toBe('Há mudança nos despertadores que não chegou ao celular, sem contato desde as 13:20. Até chegar, ele toca como estava.');
 });

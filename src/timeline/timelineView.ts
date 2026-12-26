@@ -197,6 +197,10 @@ export function timelineZoomAnchor(instant: DateTime, focus: number, zoom: numbe
   return { position: +unitStart.minus({ [scale]: pad }), scroll: Math.max(0, (pad + fraction) * column - focus) };
 }
 
+/** The columns to add to the usual ones for a wide window to be full from `scroll` on; none on a phone. */
+export const columnsMissing = (zoom: number, scroll: number, viewport: number) =>
+  Math.max(0, Math.ceil((scroll + viewport) / timelineZooms[zoom].column) + 1 - columnCounts[timelineZooms[zoom].scale]);
+
 /** Beyond this many columns the Timeline moves instead of growing, so it never gets too heavy to draw. */
 const grownLimit = 4;
 export const canGrow = (scale: TimelineScale, grown: number) => grown < columnCounts[scale] * grownLimit;

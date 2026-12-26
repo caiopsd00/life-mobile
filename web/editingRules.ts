@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon';
 import type { Calendar } from '../core/model';
 import type { AlarmOrder, AlarmOrderName } from '../core/protocol/alarmOrders';
 
@@ -15,4 +16,17 @@ export function notDone(over: number[], all: AlarmOrder[]) {
   const failed = all.find((order, index) => over.includes(order.id) && order.done === false && texts[order.name]
     && !all.slice(index + 1).some(later => ringOf(later) === ringOf(order)));
   return failed && texts[failed.name];
+}
+
+const minute = 60_000;
+/** The phone asks for what is new every five minutes, and later than that with its screen off. */
+const soon = 15 * minute;
+/** What to say while the phone does not have the last changes of the alarms: until then it rings as it was. `next`: when one rings. */
+export function waitingText(now: number, phoneAt: number | undefined, next?: number) {
+  const silent = phoneAt !== undefined && now - phoneAt > soon;
+  const at = phoneAt === undefined ? undefined : DateTime.fromMillis(phoneAt);
+  const since = at?.toFormat(at.hasSame(DateTime.fromMillis(now), 'day') ? "'desde as' HH:mm" : "'desde' dd/MM 'às' HH:mm");
+  return [silent ? `Há mudança nos despertadores que não chegou ao celular, sem contato ${since}. Até chegar, ele toca como estava.`
+    : 'Mudança nos despertadores a caminho do celular.',
+  next !== undefined && next - now <= soon && 'Falta pouco para um tocar. Confira no celular se ele já aparece.'].filter(Boolean).join(' ');
 }

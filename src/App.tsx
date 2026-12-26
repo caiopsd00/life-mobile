@@ -34,6 +34,7 @@ import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { EditorScreen } from './workspace/EditorScreen';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
 import { ScreenBoundary } from './workspace/ScreenBoundary';
+import { reviewTitles } from './review/review';
 import { ReviewScreen } from './review/ReviewScreen';
 import { followWithServer } from './lifeServer/follow';
 import { ServerNotices } from './lifeServer/ServerNotices';
@@ -68,7 +69,6 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
 };
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
 const initialPage = primary[0];
-const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
 const unreadable = 'Não consegui ler os dados deste celular.';
 

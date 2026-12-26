@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator, Animated, FlatList, Pressable, View, type GestureResponderEvent, type NativeScrollEvent, type NativeSyntheticEvent,
   type ScrollViewInstance,
@@ -17,7 +17,7 @@ import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle,
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { pressedAt } from '../shared/pointer';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
-import { barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow, timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from './timelineView';
+import { barScrollTarget, canGrow, columnsMissing, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow, timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from './timelineView';
 
 const empty: Awaited<ReturnType<typeof projectTimeline>> = [];
 const arrowSize = 24;
@@ -30,15 +30,19 @@ function PeriodTitle({ initial, follow }: { initial: string; follow: (show: (lab
   return <Txt bold size={23}>{label}</Txt>;
 }
 
+/** Goes to the period beside, or to another scale around the middle of the screen, without fingers. */
+export type TimelineControl = { step: (direction: -1 | 1) => void; zoom: (to: number) => void };
 export type TimelineZoomChoice = { zoom: number; scale: TimelineScale; rowHeight: number };
 
-export function Timeline({ revision, calendars, selection, filters, position, changePosition, changeZoom, open, move }: {
+export function Timeline({ revision, calendars, selection, filters, position, changePosition, changeZoom, open, move, tools, control }: {
   revision: number; calendars: Calendar[]; selection: AgendaSelection; filters: TimelineFilters;
   position?: number; changePosition: (next?: number) => void; open: (entry: Entry, occurrence: string, statusKey?: string) => void;
   /** Saves the scale and the row height chosen by pinching. */
   changeZoom: (next: TimelineZoomChoice) => void;
   /** Moves a bar held and dragged sideways; without it bars do not drag. */
   move?: MoveEvent;
+  /** On the computer, what goes beside the title, and how it moves the Timeline. */
+  tools?: ReactNode; control?: RefObject<TimelineControl | undefined>;
 }) {
   const t = useTheme();
   // Pinching sideways changes the scale and the column width; up and down, the row height.
@@ -77,7 +81,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const first = position === undefined ? automatic.value ?? today : DateTime.fromMillis(position, { zone: now.zone });
   // Going ahead adds columns, so the commitments already seen stay in the list, from the first open one to the last.
   const [growth, setGrowth] = useState({ scale, columns: 0 });
-  const grown = growth.scale === scale ? growth.columns : 0;
+  const grown = Math.max(growth.scale === scale ? growth.columns : 0, columnsMissing(zoom, 0, viewport));
   const boundaries = useMemo(() => timelineBoundaries(first, scale, grown), [+first, first.zoneName, scale, grown]);
   const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, grown, viewKey, t.accent]) : undefined,
     revision, async () => projectTimeline(filter(await entriesForRange(boundaries[0], boundaries[boundaries.length - 1], revision, true)),
@@ -126,7 +130,13 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const periodNow = useRef(periodAt);
   periodNow.current = periodAt;
   useEffect(() => { scrollX.setValue(pendingScroll.current); scrolled.current = pendingScroll.current; }, [scrollKey]);
+  // A step past the end waits for the columns that make room for it.
+  const stepped = useRef<number>(undefined);
   const placeScroll = () => {
+    if (stepped.current !== undefined && appliedScroll.current === scrollKey) {
+      scroller.current?.scrollTo({ x: stepped.current, animated: true });
+      stepped.current = undefined;
+    }
     if (appliedScroll.current === scrollKey) return;
     appliedScroll.current = scrollKey;
     scroller.current?.scrollTo({ x: pendingScroll.current, animated: false });
@@ -142,6 +152,28 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
     pendingScroll.current = Math.max(0, x - shift * col);
     changePosition(+anchor.plus({ [scale]: shift }));
   };
+  useEffect(() => {
+    if (!control) return;
+    control.current = {
+      step(direction) {
+        const x = scrolled.current + direction * Math.max(1, Math.floor(viewport * 0.8 / col)) * col;
+        if (timelineShift(x, width, viewport, col, scale) > 0) stepped.current = x;
+        else if (x > col) { scroller.current?.scrollTo({ x, animated: true }); return; }
+        goOn(x);
+      },
+      zoom(to) {
+        const middle = viewport / 2;
+        const anchor = timelineZoomAnchor(timelineInstantAt(scrolled.current + middle, boundaries, col), middle, to, viewport);
+        stepped.current = undefined;
+        pendingScroll.current = anchor.scroll;
+        setGrowth({ scale: timelineZooms[to].scale, columns: columnsMissing(to, anchor.scroll, viewport) });
+        setZoom(to);
+        changePosition(anchor.position);
+        changeZoom({ zoom: to, scale: timelineZooms[to].scale, rowHeight });
+      },
+    };
+    return () => { control.current = undefined; };
+  });
   const frame = useRef<ComponentRef<typeof View>>(null);
   const frameAt = useRef({ x: 0, y: 0 });
   const rows = useRef<FlatList>(null);
@@ -225,6 +257,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
     <View style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 12 }}>
       <View style={s.between}>
         <View style={s.screen}><PeriodTitle key={scrollKey} initial={periodAt(pendingScroll.current)} follow={followPeriod} /></View>
+        {tools}
         <IconButton icon="search-outline" label="Buscar compromissos" onPress={() => {
           setSearchOpen(!searchOpen);
           if (searchOpen) setQuery('');

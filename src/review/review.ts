@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { matchesAgendaSelection } from '../agenda/agendaSelection';
-import type { AgendaSelection } from '../../core/settings/displaySettings';
+import type { AgendaSelection, FilteredScreen } from '../../core/settings/displaySettings';
 import { agendaEntryFilter } from '../agenda/agendaView';
 import { alarmCards } from '../../core/alarms/alarmList';
 import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../../core/model';
@@ -40,6 +40,8 @@ export const alarmReviewFields = [
   { id: 'ring', label: 'Tempo de toque', icon: 'hourglass-outline' },
   { id: 'notice', label: 'Aviso antes de tocar', icon: 'notifications-outline' },
 ] as const;
+
+export const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 
 export type ReviewField = (typeof eventReviewFields | typeof alarmReviewFields)[number]['id'];
 

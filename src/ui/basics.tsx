@@ -34,8 +34,10 @@ export function Field({ label, ...rest }: TextInputProps & { label: string; ref?
     style={[s.field, { color: t.text, borderColor: t.border, backgroundColor: t.input }, rest.multiline && { minHeight: onComputer ? 140 : 86, textAlignVertical: 'top' }, rest.style]} /></View>;
 }
 /** On the computer, a time or a day is quicker to type. `read` gives nothing for what is not one; Enter confirms. */
-export function TypedField({ label, value, read, change, confirm }: {
+export function TypedField({ label, value, read, change, confirm, step }: {
   label: string; value: string; read: (text: string) => string | undefined; change: (value: string) => void; confirm: (value: string) => void;
+  /** With the arrows up and down. */
+  step: (direction: -1 | 1) => void;
 }) {
   const [text, setText] = useState(value);
   const last = useRef(value);
@@ -45,6 +47,10 @@ export function TypedField({ label, value, read, change, confirm }: {
     if (read(text) !== read(value)) setText(value);
   }
   return <Field label={label} value={text} selectTextOnFocus onChangeText={next => { setText(next); const found = read(next); if (found) change(found); }}
+    onKeyPress={event => {
+      const direction = event.nativeEvent.key === 'ArrowUp' ? 1 : event.nativeEvent.key === 'ArrowDown' ? -1 : undefined;
+      if (direction) { event.preventDefault(); step(direction); }
+    }}
     onSubmitEditing={() => { const found = read(text); if (found) confirm(found); }} />;
 }
 export function Toggle({ label, hint, value, onChange, icon }: { label: string; hint?: string; value: boolean; onChange: (value: boolean) => void; icon?: IconName }) {
