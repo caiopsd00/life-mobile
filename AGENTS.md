@@ -18,7 +18,7 @@ Para iniciar um build local em segundo plano, use `~/.config/life-mobile/start-a
 4. Abra o pull request e faça o merge na `main` somente depois que o usuário testar o APK e responder "pode subir" no chat. A aprovação vale só para aquela rodada. Se a `dev` mudar depois dela, peça de novo.
 5. Depois do merge, recrie a `dev` a partir da `main`. Nos outros aparelhos, confira se não há trabalho sem enviar antes de alinhar a cópia local.
 
-`docs/` são as páginas públicas do Life (apresentação e política de privacidade), exigidas pelo Google e publicadas pelo GitHub Pages. O texto só muda com a aprovação do usuário. Enquanto `docs/` não estiver na `main`, elas saem da `dev`: depois do próximo merge, passe a origem do Pages para a `main` e confira se continuam no ar.
+`docs/` são as páginas públicas do Life (apresentação e política de privacidade), exigidas pelo Google e publicadas pelo GitHub Pages. O texto só muda com a aprovação do usuário. Elas saem da `main`, porque o GitHub apaga a `dev` a cada merge: depois de cada um, confira se continuam no ar.
 
 Não contorne nem altere a proteção da `main`. O repositório é público: antes de cada push, confira se as mudanças não trazem chaves nem dados reais de pessoas. Nos testes, use somente dados fictícios.
 
