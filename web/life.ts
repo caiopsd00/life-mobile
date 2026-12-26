@@ -51,14 +51,14 @@ async function readAll() {
       // What is made here is of the days and times of the phone, where it rings.
       Settings.defaultZone = state.editable && state.device ? state.device.zone : 'system';
       if (!home) {
-        if (shown.error || JSON.stringify(state) !== JSON.stringify(known!.state)) show({ data: { ...known!, state } });
+        if (shown.error || JSON.stringify(state) !== JSON.stringify(known!.state)) show({ data: { ...shown.data!, state } });
         return;
       }
       const { overview, display = defaultDisplaySettings } = home;
       // The same agendas keep being the same object, so the screens do not work everything out again.
       const calendars = known && JSON.stringify(known.overview.calendars) === JSON.stringify(overview.calendars) ? known.overview.calendars : overview.calendars;
       phone.calendars = calendars;
-      show({ data: { overview: { ...overview, calendars }, display, state, revision: (known?.revision ?? 0) + 1, queue: (known?.queue ?? 0) + 1 } });
+      show({ data: { overview: { ...overview, calendars }, display, state, revision: (known?.revision ?? 0) + 1, queue: (shown.data?.queue ?? 0) + 1 } });
       return;
     }
   } catch (failure) { show({ ...shown, error: errorMessage(failure, 'Não consegui ler o Life.') }); }

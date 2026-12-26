@@ -317,6 +317,16 @@ it('o toque adiado segue a parte nova da série, some com a série que mudou de 
   expect(held()).toEqual([['Aula', later]]);
   expect(await both()).toEqual([[['Aula', later]], [['Aula', later]]]);
 
+  // One that rings only once, and already did, is not among the ones ahead.
+  const rang = DateTime.local().minus({ minutes: 2 });
+  const once: Entry = { ...pc.model.freshEntry('Remedio', null, today, 'alarm'), title: 'Remedio', startTime: rang.toFormat('HH:mm'), endTime: rang.toFormat('HH:mm'), alarmTime: rang.toFormat('HH:mm') };
+  await pc.rules().edits.save(once, once, false);
+  await pc.rules().alarms.ringAgain([{ entry: once, alarm: pc.model.eventAlarms(once)[0] }], later);
+  await pc.device.alarms!.askForPlan!();
+  await pc.page.reload();
+  expect(held()).toContainEqual(['Remedio', later]);
+  expect((await both())[1]).toContainEqual(['Remedio', later]);
+
   const treino = daily('Treino', DateTime.local().minus({ minutes: 2 }));
   await pc.rules().edits.save(treino, treino, false);
   await nextDay('Treino');
