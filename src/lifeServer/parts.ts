@@ -31,6 +31,10 @@ function keepers(sides: PartSide[]) {
 }
 export const someThere = (sides: PartSide[]) => sides.some(({ side }) => side === 'server');
 
+/** The accounts whose agendas start with the server, which was not allowed to change Google in them yet: until then, those agendas show nowhere. */
+export const stillToPermit = ({ connected, sides, servers }: Pick<LifeParts, 'connected' | 'sides' | 'servers'>) =>
+  keepers(sides).there(restPart) ? connected.filter(email => !servers.some(account => account.email === email)) : [];
+
 /** Each part in the order the screen shows. Without `passing`, nothing goes to the server for now, and what is there can still come back. */
 export function describeParts({ calendars, connected, sides }: Pick<LifeParts, 'calendars' | 'connected' | 'sides'>, passing?: Passing): PartRow[] {
   const { there } = keepers(sides);

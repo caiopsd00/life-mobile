@@ -639,6 +639,11 @@ it('pela tela do celular, uma agenda só passa depois da conferência, com a per
   await pass(me);
   await pass('*');
   expect(await places()).toEqual(['Só do Life', 'Pessoal', 'Família', 'Agendas novas']);
+  // An account connected afterwards: its agendas are the server's, which cannot change Google in it yet.
+  const other = 'outra@exemplo.com';
+  await app.storage.connectGoogleAccount(other);
+  expect(app.parts.stillToPermit(await app.passing.readParts())).toEqual([other]);
+  await app.storage.disconnectGoogleAccount(other);
   await app.passing.bringBack(me, say);
   expect(await places()).toEqual(['Só do Life', 'Família', 'Agendas novas']);
   expectSame();

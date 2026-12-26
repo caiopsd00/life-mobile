@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { Calendar } from '../core/model';
 import type { PartSide } from '../core/protocol/exchangeFormat';
 import { describePhases } from '../server/phases';
-import { apartChoices, backQuestion, bringQuestion, describeParts, onTheWay, passQuestion, standstillText, stayedText } from '../src/lifeServer/parts';
+import { apartChoices, backQuestion, bringQuestion, describeParts, onTheWay, passQuestion, standstillText, stayedText, stillToPermit } from '../src/lifeServer/parts';
 
 const [mine, work] = ['eu@exemplo.com', 'trabalho@exemplo.com'];
 const agenda = (name: string, more: Partial<Calendar> = {}): Calendar => ({ id: `c-${name}`, name, color: '', mode: 'silent', visible: true, googleSource: name, googleReadAccount: mine, googleWriteAccount: mine, ...more });
@@ -30,6 +30,8 @@ it('passa uma agenda por vez, só com permissão, e deixa as novas para depois d
 it('conta como do servidor a agenda que apareceu depois de todas, e não se prende a uma que saiu do Life', () => {
   const sides = there('life', 'Pessoal', '*', 'Excluída');
   expect(can(sides)).toEqual(['Só do Life: servidor', 'Pessoal: servidor, back', 'Reuniões: servidor, back', 'Agendas novas: servidor, back']);
+  const servers = [{ email: mine, syncedAt: null, problem: null }];
+  expect([sides, there('life', 'Pessoal')].map(sides => stillToPermit({ connected: [mine, work], sides, servers }))).toEqual([[work], []]);
   const rest = describe(sides).at(-1)!;
   expect(backQuestion(rest, { calendars, sides }).text).toContain('Volta junto “Reuniões”');
   expect(can([...there('life', 'Excluída'), { part: 'Pessoal', side: 'phone', epoch: 2, known: 1 }])[0]).toBe('Só do Life: servidor, back');

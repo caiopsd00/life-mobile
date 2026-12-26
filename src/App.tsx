@@ -416,7 +416,7 @@ function Workspace({ account, accountChanged, leave }: {
             onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
-            open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} />}
+            open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} openServer={() => navigate('server')} />}
           {page === 'assistant' && <Assistant profile={account.id} news={alarmQueueRevision} calendars={data.calendars} editingRings={actions.alarms.editingRings}
             eventSaved={async () => {
               void plan.send(await readLocal());

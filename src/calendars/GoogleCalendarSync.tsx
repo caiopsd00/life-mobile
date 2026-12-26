@@ -7,10 +7,17 @@ import { setGooglePeopleAccess } from '../../core/googleCalendar/peopleSearch';
 import { connectGoogle, disconnectGoogle, setGoogleCreationPermission, syncGoogleCalendars, type GoogleSyncResult } from '../../core/googleCalendar/sync';
 import { isWorkspaceAccount } from '../../core/googleCalendar/create';
 import { listGoogleAccounts, type GoogleConnection } from '../../core/storage';
+import { readWaiting } from '../../core/storage/exchangePhone';
+import { stillToPermit } from '../lifeServer/parts';
 import { errorMessage } from '../../core/shared/text';
 
-export function GoogleCalendarSync({ revision, updated }: { revision: number; updated: () => void }) {
-  const [accounts, setAccounts] = useState<GoogleConnection[]>([]);
+async function readAccounts() {
+  const [accounts, { sides, accounts: servers }] = [await listGoogleAccounts(), await readWaiting()];
+  return { accounts, permit: stillToPermit({ connected: accounts.map(({ email }) => email), sides, servers }) };
+}
+
+export function GoogleCalendarSync({ revision, updated, openServer }: { revision: number; updated: () => void; /** Opens “Life no servidor”. */ openServer: () => void }) {
+  const [{ accounts, permit }, setAccounts] = useState<{ accounts: GoogleConnection[]; permit: string[] }>({ accounts: [], permit: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [feedback, setFeedback] = useState<string>();
@@ -19,7 +26,7 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
 
   useEffect(() => {
     let disposed = false;
-    void listGoogleAccounts().then(accounts => { if (!disposed) setAccounts(accounts); }).catch(() => {
+    void readAccounts().then(read => { if (!disposed) setAccounts(read); }).catch(() => {
       if (!disposed) setError('Não foi possível abrir as conexões do Google Agenda.');
     });
     return () => { disposed = true; };
@@ -32,7 +39,7 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
     try {
       const result = await job();
       if (result?.changed || disconnected) updated();
-      setAccounts(await listGoogleAccounts());
+      setAccounts(await readAccounts());
       if (disconnected) setFeedback('Conta desconectada. A última cópia continua no aparelho.');
       else if (result?.problems) setFeedback('Confira o erro na conta abaixo.');
       else if (result) setFeedback(success ?? 'Google Agenda atualizado.');
@@ -51,6 +58,10 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
       {accounts.map(account => <Section title={account.email} key={account.email}>
         {account.syncedAt && <Txt muted size={13}>Última atualização {DateTime.fromMillis(account.syncedAt).setLocale('pt-BR').toLocaleString(DateTime.DATETIME_SHORT)}</Txt>}
         <ErrorLabel message={account.problem ?? undefined} />
+        {permit.includes(account.email) && <>
+          <Txt size={13}>O servidor cuida das agendas novas e ainda não tem a permissão desta conta. As agendas dela só aparecem no Life depois disso.</Txt>
+          <Button title="Permitir no servidor" icon="cloud-outline" onPress={openServer} />
+        </>}
         <Txt muted size={13}>{account.canCreate ? 'Envio de novos eventos ativado.' : 'A leitura da agenda está ativada. Autorize o envio para criar eventos no Google pelo Life.'}</Txt>
         <Button title={account.canCreate ? 'Pausar envios' : 'Permitir criar eventos'} variant="secondary" busy={busy}
           onPress={() => void run(() => setGoogleCreationPermission(account.email, !account.canCreate))} />
