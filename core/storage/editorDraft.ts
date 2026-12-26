@@ -1,12 +1,12 @@
 import type { EditorDraft } from '../editor/editorDraft';
-import { runWrite, write } from './connection';
+import { readBetweenWrites, runWrite } from './connection';
 
 /**
  * What was left in an editor. `recorded`: its record exists; `saved`: it, or its series, changed after its save or deletion had
  * begun. Waits for the writes before it, so it never misses the last thing typed.
  */
 export async function readEditorDraft(profile: string): Promise<{ draft: EditorDraft; recorded: boolean; saved: boolean } | undefined> {
-  const row = await write(db => db.getFirstAsync<{ body: string; recorded: number; saved: number }>(`SELECT d.body,
+  const row = await readBetweenWrites(db => db.getFirstAsync<{ body: string; recorded: number; saved: number }>(`SELECT d.body,
     EXISTS (SELECT 1 FROM entries WHERE id = json_extract(d.body, '$.value.id')) AS recorded,
     EXISTS (SELECT 1 FROM agenda_entry_changes WHERE revision > d.saving
       AND id IN (json_extract(d.body, '$.value.id'), json_extract(d.body, '$.value.icalParentId'))) AS saved

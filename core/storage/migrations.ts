@@ -1,6 +1,7 @@
 import type { Database } from './database';
 import type { Calendar } from '../model';
 import { entryQueryIndexes } from './entryQueries';
+import { noteTouched } from './sides';
 
 type Migration = (db: Database) => Promise<unknown>;
 
@@ -208,6 +209,24 @@ const migrations: Migration[] = [
         CREATE TRIGGER IF NOT EXISTS mirror_${table}_update AFTER UPDATE ON ${table} ${same[table] ?? ''} BEGIN ${note('NEW.')} END;
         CREATE TRIGGER IF NOT EXISTS mirror_${table}_moved AFTER UPDATE OF ${columns.join(', ')} ON ${table} WHEN ${key('OLD.')} <> ${key('NEW.')} BEGIN ${note('OLD.')} END;`);
     }
+  },
+  // 25
+  async db => {
+    // Who keeps each part of the Life, and what the phone and the server have of each other (`sides.ts`). Until something is
+    // passed to the server nothing of this is used, and everything goes on being the phone's.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS this_side (side TEXT NOT NULL, noting INTEGER NOT NULL);
+      INSERT INTO this_side SELECT 'phone', 0 WHERE NOT EXISTS (SELECT 1 FROM this_side);
+      CREATE TABLE IF NOT EXISTS sides (part TEXT PRIMARY KEY NOT NULL, side TEXT NOT NULL CHECK (side IN ('phone', 'server')),
+        epoch INTEGER NOT NULL, known INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS touched (tbl TEXT NOT NULL, key TEXT NOT NULL, before TEXT, PRIMARY KEY (tbl, key));
+      CREATE TABLE IF NOT EXISTS asked (id INTEGER PRIMARY KEY AUTOINCREMENT, rows TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS refused (id INTEGER PRIMARY KEY, text TEXT NOT NULL, rows TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS handed (at INTEGER NOT NULL, id TEXT NOT NULL, former TEXT);
+      CREATE TABLE IF NOT EXISTS other_side (line TEXT PRIMARY KEY NOT NULL, cursor INTEGER NOT NULL, asked INTEGER NOT NULL, heard INTEGER NOT NULL, told TEXT);
+      CREATE VIEW IF NOT EXISTS google_writers AS SELECT g.id AS source_id, g.write_email AS email, 1 AS can_create FROM google_sources g WHERE g.write_email IS NOT NULL
+        AND CASE coalesce((SELECT side FROM sides WHERE part = g.id), (SELECT side FROM sides WHERE part = '*'), 'phone') WHEN 'server' THEN 1
+          ELSE (SELECT side FROM this_side) = 'phone' AND EXISTS (SELECT 1 FROM google_accounts a WHERE a.email = g.write_email AND a.can_create = 1) END;`);
+    await noteTouched(db);
   },
 ];
 

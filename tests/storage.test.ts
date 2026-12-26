@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { withoutEventAlarm } from '../core/alarms/alarmEdits';
 import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../core/model';
 import type { GoogleEvent } from '../core/googleCalendar/types';
+import { beforeSides } from './support/olderLife';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
 
@@ -106,7 +107,7 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   const entry = freshEntry('original', calendar.id, '2027-01-01');
   await storage.saveEntry(entry);
   const writer = opened.connections[0];
-  writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
+  writer.exec(beforeSides + 'PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
   storage = await reopen();
   const { entries } = await snapshotForTest(storage);
   expect(entries).toHaveLength(1);

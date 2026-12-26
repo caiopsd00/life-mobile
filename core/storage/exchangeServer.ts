@@ -1,0 +1,149 @@
+import type { Database } from './database';
+import type { Asked, ExchangeAnswer, ExchangeRequest, PartSide } from '../protocol/exchangeFormat';
+import { type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { makeAsked } from './askedChanges';
+import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
+import { databaseVersion } from './migrations';
+import { changesAfter, lastChange, lineOf } from './mirrorChanges';
+import { putRow, readRow } from './rows';
+import { dropRows, keeperOf, listSides, Refused, setSide } from './sides';
+
+/**
+ * The server's side of what it and the phone tell each other: it takes what the phone keeps, makes the changes the phone asks for
+ * to what is kept here, each one whole or not at all and only once, and answers with what changed here.
+ */
+
+const rowsAtOnce = 400;
+
+type Other = { cursor: number; asked: number };
+const heard = (db: Database, line: string) => db.getFirstAsync<Other>('SELECT cursor, asked FROM other_side WHERE line = ? AND heard', line);
+
+/** Another database of the phone than the last one to speak starts over: what is kept there comes again, and what is kept here stays. */
+const meet = (line: string) => writeReceived(async db => {
+  await dropRows(db, 'phone');
+  await db.runAsync('DELETE FROM display_settings');
+  await db.runAsync('DELETE FROM refused');
+  await db.runAsync('UPDATE other_side SET heard = 0');
+  await db.runAsync('INSERT INTO other_side (line, cursor, asked, heard) VALUES (?, 0, 0, 1) ON CONFLICT(line) DO UPDATE SET cursor = 0, heard = 1', line);
+});
+
+/** Takes the parts the phone says that changed hands, or marks the ones it now knows about. `keep`: a copy of what is here, before any of it goes. */
+async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () => Promise<unknown>) {
+  const own = new Map((await readBetweenWrites(listSides)).map(item => [item.part, item]));
+  const news = given.filter(({ part, epoch, side: to }) => {
+    const known = own.get(part);
+    return known && known.epoch === epoch ? !known.known : to === side && epoch > (known?.epoch ?? 0);
+  });
+  if (!news.length) return;
+  // Taken back without a word from here, what the phone has is right, also about what is no longer there: all of it comes again.
+  if (news.some(({ part, side: to, epoch }) => to === 'phone' && own.has(part) && epoch > own.get(part)!.epoch)) {
+    await keep?.();
+    await writeReceived(db => dropRows(db, 'server', true));
+  }
+  await writeTransaction(async db => { for (const item of news) await setSide(db, item, true); });
+}
+
+const takeRows = ({ line, to, changes }: ExchangeRequest) => writeReceived(async db => {
+  const keeps = (await listSides(db)).some(({ side }) => side === 'server');
+  for (const [table, key, row] of changes) {
+    // The server has its own accounts.
+    if (table === 'google_accounts') continue;
+    if (keeps && table !== 'display_settings') {
+      const current = await readRow(db, table, key);
+      if (current && await keeperOf(db, table, current) === 'server' || row && await keeperOf(db, table, row) === 'server') continue;
+    }
+    await putRow(db, table, key, row);
+  }
+  await db.runAsync('UPDATE other_side SET cursor = ? WHERE line = ?', to, line);
+});
+
+const failed = 'O servidor não conseguiu fazer esta mudança, e ela ficou como estava lá.';
+let trying = { id: 0, times: 0 };
+
+/** Makes one change the phone asked for; gives why, when it is not made. */
+async function answerAsked(line: string, { id, rows }: Asked) {
+  try {
+    await writeTransaction(async db => {
+      await makeAsked(db, rows);
+      await db.runAsync('UPDATE other_side SET asked = ? WHERE line = ?', id, line);
+    }, true);
+    return;
+  } catch (error) {
+    if (error instanceof Refused) return error.message;
+    // What fails for no reason of its own can go through later; a change that never does would hold back all the others.
+    trying = { id, times: trying.id === id ? trying.times + 1 : 1 };
+    if (trying.times < 3) throw error;
+    console.error('Mudança do celular recusada depois de falhar três vezes:', error);
+    return failed;
+  }
+}
+
+/** The phone puts back what it had changed: the rows of the change go to it as they are here. */
+const refuse = (line: string, { id, rows }: Asked, text: string) => writeTransaction(async db => {
+  await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) VALUES (?, ?, ?)', id, text, '[]');
+  await db.runAsync('UPDATE other_side SET asked = ? WHERE line = ?', id, line);
+  for (const [table, key] of rows) {
+    await db.runAsync('DELETE FROM mirror_changes WHERE tbl = ? AND key = ?', table, JSON.stringify(key));
+    await db.runAsync('INSERT INTO mirror_changes (tbl, key) VALUES (?, ?)', table, JSON.stringify(key));
+  }
+});
+
+/** One that comes over a refused change needs no rule of its own: where it was thought over what is not so, it does not fit either. */
+async function takeAsked({ line, asked }: ExchangeRequest) {
+  const { asked: done } = (await readBetweenWrites(db => heard(db, line)))!;
+  for (const item of asked) if (item.id > done) {
+    const text = await answerAsked(line, item);
+    if (text) await refuse(line, item, text);
+  }
+}
+
+const readAnswer = ({ line, seen, asked }: ExchangeRequest) => readBetweenWrites(async (db): Promise<ExchangeAnswer> => {
+  const other = (await heard(db, line))!;
+  const sides = await listSides(db);
+  const [own, last] = [await lineOf(db), await lastChange(db)];
+  const known = seen?.line === own && seen.cursor <= last;
+  const { to, changes } = known ? await changesAfter(db, seen.cursor, rowsAtOnce, last, sharedTables) : { to: last, changes: [] };
+  const rows: ExchangeAnswer['rows'] = [];
+  for (const [table, key, row] of changes) {
+    if (!row || await keeperOf(db, table as SharedTable, row, true) === 'server') rows.push([table as SharedTable, key, row]);
+  }
+  // Those it no longer asks about, it knows of.
+  await db.runAsync('DELETE FROM refused WHERE id < ?', asked[0]?.id ?? other.asked + 1);
+  if (known) await db.runAsync('DELETE FROM handed WHERE at <= ?', seen.cursor);
+  const refused = new Map((await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused')).map(({ id, text }) => [id, text]));
+  return {
+    cursor: other.cursor, answered: asked.filter(({ id }) => id <= other.asked).map(({ id }) => ({ id, ...(refused.has(id) ? { refused: refused.get(id) } : {}) })),
+    sides: sides.map(({ part, side, epoch }) => ({ part, side, epoch })), line: own, upto: to, more: to < last, rows,
+    handed: await db.getAllAsync('SELECT id, former FROM handed WHERE at > ? AND at <= ? ORDER BY rowid', known ? seen.cursor : last, to),
+    ...(!known && sides.some(item => item.side === 'server' || !item.known) ? { apart: true } : {}),
+    accounts: await db.getAllAsync('SELECT email, synced_at AS syncedAt, problem FROM google_accounts ORDER BY email'),
+  };
+});
+
+let turn: Promise<unknown> = Promise.resolve();
+/** Answers the phone, one time after another. */
+export function answerExchange(request: ExchangeRequest, keep?: () => Promise<unknown>): Promise<ExchangeAnswer> {
+  const answer = turn.then(async () => {
+    if (request.version > databaseVersion) throw new Refused('O Life do celular é mais novo que o do servidor. Atualize o servidor e tente de novo.');
+    if (!await readBetweenWrites(db => heard(db, request.line))) await meet(request.line);
+    await takeSides(request.sides, 'phone', keep);
+    if ((await readBetweenWrites(db => heard(db, request.line)))!.cursor === request.from) await takeRows(request);
+    // The rest only once all the phone keeps is here: a part passed with something still to come would miss it.
+    if (request.last && (await readBetweenWrites(db => heard(db, request.line)))!.cursor === request.to) {
+      await takeSides(request.sides, 'server');
+      await takeAsked(request);
+    }
+    return readAnswer(request);
+  });
+  turn = answer.catch(() => undefined);
+  return answer;
+}
+
+/** This database is the server's from now on. */
+export const beServer = () => writeTransaction(db => db.runAsync("UPDATE this_side SET side = 'server', noting = 1"));
+
+/** Gives parts back to the phone: nothing here changes them any more, but for what the phone still asks without knowing. */
+export const returnToPhone = (parts: string[]) => writeTransaction(async db => {
+  const own = await listSides(db);
+  for (const { part, side, epoch } of own) if (side === 'server' && parts.includes(part)) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
+});

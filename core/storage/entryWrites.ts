@@ -3,7 +3,7 @@ import { importedTimingChanged } from '../model/icalSchedule';
 import { mergedGoogleEdit } from '../googleCalendar/update';
 import { type Entry, keepUntouched } from '../model';
 import { moveException } from '../model/recurringEvents';
-import { write, writeTransaction } from './connection';
+import { writeTransaction } from './connection';
 import { readEntry } from './entries';
 import { deleteEntryRow, deleteLocalEntry, saveLocalEntry } from './entryRows';
 import { writeGoogleEntry } from './googleEntries';
@@ -29,7 +29,7 @@ export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
       return false;
     });
   }
-  return write(db => writeEntry(db, e));
+  return writeTransaction(db => writeEntry(db, e));
 }
 
 /** What a change did to a record: without `after`, it was deleted. */
@@ -65,5 +65,5 @@ export async function writeEntry(db: Database, e: Entry) {
 }
 
 export async function deleteEntry(id: string) {
-  await write(db => deleteLocalEntry(db, id));
+  await writeTransaction(db => deleteLocalEntry(db, id));
 }

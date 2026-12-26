@@ -1,7 +1,7 @@
 import type { Database } from './database';
 import type { CostRecord } from '../assistant/costs';
 import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, type Message, type UserMessage } from '../assistant/history';
-import { database, runWrite, write, writeTransaction } from './connection';
+import { database, readBetweenWrites, runWrite, writeTransaction } from './connection';
 
 const chatWhere = 'profile = ? AND account = ?';
 type ChatRow = { id: number; at: number; body: string };
@@ -113,7 +113,7 @@ export async function saveChatMemory(scope: ChatScope, memory: ChatMemory) {
 type DraftMessage = Omit<ChatDraft, 'cards'>;
 /** Waits for the writes before it, so it never misses the last thing typed. */
 export async function readChatDraft(scope: ChatScope): Promise<ChatDraft> {
-  const row = await write(db => db.getFirstAsync<{ message: string | null; cards: string | null }>(
+  const row = await readBetweenWrites(db => db.getFirstAsync<{ message: string | null; cards: string | null }>(
     `SELECT message, cards FROM assistant_drafts WHERE ${chatWhere}`, scope.profile, scope.account));
   return { ...emptyDraft, ...(row?.message ? JSON.parse(row.message) as DraftMessage : {}), cards: row?.cards ? JSON.parse(row.cards) as Record<number, CardDraft> : {} };
 }

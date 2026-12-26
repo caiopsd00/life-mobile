@@ -19,9 +19,10 @@ export {
 } from './alarmSettings';
 export {
   maxNotificationAdvance, defaultGuestPermissions, effectiveMode, hasAlarm, timelineTitleOptions, timelineTitle, notificationClock,
-  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, atPhoneZone, eventStatus, onClock, keepUntouched, occurrenceStatusKey, isFinished, appearsInTimeline,
+  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, atPhoneZone, eventStatus, onClock, occurrenceStatusKey, isFinished, appearsInTimeline,
   freshEntry, validateEntry,
 } from './entries';
+export { keepUntouched } from './joinEdits';
 export {
   maxRepeatCount, monthlyWeekOptions, firstRepeat, sameDays, countedUntil, withCountedUntil, repeats, recurrencePointFor, drawnPoint, partDays, lastDay, occurrences, nextOccurrence,
 } from './recurrence';

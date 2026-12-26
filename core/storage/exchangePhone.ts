@@ -1,0 +1,120 @@
+import type { Database } from './database';
+import type { Asked, AskedRow, ExchangeAnswer, ExchangeRequest, Handed, PartSide, ServerAccount } from '../protocol/exchangeFormat';
+import type { Entry } from '../model';
+import { database, readBetweenWrites, writeReceived, writeTransaction } from './connection';
+import { lastChange, nextBatch } from './mirrorChanges';
+import { holds, putRow, readRow } from './rows';
+import { forgetServerRows, listSides, setSide, tellAgain } from './sides';
+
+/** The phone's side of what it and the server tell each other. */
+
+/** How much of the requests goes at once; a request always goes whole. */
+const askedAtOnce = 3_000_000;
+
+/** What goes to the server now, after what it has. `held`: a change can still be taken back on the screen, and no request goes. */
+export const readExchange = (from: number, limit: number, held: boolean): Promise<ExchangeRequest> => readBetweenWrites(async db => {
+  const batch = await nextBatch(db, from, limit);
+  const asked: Asked[] = [];
+  if (batch.last && !held) {
+    let size = 0;
+    for (const { id, rows } of await db.getAllAsync<{ id: number; rows: string }>('SELECT id, rows FROM asked ORDER BY id')) {
+      if (asked.length && (size += rows.length) > askedAtOnce) break;
+      asked.push({ id, rows: JSON.parse(rows) as AskedRow[] });
+    }
+    // One that went is not changed any more: the server may have made it even if the answer gets lost.
+    if (asked.length) await db.runAsync('UPDATE asked SET sent = 1 WHERE id <= ?', asked.at(-1)!.id);
+  }
+  const seen = await db.getFirstAsync<{ line: string; cursor: number }>('SELECT line, cursor FROM other_side');
+  return { ...batch, asked, sides: (await listSides(db)).map(({ part, side, epoch }) => ({ part, side, epoch })), ...(seen ? { seen } : {}) };
+});
+
+/** What the alarms of a refused change have to go back to, along with its rows. */
+function handedBack(rows: AskedRow[]): Handed[] {
+  const entries = rows.filter(([table]) => table === 'entries').map(([, [id], before, after]) => ({ id: id as string,
+    before: before && JSON.parse(before.body as string) as Entry, after: after && JSON.parse(after.body as string) as Entry }));
+  const parts = entries.filter(({ before }) => !before).map(({ id }) => id);
+  return entries.flatMap(({ id, before, after }) => before && after ? [...parts.map(former => ({ id, former })), ...(before.startDay !== after.startDay ? [{ id, former: null }] : [])] : []);
+}
+
+export type Exchanged = {
+  /** There are still changes here for the server, and what it has only comes in after them. */
+  left: boolean;
+  /** Something of the server came in. */
+  changed: boolean;
+};
+
+/** Takes what the server answered. What it has goes over what is here only when nothing here is still to go, or it would be lost. */
+export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
+  const refused = new Map(answer.answered.flatMap(({ id, refused: text }) => text ? [[id, text] as const] : []));
+  return writeReceived(async db => {
+    for (const { id } of answer.answered) {
+      if (refused.has(id)) await db.runAsync('INSERT OR REPLACE INTO refused (id, text, rows) SELECT id, ?, rows FROM asked WHERE id = ?', refused.get(id)!, id);
+      await db.runAsync('DELETE FROM asked WHERE id = ?', id);
+    }
+    const left = !!await db.getFirstAsync('SELECT 1 FROM asked');
+    if (left || answer.apart) return { left, changed: false };
+    let changed = 0;
+    for (const [table, key, row] of answer.rows) {
+      // Written again as they are, the rows would only make the screens read everything again.
+      if (holds(await readRow(db, table, key), row)) continue;
+      await putRow(db, table, key, row);
+      changed++;
+    }
+    const handed = [...answer.handed];
+    if (!answer.more) {
+      for (const { rows } of await db.getAllAsync<{ rows: string }>('SELECT rows FROM refused WHERE undone = 0')) handed.push(...handedBack(JSON.parse(rows) as AskedRow[]));
+      await db.runAsync('UPDATE refused SET undone = 1');
+    }
+    for (const { id, former } of handed) await db.runAsync('INSERT INTO handed VALUES (0, ?, ?)', id, former);
+    await db.runAsync('DELETE FROM other_side');
+    await db.runAsync('INSERT INTO other_side VALUES (?, ?, 0, 1, ?)', answer.line, answer.upto, JSON.stringify(answer.accounts ?? []));
+    return { left, changed: changed > 0 };
+  }, async (db, { left }) => {
+    if (!left && !answer.apart && !answer.more) await takeSides(db, answer.sides);
+  });
+}
+
+/** Learns who keeps each part, with everything the server had of it already here. */
+async function takeSides(db: Database, told: PartSide[]) {
+  const own = new Map((await listSides(db)).map(item => [item.part, item]));
+  const news = told.filter(({ part, epoch }) => { const known = own.get(part); return !known || epoch > known.epoch || epoch === known.epoch && !known.known; });
+  if (!news.length) return;
+  const back = news.some(({ part, side }) => side === 'phone' && own.get(part)?.side === 'server');
+  for (const item of news) await setSide(db, item, true);
+  await forgetServerRows(db);
+  if (back) await tellAgain(db, 'phone');
+}
+
+/** Leaves parts with the server, which begins from what is here: only with everything already there. Gives whether it was so. */
+export const passToServer = (parts: string[], delivered: number) => writeTransaction(async db => {
+  if (await lastChange(db) !== delivered || await db.getFirstAsync('SELECT 1 FROM asked')) return false;
+  const own = new Map((await listSides(db)).map(item => [item.part, item]));
+  for (const part of parts) if (own.get(part)?.side !== 'server') await setSide(db, { part, side: 'server', epoch: (own.get(part)?.epoch ?? 0) + 1 }, false);
+  return true;
+});
+
+/**
+ * Takes everything back without the server, when it is not coming back: from now on what is here is right, also for it. The number
+ * goes past the one of a part the server may have given back meanwhile, with changes that did not get here.
+ */
+export const takeBack = () => writeTransaction(async db => {
+  for (const { part, side, epoch } of await listSides(db)) if (side === 'server') await setSide(db, { part, side: 'phone', epoch: epoch + 2 }, false);
+  await db.runAsync('DELETE FROM asked');
+  await tellAgain(db, 'phone');
+});
+
+/** What the screens tell about the changes on their way, and about the ones the server did not make. */
+export async function readWaiting() {
+  const db = await database();
+  const other = await db.getFirstAsync<{ told: string | null }>('SELECT told FROM other_side');
+  return {
+    asked: (await db.getFirstAsync<{ total: number }>('SELECT count(*) AS total FROM asked'))!.total,
+    refused: await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused ORDER BY id'),
+    sides: await listSides(db), accounts: JSON.parse(other?.told ?? '[]') as ServerAccount[],
+  };
+}
+export const dismissRefused = (ids: number[]) => readBetweenWrites(db => db.runAsync('DELETE FROM refused WHERE undone = 1 AND id IN (SELECT value FROM json_each(?))', JSON.stringify(ids)));
+
+/** What came for the alarms, kept until the plan that follows it is in Android. */
+export const readHanded = async () => (await database()).getAllAsync<Handed & { rowid: number }>('SELECT rowid, id, former FROM handed ORDER BY rowid');
+export const forgetHanded = (upto: number) => readBetweenWrites(db => db.runAsync('DELETE FROM handed WHERE rowid <= ?', upto));

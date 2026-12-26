@@ -7,8 +7,19 @@ import { dayKey, drawnPoint, type Entry, nextOccurrence, recurrenceInstant } fro
  */
 const before = new Map<string, Set<string>>();
 
+/** On the server, what has to be told to the phone, where the alarms are. */
+let telling: { id: string; former: string | null }[] | undefined;
+export const tellHanded = () => { telling = []; };
+/** What came since it was last asked. */
+export function hearHanded() {
+  const told = telling ?? [];
+  if (telling) telling = [];
+  return told;
+}
+
 /** Notes that `id` now has occurrences that were of the records in `from`, and of those they had taken over before a plan went. */
 export function takeOver(id: string, from: string[]) {
+  for (const former of from) telling?.push({ id, former });
   before.set(id, new Set([...before.get(id) ?? [], ...from.flatMap(item => [item, ...before.get(item) ?? []])]));
 }
 
@@ -26,7 +37,7 @@ export function goesOnIn(series: Entry, part: Entry) {
 
 /** The series whose occurrences an edit took to other days: at the time of a ring of theirs there can now be the ring of another one. */
 const onOtherDays = new Set<string>();
-export const moveDays = (id: string) => { onOtherDays.add(id); };
+export const moveDays = (id: string) => { onOtherDays.add(id); telling?.push({ id, former: null }); };
 
 export const wentToOtherDays = (id: string) => onOtherDays.has(id);
 

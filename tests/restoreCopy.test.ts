@@ -12,6 +12,7 @@ import { phoneMirror } from '../server/mirror';
 import type { KeptCopy } from '../core/protocol/copyFormat';
 import { type MirrorBatch, mirrorTables } from '../core/protocol/mirrorFormat';
 import { at, FakeGoogle } from './support/fakeGoogle';
+import { beforeSides } from './support/olderLife';
 
 /** The phone and the Life's server, each with its own code, and a Google in memory: a copy goes, time passes and the copy comes back. */
 
@@ -338,7 +339,7 @@ async function oldCopy(sql = '') {
 
 it('traz para a versão deste Life a cópia de um mais antigo, também de outro celular', async () => {
   phone.store.set('life.assistant.limits.v1.perfil', 'limites');
-  const { app, copy } = await oldCopy('DROP TABLE assistant_drafts; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 18;');
+  const { app, copy } = await oldCopy(beforeSides + 'DROP TABLE assistant_drafts; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 18;');
   phone.store.set('life.local.account.v1', JSON.stringify({ ...JSON.parse(phone.store.get('life.local.account.v1')!), id: 'outro' }));
   await app.restore(copy);
   expect(await app.titles()).toEqual(['Acordar']);

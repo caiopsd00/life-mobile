@@ -3,7 +3,7 @@ import { defaultAlarmAdvance, defaultAlarmNotice, defaultRingMinutes, eventAlarm
 import { calendarNotifies } from './calendars';
 import { civil, dayDiff, dayKey, isDay, isTime, laterWeekdays, today, zoned } from './dates';
 import { maxRepeatCount, monthlyWeekOptions, nextOccurrence, repeats } from './recurrence';
-import type { Attendance, Calendar, Entry, EventAlarm, EventStatus, GuestPermissions, Kind, Mode, Occurrence } from './types';
+import type { Attendance, Calendar, Entry, EventStatus, GuestPermissions, Kind, Mode, Occurrence } from './types';
 
 export const maxNotificationAdvance = 28 * 24 * 60;
 /** Google's defaults: guests can invite others and see the list, but not change the event. */
@@ -90,34 +90,6 @@ export function onClock(entry: Entry, now: DateTime = DateTime.local()): Entry {
   const read = (time: DateTime) => apart === undefined ? time.setZone(zone) : time.setZone(zone, { keepLocalTime: true }).plus({ minutes: apart });
   const [from, to] = [read(start), read(zoned(entry.endDay, entry.endTime, entry.zone))];
   return { ...entry, zone, startDay: dayKey(from), startTime: from.toFormat('HH:mm'), endDay: dayKey(to), endTime: to.toFormat('HH:mm') };
-}
-
-/** What goes together in a change: half of a moment, of a repetition or of the alerts would be something nobody chose. */
-const wholes: readonly (readonly (keyof Entry)[])[] = [
-  ['allDay', 'zone', 'startDay', 'startTime', 'endDay', 'endTime'],
-  ['frequency', 'interval', 'weekdays', 'until', 'count', 'monthlyWeek', 'icalSchedule', 'icalSeries'],
-  ['mode', 'notifyWithAlarm', 'offsets', 'notificationTime', 'googleAlertOverride', 'alarms', 'alarmOffset', 'alarmTime', 'alarmNoticeOffset', 'alarmPause',
-    'alarmSkipDay', 'alarmEnabled', 'sound', 'alarmTone', 'vibrate', 'snooze', 'ringMinutes', 'rampSeconds'],
-];
-
-/** The alarms of a commitment as they are now, with the ones changed from `shown` to `edited` as they were left there. Each alarm is a choice of its own. */
-function mergedAlarms(current: Entry, shown: Entry, edited: Entry): EventAlarm[] | undefined {
-  if (!edited.alarms) return;
-  const byId = (entry: Entry) => new Map((entry.alarms ?? eventAlarms(entry)).map(alarm => [alarm.id, alarm]));
-  const [now, before, after] = [current, shown, edited].map(byId);
-  const kept = edited.alarms.flatMap(alarm => JSON.stringify(alarm) === JSON.stringify(before.get(alarm.id)) ? now.get(alarm.id) ?? [] : [alarm]);
-  const merged = [...kept, ...[...now.values()].filter(({ id }) => !before.has(id) && !after.has(id))];
-  // None left would ring with the settings of the commitment, which nobody chose.
-  return merged.length ? merged : edited.alarms;
-}
-
-/** A record as it is now, with only what changed from `shown` to `edited` on top. Without a change, the record itself. */
-export function keepUntouched(current: Entry, shown: Entry, edited: Entry): Entry {
-  const touched = new Set((Object.keys({ ...shown, ...edited }) as (keyof Entry)[]).filter(key => JSON.stringify(shown[key]) !== JSON.stringify(edited[key])));
-  for (const whole of wholes) if (whole.some(key => touched.has(key))) for (const key of whole) touched.add(key);
-  if (!touched.size) return current;
-  const values = { ...edited, alarms: mergedAlarms(current, shown, edited) };
-  return { ...current, ...Object.fromEntries([...touched].map(key => [key, values[key]])) };
 }
 
 export const occurrenceStatusKey = (item: Occurrence) =>

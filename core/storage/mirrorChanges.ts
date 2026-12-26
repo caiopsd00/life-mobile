@@ -1,36 +1,42 @@
 import type { Database } from './database';
-import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable } from '../protocol/mirrorFormat';
+import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable, mirrorTables } from '../protocol/mirrorFormat';
 import { readBetweenWrites } from './connection';
 import { databaseVersion } from './migrations';
 
-const lastChange = async (db: Database) => (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
-const lineOf = async (db: Database) => (await db.getFirstAsync<{ id: string }>('SELECT id FROM mirror_line'))!.id;
+export const lastChange = async (db: Database) => (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
+export const lineOf = async (db: Database) => (await db.getFirstAsync<{ id: string }>('SELECT id FROM mirror_line'))!.id;
 /** From now on this database is another one for the server, which asks for everything again. */
 export const startNewLine = 'UPDATE mirror_line SET id = lower(hex(randomblob(16)));';
 
-/**
- * The next changes for the server, read between two writes: the rows as they are at that moment. A server that says it has more
- * than there ever was here kept another database, and this one starts a line of its own.
- */
-export function readMirrorBatch(from: number, limit: number): Promise<MirrorBatch> {
-  return readBetweenWrites(async db => {
-    const last = await lastChange(db);
-    if (from > last) await db.execAsync(startNewLine);
-    const start = from > last ? -1 : from;
-    const found = start < 0 ? [] : await db.getAllAsync<{ seq: number; tbl: MirrorTable; key: string }>('SELECT seq, tbl, key FROM mirror_changes WHERE seq > ? ORDER BY seq LIMIT ?', start, limit);
-    const rows = new Map<string, MirrorRow>();
-    for (const table of new Set(found.map(({ tbl }) => tbl))) {
-      const keys = found.filter(({ tbl }) => tbl === table).map(({ key }) => JSON.parse(key) as MirrorKey);
-      const same = mirrored[table].map((column, index) => `t.${column} = json_extract(k.value, '$[${index}]')`).join(' AND ');
-      for (const row of await db.getAllAsync<MirrorRow>(`SELECT t.* FROM json_each(?) k JOIN ${table} t ON ${same}`, JSON.stringify(keys))) {
-        rows.set(`${table} ${JSON.stringify(mirrored[table].map(column => row[column]))}`, row);
-      }
+/** The rows of these tables that changed after `from`, in order, as they are now; `to`: up to which change, `last` with no other after them. */
+export async function changesAfter(db: Database, from: number, limit: number, last: number, tables: readonly MirrorTable[] = mirrorTables) {
+  const found = await db.getAllAsync<{ seq: number; tbl: MirrorTable; key: string }>(`SELECT seq, tbl, key FROM mirror_changes WHERE seq > ?
+    AND tbl IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?`, from, JSON.stringify(tables), limit);
+  const rows = new Map<string, MirrorRow>();
+  for (const table of new Set(found.map(({ tbl }) => tbl))) {
+    const keys = found.filter(({ tbl }) => tbl === table).map(({ key }) => JSON.parse(key) as MirrorKey);
+    const same = mirrored[table].map((column, index) => `t.${column} = json_extract(k.value, '$[${index}]')`).join(' AND ');
+    for (const row of await db.getAllAsync<MirrorRow>(`SELECT t.* FROM json_each(?) k JOIN ${table} t ON ${same}`, JSON.stringify(keys))) {
+      rows.set(`${table} ${JSON.stringify(mirrored[table].map(column => row[column]))}`, row);
     }
-    const to = found.at(-1)?.seq ?? start;
-    return { line: await lineOf(db), version: databaseVersion, from: start, to, last: to === last,
-      changes: found.map(({ tbl, key }) => { const values = JSON.parse(key) as MirrorKey; return [tbl, values, rows.get(`${tbl} ${JSON.stringify(values)}`) ?? null]; }) };
-  });
+  }
+  // Some changes leave no note here, as those that go to the server as a request.
+  return { to: found.length < limit ? last : found.at(-1)!.seq,
+    changes: found.map(({ tbl, key }): MirrorBatch['changes'][number] => { const values = JSON.parse(key) as MirrorKey; return [tbl, values, rows.get(`${tbl} ${JSON.stringify(values)}`) ?? null]; }) };
 }
+
+/**
+ * The next changes for the server: the rows as they are at that moment. A server that says it has more than there ever was here
+ * kept another database, and this one starts a line of its own.
+ */
+export async function nextBatch(db: Database, from: number, limit: number): Promise<MirrorBatch> {
+  const last = await lastChange(db);
+  if (from > last) await db.execAsync(startNewLine);
+  const start = from > last ? -1 : from;
+  const { to, changes } = start < 0 ? { to: start, changes: [] } : await changesAfter(db, start, limit, last);
+  return { line: await lineOf(db), version: databaseVersion, from: start, to, last: to === last, changes };
+}
+export const readMirrorBatch = (from: number, limit: number): Promise<MirrorBatch> => readBetweenWrites(db => nextBatch(db, from, limit));
 
 /** Some rows of a table in the order of their key, after one; nothing if the database changed since `cursor`. */
 export function readMirrorRows(table: MirrorTable, after: MirrorKey | undefined, limit: number, cursor: number): Promise<MirrorRow[] | undefined> {

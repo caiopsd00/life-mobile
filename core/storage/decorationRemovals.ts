@@ -1,7 +1,7 @@
 import type { Database } from './database';
 import { decorationCode, decorationMark } from '../airDomo/reservations';
 import type { Entry } from '../model';
-import { database, runWrite, write } from './connection';
+import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow } from './entryRows';
 
 /** A paid decoration that a sync took out of its agenda. Whether its money stays in the domo's revenue is for the user to say. */
@@ -9,7 +9,8 @@ export type DecorationRemoval = { code: string; sourceId: string; eventId: strin
 
 const removalColumns = 'code, source_id AS sourceId, event_id AS eventId, title, day';
 const saveRemoval = (db: Database, { code, sourceId, eventId, title, day }: DecorationRemoval, confirmed: boolean) =>
-  db.runAsync('INSERT OR REPLACE INTO decoration_removals (code, source_id, event_id, title, day, confirmed) VALUES (?, ?, ?, ?, ?, ?)',
+  db.runAsync(`INSERT INTO decoration_removals (code, source_id, event_id, title, day, confirmed) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE
+    SET source_id = excluded.source_id, event_id = excluded.event_id, title = excluded.title, day = excluded.day, confirmed = excluded.confirmed`,
     code, sourceId, eventId, title, day, confirmed ? 1 : 0);
 
 /** Notes the decorations among the entries a sync is about to delete. Leaving the Life is no proof yet: see `settleDecorationRemoval`. */
@@ -55,7 +56,7 @@ export async function loadDecorationRemovals() {
 
 export const forgetDecorationRemoval = (code: string) => runWrite('DELETE FROM decoration_removals WHERE code = ?', code);
 /** Asks about it again, after the answer was undone. */
-export const restoreDecorationRemoval = async (removal: DecorationRemoval) => { await write(db => saveRemoval(db, removal, true)); };
+export const restoreDecorationRemoval = async (removal: DecorationRemoval) => { await writeTransaction(db => saveRemoval(db, removal, true)); };
 
 /**
  * Gives a copy, about to take the place of the Life as it is now, what is still to ask today: a decoration deleted since then would

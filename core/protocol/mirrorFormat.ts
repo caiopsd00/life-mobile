@@ -14,6 +14,10 @@ export const mirrored = {
 } as const;
 export type MirrorTable = keyof typeof mirrored;
 export const mirrorTables = Object.keys(mirrored) as MirrorTable[];
+/** What each device has of its own: its connections to Google, and how it shows the screens. The server only keeps the phone's. */
+export type OwnTable = 'google_accounts' | 'display_settings';
+export type SharedTable = Exclude<MirrorTable, OwnTable>;
+export const sharedTables = mirrorTables.filter((table): table is SharedTable => table !== 'google_accounts' && table !== 'display_settings');
 /** The values of the columns that tell a row, in the order of `mirrored`. */
 export type MirrorKey = (string | number)[];
 export type MirrorRow = Record<string, string | number | null>;
