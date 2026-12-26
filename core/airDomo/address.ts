@@ -1,3 +1,5 @@
+import { device } from '../device';
+
 /**
  * The panel's address as typed, without the scheme if the user prefers. Only https: the panel has no password of its
  * own and is reached through the private network, which gives it a certificate.
@@ -15,3 +17,7 @@ export function panelAddress(text: string): string | null {
 export const samePanel = (address: string, url: string) => {
   try { return new URL(url).origin === new URL(address).origin; } catch { return false; }
 };
+
+/** Where the address is kept, once the user pastes it. */
+export const panelAddressKey = 'life.air-domo.address.v1';
+export const readPanelAddress = async () => await device.choices.read(panelAddressKey).catch(() => null) ?? '';

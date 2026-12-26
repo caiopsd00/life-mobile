@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, View } from 'react-native';
 import { repeatLabel, ringMoment } from '../core/alarms/alarmLabels';
 import { snoozesBySource } from '../core/alarms/alarmList';
-import { alarms as phone } from '../core/alarms/alarms';
+import { alarms as phone } from '../src/phone/alarms';
 import { DescriptionLinks } from '../src/editor/DescriptionLinks';
 import { otherZoneText } from '../src/editor/eventZone';
 import { SyncedGoogleDetails } from '../src/editor/GoogleGuests';

@@ -1,11 +1,10 @@
 import { DateTime } from 'luxon';
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useState } from 'react';
 import { Keyboard, Pressable, View, useWindowDimensions } from 'react-native';
-import type { AgendaStep, AgendaViewSettings } from '../../core/settings/displaySettings';
+import type { AgendaStep, AgendaViewSettings, AgendaSelection } from '../../core/settings/displaySettings';
 import { today, type Calendar, type Entry } from '../../core/model';
 import { useTyped } from '../shared/useTyped';
 import { Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
-import type { AgendaSelection } from './agendaSelection';
 import { AgendaGrid } from './AgendaGrid';
 import type { MoveEvent } from './useMoveFlow';
 import { AgendaDatePicker } from './AgendaDatePicker';

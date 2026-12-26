@@ -1,7 +1,6 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { limitBlockMessage, limitStatus, limitStatuses, parseLimit } from '../core/assistant/limits';
 
-vi.mock('expo-secure-store', () => ({}));
 const zone = 'America/Sao_Paulo';
 const at = (iso: string) => Date.parse(`${iso}-03:00`);
 const record = [

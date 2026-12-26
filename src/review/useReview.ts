@@ -1,7 +1,6 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type FilteredScreen, screenSelection, type ScreenFilter } from '../../core/settings/displaySettings';
-import type { AgendaSelection } from '../agenda/agendaSelection';
+import { type FilteredScreen, screenSelection, type ScreenFilter, type AgendaSelection } from '../../core/settings/displaySettings';
 import { type Calendar, dayKey, type Entry, type EventStatus } from '../../core/model';
 import * as db from '../../core/storage';
 import {
@@ -58,7 +57,7 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
       };
       void read().then(async items => {
         // Without it, the review only starts from the beginning.
-        if (!paused.current.has(screen)) paused.current.set(screen, await db.loadReviewProgress(screen).catch(() => undefined));
+        if (!paused.current.has(screen)) paused.current.set(screen, await db.loadReviewProgress<ReviewProgress>(screen).catch(() => undefined));
         if (!items || request.signal.aborted) return;
         setSession(current => {
           if (!current || current.key !== key) return current;

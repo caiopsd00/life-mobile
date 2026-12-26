@@ -1,8 +1,8 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { Calendar } from '../model';
 import { entryQueryIndexes } from './entryQueries';
 
-type Migration = (db: SQLite.SQLiteDatabase) => Promise<unknown>;
+type Migration = (db: Database) => Promise<unknown>;
 
 /** One step per version of the database: the first creates version 1. A step that was released never changes; a new one goes at the end. */
 const migrations: Migration[] = [
@@ -219,7 +219,7 @@ export class NewerDatabaseError extends Error {
 }
 
 /** Brings the database to the current version, one transaction per step, so an interrupted update resumes where it stopped. */
-export async function migrate(db: SQLite.SQLiteDatabase) {
+export async function migrate(db: Database) {
   const current = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
   if (current > migrations.length) throw new NewerDatabaseError();
   for (let version = current; version < migrations.length; version++) {

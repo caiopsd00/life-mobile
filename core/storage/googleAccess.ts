@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { database } from './connection';
 import { parseReminders } from './googleEventRows';
 
@@ -10,12 +10,12 @@ export const writeAccountJoin = 'JOIN google_accounts a ON a.email = g.write_ema
 export const writableGoogleCalendar = `FROM calendars c JOIN google_sources g ON g.id = json_extract(c.body, '$.googleSource')
   ${writeAccountJoin} WHERE c.id = ?`;
 
-export async function sendsToGoogle(db: SQLite.SQLiteDatabase, calendarId: string | null) {
+export async function sendsToGoogle(db: Database, calendarId: string | null) {
   return !!await db.getFirstAsync(`SELECT 1 ${writableGoogleCalendar}`, calendarId);
 }
 
 /** The account that changes the events of a Google agenda, and the agenda's reminders; undefined when the Life cannot change them. */
-export async function googleWriteAccess(db: SQLite.SQLiteDatabase, sourceId: string) {
+export async function googleWriteAccess(db: Database, sourceId: string) {
   const row = await db.getFirstAsync<{ email: string; defaults: string | null }>(
     `SELECT a.email, g.reminder_defaults AS defaults FROM google_sources g ${writeAccountJoin} WHERE g.id = ?`, sourceId);
   return row ? { email: row.email, defaults: parseReminders(row.defaults) } : undefined;

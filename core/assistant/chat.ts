@@ -8,9 +8,13 @@ import {
   type Message, type MessageCost, type ToolTrace, type Usage,
 } from './history';
 import { reduceToolOutput } from './toolOutput';
-import type { AttachmentPart } from '../../src/assistant/attachments';
 import type { AssistantTurn, ResponseDelta, StepResult } from './stream';
 
+/** An attachment as the model reads it. */
+export type AttachmentPart =
+  | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
+  | { type: 'file'; file: { filename: string; file_data: string } }
+  | { type: 'text'; text: string };
 type ContentPart = AttachmentPart | { type: 'text'; text: string };
 type UserInput = { role: 'user'; content: string | ContentPart[] };
 type MessageInput = UserInput | { role: 'assistant'; content: string };

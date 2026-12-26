@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { DateTime } from 'luxon';
 import type { GoogleEvent } from '../googleCalendar/types';
 import { afterSeriesEnd, endedBefore, googleInstanceId } from '../googleCalendar/recurring';
@@ -19,7 +19,7 @@ import { drawnPoint, googleStartMs, pointMs, rulesAhead, startsSeries } from './
 export type GoogleDeletion = { sourceId: string; email: string; entryId: string; eventId: string;
   scope: 'event' | 'all' | 'this' | 'following'; seriesId?: string; seriesEventId?: string; cut?: RecurrencePoint; recurrence?: string[] };
 
-async function deletingAccount(db: SQLite.SQLiteDatabase, sourceId: string) {
+async function deletingAccount(db: Database, sourceId: string) {
   const access = await googleWriteAccess(db, sourceId);
   if (!access) throw new Error('Esta agenda do Google não recebe alterações do Life. Exclua o evento pelo Google Agenda.');
   return access.email;

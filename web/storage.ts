@@ -3,7 +3,7 @@ import type { Overview } from '../core/storage/calendars';
 import type { DisplaySettings } from '../core/settings/displaySettings';
 import { read, readEntries } from './server';
 
-/** Takes the place of `src/storage` in the page: the same reads, asked to the server, and nothing that writes. */
+/** Takes the place of `core/storage` in the page: the same reads, asked to the server, and nothing that writes. */
 export const loadHome = () => read<{ overview: Overview; display?: DisplaySettings }>('overview');
 export const loadEntriesBetween = (earliest: string, latest: string, _revision: number, timeline = false) => readEntries('between', earliest, latest, timeline);
 export const loadTimelineCandidates = (latest: string) => readEntries('timeline', latest);

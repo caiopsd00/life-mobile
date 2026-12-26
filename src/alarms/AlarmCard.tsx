@@ -4,7 +4,7 @@ import { Animated, PanResponder, Pressable, Switch, Text, Vibration, View } from
 import { washLook } from '../agenda/cardColors';
 import type { Calendar } from '../../core/model';
 import { Icon, s, Txt, useTheme } from '../ui';
-import { alarms } from '../../core/alarms/alarms';
+import { alarms } from '../phone/alarms';
 import { alarmDuration, offLabel, repeatLabel, waitLabel } from '../../core/alarms/alarmLabels';
 import { waitingRing, type AlarmCardState } from '../../core/alarms/alarmList';
 

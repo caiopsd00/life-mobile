@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database, SqlValue } from './database';
 import { type Entry, repeats } from '../model';
 import { leftOut } from '../model/icalSchedule';
 import { moveDays, takeOver } from '../shared/takenOver';
@@ -9,7 +9,7 @@ import { withoutOccurrences } from './googleWaiting';
 
 /** The way back from a change to several records at once, while nothing of it went to Google. */
 
-type Row = Record<string, SQLite.SQLiteBindValue>;
+type Row = Record<string, SqlValue>;
 /** What waits to create a record in Google: its request, and the identity it has there. */
 type Request = { outbox: Row | null; creation: Row | null };
 /** A record as a change found it and as it left it; null where there was none. `request`: the same for its creation in Google, when it has one. */
@@ -18,13 +18,13 @@ export type RecordChange = { id: string; before: Entry | null; after: Entry | nu
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const noRequest: Request = { outbox: null, creation: null };
 
-const readRequest = async (db: SQLite.SQLiteDatabase, id: string): Promise<Request> => ({
+const readRequest = async (db: Database, id: string): Promise<Request> => ({
   outbox: await db.getFirstAsync<Row>('SELECT * FROM google_outbox WHERE entry_id = ?', id),
   creation: await db.getFirstAsync<Row>('SELECT * FROM google_creations WHERE entry_id = ? AND confirmed = 0', id),
 });
 
 /** Makes a change and gives the records it touched. `targetId`: the record it is about, whose whole series can change along. */
-export async function trackChange<T>(db: SQLite.SQLiteDatabase, targetId: string | undefined, change: () => Promise<T>): Promise<{ result: T; changes: RecordChange[] }> {
+export async function trackChange<T>(db: Database, targetId: string | undefined, change: () => Promise<T>): Promise<{ result: T; changes: RecordChange[] }> {
   const rows = await db.getAllAsync<{ id: string; body: string }>(`WITH root AS (SELECT coalesce(json_extract(body, '$.icalParentId'), id) AS id FROM entries WHERE id = ?)
     SELECT e.id, e.body FROM entries e JOIN root ON e.id IN (root.id, ?) OR json_extract(e.body, '$.icalParentId') = root.id`, targetId ?? null, targetId ?? null);
   const before = new Map<string, { entry: Entry; request: Request }>();
@@ -45,7 +45,7 @@ export async function trackChange<T>(db: SQLite.SQLiteDatabase, targetId: string
 }
 
 type Current = { entry: Entry | null; request: Request };
-async function readCurrent(db: SQLite.SQLiteDatabase, id: string): Promise<Current> {
+async function readCurrent(db: Database, id: string): Promise<Current> {
   const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
   return { entry: row ? JSON.parse(row.body) as Entry : null, request: await readRequest(db, id) };
 }
@@ -56,7 +56,7 @@ const sameReach = ({ recurrenceRange: now }: Entry, { recurrenceRange: left }: E
   && (left?.excluded ?? []).every(point => now?.excluded?.includes(point));
 
 /** What a record goes back to; undefined when it changed since and has to stay as it is. */
-async function reverted(db: SQLite.SQLiteDatabase, { before, after, request }: RecordChange, current: Current): Promise<{ entry: Entry | null } | undefined> {
+async function reverted(db: Database, { before, after, request }: RecordChange, current: Current): Promise<{ entry: Entry | null } | undefined> {
   if (request ? !same(current.request, request.after) : current.request.outbox) return;
   if (same(current.entry, after)) return before?.calendarId && !await calendarExists(db, before.calendarId) ? undefined : { entry: before };
   if (!current.entry || !before || !after?.googleSource) return;
@@ -69,11 +69,11 @@ async function reverted(db: SQLite.SQLiteDatabase, { before, after, request }: R
     leftOutOf(entry).filter(point => !known.includes(point))) };
 }
 
-const insertRow = (db: SQLite.SQLiteDatabase, table: string, row: Row) => db.runAsync(
+const insertRow = (db: Database, table: string, row: Row) => db.runAsync(
   `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`, ...Object.values(row));
 
 /** Puts every record of a change back, or none of them. */
-export async function putBack(db: SQLite.SQLiteDatabase, changes: RecordChange[]) {
+export async function putBack(db: Database, changes: RecordChange[]) {
   const steps = [];
   for (const change of changes) {
     const current = await readCurrent(db, change.id);

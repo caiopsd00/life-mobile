@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
 import { applyOrder, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
@@ -69,7 +69,7 @@ function checkAhead(alarm: Entry) {
   }
 }
 
-async function applyBatchItem(db: SQLite.SQLiteDatabase, item: BatchItem): Promise<{ message: string; toGoogle?: boolean }> {
+async function applyBatchItem(db: Database, item: BatchItem): Promise<{ message: string; toGoogle?: boolean }> {
   if (item.operation === 'create') {
     const entry = validateActionEntry(item.entry!);
     if (entry.kind === 'alarm') {

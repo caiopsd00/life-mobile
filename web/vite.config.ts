@@ -8,7 +8,7 @@ const storage = resolve(here, '../core/storage/index.ts');
 /** What the screens import that only exists on the phone, and what takes its place in a browser. */
 const replaced: Record<string, string> = {
   'react-native': 'reactNative.ts', 'react-native-safe-area-context': 'safeArea.ts', '@expo/vector-icons/Ionicons': 'Ionicons.tsx',
-  expo: 'expo.ts', 'expo-secure-store': 'secureStore.ts', 'expo-crypto': 'crypto.ts',
+  expo: 'expo.ts',
 };
 
 /** The Life's own screens, with the parts of the phone replaced and the database asked to the server. */
@@ -28,6 +28,11 @@ const life = (): Plugin => ({
     const named = [...readFileSync(storage, 'utf8').matchAll(/export \{([^}]*)\}/g)].flatMap(([, names]) => names.split(',').map(name => name.trim())).filter(name => /^\w+$/.test(name));
     const missing = named.filter(name => !new RegExp(`export (?:async )?(?:const|function) ${name}\\b`).test(code));
     return { code: `${code}\nconst unavailable = () => { throw new Error('Por enquanto, mudanças só pelo celular.'); };\nexport { ${missing.map(name => `unavailable as ${name}`).join(', ')} };`, map: null };
+  },
+  /** The page has no database: one that got in would only fail in the browser. */
+  generateBundle(_, bundle) {
+    const kept = Object.values(bundle).flatMap(part => part.type === 'chunk' ? Object.keys(part.modules) : []).filter(id => id.startsWith(dirname(storage)));
+    if (kept.length) this.error(`A página levaria o banco do celular: ${kept.join(', ')}`);
   },
 });
 

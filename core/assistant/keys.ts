@@ -1,15 +1,14 @@
-import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
+import { device } from '../device';
 import { askOpenRouter } from './openrouter';
 
 /** The user's OpenRouter keys, kept only in the phone's secure storage, and what OpenRouter says about each. */
-const protectedStorage = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const keyName = (profile: string) => `life.openrouter.key.${profile}`;
 
 const validKeyFormat = (key: string) => /^sk-or-[A-Za-z0-9_-]{16,}$/.test(key.trim());
 
 export async function readApiKey(profile: string) {
-  return SecureStore.getItemAsync(keyName(profile), protectedStorage).catch(() => null);
+  return device.choices.read(keyName(profile)).catch(() => null);
 }
 
 /** What OpenRouter says about the key, in US$: everything it spent, by UTC day, week and month, and its own limit. */
@@ -40,12 +39,12 @@ export async function saveApiKey(profile: string, key: string, signal?: AbortSig
   const trimmed = key.trim();
   if (!validKeyFormat(trimmed)) throw new Error('A chave do OpenRouter começa com sk-or-. Copie a chave inteira, sem espaços.');
   const info = await fetchKeyInfo(trimmed, signal);
-  await SecureStore.setItemAsync(keyName(profile), trimmed, protectedStorage);
+  await device.choices.save(keyName(profile), trimmed);
   return info;
 }
 
 export async function removeApiKey(profile: string) {
-  await SecureStore.deleteItemAsync(keyName(profile), protectedStorage);
+  await device.choices.forget(keyName(profile));
 }
 
 /**
@@ -57,7 +56,7 @@ export type AccountCredits = { purchased: number; used: number; remaining: numbe
 const creditsSchema = z.object({ data: z.object({ total_credits: z.number(), total_usage: z.number() }) });
 
 export async function readManagementKey(profile: string) {
-  return SecureStore.getItemAsync(managementKeyName(profile), protectedStorage).catch(() => null);
+  return device.choices.read(managementKeyName(profile)).catch(() => null);
 }
 
 /** The credits bought for the account, what was used and what is left, in US$, as OpenRouter's "Credits" page shows. */
@@ -85,10 +84,10 @@ export async function saveManagementKey(profile: string, key: string, signal?: A
     throw new Error('Essa é a chave do chat. O saldo da conta precisa de uma chave de gerenciamento, criada à parte.');
   }
   const credits = await fetchCredits(trimmed, signal);
-  await SecureStore.setItemAsync(managementKeyName(profile), trimmed, protectedStorage);
+  await device.choices.save(managementKeyName(profile), trimmed);
   return credits;
 }
 
 export async function removeManagementKey(profile: string) {
-  await SecureStore.deleteItemAsync(managementKeyName(profile), protectedStorage);
+  await device.choices.forget(managementKeyName(profile));
 }

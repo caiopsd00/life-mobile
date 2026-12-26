@@ -3,6 +3,7 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { launchImageLibraryAsync } from 'expo-image-picker';
 import { Directory, File, Paths } from 'expo-file-system';
+import type { AttachmentPart } from '../../core/assistant/chat';
 import { maxAttachmentBytes, maxPhotoBytes, type Attachment } from '../../core/assistant/history';
 
 const files: Record<string, string> = {
@@ -135,11 +136,6 @@ async function reducePhoto(uri: string, fileName: string | null | undefined, ind
     loaded.release();
   }
 }
-
-export type AttachmentPart =
-  | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
-  | { type: 'file'; file: { filename: string; file_data: string } }
-  | { type: 'text'; text: string };
 
 /** Plain-text documents go as text, which every model reads; PDF and Office files go as files. */
 const textMimes = ['text/plain', 'text/markdown', 'text/csv', 'application/json'];

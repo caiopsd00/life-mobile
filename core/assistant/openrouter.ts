@@ -1,4 +1,4 @@
-import { fetch } from 'expo/fetch';
+import { device } from '../device';
 
 /**
  * The assistant talks to OpenRouter with the user's own API key, kept only in the phone's secure storage.
@@ -12,7 +12,7 @@ export const openRouterAccount = 'openrouter';
 export async function askOpenRouter(path: 'key' | 'credits', key: string, signal?: AbortSignal): Promise<{ response: Response; body: unknown }> {
   let response: Response;
   try {
-    response = await fetch(`${openRouterUrl}/${path}`, { headers: { Authorization: `Bearer ${key.trim()}` }, redirect: 'error', signal });
+    response = await device.fetch(`${openRouterUrl}/${path}`, { headers: { Authorization: `Bearer ${key.trim()}` }, redirect: 'error', signal });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new Error('Não consegui falar com o OpenRouter. Verifique a internet e tente de novo.');

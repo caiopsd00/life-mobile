@@ -6,9 +6,8 @@ import { json } from 'node:stream/consumers';
 import type { GoogleEvent } from '../core/googleCalendar/types.ts';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { Comparison } from './compare.ts';
+import { runHere } from './device.ts';
 import { readOnlyFetch } from './google.ts';
-import { useAccounts } from './phone/expo.ts';
-import { useDatabaseFolder } from './phone/sqlite.ts';
 import { comparisonFile, type ReadingOrder } from './reading.ts';
 
 /**
@@ -57,8 +56,7 @@ const notingDeleted = (fetcher: typeof fetch, path: string): typeof fetch => asy
 async function read(order: ReadingOrder) {
   const base = await prepareBase(order);
   const deletedPath = join(base, 'excluidos');
-  useDatabaseFolder(base);
-  useAccounts(async email => order.credentials.find(credential => credential.email === email)!);
+  runHere(base, { read: async email => order.credentials.find(credential => credential.email === email)! });
   globalThis.fetch = notingDeleted(readOnlyFetch(globalThis.fetch), deletedPath);
   const [{ syncGoogleCalendars }, { listGoogleAccounts, listGoogleSources }, { compareDatabases }] = await Promise.all([
     import('../core/googleCalendar/sync.ts'), import('../core/storage/index.ts'), import('./compare.ts')]);

@@ -3,7 +3,7 @@ import type { ViewState } from '../core/protocol/viewFormat';
 import { defaultDisplaySettings, type DisplaySettings } from '../core/settings/displaySettings';
 import { errorMessage } from '../core/shared/text';
 import type { Overview } from '../core/storage/calendars';
-import { device } from './phone/device';
+import { phone } from './phone/told';
 import { readState } from './server';
 import { loadHome } from './storage';
 
@@ -22,7 +22,7 @@ export function useLife() {
     try {
       const state = await readState();
       const before = shown.current;
-      device.now = state.device;
+      phone.now = state.device;
       if (state.version === before?.state.version) {
         if (JSON.stringify(state) !== JSON.stringify(before.state)) setData(shown.current = { ...before, state });
       } else {

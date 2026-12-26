@@ -3,13 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { type Calendar, freshEntry } from '../core/model';
 import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../core/model/recurringEvents';
 import { builtInDefaults } from '../core/settings/creationDefaults';
+import { runWith } from './support/device';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
   acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), dispensed: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn(),
   updateNotices: vi.fn(), dismissals: vi.fn(() => [] as unknown[]) }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
+runWith({ alarms: { replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices,
-  updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals }) }));
+  updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals } });
 vi.mock('../core/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
   loadEntryContext: mocks.context, saveEntry: mocks.save,

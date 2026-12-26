@@ -1,6 +1,7 @@
+import { device } from '../device';
 import * as db from '../storage';
 import { errorMessage } from '../shared/text';
-import { authorize, type Credential, googleCalendarAvailable, queue, readCredential, writeCredential } from './access';
+import { authorize, type Credential, queue, readCredential, writeCredential } from './access';
 import { allowsGoogleMeet } from './meet';
 import { calendarAccessRank, calendarCanEdit } from './rights';
 import { createGoogleEvent, googleAgendaHas, listGoogleCalendars, listGoogleChanges, listGoogleEventColors, patchGoogleEvent } from './api';
@@ -62,7 +63,7 @@ export const sendQueuedGoogleCreation = () => waiting ??= queue(() => { waiting 
 
 /** Reads what changed in Google and sends what waits in the Life. Calls made during a sync share it. */
 export function syncGoogleCalendars() {
-  if (!googleCalendarAvailable) return Promise.resolve(noResult);
+  if (!device.google) return Promise.resolve(noResult);
   automatic ??= (waiting ?? queue(() => synchronize())).finally(() => { automatic = undefined; });
   return automatic;
 }
@@ -143,7 +144,7 @@ const goneAfter = 60 * 60_000;
 
 /** The authorizations just given on screen are used as they are, without asking Android again. */
 async function synchronize(granted: { read?: Credential; write?: Credential } = {}): Promise<GoogleSyncResult> {
-  if (!googleCalendarAvailable) return noResult;
+  if (!device.google) return noResult;
   const accounts = await db.listGoogleAccounts();
   if (!accounts.length) return noResult;
   const sources = await db.listGoogleSources();

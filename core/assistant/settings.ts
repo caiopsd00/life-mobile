@@ -1,5 +1,5 @@
-import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
+import { device } from '../device';
 import { type Effort, efforts } from './models';
 
 const settingsName = (profile: string) => `life.openrouter.settings.v1.${profile}`;
@@ -14,7 +14,7 @@ const choiceSchema = z.object({ id: z.string().min(1), effort: z.enum(efforts).n
 const settingsSchema = z.object({ chat: choiceSchema, compaction: choiceSchema, zdr: z.boolean() });
 
 export async function readSettings(profile: string): Promise<AssistantSettings> {
-  const saved = await SecureStore.getItemAsync(settingsName(profile)).catch(() => null);
+  const saved = await device.choices.read(settingsName(profile)).catch(() => null);
   if (!saved) return defaultSettings;
   try {
     const parsed = settingsSchema.safeParse(JSON.parse(saved));
@@ -23,5 +23,5 @@ export async function readSettings(profile: string): Promise<AssistantSettings> 
 }
 
 export async function saveSettings(profile: string, settings: AssistantSettings) {
-  await SecureStore.setItemAsync(settingsName(profile), JSON.stringify(settingsSchema.parse(settings)));
+  await device.choices.save(settingsName(profile), JSON.stringify(settingsSchema.parse(settings)));
 }

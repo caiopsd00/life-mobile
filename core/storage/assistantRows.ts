@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { BatchRecord } from '../assistant/batch';
 import type { Entry } from '../model';
 import { database } from './connection';
@@ -16,7 +16,7 @@ export const assistantSelect = `SELECT e.id, e.rowid, e.body, ${pendingColumns},
   LEFT JOIN (SELECT id, json_extract(body, '$.name') AS name FROM calendars) c ON c.id = e.calendar_id
   LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
 
-export async function assistantRow(db: SQLite.SQLiteDatabase, id: string) {
+export async function assistantRow(db: Database, id: string) {
   return db.getFirstAsync<AssistantRow>(`${assistantSelect} WHERE e.id = ?`, id);
 }
 
@@ -34,7 +34,7 @@ export async function loadAssistantRecords(ids: string[]) {
   return records;
 }
 
-export const calendarExists = async (db: SQLite.SQLiteDatabase, id: string) =>
+export const calendarExists = async (db: Database, id: string) =>
   !!await db.getFirstAsync('SELECT id FROM calendars WHERE id = ?', id);
 
 /**
@@ -42,7 +42,7 @@ export const calendarExists = async (db: SQLite.SQLiteDatabase, id: string) =>
  * the commitment directly, as in the editor, and its e-mails stay in the Life: the Assistant never sends invitations.
  * A create can never update an existing record, even if a proposal is replayed.
  */
-export async function createApproved(db: SQLite.SQLiteDatabase, entry: Entry) {
+export async function createApproved(db: Database, entry: Entry) {
   const toGoogle = entry.kind !== 'alarm' && await sendsToGoogle(db, entry.calendarId);
   if (toGoogle) await queueCreation(db, entry);
   else await insertEntry(db, entry);

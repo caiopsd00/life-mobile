@@ -1,6 +1,5 @@
-import { fetch } from 'expo/fetch';
 import { DateTime } from 'luxon';
-import { randomUUID } from 'expo-crypto';
+import { device } from '../device';
 import { creationDefaults } from '../settings/creationDefaults';
 import { technicalText } from '../shared/text';
 import {
@@ -12,11 +11,10 @@ import { heldRings } from '../alarms/alarms';
 import { batchTargets, prepareBatch } from './batch';
 import { readTools } from './eventTool';
 import { readAssistantLookups } from './readPreference';
-import { encodeAttachment } from '../../src/assistant/attachments';
 import {
-  answerChat, compactConversation, contextTokens, splitForCompaction, turnCost, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
+  answerChat, type AttachmentPart, compactConversation, contextTokens, splitForCompaction, turnCost, type AgendaTools, type ChatProgress, type Meter, type Request, type Respond,
 } from './chat';
-import { compactionTriggerTokens, type AssistantMessage, type ChatScope, type Usage } from './history';
+import { compactionTriggerTokens, type AssistantMessage, type Attachment, type ChatScope, type Usage } from './history';
 import { readApiKey } from './keys';
 import { shortModel } from './models';
 import { openRouterUrl } from './openrouter';
@@ -67,7 +65,7 @@ type Watch = { retry: () => void; data: () => void; wasted: (usage?: Usage) => v
 
 function responder(choice: ModelChoice, key: string, zdr: boolean, signal: AbortSignal, watch: Watch): Respond {
   const send: Respond = async (request, onDelta) => {
-    const response = await fetch(`${openRouterUrl}/chat/completions`, {
+    const response = await device.fetch(`${openRouterUrl}/chat/completions`, {
       method: 'POST', redirect: 'error', signal,
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(requestBody(choice, zdr, request)),
@@ -104,12 +102,12 @@ function responder(choice: ModelChoice, key: string, zdr: boolean, signal: Abort
 }
 
 const encodeForRequest = (signal: AbortSignal) => {
-  const encoded = new Map<string, ReturnType<typeof encodeAttachment>>();
-  return (attachment: Parameters<typeof encodeAttachment>[0]) => {
+  const encoded = new Map<string, Promise<AttachmentPart>>();
+  return (attachment: Attachment) => {
     if (signal.aborted) throw new Error('Envio interrompido.');
     let part = encoded.get(attachment.key);
     if (!part) {
-      part = encodeAttachment(attachment);
+      part = device.readAttachment(attachment);
       encoded.set(attachment.key, part);
     }
     return part;
@@ -141,7 +139,7 @@ const agendaTools: AgendaTools = {
   },
   async batch(tool, input) {
     const [{ calendars }, display, records] = await Promise.all([loadOverview(), loadDisplaySettings(), loadAssistantRecords(batchTargets(tool, input))]);
-    return prepareBatch(tool, input, { now: DateTime.local(), calendars, defaults: creationDefaults(display?.defaults), newId: randomUUID, records, held: heldRings() });
+    return prepareBatch(tool, input, { now: DateTime.local(), calendars, defaults: creationDefaults(display?.defaults), newId: device.newId, records, held: heldRings() });
   },
 };
 
@@ -192,7 +190,7 @@ export async function requestChat(scope: ChatScope, userMessageId: number, signa
       }
     }
     if (signal.aborted) throw new Error('Envio interrompido.');
-    return await answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: randomUUID(), now: DateTime.local(), onProgress, meter,
+    return await answerChat({ respond, encode: encodeForRequest(signal), summary, recent, eventId: device.newId(), now: DateTime.local(), onProgress, meter,
       saveTrace, agenda: agendaTools });
   } catch (error) {
     // Stopped, refused or broken on the way.

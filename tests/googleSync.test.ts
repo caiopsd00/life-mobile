@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { freshEntry } from '../core/model';
 import { googleCreateBody } from '../core/googleCalendar/create';
 import { projectGoogleCalendar } from '../core/googleCalendar/projection';
 import { syncGoogleCalendars } from '../core/googleCalendar/sync';
+import { runWith } from './support/device';
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(), listGoogleAccounts: vi.fn(), listGoogleSources: vi.fn(),
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   listGoogleMoves: vi.fn(), noteGoogleSourceMissing: vi.fn(),
 }));
 
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
+runWith({ google: { authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }, workspace: { domain: 'corp.example.com', label: 'Empresa de teste' } });
 vi.mock('../core/storage', () => ({
   listGoogleAccounts: mocks.listGoogleAccounts, listGoogleSources: mocks.listGoogleSources,
   readGoogleEvents: mocks.readGoogleEvents, readGoogleEventFamilies: mocks.readGoogleEvents, saveGoogleSource: mocks.saveGoogleSource,
@@ -37,10 +38,7 @@ const first = 'first@example.com';
 const second = 'second@example.com';
 const source = { id: 'shared@example.com', email: first, rank: 1, token: 'first-cursor' };
 
-afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', 'corp.example.com');
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_LABEL', 'Empresa de teste');
   vi.resetAllMocks();
   mocks.authorize.mockImplementation(async (email: string) => ({ email, accessToken: `fixture:${email}` }));
   mocks.listGoogleSources.mockResolvedValue([source]);

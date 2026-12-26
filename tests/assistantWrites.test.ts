@@ -15,8 +15,6 @@ import { creationDefaults } from '../core/settings/creationDefaults';
 
 /** What a proposal approved in the chat leaves in the database, item by item. */
 
-vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
-vi.mock('expo-file-system', () => import('../server/phone/files'));
 /** The files a cleaning would keep, as asked when the conversation opens. */
 const kept = vi.hoisted(() => ({ files: [] as string[] }));
 vi.mock('../src/assistant/attachments', () => ({ removeLostAttachments: async (inUse: () => Promise<Set<string>>) => { kept.files = [...await inUse()].sort(); } }));
@@ -32,7 +30,7 @@ afterEach(() => { vi.useRealTimers(); for (const folder of folders.splice(0)) rm
 async function life(folder = mkdtempSync(join(tmpdir(), 'life-assistente-'))) {
   vi.resetModules();
   if (!folders.includes(folder)) folders.push(folder);
-  (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(folder);
+  (await import('../server/device')).runHere(folder);
   const storage = await import('../core/storage');
   await storage.saveCalendar(local);
   let made = 0;

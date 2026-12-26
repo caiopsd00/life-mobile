@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { updateProfilePhoto } from '../src/account/googlePhoto';
 import { readProfilePhoto, saveProfilePhoto } from '../src/account/profilePhoto';
+import { runWith } from './support/device';
 
 const mock = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
@@ -11,7 +12,6 @@ const mock = vi.hoisted(() => ({
   authorize: vi.fn(),
 }));
 
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorizeProfile: mock.authorize }) }));
 vi.mock('../core/storage', () => ({ listGoogleAccounts: async () => mock.accounts.map(email => ({ email })) }));
 
 vi.mock('expo-file-system', () => ({
@@ -32,6 +32,7 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async (key: string) => { mock.settings.delete(key); },
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: mock.uuid }));
+runWith({ google: { authorizeProfile: mock.authorize } });
 
 const source = { email: 'owner@example.com', url: 'https://lh3.googleusercontent.com/image' };
 const imageResponse = () => new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/jpeg' } });

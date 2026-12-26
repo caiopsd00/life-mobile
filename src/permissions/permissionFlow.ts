@@ -1,4 +1,4 @@
-import type { AlarmStatus } from '../../core/alarms/alarms';
+import type { AlarmStatus } from '../../core/alarms/phoneAlarms';
 
 export const permissionSteps = [
   { key: 'notifications', title: 'Notificações', action: 'Permitir notificações',

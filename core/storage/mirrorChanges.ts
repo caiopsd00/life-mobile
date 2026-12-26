@@ -1,10 +1,10 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { type MirrorBatch, type MirrorKey, type MirrorRow, mirrored, type MirrorTable } from '../protocol/mirrorFormat';
 import { readBetweenWrites } from './connection';
 import { databaseVersion } from './migrations';
 
-const lastChange = async (db: SQLite.SQLiteDatabase) => (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
-const lineOf = async (db: SQLite.SQLiteDatabase) => (await db.getFirstAsync<{ id: string }>('SELECT id FROM mirror_line'))!.id;
+const lastChange = async (db: Database) => (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'"))?.seq ?? 0;
+const lineOf = async (db: Database) => (await db.getFirstAsync<{ id: string }>('SELECT id FROM mirror_line'))!.id;
 /** From now on this database is another one for the server, which asks for everything again. */
 export const startNewLine = 'UPDATE mirror_line SET id = lower(hex(randomblob(16)));';
 

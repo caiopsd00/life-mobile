@@ -2,10 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { saveApiKey, saveManagementKey } from '../core/assistant/keys';
 import { fitEffort, parseCatalog, providerModels } from '../core/assistant/models';
 import { formatCost, formatPrice, formatRate } from '../core/assistant/prices';
+import { runWith } from './support/device';
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), setItem: vi.fn(), getItem: vi.fn() }));
-vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
-vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6, setItemAsync: mocks.setItem, getItemAsync: mocks.getItem }));
+const mocks = { fetch: vi.fn(), setItem: vi.fn(async () => undefined), getItem: vi.fn(async (): Promise<string | null> => null) };
+runWith({ fetch: mocks.fetch, choices: { save: mocks.setItem, read: mocks.getItem } });
 
 const key = 'sk-or-v1-0123456789abcdef0123456789';
 beforeEach(() => vi.resetAllMocks());
@@ -67,7 +67,7 @@ it('confere a chave no OpenRouter antes de guardá-la e recusa chave inválida',
   await expect(saveApiKey('perfil', ` ${key} `)).resolves.toEqual({ label: 'Life', usage: 1.25, daily: 0.05, weekly: 0.4, monthly: 1,
     limit: 10, remaining: 8.75, reset: 'monthly' });
   expect(mocks.fetch).toHaveBeenLastCalledWith('https://openrouter.ai/api/v1/key', expect.objectContaining({ headers: { Authorization: `Bearer ${key}` } }));
-  expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.key.perfil', key, { keychainAccessible: 6 });
+  expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.key.perfil', key);
 });
 
 it('guarda a chave de gerenciamento só depois de o OpenRouter devolver o saldo da conta', async () => {
@@ -84,5 +84,5 @@ it('guarda a chave de gerenciamento só depois de o OpenRouter devolver o saldo 
   mocks.fetch.mockResolvedValueOnce(Response.json({ data: { total_credits: 20, total_usage: 7.25 } }));
   await expect(saveManagementKey('perfil', management)).resolves.toEqual({ purchased: 20, used: 7.25, remaining: 12.75 });
   expect(mocks.fetch).toHaveBeenLastCalledWith('https://openrouter.ai/api/v1/credits', expect.objectContaining({ headers: { Authorization: `Bearer ${management}` } }));
-  expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.management.perfil', management, { keychainAccessible: 6 });
+  expect(mocks.setItem).toHaveBeenCalledWith('life.openrouter.management.perfil', management);
 });

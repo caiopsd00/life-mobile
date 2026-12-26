@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database, SqlValue } from './database';
 import { DateTime } from 'luxon';
 import { alarmGroupNames } from '../alarms/alarmGroups';
 import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
@@ -40,12 +40,12 @@ export function decodeEntry(row: EntryRow) {
 }
 
 /** A record as it is now, read through the connection that is about to change it. */
-export async function readEntry(db: SQLite.SQLiteDatabase, id: string) {
+export async function readEntry(db: Database, id: string) {
   const row = await db.getFirstAsync<EntryRow>(`${entrySelect} WHERE e.id = ?`, id);
   return row ? decodeEntry(row) : undefined;
 }
 
-async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
+async function queryEntries(sql: string, ...params: SqlValue[]) {
   const rows = await (await database()).getAllAsync<EntryRow>(sql, ...params);
   const entries: Entry[] = [];
   const slice = uiSlice();

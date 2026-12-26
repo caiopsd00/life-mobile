@@ -57,10 +57,16 @@ vi.mock('expo-sqlite', () => ({
 
 let folder: string | undefined;
 function setup(useFileUri = false) {
-  vi.resetModules();
   folder = mkdtempSync(join(tmpdir(), 'life-db #%-'));
   opened.folder = folder;
   opened.useFileUri = useFileUri;
+  return reopen();
+}
+/** The app opened again, with the phone's own way of opening the database. */
+async function reopen() {
+  vi.resetModules();
+  const { openDatabase } = await import('../src/phone/database');
+  Object.assign((await import('../core/device')).device, { openDatabase });
   return import('../core/storage');
 }
 
@@ -101,8 +107,7 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   await storage.saveEntry(entry);
   const writer = opened.connections[0];
   writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
-  vi.resetModules();
-  storage = await import('../core/storage');
+  storage = await reopen();
   const { entries } = await snapshotForTest(storage);
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({ id: 'original', calendarId: null, startDay: '2027-01-01' });
@@ -112,8 +117,7 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
 it('oferece, depois de o Android fechar o app, o que ficou no editor, só enquanto não foi salvo nem descartado', async () => {
   await setup();
   const reopened = async () => {
-    vi.resetModules();
-    return { storage: await import('../core/storage'), drafts: await import('../core/editor/editorDraft') };
+    return { storage: await reopen(), drafts: await import('../core/editor/editorDraft') };
   };
   const value = freshEntry('consulta', calendar.id, '2027-01-01');
   const draft = (title: string, existing = false) => ({ existing, type: 'entry' as const, value, changes: { initial: value, edited: { ...value, title }, placed: false,
@@ -181,8 +185,7 @@ it.each([false, true])('copies a legacy database once (directory already a URI: 
 
   expect((await snapshotForTest(storage)).entries.map(item => item.id)).toEqual(['previous-event']);
   await storage.deleteEntry(entry.id);
-  vi.resetModules();
-  storage = await import('../core/storage');
+  storage = await reopen();
   expect((await snapshotForTest(storage)).entries).toEqual([]);
   expect(existsSync(join(opened.folder, 'life.db'))).toBe(true);
 });
@@ -194,8 +197,7 @@ it('opens Agenda on a fresh install with an empty SQLite file from a failed laun
   await expect(snapshotForTest(storage)).resolves.toEqual({ calendars: [], entries: [] });
   await storage.saveCalendar(calendar);
 
-  vi.resetModules();
-  storage = await import('../core/storage');
+  storage = await reopen();
   expect((await snapshotForTest(storage)).calendars).toMatchObject([calendar]);
   expect(existsSync(join(opened.folder, 'vida.db'))).toBe(false);
 });
@@ -1123,8 +1125,7 @@ it('guarda a revisão deixada no meio de cada tela, até ela acabar, também com
   await storage.saveReviewProgress('agenda', { ...progress, seen: ['a:'] });
   await storage.saveReviewProgress('agenda', progress);
   await storage.saveReviewProgress('alarms', progress);
-  vi.resetModules();
-  storage = await import('../core/storage');
+  storage = await reopen();
   expect(await storage.loadReviewProgress('agenda')).toEqual(progress);
   await storage.saveReviewProgress('agenda');
   expect(await Promise.all((['agenda', 'timeline', 'alarms'] as const).map(storage.loadReviewProgress))).toEqual([undefined, undefined, progress]);

@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { CostRecord } from '../assistant/costs';
 import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, type Message, type UserMessage } from '../assistant/history';
 import { database, runWrite, write, writeTransaction } from './connection';
@@ -7,14 +7,14 @@ const chatWhere = 'profile = ? AND account = ?';
 type ChatRow = { id: number; at: number; body: string };
 const chatMessage = ({ id, at, body }: ChatRow): ChatMessage => ({ ...JSON.parse(body) as Message, id, at });
 
-export async function readChatMessage(db: SQLite.SQLiteDatabase, scope: ChatScope, messageId: number) {
+export async function readChatMessage(db: Database, scope: ChatScope, messageId: number) {
   const row = await db.getFirstAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} AND id = ?`,
     scope.profile, scope.account, messageId);
   return row ? chatMessage(row) : undefined;
 }
 
 /** Saves a message whose proposal was resolved. The summary that covered it is dropped, so the next one carries the outcome. */
-export async function saveResolvedMessage(db: SQLite.SQLiteDatabase, scope: ChatScope, message: ChatMessage) {
+export async function saveResolvedMessage(db: Database, scope: ChatScope, message: ChatMessage) {
   const { id, at: _at, ...body } = message;
   await db.runAsync(`UPDATE assistant_messages SET body = ? WHERE ${chatWhere} AND id = ?`, JSON.stringify(body), scope.profile, scope.account, id);
   await db.runAsync(`DELETE FROM assistant_memory WHERE ${chatWhere} AND through_id >= ?`, scope.profile, scope.account, id);

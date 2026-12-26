@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import { device } from '../device';
 import { defaultGuestPermissions, validateEntry, type Calendar, type Entry } from '../model';
 import { guestEmails, isGuestEmail } from '../model/guests';
 import { googleMeetRequest } from './meet';
@@ -18,8 +19,8 @@ export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; exten
 export type GoogleCreateJob = { entryId: string; sourceId: string; remoteId: string; body: GoogleCreateBody; attempted: number; inviteEmail?: string | null };
 export type GoogleCreationLink = { remoteId: string; entryId: string; confirmed: number };
 
-const workspaceDomain = () => process.env.EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN?.trim().toLowerCase();
-const workspaceLabel = () => process.env.EXPO_PUBLIC_LIFE_WORKSPACE_LABEL?.trim().toLowerCase();
+const workspaceDomain = () => device.workspace?.domain?.trim().toLowerCase();
+const workspaceLabel = () => device.workspace?.label?.trim().toLowerCase();
 
 export function isWorkspaceAccount(email?: string | null) {
   const domain = workspaceDomain();

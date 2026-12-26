@@ -33,11 +33,12 @@ vi.mock('expo-crypto', async () => ({ ...await import('node:crypto'), CryptoDige
   digest: (name: string, bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest(name, bytes) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async (key: string) => phone.store.get(key) ?? null, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   setItemAsync: async (key: string, value: string) => { phone.store.set(key, value); }, deleteItemAsync: async (key: string) => { phone.store.delete(key); } }));
+vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: async () => undefined }));
 vi.mock('expo-sqlite', async () => {
-  const sqlite = await import('../server/phone/sqlite');
+  const { overDatabase } = await import('../server/database');
   const { backup, DatabaseSync } = await import('node:sqlite');
-  return { useDatabaseFolder: sqlite.useDatabaseFolder, get defaultDatabaseDirectory() { return sqlite.defaultDatabaseDirectory; },
-    openDatabaseAsync: async (name: string) => ({ ...await sqlite.openDatabaseAsync(name), path: join(sqlite.defaultDatabaseDirectory, name) }),
+  return { get defaultDatabaseDirectory() { return phone.folder; },
+    openDatabaseAsync: async (name: string) => { const path = join(phone.folder, name); return { ...overDatabase(new DatabaseSync(path, { enableForeignKeyConstraints: false })), path }; },
     backupDatabaseAsync: ({ sourceDatabase, destDatabase }: { sourceDatabase: { path: string }; destDatabase: { path: string } }) => {
       const copy = async () => { const source = new DatabaseSync(sourceDatabase.path); try { await backup(source, destDatabase.path); } finally { source.close(); } };
       return destDatabase.path.endsWith('life.db') ? phone.swap(copy) : copy();
@@ -115,7 +116,7 @@ const address = 'https://life.teste/';
 async function life(google: FakeGoogle) {
   vi.resetModules();
   vi.stubGlobal('fetch', google.fetch);
-  (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(phone.folder);
+  await import('../src/phone/device');
   const [storage, model, { syncGoogleCalendars, requireAgendaRead }, { sendBackup }, { restoreCopy }, { listCopies }, { recordActions }, { configureAlerts }, { canRestore, countUnsent }] = await Promise.all([
     import('../core/storage'), import('../core/model'), import('../core/googleCalendar/sync'), import('../src/lifeServer/backup'), import('../src/lifeServer/restore'),
     import('../src/lifeServer/serverApi'), import('../core/records/recordActions'), import('../core/alarms/alarms'), import('../src/lifeServer/restored')]);

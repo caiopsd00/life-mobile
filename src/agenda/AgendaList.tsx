@@ -6,7 +6,7 @@ import { useKeyboardTop } from '../shared/useKeyboardTop';
 import { Card, Chip, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { responseLabels } from './AgendaDay';
 import { inviteResponse } from './cardColors';
-import type { AgendaSelection } from './agendaSelection';
+import type { AgendaSelection } from '../../core/settings/displaySettings';
 import { sendingLabel } from './agendaView';
 import { agendaListReader, agendaListSections, agendaListWindow, type AgendaListRow, type AgendaListSection } from './agendaSchedule';
 import { agendaRange } from './agendaQueries';

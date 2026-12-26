@@ -7,7 +7,7 @@ import {
 import { entriesForRange } from '../agenda/agendaQueries';
 import { loadTimelineCandidates } from '../../core/storage';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import type { AgendaSelection } from '../agenda/agendaSelection';
+import type { AgendaSelection, TimelineFilters, TimelineScale } from '../../core/settings/displaySettings';
 import { agendaEntryFilter } from '../agenda/agendaView';
 import { washLook } from '../agenda/cardColors';
 import { draggable } from '../agenda/AgendaDay';
@@ -16,10 +16,7 @@ import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
 import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle, type Calendar, type Entry } from '../../core/model';
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
-import {
-  barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
-  timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
-} from './timelineView';
+import { barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow, timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms } from './timelineView';
 
 const empty: Awaited<ReturnType<typeof projectTimeline>> = [];
 const arrowSize = 24;

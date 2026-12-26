@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../core/protocol/mirrorFormat.ts';
 import { CopyError } from './copies.ts';
-import { overDatabase } from './phone/sqlite.ts';
+import { overDatabase } from './database.ts';
 
 const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
@@ -65,7 +65,7 @@ export function phoneMirror(folder: string, now = Date.now) {
     try {
       // The rows of one change arrive one by one: here only the whole of them has to agree.
       db.exec('PRAGMA synchronous = NORMAL;');
-      await migrate(overDatabase(db) as unknown as Parameters<typeof migrate>[0]);
+      await migrate(overDatabase(db));
       db.exec(`${mirrorTables.flatMap(table => ['insert', 'delete', 'update', 'moved'].map(kind => `DROP TRIGGER IF EXISTS mirror_${table}_${kind};`)).join('')}
         DELETE FROM mirror_changes; CREATE TABLE IF NOT EXISTS mirror_cursor (cursor INTEGER NOT NULL, mended INTEGER NOT NULL); INSERT INTO mirror_cursor SELECT 0, 0 WHERE NOT EXISTS (SELECT 1 FROM mirror_cursor);`);
     } catch (error) { db.close(); throw error; }

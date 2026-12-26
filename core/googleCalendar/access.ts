@@ -1,12 +1,12 @@
-import { requireOptionalNativeModule } from 'expo';
+import { device } from '../device';
 import { whenTokenRefused } from './http';
 import type { PeopleSource } from './people';
 
-/** The connected Google accounts on this phone: what each one authorized, and the order in which the Life talks to Google. */
+/** The connected Google accounts: what each one authorized, and the order in which the Life talks to Google. */
 
 export type Credential = { email: string; accessToken: string };
-/** Built into the same APK; absent only outside Android, as in the tests. Each call resolves to null when the user gives up. */
-const native = requireOptionalNativeModule<{
+/** Where the authorizations come from; on the phone, Android. Each call resolves to null when the user gives up. */
+export type GoogleAccounts = {
   connect(): Promise<Credential | null>;
   authorize(email: string, interactive: boolean): Promise<Credential | null>;
   authorizeProfile(email: string): Promise<Credential | null>;
@@ -14,9 +14,8 @@ const native = requireOptionalNativeModule<{
   authorizePeople(email: string, source: PeopleSource, interactive: boolean): Promise<Credential | null>;
   /** Android keeps a token for up to an hour, even one Google has already cancelled. */
   forgetToken(token: string): Promise<void>;
-}>('LifeGoogleCalendar');
-export const googleCalendarAvailable = native !== null;
-if (native) whenTokenRefused(async token => native.forgetToken(token));
+};
+whenTokenRefused(async token => device.google?.forgetToken(token));
 
 function serialQueue() {
   let tail = Promise.resolve();
@@ -33,9 +32,10 @@ export const queue = serialQueue();
 const authorizing = serialQueue();
 
 /** Asks Android for an account's authorization. */
-export function authorize(ask: (google: NonNullable<typeof native>) => Promise<Credential | null>) {
-  if (!native) throw new Error('Abra o APK do Life para usar o Google Agenda.');
-  return authorizing(() => ask(native));
+export function authorize(ask: (google: GoogleAccounts) => Promise<Credential | null>) {
+  const { google } = device;
+  if (!google) throw new Error('Abra o APK do Life para usar o Google Agenda.');
+  return authorizing(() => ask(google));
 }
 
 /** The silent authorization of a connected account; `refusal` when Android no longer has it. */

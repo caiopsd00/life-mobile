@@ -5,18 +5,7 @@ import { type Entry, type EventAlarm, alarmSource, eventAlarms, freshEntry, keep
 type Ring = { source: string; at: number; original: number };
 // In Android: the rings that wait, in snooze, moved or in the queue, what rings now and what was dismissed in a notification. The other rings are further ahead than what it has.
 const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[], waits: [] as Ring[], ringing: [] as Ring[], dispensed: [] as Ring[] }));
-vi.mock('../core/alarms/alarms', () => ({ alarms: {
-  heldRings: () => [...mocks.waits, ...mocks.ringing],
-  dismissAlarm: async (source: string, at: number) => {
-    mocks.calls.push(`dispensa ${source} ${at}`);
-    return mocks.waits.some(ring => ring.source === source && ring.at === at);
-  },
-  undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
-  dispensed: () => mocks.dispensed,
-  dispenseAgain: async (source: string, at: number) => { mocks.calls.push(`redispensa ${source} ${at}`); return true; },
-  moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
-  cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
-}, restoreSavedAlarm: async (source: string) => { mocks.dispensed = mocks.dispensed.filter(ring => ring.source !== source); }, configureAlerts: async () => { mocks.calls.push('plano'); }, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
+vi.mock('../core/alarms/alarms', () => ({ restoreSavedAlarm: async (source: string) => { mocks.dispensed = mocks.dispensed.filter(ring => ring.source !== source); }, configureAlerts: async () => { mocks.calls.push('plano'); }, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
 vi.mock('../core/storage', () => ({
   changeEntries: async (ids: string[], change: (entry: Entry) => Entry | undefined) => [...new Set(ids)].flatMap(id => {
     const before = mocks.entries.get(id);
@@ -35,6 +24,20 @@ vi.mock('../core/storage', () => ({
 import { alarmActions, type AlarmNotice } from '../core/alarms/alarmActions';
 import { editAlarm } from '../core/alarms/alarmEdits';
 import { alarmCards } from '../core/alarms/alarmList';
+import { runWith } from './support/device';
+
+runWith({ alarms: {
+  heldRings: () => [...mocks.waits, ...mocks.ringing],
+  dismissAlarm: async (source: string, at: number) => {
+    mocks.calls.push(`dispensa ${source} ${at}`);
+    return mocks.waits.some(ring => ring.source === source && ring.at === at);
+  },
+  undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
+  dispensed: () => mocks.dispensed,
+  dispenseAgain: async (source: string, at: number) => { mocks.calls.push(`redispensa ${source} ${at}`); return true; },
+  moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
+  cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
+} });
 
 const now = DateTime.local().set({ hour: 10, minute: 0, second: 0, millisecond: 0 });
 const day = now.toFormat('yyyy-MM-dd');

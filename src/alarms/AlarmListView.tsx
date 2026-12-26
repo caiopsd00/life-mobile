@@ -4,7 +4,7 @@ import { AppState, FlatList, Pressable, SectionList, Switch, Text, View } from '
 import { passedAlarmJob, repeats, type Calendar, type Entry } from '../../core/model';
 import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../ui';
 import { plural, type AlarmActions } from '../../core/alarms/alarmActions';
-import { alarms } from '../../core/alarms/alarms';
+import { alarms } from '../phone/alarms';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, snoozesBySource, upcomingRingCards, waitingRing, type AlarmCardState, type Snooze,
 } from '../../core/alarms/alarmList';

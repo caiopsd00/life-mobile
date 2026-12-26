@@ -1,6 +1,6 @@
-import { randomUUID } from 'expo-crypto';
 import { type RefObject, useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
+import { device } from '../../core/device';
 import { requireAgendaRead } from '../../core/googleCalendar/sync';
 import type { Calendar, CreationDefaults, Entry } from '../../core/model';
 import { calendarDefaults } from '../../core/settings/creationDefaults';
@@ -64,7 +64,7 @@ export function ReservationSync({ address, source, calendars, general, publish, 
       ]) : [[], []];
       const agenda = [...new Map([...near, ...coded].map(entry => [entry.id, entry])).values()];
       const defaults = calendarDefaults(general, calendar);
-      const plan = askDecorationMoves(planDecorations(planChanges(changes, calendar, defaults, agenda, randomUUID), decorations, calendar, defaults, agenda, randomUUID),
+      const plan = askDecorationMoves(planDecorations(planChanges(changes, calendar, defaults, agenda, device.newId), decorations, calendar, defaults, agenda, device.newId),
         changes, calendar, agenda);
       setAnswers({});
       setMoves([]);

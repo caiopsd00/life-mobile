@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { keepsDays, planRecurringChange, type RecurringAction } from '../model/recurringEvents';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { trackChange } from './changeUndo';
@@ -17,7 +17,7 @@ export const trackRecurringChange = (action: RecurringAction) => writeTransactio
 /** The same, giving only whether something waits to be sent to Google. */
 export const changeRecurringEvent = (action: RecurringAction) => writeTransaction(transaction => applyRecurringChange(transaction, action));
 
-async function applyRecurringChange(transaction: SQLite.SQLiteDatabase, action: RecurringAction) {
+async function applyRecurringChange(transaction: Database, action: RecurringAction) {
   const { series, scope, edited } = action;
   if (series.googleSource) return changeGoogleSeries(transaction, action);
   if (series.googlePending) {
@@ -29,7 +29,7 @@ async function applyRecurringChange(transaction: SQLite.SQLiteDatabase, action: 
   return false;
 }
 
-export async function applyRecurringMutation(transaction: SQLite.SQLiteDatabase, action: RecurringAction) {
+export async function applyRecurringMutation(transaction: Database, action: RecurringAction) {
   const { entries, master, children } = await readSeries(transaction, action.series.id, null);
   if (!sameRecord(master, action.series) || !sameRecord(entries.find(entry => entry.id === action.original.id), action.original)) {
     throw new Error('O evento mudou. Volte à agenda e abra o evento de novo.');

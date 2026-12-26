@@ -1,5 +1,5 @@
-import * as SecureStore from 'expo-secure-store';
 import { DateTime } from 'luxon';
+import { device } from '../device';
 import type { CostRecord } from './costs';
 
 /**
@@ -24,14 +24,14 @@ const validLimit = (value: unknown, fallback: UsageLimit): UsageLimit => {
 };
 
 export async function readLimits(profile: string): Promise<UsageLimits> {
-  const saved = await SecureStore.getItemAsync(keyName(profile)).catch(() => null);
+  const saved = await device.choices.read(keyName(profile)).catch(() => null);
   let parsed: Partial<UsageLimits> = {};
   try { parsed = saved ? JSON.parse(saved) as Partial<UsageLimits> : {}; } catch { parsed = {}; }
   return { session: validLimit(parsed.session, defaultLimits.session), week: validLimit(parsed.week, defaultLimits.week) };
 }
 
 export async function saveLimits(profile: string, limits: UsageLimits) {
-  await SecureStore.setItemAsync(keyName(profile), JSON.stringify(limits));
+  await device.choices.save(keyName(profile), JSON.stringify(limits));
 }
 
 /** A typed amount in US$, with comma or dot; empty or invalid is undefined. */

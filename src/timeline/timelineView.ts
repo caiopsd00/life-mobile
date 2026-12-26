@@ -1,13 +1,10 @@
 import { DateTime } from 'luxon';
 import type { AgendaEntry, ShownOccurrence } from '../agenda/agendaView';
 import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from '../../core/model';
+import type { TimelineFilters, TimelineScale } from '../../core/settings/displaySettings';
 import { uiSlice } from '../../core/shared/uiSlice';
 import { pinchRatio } from '../shared/pinch';
 
-const timelineScales = { hours: 'Horas', days: 'Dias', months: 'Mês' } as const;
-export type TimelineScale = keyof typeof timelineScales;
-/** The statuses shown, and the zoom chosen by pinching: the sideways level (with its scale) and the row height. */
-export type TimelineFilters = { scale: TimelineScale; statuses: EventStatus[]; zoom?: number; rowHeight?: number };
 const history = new WeakMap<Entry, Map<string, DateTime | null>>();
 
 function earliestMatching(entry: Entry, statuses: ReadonlySet<EventStatus>, day: DateTime) {

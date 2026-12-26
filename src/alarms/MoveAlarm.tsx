@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { Button, DateField, ErrorLabel, ModalCard, TimeField, Txt, s } from '../ui';
 import type { AlarmActions } from '../../core/alarms/alarmActions';
-import { alarms, wasDispensed } from '../../core/alarms/alarms';
+import { wasDispensed } from '../../core/alarms/alarms';
+import { alarms } from '../phone/alarms';
 import { waitingRing, type AlarmCardState } from '../../core/alarms/alarmList';
 import { moveTarget, ringLabel, ringMoves, type RingMove } from '../../core/alarms/move';
 

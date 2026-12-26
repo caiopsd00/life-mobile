@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { Button, ConfirmDialog, ErrorLabel, Section, Txt, s } from '../ui';
-import { googleCalendarAvailable } from '../../core/googleCalendar/access';
+import { device } from '../../core/device';
 import { setGooglePeopleAccess } from '../../core/googleCalendar/peopleSearch';
 import { connectGoogle, disconnectGoogle, setGoogleCreationPermission, syncGoogleCalendars, type GoogleSyncResult } from '../../core/googleCalendar/sync';
 import { isWorkspaceAccount } from '../../core/googleCalendar/create';
@@ -43,7 +43,7 @@ export function GoogleCalendarSync({ revision, updated }: { revision: number; up
   };
   return <ScrollView contentContainerStyle={s.body}>
     <Txt muted>O Life abre com a cópia salva no aparelho e tenta atualizar as contas conectadas em segundo plano enquanto o app está em uso.</Txt>
-    {!googleCalendarAvailable ? <Section title="Conexão no Android">
+    {!device.google ? <Section title="Conexão no Android">
       <Txt muted>Para autorizar o Google, abra o Life em um build de desenvolvimento com o módulo Android.</Txt>
     </Section> : <>
       <Button title="Conectar conta Google" icon="add" busy={busy} onPress={() => void run(() => connectGoogle())} />

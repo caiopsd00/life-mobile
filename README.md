@@ -106,16 +106,19 @@ Com o endereço salvo, o celular pergunta ao painel a cada 5 minutos o que esper
 
 ## Organização do código
 
-`src/` é dividido por assunto, e cada pasta guarda as telas e as regras dela:
+O Life roda em três lugares, e o que eles dividem fica num núcleo que não conhece nenhum deles:
 
-- `model/`: compromissos, agendas, recorrência, importação de iCal e plano de alertas, sem tela nem banco.
-- `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
-- `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
-- `assistant/`: conversa, propostas e custos do Assistente.
-- `lifeServer/`: a cópia de segurança e as fases da ida do Life para o servidor (o servidor em si fica em `server/`, na raiz; veja `AGENTS.md`).
-- `airDomo/`: a tela que abre o painel do Air Domo e a que leva os resultados dele à agenda do domo.
-- `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
-- `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
+- `core/`: as regras, sem tela e sem nada do Android. O que elas precisam de fora (abrir o banco, contas do Google, despertadores, chaves) está em `core/device.ts`, e cada lugar entrega o seu.
+  - `model/`: compromissos, agendas, recorrência, importação de iCal e plano de alertas.
+  - `storage/`: o SQLite. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
+  - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
+  - `assistant/`: conversa, propostas e custos do Assistente.
+  - `alarms/`, `editor/`, `records/`, `settings/` e `airDomo/`: as regras de cada área. `protocol/` é o que o celular, o servidor e a página trocam.
+- `src/`: o app do celular. `phone/` entrega ao núcleo a parte do Android; `lifeServer/` manda cada mudança e as cópias de segurança ao servidor; `workspace/` liga as áreas na tela principal; `ui/` tem os componentes comuns; as outras pastas são as telas de cada área.
+- `server/`: o servidor do Life, que roda só no computador (veja `AGENTS.md`).
+- `web/`: o Life no computador, com as mesmas telas de `src/`.
+
+`tests/boundaries.test.ts` confere que uma parte não entra na outra e que o núcleo e o servidor só usam as bibliotecas do `package.json` deles.
 
 O código Android próprio fica em `modules/`: `life-alarms` (despertadores e notificações), `life-dictation` (ditado do Assistente), `life-google-calendar` (contas e autorizações do Google) e `life-network` (tenta IPv4 e IPv6 em turnos, para uma rede com o IPv6 quebrado não travar os pedidos ao Google).
 
@@ -145,7 +148,7 @@ Confirme que você está na raiz do repositório do Life com `git rev-parse --sh
 Se o repositório ainda estiver sem commits, registre os arquivos do projeto antes do primeiro build:
 
 ```sh
-git add .gitignore .env.example README.md app.json app.config.ts eas.json index.ts modules package.json package-lock.json src tests tsconfig.json
+git add .gitignore .env.example README.md app.json app.config.ts core eas.json index.ts modules package.json package-lock.json src tests tsconfig.json
 git commit -m "Preparar primeiro APK do Life"
 ```
 

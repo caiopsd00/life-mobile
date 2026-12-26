@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../../core/alarms/alarms';
+import { configureAlerts, takeQuickAlarmsSaved } from '../../core/alarms/alarms';
+import { alarms } from '../phone/alarms';
 import { calendarNotifies, reminderCalendarLabel } from '../../core/model';
 import { onceUnwatched } from '../../core/shared/uiSlice';
 import type { Overview } from '../../core/storage';

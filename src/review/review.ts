@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
-import { matchesAgendaSelection, type AgendaSelection } from '../agenda/agendaSelection';
+import { matchesAgendaSelection } from '../agenda/agendaSelection';
+import type { AgendaSelection } from '../../core/settings/displaySettings';
 import { agendaEntryFilter } from '../agenda/agendaView';
 import { alarmCards } from '../../core/alarms/alarmList';
 import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../../core/model';

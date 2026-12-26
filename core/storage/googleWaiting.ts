@@ -1,11 +1,11 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { Entry, RecurrencePoint } from '../model';
 
 /** Occurrences changed on their own in the Life that Google still keeps inside their series: a sync does not bring them. */
 type WaitingOccurrence = { id: string; seriesId: string; eventId: string; point: RecurrencePoint };
 
 /** The ones of an agenda, or of one series of it. */
-export const waitingOccurrences = (db: SQLite.SQLiteDatabase, sourceId: string, seriesId?: string) => db.getAllAsync<WaitingOccurrence>(`
+export const waitingOccurrences = (db: Database, sourceId: string, seriesId?: string) => db.getAllAsync<WaitingOccurrence>(`
   SELECT * FROM (SELECT id, json_extract(body, '$.icalParentId') AS seriesId, json_extract(body, '$.googleEventId') AS eventId,
     json_extract(body, '$.recurrenceId') AS point FROM entries WHERE json_extract(body, '$.googleSource') = ? AND json_type(body, '$.googlePush') = 'object') waiting
   WHERE seriesId IS NOT NULL AND (? IS NULL OR seriesId = ?) AND NOT EXISTS (SELECT 1 FROM google_events g WHERE g.source_id = ? AND g.event_id = waiting.eventId)`,

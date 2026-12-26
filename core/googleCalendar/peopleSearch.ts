@@ -1,6 +1,7 @@
+import { device } from '../device';
 import { type ContactSuggestion, mergeSuggestions } from '../model/guests';
 import * as db from '../storage';
-import { authorize, type Credential, googleCalendarAvailable, peopleCredential, queue } from './access';
+import { authorize, type Credential, peopleCredential, queue } from './access';
 import { type PeopleSource, queryGooglePeople, warmGoogleContacts } from './people';
 
 /** The search for guests in the contacts and in the directory of each account, with what was already found kept for five minutes. */
@@ -48,7 +49,7 @@ async function peopleSession(email: string, source: PeopleSource): Promise<Peopl
 
 export async function searchGooglePeople(email: string, text: string, signal?: AbortSignal) {
   const query = text.trim().slice(0, 254);
-  if (!googleCalendarAvailable || query.length < 2 || signal?.aborted) return [];
+  if (!device.google || query.length < 2 || signal?.aborted) return [];
   const account = (await db.listGoogleAccounts()).find(account => account.email === email);
   const sources: PeopleSource[] = [];
   if (account?.contactsEnabled) sources.push('contacts');

@@ -4,7 +4,8 @@ import {
 } from '../model';
 import { wentToOtherDays } from '../shared/takenOver';
 import * as db from '../storage';
-import { alarms, configureAlerts, restoreSavedAlarm, ringAgainToday, ringAmong } from './alarms';
+import { device } from '../device';
+import { configureAlerts, restoreSavedAlarm, ringAgainToday, ringAmong } from './alarms';
 import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarms, dismissNextRing, onItsRing, setAlarmActive, willRing, withoutEventAlarm } from './alarmEdits';
 import type { AlarmCardState, Snooze } from './alarmList';
@@ -30,7 +31,7 @@ const sameRing = (a: Ring) => (b: Ring) => a.source === b.source && a.at === b.a
 function lostRings({ before, after }: db.EntryEdit, calendar?: Calendar) {
   const own = new Set(eventAlarms(before).map(alarm => alarmSource(before, alarm)));
   const kept = after && entryAlerts(after, calendar).alarm ? eventAlarms(after) : [];
-  return (alarms?.heldRings() ?? []).filter(({ source, at, original, again, zone }) => {
+  return (device.alarms?.heldRings() ?? []).filter(({ source, at, original, again, zone }) => {
     const alarm = kept.find(item => alarmSource(after!, item) === source && (again || item.alarmEnabled !== false));
     return own.has(source) && (!alarm || !keepsRing(after!, alarm, original, again, zone)
       || isAlarmPaused(alarmPauseWindow(alarm, alertZone(after!, DateTime.local())), at));
@@ -60,7 +61,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     if (!edits.length) throw new Error('O despertador não existe mais.');
     return edits;
   };
-  const bringBack = async (rings: Ring[]) => { for (const { source, at } of rings) await alarms?.undoDismissal(source, at); };
+  const bringBack = async (rings: Ring[]) => { for (const { source, at } of rings) await device.alarms?.undoDismissal(source, at); };
   /**
    * Turns these rings off in Android, which keeps them for "Desfazer", and then makes the change that goes along: made first, its
    * plan could drop them for good. The change receives the ones now silent, without any that already rings; if it fails, they wait again.
@@ -69,7 +70,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     const silent: Ring[] = [];
     try {
       // One further ahead than what Android has is not found there either, but does not ring: the agenda alone skips it.
-      for (const item of rings) if (await alarms?.dismissAlarm(item.source, item.at) || !alarms?.heldRings().some(sameRing(item))) silent.push(item);
+      for (const item of rings) if (await device.alarms?.dismissAlarm(item.source, item.at) || !device.alarms?.heldRings().some(sameRing(item))) silent.push(item);
       return await change(silent);
     } catch (error) {
       await bringBack(silent);
@@ -85,12 +86,12 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
   const wayBack = (lost: Snooze[], wakes: (source: string) => boolean, off: string[] = []) => {
     const ahead = lost.filter(({ source, original }) => original > Date.now() && !off.includes(source));
     const passed = lost.filter(item => !ahead.includes(item));
-    const dispensed = (alarms?.dispensed() ?? []).filter(({ source }) => wakes(source));
+    const dispensed = (device.alarms?.dispensed() ?? []).filter(({ source }) => wakes(source));
     return { passed, bringRingsBack: async () => {
       if (!lost.length && !dispensed.length) return;
       await configureAlerts();
-      for (const { source, original, at } of ahead) await alarms?.moveAlarm(source, original, at);
-      for (const { source, at } of dispensed) await alarms?.dispenseAgain(source, at);
+      for (const { source, original, at } of ahead) await device.alarms?.moveAlarm(source, original, at);
+      for (const { source, at } of dispensed) await device.alarms?.dispenseAgain(source, at);
       await bringBack(passed);
       queueChanged();
     } };
@@ -104,7 +105,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
    */
   const editingRings = async (edits: db.EntryEdit[], edit: (wake: () => Promise<void>) => Promise<void>, { on, off = [] }: { on?: string[]; off?: string[] } = {}) => {
     const lost = edits.flatMap(item => lostRings(item, calendars.find(({ id }) => id === item.after?.calendarId)))
-      .concat((alarms?.heldRings() ?? []).filter(({ source }) => off.includes(source))).filter((item, index, all) => all.findIndex(sameRing(item)) === index);
+      .concat((device.alarms?.heldRings() ?? []).filter(({ source }) => off.includes(source))).filter((item, index, all) => all.findIndex(sameRing(item)) === index);
     const woken = on ?? edits.flatMap(({ before, after }) => after ? changedAlarms(before, after).map(alarm => alarmSource(after, alarm)) : []);
     const { passed, bringRingsBack } = wayBack(lost, source => woken.includes(source), off);
     await silence(passed, () => edit(async () => { for (const source of woken) await restoreSavedAlarm(source); }));
@@ -118,7 +119,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     const before = new Set(changes.flatMap(change => change.before ? [change.id] : []));
     const now = changes.flatMap(({ after }) => after && entryAlerts(after, calendars.find(({ id }) => id === after.calendarId)).alarm ? [after] : []);
     const ofSeries = (source: string) => before.has(alarmOfSource(source).entryId);
-    const lost = (alarms?.heldRings() ?? []).filter(({ source, at, original, again, zone }) => {
+    const lost = (device.alarms?.heldRings() ?? []).filter(({ source, at, original, again, zone }) => {
       if (!ofSeries(source)) return false;
       const found = wentToOtherDays(alarmOfSource(source).entryId) ? undefined : ringAmong(now, source, original, again, zone);
       return !found || isAlarmPaused(alarmPauseWindow(found.alarm, alertZone(found.entry, DateTime.local())), at);
@@ -200,7 +201,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     async move(moves: RingMove[]) {
       const moved: RingMove[] = [];
       for (const move of moves) {
-        try { if (await alarms?.moveAlarm(move.source, move.at, move.to)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
+        try { if (await device.alarms?.moveAlarm(move.source, move.at, move.to)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
       }
       if (!moved.length) throw new Error('Nenhum despertador deslocado.');
       changedTo('deslocado', moved[0].to, moved.length, moves.length - moved.length, async () => {
@@ -208,7 +209,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
         for (const { source, at, to } of moved) {
           // Only this ring goes back, to the time it had: a moved one returns to its own time and stops waiting, while other
           // snoozes or moved rings of the same alarm stay. Once that time passed it keeps the new one, never lost.
-          if (!(at > Date.now() && await alarms?.moveAlarm(source, to, at))) undone = false;
+          if (!(at > Date.now() && await device.alarms?.moveAlarm(source, to, at))) undone = false;
         }
         return undone;
       });
@@ -223,7 +224,7 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
       if (!again.length) throw new Error('Nenhum despertador reativado.');
       changedTo('reativado', at, again.length, passed.length - again.length, async () => {
         let undone = true;
-        for (const source of again) if (!await alarms?.cancelSnooze(source)) undone = false;
+        for (const source of again) if (!await device.alarms?.cancelSnooze(source)) undone = false;
         return undone;
       });
     },
@@ -234,17 +235,17 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     },
     /** Takes one moved ring, waiting at `at`, back to the alarm's own time `own`; other waiting rings of the alarm stay. */
     async undoMove(source: string, at: number, own: number) {
-      if (!await alarms?.moveAlarm(source, at, own)) throw new Error('O horário normal já passou.');
+      if (!await device.alarms?.moveAlarm(source, at, own)) throw new Error('O horário normal já passou.');
       queueChanged();
       notify({ text: `Voltou para ${ringTime(own)}`, undo: async () => {
-        const undone = await alarms?.moveAlarm(source, own, at);
+        const undone = await device.alarms?.moveAlarm(source, own, at);
         queueChanged();
         if (!undone) throw new Error('O horário deslocado já passou.');
       } });
     },
     /** Changes a setting of these alarms, which are then on: the notice counts the ones that were not going to ring. */
     async edit(cards: AlarmRef[], change: (entry: Entry, alarm: EventAlarm) => Entry) {
-      const held = alarms?.heldRings() ?? [];
+      const held = device.alarms?.heldRings() ?? [];
       const { groups, changed, undo } = await changeAlarms(cards, (entry, alarm) => onItsRing(entry, change(entry, alarm), held), 'on');
       const rings = ({ entry, alarm }: AlarmRef) => willRing(entry, alarm);
       const ringing = new Set(changed.filter(rings).map(sourceOf));

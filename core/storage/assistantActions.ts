@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { DateTime } from 'luxon';
 import {
   type ActionSpec, type Approval, type AssistantAction, matchesTarget, previewEdit, proposedOccurrence, reviewedProposal, type Target, targetOccurrences,
@@ -33,7 +33,7 @@ const scopeLabel: Record<RecurringScope, string> = {
 const matchLimit = 48;
 const matchPage = 80;
 
-async function matchAssistantEntries(db: SQLite.SQLiteDatabase, action: ActionSpec) {
+async function matchAssistantEntries(db: Database, action: ActionSpec) {
   const { selector } = action;
   const start = selector.targetDay && DateTime.fromISO(selector.targetDay).minus({ days: 2 });
   const end = selector.targetDay && DateTime.fromISO(selector.throughDay ?? selector.targetDay).plus({ days: 2 });
@@ -76,7 +76,7 @@ export async function loadAssistantParent(id: string) {
   return row ? { entry: decodeEntry(row), revision: row.revision } : null;
 }
 
-async function pendingAction(db: SQLite.SQLiteDatabase, scope: ChatScope, messageId: number) {
+async function pendingAction(db: Database, scope: ChatScope, messageId: number) {
   const message = await readChatMessage(db, scope, messageId);
   const action = message?.role === 'assistant' ? pendingAssistantAction(message) : undefined;
   if (!message || message.role !== 'assistant' || !action || action.state !== 'pending') throw new Error('Esta ação já foi resolvida.');
@@ -98,7 +98,7 @@ export async function resolveAssistantAction(scope: ChatScope, messageId: number
   });
 }
 
-async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval, newId: string, now: DateTime): Promise<Applied> {
+async function applyAssistantAction(db: Database, action: ActionSpec, approval: Approval, newId: string, now: DateTime): Promise<Applied> {
   if (action.operation === 'view') {
     const { items, hasMore } = await matchAssistantEntries(db, action);
     return { message: items.length ? `${items.length} resultado(s)${hasMore ? ' · refine os filtros para ver outros' : ''}.` : 'Nenhum registro encontrado para esse pedido.',
@@ -112,7 +112,7 @@ async function applyAssistantAction(db: SQLite.SQLiteDatabase, action: ActionSpe
     : changeProposed(db, action, approval, calendarId ?? null, newId, now);
 }
 
-async function createProposed(db: SQLite.SQLiteDatabase, { kind, entry: proposed }: ActionSpec, approval: Approval, calendarId: string | null, now: DateTime): Promise<Applied> {
+async function createProposed(db: Database, { kind, entry: proposed }: ActionSpec, approval: Approval, calendarId: string | null, now: DateTime): Promise<Applied> {
   if (!proposed || proposed.kind !== kind || kind === 'event' && !calendarId) throw new Error('Revise os dados e escolha a agenda.');
   const entry = { ...reviewedProposal(proposed, approval.edited), calendarId: kind === 'event' ? calendarId : null };
   const trigger = DateTime.fromISO(`${entry.startDay}T${entry.startTime}`, { zone: entry.zone });
@@ -123,7 +123,7 @@ async function createProposed(db: SQLite.SQLiteDatabase, { kind, entry: proposed
 }
 
 /** The record an approval is for and its series, as long as both are still as the proposal showed them. */
-async function openProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval) {
+async function openProposed(db: Database, action: ActionSpec, approval: Approval) {
   const { kind } = action;
   const selected = approval.targetId ? await assistantRow(db, approval.targetId) : undefined;
   if (!selected || selected.revision !== approval.targetRevision) throw new Error('O registro mudou. Atualize a proposta antes de confirmar.');
@@ -173,7 +173,7 @@ export async function confirmGoogleDeletion(scope: ChatScope, messageId: number)
 }
 
 /** Edits or deletes the record the user approved, as long as it, and its series, are still as the proposal showed them. */
-async function changeProposed(db: SQLite.SQLiteDatabase, action: ActionSpec, approval: Approval, calendarId: string | null, newId: string, now: DateTime): Promise<Applied> {
+async function changeProposed(db: Database, action: ActionSpec, approval: Approval, calendarId: string | null, newId: string, now: DateTime): Promise<Applied> {
   const { kind, operation } = action;
   const { target, parent, series, seriesAction, occurrence, calendar } = await openProposed(db, action, approval);
   if (series.googleSource && operation === 'delete') throw new Error('Este evento sai do Google primeiro. Tente de novo.');

@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { GoogleEvent, GooglePush, GooglePushJob, GoogleReminder } from '../googleCalendar/types';
 import { changedCreation, type GoogleCreateBody, type GoogleCreationLink } from '../googleCalendar/create';
 import { googleDescription } from '../googleCalendar/description';
@@ -17,7 +17,7 @@ import { waitingOccurrences, withoutOccurrences } from './googleWaiting';
 import { drawnPoint, googleStartMs, newRuleLeavesOut, pointMs, seriesGoesFirst } from './seriesPoints';
 
 /** Google's copy of the event behind an entry, and of its series; an occurrence Google does not keep apart yet has only the series'. */
-export async function confirmedGoogleEvent(db: SQLite.SQLiteDatabase, entry: Entry): ReturnType<typeof storedGoogleEvent> {
+export async function confirmedGoogleEvent(db: Database, entry: Entry): ReturnType<typeof storedGoogleEvent> {
   const stored = await storedGoogleEvent(db, entry.googleSource, entry.googleEventId);
   if (stored.remote || !entry.googleSource || !entry.icalParentId) return stored;
   const series = await db.getFirstAsync<{ eventId: string | null }>("SELECT json_extract(body, '$.googleEventId') AS eventId FROM entries WHERE id = ?", entry.icalParentId);
@@ -25,7 +25,7 @@ export async function confirmedGoogleEvent(db: SQLite.SQLiteDatabase, entry: Ent
 }
 
 /** An event, with the rest of its series, as the stored copy of Google shows it. */
-export async function projectStoredGoogleFamily(db: SQLite.SQLiteDatabase, entry: Entry, defaults: GoogleReminder[]) {
+export async function projectStoredGoogleFamily(db: Database, entry: Entry, defaults: GoogleReminder[]) {
   const sourceId = entry.googleSource;
   const { remote } = await storedGoogleEvent(db, sourceId, entry.googleEventId);
   if (!sourceId || !remote) return { others: [] };
@@ -45,7 +45,7 @@ export async function projectStoredGoogleFamily(db: SQLite.SQLiteDatabase, entry
  * Saves the Life's settings of a Google event. Notifications and color changed in an agenda the Life can write
  * to wait on the entry to be sent to Google; for a creation still in the outbox, they go with the creation.
  */
-export async function writeGoogleEntry(db: SQLite.SQLiteDatabase, e: Entry) {
+export async function writeGoogleEntry(db: Database, e: Entry) {
   const row = await db.getFirstAsync<{ body: string; outbox: string | null; attempted: number | null; sourceId: string | null; writable: number | null;
     defaults: string | null; sender: string | null }>(`
     SELECT e.body, o.body AS outbox, o.attempted, g.id AS sourceId, a.can_create AS writable, g.reminder_defaults AS defaults, g.write_email AS sender FROM entries e
@@ -163,7 +163,7 @@ export async function completeGooglePush(sourceId: string, job: GooglePushJob, e
  * A new time of a series makes Google start over the days of it changed, or deleted, on their own. Which ones are left, only the
  * whole agenda tells: reading what changed brings the former ones as deleted, even where the series now draws another day.
  */
-async function forgetDaysApart(db: SQLite.SQLiteDatabase, sourceId: string, seriesEventId: string) {
+async function forgetDaysApart(db: Database, sourceId: string, seriesEventId: string) {
   const { changes } = await db.runAsync(`DELETE FROM google_events WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`,
     sourceId, seriesEventId);
   if (changes) await db.runAsync('UPDATE google_sources SET sync_token = NULL WHERE id = ?', sourceId);
@@ -171,7 +171,7 @@ async function forgetDaysApart(db: SQLite.SQLiteDatabase, sourceId: string, seri
 }
 
 /** The occurrences that waited for their series to move are now, in Google, the ones it draws at the new time. */
-async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: string, series: Entry, event: GoogleEvent) {
+async function moveWaitingOccurrences(db: Database, sourceId: string, series: Entry, event: GoogleEvent) {
   const moved: { former: string; entry: Entry }[] = [];
   for (const { id, point } of await waitingOccurrences(db, sourceId, series.id)) {
     const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', id);
@@ -194,7 +194,7 @@ async function moveWaitingOccurrences(db: SQLite.SQLiteDatabase, sourceId: strin
   }
 }
 
-async function sourceDefaults(db: SQLite.SQLiteDatabase, sourceId: string) {
+async function sourceDefaults(db: Database, sourceId: string) {
   const row = await db.getFirstAsync<{ defaults: string | null }>('SELECT reminder_defaults AS defaults FROM google_sources WHERE id = ?', sourceId);
   return parseReminders(row?.defaults);
 }

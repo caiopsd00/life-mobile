@@ -1,34 +1,10 @@
-import * as SQLite from 'expo-sqlite';
-import { File } from 'expo-file-system';
+import { device } from '../device';
+import type { Database, SqlValue } from './database';
 import { migrate } from './migrations';
 
-const databaseName = 'life.db';
-const legacyDatabaseName = 'vida.db';
-
-/** Android SQLite provides an absolute path; Expo FileSystem opens file URIs. */
-export function databaseFolder(): string {
-  const directory: string = SQLite.defaultDatabaseDirectory;
-  return directory.startsWith('/') ? `file://${directory.split('/').map(encodeURIComponent).join('/')}` : directory;
-}
-
-async function restoreLegacyDatabase(db: SQLite.SQLiteDatabase) {
-  const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-  if (version?.user_version) return;
-
-  if (!new File(databaseFolder(), legacyDatabaseName).exists) return;
-
-  const legacy = await SQLite.openDatabaseAsync(legacyDatabaseName, { useNewConnection: true });
-  try {
-    await SQLite.backupDatabaseAsync({ sourceDatabase: legacy, destDatabase: db });
-  } finally {
-    await legacy.closeAsync();
-  }
-}
-
 async function openWriter() {
-  const db = await SQLite.openDatabaseAsync(databaseName, { useNewConnection: true });
+  const db = await device.openDatabase();
   try {
-    await restoreLegacyDatabase(db);
     await db.execAsync('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     await migrate(db);
     return db;
@@ -45,7 +21,7 @@ function writeConnection() {
 
 async function openReader() {
   await writeConnection();
-  const db = await SQLite.openDatabaseAsync(databaseName, { useNewConnection: true });
+  const db = await device.openDatabase();
   try {
     await db.execAsync('PRAGMA query_only = ON;');
     return db;
@@ -67,7 +43,7 @@ export function prepareDatabase() {
 
 let writeQueue = Promise.resolve();
 /** Reads what no write may change meanwhile, waiting for the turn of one. */
-export function readBetweenWrites<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+export function readBetweenWrites<T>(operation: (db: Database) => Promise<T>): Promise<T> {
   const result = writeQueue.then(async () => operation(await writeConnection()));
   writeQueue = result.then(() => undefined, () => undefined);
   return result;
@@ -79,13 +55,13 @@ export function onWritten(listener: () => void) {
   writeListeners.add(listener);
   return () => void writeListeners.delete(listener);
 }
-export function write<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+export function write<T>(operation: (db: Database) => Promise<T>): Promise<T> {
   const result = readBetweenWrites(operation);
   void result.then(() => { for (const listener of writeListeners) listener(); }, () => undefined);
   return result;
 }
 
-export function writeTransaction<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+export function writeTransaction<T>(operation: (db: Database) => Promise<T>): Promise<T> {
   return write(async db => {
     await db.execAsync('BEGIN IMMEDIATE;');
     try {
@@ -99,6 +75,6 @@ export function writeTransaction<T>(operation: (db: SQLite.SQLiteDatabase) => Pr
   });
 }
 
-export function runWrite(sql: string, ...params: SQLite.SQLiteBindValue[]) {
+export function runWrite(sql: string, ...params: SqlValue[]) {
   return write(db => db.runAsync(sql, ...params));
 }

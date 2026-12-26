@@ -4,15 +4,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { DateTime } from 'luxon';
 import type { Entry } from '../core/model/index.ts';
 import type { RecurringAction, RecurringScope } from '../core/model/recurringEvents.ts';
-import { defaultDatabaseDirectory } from './phone/sqlite.ts';
 
 export const zone = 'America/Sao_Paulo';
 /** How a day reads in what is compared: when it starts, when it ends and its name. */
 export const line = (start: DateTime, end: DateTime, allDay: boolean, title = '') =>
   `${start.toFormat('yyyy-MM-dd')} ${allDay ? `até ${end.minus(1).toFormat('dd')}` : `${start.toFormat('HH:mm')}–${end.toFormat('HH:mm')}`} ${title}`;
 
-/** The Life over an empty database, with one Google account, doing what its screens do. `useDatabaseFolder` and `useAccounts` come before it. */
-export async function openTestLife(email: string) {
+/** The Life over an empty database, with one Google account, doing what its screens do. `runHere` comes before it, with the same folder. */
+export async function openTestLife(folder: string, email: string) {
   const [storage, sync, model, recurring, duplicate, { recordActions }] = await Promise.all([
     import('../core/storage/index.ts'), import('../core/googleCalendar/sync.ts'), import('../core/model/index.ts'), import('../core/model/recurringEvents.ts'),
     import('../core/editor/duplicateEntry.ts'), import('../core/records/recordActions.ts')]);
@@ -82,7 +81,7 @@ export async function openTestLife(email: string) {
     },
     /** Reads the whole agenda again, as a phone that has just connected it. */
     async readAgain() {
-      const db = new DatabaseSync(join(defaultDatabaseDirectory, 'life.db'));
+      const db = new DatabaseSync(join(folder, 'life.db'));
       try { db.exec('PRAGMA busy_timeout = 5000; UPDATE google_sources SET sync_token = NULL;'); } finally { db.close(); }
       await sync.syncGoogleCalendars();
     },

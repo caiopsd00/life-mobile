@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { importedTimingChanged } from '../model/icalSchedule';
 import { mergedGoogleEdit } from '../googleCalendar/update';
 import { type Entry, keepUntouched } from '../model';
@@ -58,7 +58,7 @@ export const undoEntries = (edits: EntryEdit[]) => writeTransaction(async db => 
   }
 });
 
-export async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {
+export async function writeEntry(db: Database, e: Entry) {
   if (e.googleSource || e.googlePending) return writeGoogleEntry(db, e);
   if (!await saveLocalEntry(db, e)) throw changedInSync();
   return false;

@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { GoogleDate, GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import { carriedAsIs, type GoogleCreateBody } from '../googleCalendar/create';
 import { googleDescription } from '../googleCalendar/description';
@@ -29,7 +29,7 @@ import { drawnPoint, googleStartMs, newRuleLeavesOut, pointMs, repeatHas, rulesA
 
 /** A Google series open for a change, checked against what the screen showed. */
 type OpenSeries = {
-  db: SQLite.SQLiteDatabase; action: RecurringAction; series: Entry; edited: Entry;
+  db: Database; action: RecurringAction; series: Entry; edited: Entry;
   /** The occurrences Google keeps apart, and whether the change was made on one of them. */
   children: Entry[]; child: boolean;
   /** Google's own copy of the series, and why the account may not change its fields, if so. */
@@ -42,7 +42,7 @@ type OpenSeries = {
  * of the series; "this and following" ends the series before the occurrence and creates a new one from it;
  * "all events" changes the series itself. Returns whether something waits to be sent to Google.
  */
-export async function changeGoogleSeries(db: SQLite.SQLiteDatabase, action: RecurringAction) {
+export async function changeGoogleSeries(db: Database, action: RecurringAction) {
   const open = await openSeries(db, action);
   const { series, edited, child, blocked } = open;
   const { original, occurrence, scope } = action;
@@ -95,7 +95,7 @@ export async function daysStartingOver(action: RecurringAction) {
   }).length;
 }
 
-async function openSeries(db: SQLite.SQLiteDatabase, action: RecurringAction): Promise<OpenSeries> {
+async function openSeries(db: Database, action: RecurringAction): Promise<OpenSeries> {
   const { series, original, edited } = action;
   if (!edited) throw new Error('Exclua eventos do Google pelo Google Agenda.');
   const { entries, master, children } = await readSeries(db, series.id, series.googleSource!);

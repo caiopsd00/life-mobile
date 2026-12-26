@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import type { GoogleEvent, GoogleReminder } from '../googleCalendar/types';
 import { DateTime } from 'luxon';
 import { creationEdits, type GoogleCreateBody, isLifeCreation } from '../googleCalendar/create';
@@ -105,7 +105,7 @@ const dividedId = /^(.+?)_R(?:.*_R)?(\d{8}(?:T\d{6})?)$/;
  * The series that a new one goes on from, when its organizer divided it in Google. Only one that Google itself named as its source
  * and that ends where the new one begins: with any doubt the new series comes as any other.
  */
-async function dividedFrom(db: SQLite.SQLiteDatabase, entry: Entry, projected: Map<string, Entry>) {
+async function dividedFrom(db: Database, entry: Entry, projected: Map<string, Entry>) {
   const [, root, stamp] = dividedId.exec(entry.googleEventId ?? '') ?? [];
   if (!root || !stamp || !entry.icalSeries) return;
   const cut = stamp.includes('T') ? DateTime.fromISO(stamp, { zone: 'utc' }) : DateTime.fromISO(stamp);

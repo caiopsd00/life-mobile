@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { applyGoogleReminders, googleEventDetails, keepLocalGooglePreferences } from '../googleCalendar/projection';
 import { googleColorPalette } from '../googleCalendar/update';
 import { dayKey, type Entry, recurrenceInstant } from '../model';
@@ -32,7 +32,7 @@ export async function cancelGoogleCreation(entryId: string) {
 }
 
 /** Drops a change that has not reached Google and shows the event as Google has it. */
-async function discardGooglePush(db: SQLite.SQLiteDatabase, entryId: string) {
+async function discardGooglePush(db: Database, entryId: string) {
   const row = await db.getFirstAsync<{ body: string; defaults: string | null }>(`SELECT e.body, g.reminder_defaults AS defaults FROM entries e
     LEFT JOIN google_sources g ON g.id = json_extract(e.body, '$.googleSource') WHERE e.id = ? AND json_type(e.body, '$.googlePush') = 'object'`, entryId);
   if (!row) return false;
@@ -69,14 +69,14 @@ async function discardGooglePush(db: SQLite.SQLiteDatabase, entryId: string) {
 }
 
 /** The occurrences changed on their own in the repetition just taken back, which the one Google has does not know. */
-async function noteOrphans(db: SQLite.SQLiteDatabase, series: Entry) {
+async function noteOrphans(db: Database, series: Entry) {
   for (const { id, point } of await waitingOccurrences(db, series.googleSource!, series.id)) if (!repeatHas(series, point)) {
     await db.runAsync("UPDATE entries SET body = json_set(body, '$.googlePush.orphan', json('true')) WHERE id = ?", id);
   }
 }
 
 /** An occurrence Google never kept apart goes back to its series. */
-async function returnOccurrence(db: SQLite.SQLiteDatabase, { id, icalParentId, recurrenceId, startDay }: Entry) {
+async function returnOccurrence(db: Database, { id, icalParentId, recurrenceId, startDay }: Entry) {
   await deleteEntryRow(db, id);
   const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', icalParentId!);
   if (!row) return;
@@ -87,7 +87,7 @@ async function returnOccurrence(db: SQLite.SQLiteDatabase, { id, icalParentId, r
 }
 
 /** Takes out the new part of a split series; gives the day it began on. */
-async function dropNewPart(db: SQLite.SQLiteDatabase, id: string) {
+async function dropNewPart(db: Database, id: string) {
   const part = await db.getFirstAsync<{ attempted: number | null; blocked: number | null; startDay: string }>(
     `SELECT o.attempted, o.blocked, json_extract(e.body, '$.startDay') AS startDay FROM entries e LEFT JOIN google_outbox o ON o.entry_id = e.id WHERE e.id = ?`, id);
   if (!part) return;

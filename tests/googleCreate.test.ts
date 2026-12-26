@@ -8,6 +8,7 @@ import {
 } from '../core/googleCalendar/create';
 import { projectGoogleCalendar } from '../core/googleCalendar/projection';
 import { googleAllDayOffsets } from '../core/googleCalendar/update';
+import { runWith } from './support/device';
 
 const entry = {
   ...freshEntry('life-local', 'calendar', '2028-04-05'), title: 'Novo evento',
@@ -17,10 +18,9 @@ const entry = {
 };
 
 beforeEach(() => {
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', 'corp.example.com');
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_LABEL', 'Empresa de teste');
+  runWith({ workspace: { domain: 'corp.example.com', label: 'Empresa de teste' } });
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it('creates a repeatable ID, preserves all-day dates and recurrence, and keeps private Life details local', () => {
   const event = googleCreateBody(entry);
@@ -178,7 +178,7 @@ it('recognizes already published events with the old creation marker', () => {
 it('restricts Workspace automation to the configured domain', () => {
   expect(isWorkspaceAccount(' owner@corp.example.com ')).toBe(true);
   expect(isWorkspaceAccount('owner@outside.corp.example.com')).toBe(false);
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', '');
+  runWith({ workspace: { domain: '' } });
   expect(isWorkspaceAccount('owner@corp.example.com')).toBe(false);
 });
 

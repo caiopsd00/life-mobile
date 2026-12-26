@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, AppState, Linking, ScrollView, View } from 'react-native';
-import { readPanelAddress } from '../airDomo/addressStore';
+import { readPanelAddress } from '../../core/airDomo/address';
 import { errorMessage } from '../../core/shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
 import { sendBackup } from './backup';

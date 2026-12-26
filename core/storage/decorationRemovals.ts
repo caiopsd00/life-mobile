@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { decorationCode, decorationMark } from '../airDomo/reservations';
 import type { Entry } from '../model';
 import { database, runWrite, write } from './connection';
@@ -8,12 +8,12 @@ import { deleteEntryRow } from './entryRows';
 export type DecorationRemoval = { code: string; sourceId: string; eventId: string; title: string; day: string };
 
 const removalColumns = 'code, source_id AS sourceId, event_id AS eventId, title, day';
-const saveRemoval = (db: SQLite.SQLiteDatabase, { code, sourceId, eventId, title, day }: DecorationRemoval, confirmed: boolean) =>
+const saveRemoval = (db: Database, { code, sourceId, eventId, title, day }: DecorationRemoval, confirmed: boolean) =>
   db.runAsync('INSERT OR REPLACE INTO decoration_removals (code, source_id, event_id, title, day, confirmed) VALUES (?, ?, ?, ?, ?, ?)',
     code, sourceId, eventId, title, day, confirmed ? 1 : 0);
 
 /** Notes the decorations among the entries a sync is about to delete. Leaving the Life is no proof yet: see `settleDecorationRemoval`. */
-export async function noteDecorationRemovals(db: SQLite.SQLiteDatabase, sourceId: string, entryIds: string[]) {
+export async function noteDecorationRemovals(db: Database, sourceId: string, entryIds: string[]) {
   if (!entryIds.length) return;
   const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM entries WHERE id IN (SELECT value FROM json_each(?))
     AND json_extract(body, '$.googleSource') = ? AND instr(json_extract(body, '$.description'), ?) > 0`, JSON.stringify(entryIds), sourceId, decorationMark);
@@ -37,7 +37,7 @@ export async function settleDecorationRemoval(code: string, deleted: boolean) {
 }
 
 /** The code of every decoration in an agenda now. */
-async function decorationsThere(db: SQLite.SQLiteDatabase) {
+async function decorationsThere(db: Database) {
   const rows = await db.getAllAsync<{ description: string }>(`SELECT json_extract(body, '$.description') AS description FROM entries
     WHERE instr(json_extract(body, '$.description'), ?) > 0`, decorationMark);
   return new Set(rows.map(decorationCode));
@@ -62,7 +62,7 @@ export const restoreDecorationRemoval = async (removal: DecorationRemoval) => { 
  * leave the copy in its first sync and be asked about again, after the answer. Of an agenda the Life does not read now, as in a new
  * phone, the copy knows more and stays as it is.
  */
-export async function bringDecorationRemovals(copy: SQLite.SQLiteDatabase, now: SQLite.SQLiteDatabase) {
+export async function bringDecorationRemovals(copy: Database, now: Database) {
   const read = JSON.stringify((await now.getAllAsync<{ id: string }>('SELECT id FROM google_sources WHERE sync_token IS NOT NULL')).map(({ id }) => id));
   await copy.runAsync('DELETE FROM decoration_removals WHERE source_id IN (SELECT value FROM json_each(?))', read);
   for (const removal of await now.getAllAsync<DecorationRemoval & { confirmed: number }>(`SELECT ${removalColumns}, confirmed FROM decoration_removals`)) {

@@ -1,10 +1,12 @@
 import * as SQLite from 'expo-sqlite';
 import { File } from 'expo-file-system';
 import { countedTables } from '../../core/protocol/copyFormat';
-import { database, databaseFolder, write } from '../../core/storage/connection';
+import { database, write } from '../../core/storage/connection';
+import type { Database } from '../../core/storage/database';
 import { bringDecorationRemovals } from '../../core/storage/decorationRemovals';
 import { databaseVersion, migrate } from '../../core/storage/migrations';
 import { startNewLine } from '../../core/storage/mirrorChanges';
+import { databaseFolder } from '../phone/database';
 import { changesMade, countRows } from './snapshot';
 
 const arrivingName = 'life-restaurar.db';
@@ -71,7 +73,7 @@ export async function prepareRestored(counts: Record<string, number>, profile: {
 }
 
 const notTaken = 'O celular não conseguiu trocar os dados agora. Nada foi mudado no Life. Tente de novo.';
-const lastRevision = async (db: SQLite.SQLiteDatabase) =>
+const lastRevision = async (db: Database) =>
   (await db.getFirstAsync<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'agenda_entry_changes'"))?.seq ?? 0;
 
 /**
@@ -92,7 +94,7 @@ export async function takeRestoredDatabase(mark: number) {
         await restored.execAsync(startNewLine);
         await restored.runAsync("INSERT OR REPLACE INTO agenda_entry_changes (revision, id) VALUES (?, 'life:restored')", own + step + 1);
       });
-      await SQLite.backupDatabaseAsync({ sourceDatabase: restored, destDatabase: db }).catch((error: unknown) => {
+      await SQLite.backupDatabaseAsync({ sourceDatabase: restored, destDatabase: db as SQLite.SQLiteDatabase }).catch((error: unknown) => {
         throw new Error(notTaken, { cause: error });
       });
       // Expo says nothing when SQLite finds the database busy and copies nothing.

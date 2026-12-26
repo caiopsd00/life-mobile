@@ -1,4 +1,4 @@
-import { fetch } from 'expo/fetch';
+import { device } from '../device';
 import { openRouterUrl } from './openrouter';
 
 /** The models OpenRouter offers: which ones the Assistant can use, their prices and reasoning levels. */
@@ -79,7 +79,7 @@ export function loadCatalog(refresh = false) {
   if (!refresh && catalog && Date.now() - catalog.at < catalogLifetime) return catalog.models;
   const models = (async () => {
     let response: Response;
-    try { response = await fetch(`${openRouterUrl}/models?supported_parameters=tools`, { redirect: 'error' }); }
+    try { response = await device.fetch(`${openRouterUrl}/models?supported_parameters=tools`, { redirect: 'error' }); }
     catch { throw new Error('Não consegui baixar a lista de modelos do OpenRouter. Verifique a internet.'); }
     if (!response.ok) throw new Error('O OpenRouter não devolveu a lista de modelos. Tente de novo em instantes.');
     return parseCatalog(await response.json().catch(() => undefined));

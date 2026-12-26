@@ -302,12 +302,8 @@ async function phoneDatabase(accounts = [mail], use = '') {
   const root = new URL('..', import.meta.url).href;
   await run(process.execPath, ['--input-type=module', '-e', `
     await import('${root}server/loader.ts');
-    (await import('${root}server/phone/sqlite.ts')).useDatabaseFolder(${JSON.stringify(path)});
-    const accounts = await import('${root}server/phone/expo.ts');
     const allow = async email => ({ email, accessToken: email });
-    accounts.useAccounts(allow);
-    // Unlike the server, the phone may write.
-    accounts.requireOptionalNativeModule('LifeGoogleCalendar').authorizeCreate = allow;
+    (await import('${root}server/device.ts')).runHere(${JSON.stringify(path)}, { read: allow, write: allow });
     const storage = await import('${root}core/storage/index.ts');
     const model = await import('${root}core/model/index.ts');
     for (const email of ${JSON.stringify(accounts)}) { await storage.connectGoogleAccount(email); await storage.setGoogleWritePermission(email, true); }

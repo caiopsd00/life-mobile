@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { calendarEventId } from '../model/calendarImport';
 import { statusOnItsDay } from '../model/edits';
@@ -17,7 +17,7 @@ import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
 import { writableGoogleCalendar } from './googleAccess';
 import { changedInSync, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
 
-export async function queueCreation(transaction: SQLite.SQLiteDatabase, entry: Entry, { addMeet = false, sendInvites = false, inviteEmail, schedule }: {
+export async function queueCreation(transaction: Database, entry: Entry, { addMeet = false, sendInvites = false, inviteEmail, schedule }: {
   addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string;
   /** What replaces the request made from the entry: the rule and times of a continued series, or guests added quietly. */
   schedule?: Partial<GoogleCreateBody>;
@@ -110,7 +110,7 @@ export function adoptGoogleEntry(entry: Entry, prior?: Entry, series?: Entry, de
     meeting: preferred.meeting || details.meeting, attachment: preferred.attachment || details.attachment } : preferred;
 }
 
-export async function confirmCreation(transaction: SQLite.SQLiteDatabase, sourceId: string, calendarId: string, event: GoogleEvent) {
+export async function confirmCreation(transaction: Database, sourceId: string, calendarId: string, event: GoogleEvent) {
   const pending = await transaction.getFirstAsync<{ id: string; body: string }>(`SELECT o.entry_id AS id, o.body FROM google_creations c
     JOIN google_outbox o ON o.entry_id = c.entry_id WHERE c.source_id = ? AND c.remote_id = ? AND c.confirmed = 0`, sourceId, event.id);
   if (pending && !confirmedOutOfOffice(event, JSON.parse(pending.body) as GoogleCreateBody)) {

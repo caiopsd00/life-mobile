@@ -1,7 +1,7 @@
-import { randomUUID } from 'expo-crypto';
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, ScrollView, TextInput, View } from 'react-native';
+import { device } from '../../core/device';
 import type { RemovedDecoration } from '../../core/airDomo/panelApi';
 import { decorationCode } from '../../core/airDomo/reservations';
 import { AlarmControls } from '../alarms/AlarmSettings';
@@ -312,7 +312,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     return { ...d, alarms: eventAlarms(d).map(item => item.id === alarm.id ? alarm : item) };
   });
   const addAlarm = () => {
-    const alarm = newEventAlarm(randomUUID(), eventAlarmDefaults(calendarDefaults(defaults, calendar)));
+    const alarm = newEventAlarm(device.newId(), eventAlarmDefaults(calendarDefaults(defaults, calendar)));
     set(d => ({ ...d, alarms: [...eventAlarms(d), alarm] }));
     setExpandedAlarm(alarm.id);
   };
@@ -469,7 +469,7 @@ export function EntryEditor({ original, parent, occurrence, occurrenceStatus, ca
     setBusy(true);
     try {
       const complete: RecurringAction = { ...change, edited: change.edited && notify !== undefined ? { ...change.edited, googleNotify: notify } : change.edited,
-        newId: entry && scope !== 'all' ? randomUUID() : undefined, ...(action === 'delete' && notify ? { notify } : {}),
+        newId: entry && scope !== 'all' ? device.newId() : undefined, ...(action === 'delete' && notify ? { notify } : {}),
         ...(scope === 'until' ? { untilDay: choice.untilDay } : {}) };
       // A series of the Life moves with the change itself; one of Google moves first, and the change goes to where it now is.
       const moved = movingSeries && managed && entry.calendarId ? await moveCalendar?.(series.id, entry.calendarId, !!notify, original.recurrenceId) : undefined;

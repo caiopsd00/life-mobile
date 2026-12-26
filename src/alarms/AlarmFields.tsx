@@ -6,7 +6,8 @@ import { loadAlarmGroupNames } from '../../core/storage';
 import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, RadioRow, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { alarmGroupName } from '../../core/alarms/alarmGroups';
-import { alarms, type AlarmTone } from '../../core/alarms/alarms';
+import { alarms } from '../phone/alarms';
+import type { AlarmTone } from '../../core/alarms/phoneAlarms';
 import { alarmPauseSummary, weekdayNames } from '../../core/alarms/alarmLabels';
 
 export function AlarmGroupField({ value, change }: { value: string; change: (group: string) => void }) {

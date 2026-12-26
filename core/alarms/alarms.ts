@@ -1,101 +1,38 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { requireOptionalNativeModule } from 'expo';
 import { DateTime } from 'luxon';
 import {
   alarmOfSource, alarmPauseWindow, alarmRamp, alarmSource, alertZone, calendarNotifies, defaultRingMinutes, effectiveMode, entryAlerts, eventAlarms, heldRing, isFinished, ringKeptApart,
   notifiesPhone, occurrences, planEntryAlerts, quickAlarmId, quickSource, reminderCalendarLabel, reminderDetails, type AlarmDefaults, type AlertJob, type Calendar, type Entry, type EventAlarm, type AlarmPauseWindow, type QuickAlarm, type ReminderDetails,
 } from '../model';
+import { device } from '../device';
 import { creationDefaults } from '../settings/creationDefaults';
 import { keepAlarmEntries, loadAlarmEntries, loadDisplaySettings, loadEntryContext, loadOverview, saveEntry } from '../storage';
 import { goesOnIn, takeMovedSeries, tookOver } from '../shared/takenOver';
 import { uiSlice } from '../shared/uiSlice';
-import { quickAlarmEntry, type QuickAlarmRequest } from './quickAlarm';
+import type { AlarmStatus, PhoneAlarms } from './phoneAlarms';
+import { quickAlarmEntry } from './quickAlarm';
 import { changedAlarms } from './alarmEdits';
 import { snoozesBySource, type Snooze } from './alarmList';
-import type { Dismissal } from './dismissals';
-
-export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
-export type AlarmDiagnostics = {
-  armedFor?: number; lastArmedFor?: number; receivedAt?: number; serviceAt?: number;
-  activityCreatedAt?: number; screenRequestAt?: number; automaticScreenAt?: number; directRequestAt?: number; directScreenAt?: number; screenConditions?: string;
-  ringingAt?: number; audioAt?: number; vibrationAt?: number; screenAt?: number; failureAt?: number; failure?: string;
-};
-export type AlarmTone = { title: string; uri: string };
-/** The alarms module, built into the same APK; absent only outside Android, as in the tests. */
-export const alarms = requireOptionalNativeModule<{
-  status: () => AlarmStatus;
-  diagnostics: () => AlarmDiagnostics;
-  replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number, held: string) => Promise<AlarmStatus>;
-  completeRenewal: (request: string, success: boolean) => void;
-  /** Asks the Air Domo panel every 5 minutes for the guest messages that need the host; an empty address stops it. */
-  watchAirDomo: (address: string) => Promise<void>;
-  /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
-  checkAirDomo: () => void;
-  listAlarmSounds: () => Promise<AlarmTone[]>;
-  /** Plays a sound once, for the user to choose; null plays the system's alarm sound. It replaces the one that plays. */
-  playAlarmSound: (uri: string | null) => Promise<void>;
-  stopAlarmSound: () => Promise<void>;
-  requestExact: () => Promise<boolean | void>;
-  requestNotifications: () => Promise<void>;
-  requestFullScreen: () => Promise<boolean | void>;
-  requestOverlay: () => Promise<boolean | void>;
-  openChannelSettings: (mode: 'alarm' | 'notification') => Promise<void>;
-  /** Snoozes waiting to ring again, by alarm source. */
-  snoozes: () => Snooze[];
-  /** Every ring that no longer depends on the plan: the snoozes, and also the ones in the queue, ringing or late. */
-  heldRings: () => Snooze[];
-  /** Moves only the ring at this time to `to`, earlier or later. False when it no longer waits, or `to` passed or falls in a pause. */
-  moveAlarm: (source: string, at: number, to: number) => Promise<boolean>;
-  /** Rings once more, at this time, an alarm (`AlertJob`) whose own time passed. False while it rings or waits, or in a pause. */
-  ringAgain: (job: string, at: number) => Promise<boolean>;
-  /** The sources of the alarms `ringAgain` still keeps, waiting, ringing or snoozed. */
-  reactivated: () => string[];
-  /** Turns off the ring at this time, upcoming, postponed, in snooze or in the queue, and records it among the dismissed ones; not the one that rings now. */
-  dismissAlarm: (source: string, at: number) => Promise<boolean>;
-  /** Brings back a ring `dismissAlarm` turned off, as it was; false when it can no longer ring. */
-  undoDismissal: (source: string, at: number) => Promise<boolean>;
-  cancelSnooze: (source: string) => Promise<boolean>;
-  dispensed: () => { source: string; at: number }[];
-  /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
-  dismissals: () => Dismissal[];
-  restoreDispensed: (source: string) => Promise<void>;
-  /** Dismisses this ring once more, after `restoreDispensed` brought it back. */
-  dispenseAgain: (source: string, at: number) => Promise<boolean>;
-  /** Alarms created with the buttons of event notifications, not yet saved in the agenda. */
-  quickAlarms: () => QuickAlarmRequest[];
-  acknowledgeQuickAlarms: (keys: string[]) => Promise<void>;
-  /** The event notifications on screen: the event of each one and when its occurrence starts. */
-  eventNotices: () => Promise<{ tag: string; source: string; start: number }[]>;
-  /** Brings back, in silence, the notifications of events already notified and still ahead. */
-  restoreEventNotices: () => Promise<void>;
-  /** The same, only the first time after each installation of the APK. */
-  restoreEventNoticesOnce: () => Promise<void>;
-  removeEventNotices: (tags: string[]) => Promise<void>;
-  /** The events (`EventNotice[]`) of the notifications on screen as they are now: what changed in them shows in silence. */
-  updateEventNotices: (events: string) => Promise<void>;
-  /** The source of the alarm whose notification the user tapped, once for each tap. */
-  takeOpenedAlarm: () => string | null;
-}>('LifeAlarms');
 
 // The rings that wait, and the dismissed ones, which "Desativados" still names and "Desfazer" brings back.
 keepAlarmEntries(() => {
-  try { return [...new Set([...alarms?.heldRings() ?? [], ...alarms?.dismissals() ?? []].map(({ source }) => alarmOfSource(source).entryId))]; } catch { return []; }
+  try { return [...new Set([...device.alarms?.heldRings() ?? [], ...device.alarms?.dismissals() ?? []].map(({ source }) => alarmOfSource(source).entryId))]; } catch { return []; }
 });
 
 /** The snooze or postponed ring an alarm waits for. */
 export function pendingSnooze(source: string) {
-  try { return snoozesBySource((alarms?.snoozes() ?? []).filter(item => item.at > Date.now())).get(source); } catch { return undefined; }
+  try { return snoozesBySource((device.alarms?.snoozes() ?? []).filter(item => item.at > Date.now())).get(source); } catch { return undefined; }
 }
 
 /** The rings Android holds apart from the plan: in a snooze, moved, in the queue or ringing now. */
 export function heldRings(): Snooze[] {
-  try { return alarms?.heldRings() ?? []; } catch { return []; }
+  try { return device.alarms?.heldRings() ?? []; } catch { return []; }
 }
 
 /** Whether the user already dismissed this ring before its time. */
 export function wasDispensed(source: string, at: number) {
-  try { return !!alarms?.dispensed().some(item => item.source === source && item.at === at); } catch { return false; }
+  try { return !!device.alarms?.dispensed().some(item => item.source === source && item.at === at); } catch { return false; }
 }
 
 /**
@@ -103,7 +40,7 @@ export function wasDispensed(source: string, at: number) {
  * while one of them only went to another time: it would ring at both.
  */
 export async function restoreSavedAlarm(source: string) {
-  if (!alarms?.heldRings().some(ring => ring.source === source && ring.original > Date.now())) await alarms?.restoreDispensed(source);
+  if (!device.alarms?.heldRings().some(ring => ring.source === source && ring.original > Date.now())) await device.alarms?.restoreDispensed(source);
 }
 
 /** The same for the alarms an edit changed, in the records it reached. */
@@ -114,7 +51,7 @@ export async function restoreSavedAlarms(before: Entry, after?: Entry, ids: Iter
 /** Rings an alarm once more today, with the app's default snooze, as every alarm of the plan carries. */
 export async function ringAgainToday(job: AlertJob, at: number) {
   const groupSnooze = creationDefaults((await loadDisplaySettings())?.defaults).alarm.snooze;
-  return !!await alarms?.ringAgain(JSON.stringify({ ...job, groupSnooze }), at);
+  return !!await device.alarms?.ringAgain(JSON.stringify({ ...job, groupSnooze }), at);
 }
 
 /**
@@ -169,7 +106,7 @@ export function takeQuickAlarmsSaved() {
 /** Saves the alarms created on event notifications as one-time alarms; resolves to the requests now in the agenda. */
 async function saveQuickAlarms(defaults: AlarmDefaults, now: DateTime) {
   const saved: string[] = [];
-  for (const request of alarms?.quickAlarms() ?? []) {
+  for (const request of device.alarms?.quickAlarms() ?? []) {
     if (!(await loadEntryContext(quickAlarmId(request.key))).entry) {
       const entry = quickAlarmEntry(request, (await loadEntryContext(request.event)).entry?.title, defaults, now);
       if (!entry) continue;
@@ -222,7 +159,7 @@ export function ringAmong(entries: Entry[], source: string, at: number, asked = 
  * Takes off the screen the notifications of events deleted, completed, moved to another time or in an agenda without
  * notifications, and gives the others the name and the end their event has now, also when only that occurrence changed.
  */
-async function followNotices(native: NonNullable<typeof alarms>, calendarById: Map<string, Calendar>, entries: Entry[]) {
+async function followNotices(native: PhoneAlarms, calendarById: Map<string, Calendar>, entries: Entry[]) {
   const stale: string[] = [];
   const current: EventNotice[] = [];
   for (const { tag, source, start } of await native.eventNotices()) {
@@ -239,7 +176,7 @@ async function followNotices(native: NonNullable<typeof alarms>, calendarById: M
 }
 
 export function configureAlerts() {
-  const native = alarms;
+  const native = device.alarms;
   if (!native) return Promise.resolve(null);
   const update = queue.then(async () => {
     const now = DateTime.local();
@@ -363,6 +300,6 @@ export async function renewAlerts({ request }: { request: string }) {
   } catch {
     // JobScheduler retries a failed renewal. The current reserve remains on disk.
   } finally {
-    alarms?.completeRenewal(request, success);
+    device.alarms?.completeRenewal(request, success);
   }
 }

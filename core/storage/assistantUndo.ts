@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { applyOrder } from '../assistant/batch';
 import type { ChatScope } from '../assistant/history';
 import { undoneText } from '../assistant/undo';
@@ -9,7 +9,7 @@ import { writeTransaction } from './connection';
 /** The way back from what was approved in the chat, for what stayed only in the Life. */
 
 /** Makes an approved change and gives what it touched, to go back to; nothing when something of it goes to Google. */
-export async function tracked<T extends { toGoogle?: boolean }>(db: SQLite.SQLiteDatabase, targetId: string | undefined, change: () => Promise<T>): Promise<T & { undo?: RecordChange[] }> {
+export async function tracked<T extends { toGoogle?: boolean }>(db: Database, targetId: string | undefined, change: () => Promise<T>): Promise<T & { undo?: RecordChange[] }> {
   const { result, changes } = await trackChange(db, targetId, change);
   return { ...result, ...(changes.length && !result.toGoogle ? { undo: changes } : {}) };
 }

@@ -3,7 +3,7 @@ import { Image, Linking, Pressable, View } from 'react-native';
 import type { GoogleAttendee, GoogleEventDetails, GooglePerson } from '../../core/googleCalendar/types';
 import { guestEmails, isGuestEmail, matchGuestSuggestions, mergeSuggestions, type ContactSuggestion } from '../../core/model/guests';
 import { findGooglePeople, searchGooglePeople, setGooglePeopleAccess } from '../../core/googleCalendar/peopleSearch';
-import { googleCalendarAvailable } from '../../core/googleCalendar/access';
+import { device } from '../../core/device';
 import { listGoogleAccounts } from '../../core/storage';
 import { errorMessage } from '../../core/shared/text';
 import { alarmDuration } from '../../core/alarms/alarmLabels';
@@ -58,12 +58,12 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
   const optionalSet = new Set((optional ?? []).map(email => email.toLowerCase()));
   const candidates = guestEmails(query);
   const canAdd = candidates.length > 0 && candidates.every(isGuestEmail);
-  const canSearch = !!account && googleCalendarAvailable && permission?.account === account && permission.enabled;
+  const canSearch = !!account && device.google && permission?.account === account && permission.enabled;
   const local = useMemo(() => mergeSuggestions([...(savedContacts ?? []), ...localContacts]), [savedContacts, localContacts]);
 
   useEffect(() => {
     attempted.current.clear();
-    if (!account || !googleCalendarAvailable) return;
+    if (!account || !device.google) return;
     let disposed = false;
     void listGoogleAccounts().then(accounts => {
       const connection = accounts.find(item => item.email === account);
@@ -141,10 +141,10 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
     <Field label="Adicionar participante" placeholder="Nome ou e-mail" autoCapitalize="none"
       autoCorrect={false} value={query} onChangeText={onQuery} onSubmitEditing={() => { if (canAdd) addTyped(); }} />
     {query.trim().length >= 2 && !canSearch && <Txt muted size={12}>{
-      !googleCalendarAvailable ? 'Para buscar nos Contatos do Google, use o APK do Life.' :
+      !device.google ? 'Para buscar nos Contatos do Google, use o APK do Life.' :
         !account ? 'Selecione uma agenda Google conectada para buscar nos contatos da conta.' : 'Autorize os contatos para buscar nomes, e-mails e fotos no Google.'
     }</Txt>}
-    {!!account && googleCalendarAvailable && permission?.account === account && !permission.enabled && query.trim().length >= 2 &&
+    {!!account && device.google && permission?.account === account && !permission.enabled && query.trim().length >= 2 &&
       <Button title="Autorizar Contatos do Google" variant="secondary" busy={authorizing} onPress={() => void authorizeContacts()} />}
     {searching && <Txt muted size={12}>Buscando contatos…</Txt>}
     {problem && <Txt muted size={12}>{problem}</Txt>}
@@ -178,7 +178,7 @@ function GoogleGuestList({ people, organizer, account, savedContacts }: {
     person.email && !saved.get(person.email.toLowerCase())?.photo ? [person.email.toLowerCase()] : []));
   useEffect(() => { setMatches({}); setQueried(new Set()); }, [account]);
   useEffect(() => {
-    if (!account || !googleCalendarAvailable) return;
+    if (!account || !device.google) return;
     const pending = (JSON.parse(emails) as string[]).filter(email => !queried.has(email));
     if (!pending.length) return;
     const controller = new AbortController();

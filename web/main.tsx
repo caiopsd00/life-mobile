@@ -1,5 +1,6 @@
 // Install before any date math, as the phone does.
 import '../core/shared/zoneOffsets';
+import './device';
 import { createRoot } from 'react-dom/client';
 import { Life } from './Life';
 

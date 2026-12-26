@@ -1,6 +1,4 @@
-import type { AgendaSelection } from '../../src/agenda/agendaSelection';
-import { type Calendar, calendarGroup, type CalendarGroup, type CreationDefaults } from '../model';
-import type { TimelineFilters } from '../../src/timeline/timelineView';
+import { type Calendar, calendarGroup, type CalendarGroup, type CreationDefaults, type EventStatus } from '../model';
 
 /** The Agenda shows the hour grid, whose days and hours change by pinching, or the list of commitments in order. */
 export type AgendaView = 'grid' | 'list';
@@ -8,6 +6,11 @@ export const agendaSteps = [30, 60, 120, 180, 240, 360] as const;
 export type AgendaStep = (typeof agendaSteps)[number];
 /** `days`: the grid's day columns, from 1 to `agendaMaxDays`; `step`: the interval between the grid's lines. */
 export type AgendaViewSettings = { view: AgendaView; days: number; step: AgendaStep };
+/** What a screen shows besides its agendas: standalone alarms, in-person commitments of hidden agendas and those in no agenda. */
+export type AgendaSelection = { alarm: boolean; inPerson: boolean; unassigned: boolean };
+export type TimelineScale = 'hours' | 'days' | 'months';
+/** The statuses shown, and the zoom chosen by pinching: the sideways level (with its scale) and the row height. */
+export type TimelineFilters = { scale: TimelineScale; statuses: EventStatus[]; zoom?: number; rowHeight?: number };
 /** The screens with their own settings and filters. */
 export type FilteredScreen = 'agenda' | 'timeline' | 'alarms';
 /**

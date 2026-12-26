@@ -2,25 +2,23 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { MessageCost } from '../core/assistant/history';
 import { requestChat } from '../core/assistant/request';
 import { answerTurn } from '../core/assistant/turn';
+import { runWith } from './support/device';
 import { delta, frame } from './support/steps';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), key: vi.fn(), settings: vi.fn(), context: vi.fn(), saveMemory: vi.fn(), save: vi.fn(),
 }));
 
-vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'assistant-fixture' }));
-vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
 vi.mock('../core/storage', () => ({
   chatContext: mocks.context, saveChatMemory: mocks.saveMemory, updateChatReply: mocks.save,
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
 vi.mock('../core/alarms/alarms', () => ({ heldRings: () => [] }));
-vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: vi.fn() }));
 vi.mock('../core/assistant/readPreference', () => ({ readAssistantLookups: async () => true }));
 vi.mock('../core/assistant/keys', () => ({ readApiKey: mocks.key }));
 vi.mock('../core/assistant/settings', () => ({ readSettings: mocks.settings }));
+runWith({ fetch: mocks.fetch, newId: () => 'assistant-fixture' });
 
 const scope = { profile: 'profile', account: 'openrouter' };
 const input = { role: 'user' as const, text: 'Quero um despertador', attachments: [], id: 4, at: 1 };

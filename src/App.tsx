@@ -1,4 +1,3 @@
-import { randomUUID } from 'expo-crypto';
 import { StatusBar } from 'expo-status-bar';
 import { DateTime } from 'luxon';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -8,6 +7,7 @@ import { agendaGridCache } from './agenda/agendaQueries';
 import { useAgendaDay } from './agenda/useAgendaDay';
 import { AlarmList, type AlarmTab } from './alarms/AlarmListView';
 import { AndroidPermissions } from './permissions/AndroidPermissions';
+import { device } from '../core/device';
 import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from '../core/settings/displaySettings';
 import { ViewSettings, type SettingsView } from './settings/ViewSettings';
 import { matchesAlarmSelection } from './agenda/agendaSelection';
@@ -22,7 +22,8 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { alarms, loadAlarm, samePlannedAlarm } from '../core/alarms/alarms';
+import { loadAlarm, samePlannedAlarm } from '../core/alarms/alarms';
+import { alarms } from './phone/alarms';
 import * as auth from './account/auth';
 import {
   colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm,
@@ -387,7 +388,7 @@ function Workspace({ account, accountChanged, leave }: {
   const create = (day = page === 'timeline' ? today() : agendaDay.dayForNew(), time?: string) => {
     if (!calendars) return;
     if (page === 'calendars') {
-      setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[calendars.length % colors.length], mode: 'silent', visible: true,
+      setEditor({ type: 'calendar', value: { id: device.newId(), name: '', color: colors[calendars.length % colors.length], mode: 'silent', visible: true,
         order: calendars.length } });
       return;
     }
@@ -396,10 +397,10 @@ function Workspace({ account, accountChanged, leave }: {
     // Commitments go to Google agendas the Life writes to, or to agendas created in the Life.
     if (!calendar) { navigate('calendars'); return; }
     // A commitment created from the Cronograma should appear there.
-    setEditor({ type: 'entry', value: newCommitment(randomUUID(), calendar, day, calendarDefaults(defaults, calendar), { time, inTimeline: page === 'timeline' }) });
+    setEditor({ type: 'entry', value: newCommitment(device.newId(), calendar, day, calendarDefaults(defaults, calendar), { time, inTimeline: page === 'timeline' }) });
   };
   const saveQuickAlarm = async (time: string) => {
-    const entry = quickAlarm(randomUUID(), time, defaults.alarm);
+    const entry = quickAlarm(device.newId(), time, defaults.alarm);
     await db.saveEntry(entry);
     // The editor starts from the saved entry. The stored alert is armed before opening it.
     try { await plan.send(await readLocal()); }

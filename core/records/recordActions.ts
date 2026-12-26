@@ -1,6 +1,6 @@
-import { randomUUID } from 'expo-crypto';
-import { readPanelAddress } from '../../src/airDomo/addressStore';
+import { readPanelAddress } from '../airDomo/address';
 import { cancelDecoration, type RemovedDecoration } from '../airDomo/panelApi';
+import { device } from '../device';
 import { duplicateEntry, reopened } from '../editor/duplicateEntry';
 import { createMeetForGoogleEvent, moveGoogleEventToAgenda, removeGoogleEvent } from '../googleCalendar/eventActions';
 import { entryEditBlock } from '../googleCalendar/rights';
@@ -122,7 +122,7 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     async copy(shown: Entry, saved?: { change?: RecurringAction }) {
       const record = saved && await (saved.change ? changedRecord(saved.change) : db.loadEntryContext(shown.id).then(({ entry }) => entry));
       const source = record ? reopened(record, shown) : shown;
-      return duplicateEntry(source, randomUUID(), await db.loadSeries(source.id));
+      return duplicateEntry(source, device.newId(), await db.loadSeries(source.id));
     },
     /** Takes an edit back: the record returns to how it was before it, in the agenda it was in. True when all but its video call did: Google does not give one back. */
     async undoEdit(before: Entry, edited: Entry) {
@@ -184,7 +184,7 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       }
       const occurrence = parent ? undefined : recurringOccurrence(entry, item.day, item.statusKey);
       const edited = { ...shiftEntry(occurrenceDraft(entry, occurrence, parent), shift), ...told };
-      const action = { series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? randomUUID() : undefined };
+      const action = { series: parent ?? entry, original: entry, occurrence, scope, edited, newId: scope !== 'all' ? device.newId() : undefined };
       const days = sure ? 0 : await db.daysStartingOver(action);
       if (days) return days;
       await move(action);
@@ -197,7 +197,7 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
     },
     cancelPublish: (id: string) => write(() => stopGoogleCreation(id)),
     async createMeet(id: string) {
-      await createMeetForGoogleEvent(id, randomUUID());
+      await createMeetForGoogleEvent(id, device.newId());
       await reload();
     },
   };

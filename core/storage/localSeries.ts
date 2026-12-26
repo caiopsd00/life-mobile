@@ -1,4 +1,4 @@
-import type * as SQLite from 'expo-sqlite';
+import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { googleTiming } from '../googleCalendar/projection';
 import { continuedFrom, endedBefore, excludedLines, movedRule, startAt } from '../googleCalendar/recurring';
@@ -26,7 +26,7 @@ export async function queueGoogleCreation(entry: Entry, addMeet = false, sendInv
 type Sending = { addMeet?: boolean; sendInvites?: boolean; inviteEmail?: string; quiet?: boolean };
 
 /** Puts a commitment on its way to Google, which draws by `timing`, if there is one, the days the Life draws. */
-const queueSeries = (transaction: SQLite.SQLiteDatabase, series: Entry, timing: ReturnType<typeof drawnTiming>, { quiet, ...sending }: Sending) =>
+const queueSeries = (transaction: Database, series: Entry, timing: ReturnType<typeof drawnTiming>, { quiet, ...sending }: Sending) =>
   queueCreation(transaction, !timing ? series
     : withInstantStatuses({ ...series, ...googleTiming(timing, series.zone), recurrenceRange: undefined, recurrenceShift: undefined }, series),
   { ...sending, schedule: { ...timing, ...(quiet ? { quietGuests: true } : {}) } });
