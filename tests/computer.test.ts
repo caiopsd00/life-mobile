@@ -275,6 +275,38 @@ it('cria, adia, dispensa e desliga despertadores pela página, com Desfazer, e q
   expect(held(again.device.alarms!)).toEqual([[later, own]]);
 }, 60_000);
 
+it('com a rede caindo no meio, o toque e o despertador mudam juntos ou ficam os dois como estavam', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const [rang, later] = [DateTime.local().minus({ minutes: 2 }), DateTime.local().plus({ hours: 1 }).startOf('minute').toMillis()];
+  const time = rang.toFormat('HH:mm');
+  const clock: Entry = { ...pc.model.freshEntry('acordar', null, rang.toISODate()!, 'alarm'), title: 'Acordar', startTime: time, endTime: time, alarmTime: time, frequency: 'daily' };
+  await pc.rules().edits.save(clock, clock, false);
+  await cell.deliver();
+  await pc.rules().alarms.ringAgain([{ entry: clock, alarm: pc.model.eventAlarms(clock)[0] }], later);
+  /** Whether the alarm is on in the agenda, and what is to ring once the phone hears of everything. */
+  const both = async () => {
+    network = () => undefined;
+    await cell.deliver();
+    await pc.page.reload();
+    return [(await pc.find('Acordar')).enabled !== false, android.native.heldRings().map(({ at }) => at)];
+  };
+  expect(await both()).toEqual([true, [later]]);
+  /** The network goes away as this is asked, or once it got there. */
+  const cut = (action: string, after = false) => { let gone = false; network = asked => { const now = gone; gone ||= asked === action; return now || gone && !after ? 'offline' : undefined; }; };
+
+  cut('applyEdits');
+  await expect(pc.rules().alarms.setActive(await pc.cards(), false)).rejects.toThrow('pode não ter sido feita');
+  expect(await both()).toEqual([true, [later]]);
+  const cards = await pc.cards();
+  cut('applyEdits', true);
+  await pc.rules().alarms.setActive(cards, false);
+  expect(await both()).toEqual([false, []]);
+  cut('undoEntries', true);
+  await pc.undo();
+  expect(await both()).toEqual([true, [later]]);
+}, 90_000);
+
 it('o toque adiado segue a parte nova da série, some com a série que mudou de dia e não some nas mudanças seguintes', async () => {
   const cell = await openPhone();
   const pc = await openPage();
@@ -311,6 +343,8 @@ it('o toque adiado segue a parte nova da série, some com a série que mudou de 
   // Each day of it goes to the next one: the ring now at that time is the one of yesterday.
   await nextDay('Aula');
   expect(held()).toEqual([]);
+  // Also in a page that did not make the change.
+  expect(held((await openPage()).device.alarms!)).toEqual([]);
   expect(await both()).toEqual([[], []]);
   // From then on a ring of that series is as any other.
   await move();

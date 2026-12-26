@@ -8,6 +8,8 @@ import type { Entry, RecurrencePoint } from '../model';
 import { guestEmails } from '../model/guests';
 import { recurrenceLines } from '../model/icalSchedule';
 import { planRecurringChange, type RecurringAction } from '../model/recurringEvents';
+import type { AskedOrder } from '../protocol/alarmOrders';
+import { leaveOrders } from './alarmOrders';
 import { trackChange } from './changeUndo';
 import { writeTransaction } from './connection';
 import { readSeries, sameRecord } from './entryRows';
@@ -36,7 +38,7 @@ const queueSeries = (transaction: Database, series: Entry, timing: ReturnType<ty
  * Life draws. It does not know the occurrences changed on their own yet, so those go as events of their own. Gives
  * the records it changed.
  */
-export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvites, inviteEmail, quiet }: Sending = {}) {
+export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvites, inviteEmail, quiet }: Sending = {}, along?: AskedOrder[]) {
   return writeTransaction(async transaction => (await trackChange(transaction, action.series.id, async () => {
     const { entries, master, children } = await readSeries(transaction, action.series.id, null);
     if (!sameRecord(master, action.series) || !sameRecord(entries.find(entry => entry.id === action.original.id), action.original)) throw changedInSync();
@@ -55,6 +57,7 @@ export function queueGoogleSeries(action: RecurringAction, { addMeet, sendInvite
         { sendInvites: sendInvites && guests.length > 0 && guests.every(email => asked.has(email)), inviteEmail, schedule: quiet ? { quietGuests: true } : {} });
     }
     await queueSeries(transaction, series, timing, { addMeet, sendInvites, inviteEmail, quiet });
+    await leaveOrders(transaction, along);
   })).changes);
 }
 

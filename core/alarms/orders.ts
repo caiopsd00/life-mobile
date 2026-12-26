@@ -113,9 +113,9 @@ export async function carryOutOrders(native: PhoneAlarms, sendPlan: () => Promis
   if (answers.length) await answerAlarmOrders(answers);
   const status = await sendPlan();
   const plans: typeof answers = [];
-  for (const { id, at, args } of planned) {
+  for (const { id, at, name, args } of planned) {
     let done = true;
-    for (const ring of args) if (!await ringLate(native, ring, at).catch(() => false)) done = false;
+    for (const ring of name === 'expect' ? args : []) if (!await ringLate(native, ring, at).catch(() => false)) done = false;
     plans.push({ id, done });
   }
   if (plans.length) await answerAlarmOrders(plans);

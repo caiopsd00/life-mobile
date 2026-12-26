@@ -1,7 +1,9 @@
 import type { Database, SqlValue } from './database';
+import type { AskedOrder } from '../protocol/alarmOrders';
 import { type Entry, repeats } from '../model';
 import { leftOut } from '../model/icalSchedule';
 import { moveDays, takeOver } from '../shared/takenOver';
+import { leaveOrders } from './alarmOrders';
 import { calendarExists } from './assistantRows';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, insertEntry } from './entryRows';
@@ -104,8 +106,8 @@ export async function putBack(db: Database, changes: RecordChange[]) {
 
 export type Undone = 'undone' | 'sent' | 'changed';
 /** Takes back a change to a series; `sent` when some of it is already in Google, and nothing goes back. */
-export const undoChanges = (changes: RecordChange[]) => writeTransaction(async (db): Promise<Undone> => {
-  if (await putBack(db, changes)) return 'undone';
+export const undoChanges = (changes: RecordChange[], along?: AskedOrder[]) => writeTransaction(async (db): Promise<Undone> => {
+  if (await putBack(db, changes)) { await leaveOrders(db, along); return 'undone'; }
   for (const { id, after, request } of changes) {
     const { entry, request: { outbox } } = await readCurrent(db, id);
     if (after?.googlePush && !same(entry?.googlePush, after.googlePush) || request?.after.outbox && !same(outbox, request.after.outbox)) return 'sent';

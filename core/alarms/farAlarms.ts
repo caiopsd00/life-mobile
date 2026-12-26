@@ -1,6 +1,6 @@
-import { type AlarmOrder, type AlarmOrderName, type AlarmOrders, latestRing } from '../protocol/alarmOrders';
+import { type AlarmOrder, type AlarmOrderName, type AlarmOrders, type AskedOrder, latestRing } from '../protocol/alarmOrders';
 import type { MirrorPhone } from '../protocol/mirrorFormat';
-import type { AlertJob } from '../model';
+import { alarmOfSource, type AlertJob } from '../model';
 import type { Snooze } from './alarmList';
 import type { AlarmSpot, PhoneAlarms } from './phoneAlarms';
 
@@ -12,14 +12,12 @@ const nothing: Told = { snoozes: [], heldRings: [], dispensed: [], dismissals: [
 type Agenda = {
   /** Whether the agenda, as it is now, still has a ring that waits, for what the next plan of the phone lets go of. */
   keeps?: (ring: Snooze) => boolean;
-  /** Whether that plan, by the number of its order, is the one that follows the change that took the series of this alarm to other days. */
-  wentAway?: (source: string, plan: number) => boolean;
 };
 /**
  * How the alarms are once the phone carries these orders out. The phone can tell how they are before it tells what it carried out:
  * an order that is already in what it told changes nothing.
  */
-export function afterOrders(told: Told, orders: AlarmOrder[], { keeps = () => true, wentAway = () => false }: Agenda = {}): Told {
+export function afterOrders(told: Told, orders: AlarmOrder[], { keeps = () => true }: Agenda = {}): Told {
   let { heldRings: held, dispensed, dismissals } = told;
   /** The rings these same orders turned off, for the ones that come back. */
   const off = new Map<string, Snooze>();
@@ -79,9 +77,11 @@ export function afterOrders(told: Told, orders: AlarmOrder[], { keeps = () => tr
       break;
     }
     case 'dispenseAgain': { const [source, at] = order.args; if (!dispensed.some(isAt(source, at)) && keeps({ source, at, original: at })) dispensed = [...dispensed, { source, at }]; break; }
-    case 'plan':
-      held = held.filter(({ source }) => !wentAway(source, order.id));
-      dispensed = dispensed.filter(({ source }) => !wentAway(source, order.id));
+    case 'plan': {
+      const stays = ({ source }: AlarmSpot) => !order.args.includes(alarmOfSource(source).entryId);
+      held = held.filter(stays);
+      dispensed = dispensed.filter(stays);
+    }
   }
   // The plan lets go of what the agenda no longer has, and a ring moved from its own time is no longer away from it.
   const gone = orders.some(({ name }) => name === 'plan' || name === 'expect') ? held.filter(ring => !keeps(ring)) : [];
@@ -96,8 +96,12 @@ export function farAlarms({ told, waiting, order, ...agenda }: Agenda & {
   told: () => Told | undefined; waiting: () => AlarmOrder[];
   order: <Name extends AlarmOrderName>(name: Name, args: AlarmOrders[Name]) => Promise<unknown>;
 }) {
-  const now = () => afterOrders(told() ?? nothing, waiting(), agenda);
-  const ask = async <Name extends AlarmOrderName>(possible: boolean, name: Name, args: AlarmOrders[Name]) => { if (possible) await order(name, args); return possible; };
+  let gathered: AlarmOrder[] | undefined;
+  const now = () => afterOrders(told() ?? nothing, [...waiting(), ...gathered ?? []], agenda);
+  const leave = async <Name extends AlarmOrderName>(name: Name, args: AlarmOrders[Name]) => {
+    if (gathered) gathered.push({ id: 0, at: Date.now(), name, args } as AlarmOrder); else await order(name, args);
+  };
+  const ask = async <Name extends AlarmOrderName>(possible: boolean, name: Name, args: AlarmOrders[Name]) => { if (possible) await leave(name, args); return possible; };
   const ahead = (...times: number[]) => times.every(at => at > Date.now());
   /** The own times of the moved rings turned off here: the phone can hear of it all at once, and then it never had them so. */
   const moved = new Map<string, number>();
@@ -120,7 +124,13 @@ export function farAlarms({ told, waiting, order, ...agenda }: Agenda & {
       return ask(times.length > 0, 'cancelSnooze', [source, Math.min(...times)]);
     },
     dispenseAgain: (source, at) => ask(ahead(at), 'dispenseAgain', [source, at]),
-    restoreDispensed: async source => { await order('restoreSaved', [source]); },
-    askForPlan: () => order('plan', []),
+    restoreDispensed: async source => { await leave('restoreSaved', [source]); },
+    askForPlan: () => leave('plan', []),
+    gather: async job => {
+      const own: AlarmOrder[] = gathered = [];
+      // Nothing in it waits for the network: no other tap gets in between.
+      try { await job(); } finally { gathered = undefined; }
+      return own.map(({ name, args }) => ({ name, args }) as AskedOrder);
+    },
   } satisfies Partial<PhoneAlarms>;
 }

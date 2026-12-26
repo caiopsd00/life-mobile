@@ -64,7 +64,7 @@ export function releaseSending() {
   return held;
 }
 /** Takes back a change to a series once nothing is on its way to Google. */
-export const undoSeriesChange = (changes: db.RecordChange[]) => queue(() => db.undoChanges(changes));
+export const undoSeriesChange = (...args: Parameters<typeof db.undoChanges>) => queue(() => db.undoChanges(...args));
 
 let waiting: Promise<GoogleSyncResult> | undefined;
 let automatic: Promise<GoogleSyncResult> | undefined;

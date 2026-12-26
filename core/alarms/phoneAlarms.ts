@@ -1,3 +1,4 @@
+import type { AskedOrder } from '../protocol/alarmOrders';
 import type { Dismissal } from './dismissals';
 import type { Snooze } from './alarmList';
 import type { QuickAlarmRequest } from './quickAlarm';
@@ -19,6 +20,8 @@ export type PhoneAlarms = {
   completeRenewal: (request: string, success: boolean) => void;
   /** Only where the alarms are of another device: that one makes its own plan, when this gets there. */
   askForPlan?: () => Promise<unknown>;
+  /** Only there too: what `job` does to the alarms does not go yet. It comes out, to go along with a change of the agenda, both or neither. */
+  gather?: (job: () => Promise<unknown>) => Promise<AskedOrder[]>;
   /** Asks the Air Domo panel every 5 minutes for the guest messages that need the host; an empty address stops it. */
   watchAirDomo: (address: string) => Promise<void>;
   /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */

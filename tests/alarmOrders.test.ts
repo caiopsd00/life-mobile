@@ -82,8 +82,8 @@ it('o que é feito nos despertadores pelo computador deixa o celular como se fos
             const before = card.entry;
             const startTime = DateTime.fromMillis(Date.now() + amount * minute).toFormat('HH:mm');
             const after = { ...before, startTime, ...(before.kind === 'alarm' ? { endTime: startTime, alarmTime: startTime } : { endTime: '23:59' }) };
-            const bringRingsBack = await actions.editingRings([{ before, after }], wake => screen.write(async () => { await side.storage.saveEntry(after, before); await wake(); }));
-            if (together) { await screen.write(() => side.storage.saveEntry(before, after)); await bringRingsBack(); }
+            const bringRingsBack = await actions.editingRings([{ before, after }], (wake, along) => screen.write(async () => { await side.storage.saveEntry(after, before, along); await wake(); }), { whole: true });
+            if (together) await bringRingsBack(along => screen.write(() => side.storage.saveEntry(before, after, along)));
           },
           remove: () => actions.remove([card]),
           undo: () => screen.undo(),

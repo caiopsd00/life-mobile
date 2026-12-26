@@ -7,11 +7,11 @@ import { fakeAndroid } from './fakeAndroid';
 import type { Side, TwoSides } from './twoSides';
 
 /** What a screen does with the alarms of a side, wherever they are. */
-export function alarmScreen(side: Side) {
+export function alarmScreen(side: Side, saved?: () => Promise<unknown>) {
   let notice: AlarmNotice | undefined;
   let entries: Entry[] = [];
   const read = async () => entries = await side.storage.loadAlarmEntries(await side.storage.loadOverview());
-  const write = async (job: () => Promise<unknown>) => { await job(); await read(); await side.alarms.configureAlerts(); };
+  const write = async (job: () => Promise<unknown>) => { await job(); await saved?.(); await read(); await side.alarms.configureAlerts(); };
   const actions = side.alarmActions.alarmActions({ write, calendars: [], notify: next => { notice = next; }, queueChanged: () => undefined });
   const native = () => side.device.alarms!;
   return {
@@ -61,7 +61,8 @@ export function computerOf(sides: TwoSides) {
     keeps: ring => !!sides.server.alarmPlan.ringAmong(screen.entries(), ring.source, ring.original, ring.again, ring.zone),
     order: async (name, args) => { waiting.push(await sides.server.storage.orderAlarm(name, args)); },
   }) as unknown as typeof android.native;
-  const screen = alarmScreen(sides.server);
+  // What went along with a change is only known by asking the server again.
+  const screen = alarmScreen(sides.server, async () => { waiting = await sides.server.storage.loadAlarmOrders(true); });
   return {
     android, screen,
     /** The phone gets what is waiting, does it and tells how its alarms are. */

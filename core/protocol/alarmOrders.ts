@@ -15,13 +15,15 @@ export type AlarmOrders = {
   /** `at`: when the snooze would ring. Past it, the alarm may be in another snooze, which the computer knows nothing of. */
   cancelSnooze: [source: string, at: number];
   restoreSaved: [source: string];
-  /** At this point of the list Android gets the plan of alerts. */
-  plan: [];
+  /** At this point of the list Android gets the plan of alerts. `moved`: the series that changes since the one before it took to other days, which the server notes. */
+  plan: string[];
   /** The same, with rings the change brought: one whose time passed on the way still rings, late. */
   expect: AlarmSpot[];
 };
 export type AlarmOrderName = keyof AlarmOrders;
 /** How late Android itself still rings an alarm it did not have in time. */
 export const latestRing = 30 * 60_000;
+/** One still to be left, as when it goes along with a change of the agenda. */
+export type AskedOrder = { [Name in AlarmOrderName]: { name: Name; args: AlarmOrders[Name] } }[AlarmOrderName];
 /** `done`: how it went, once the phone tells. */
 export type AlarmOrder = { [Name in AlarmOrderName]: { id: number; at: number; name: Name; args: AlarmOrders[Name]; done?: boolean } }[AlarmOrderName];

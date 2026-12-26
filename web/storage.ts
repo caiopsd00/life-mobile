@@ -34,10 +34,10 @@ export const loadEntryContext: typeof life.loadEntryContext = async id => {
 export const reviewEntryPages: typeof life.reviewEntryPages = async function* (earliest) { yield await readWithSeries('review', earliest); };
 
 /** The change is worked out here, over the records as they are there; if they change on the way, over them again. */
-export const changeEntries: typeof life.changeEntries = async (ids, change) => {
+export const changeEntries: typeof life.changeEntries = async (ids, change, along) => {
   for (let tries = 0; tries < 5; tries++) {
     const edits = (await readEntries('records', [...new Set(ids)])).map((before): life.EntryEdit => ({ before, after: change(before) }));
-    if (!edits.length || await applyEdits(edits)) return edits;
+    if (!edits.length || await applyEdits(edits, along)) return edits;
   }
   throw new Error('Isto está mudando em outro lugar agora. Tente de novo.');
 };

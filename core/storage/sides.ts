@@ -2,7 +2,7 @@ import type { Database } from './database';
 import { type AskedRow, type Handed, lifePart, type PartSide, restPart, type Side } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRow, mirrored, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { hearHanded } from '../shared/takenOver';
-import { expectRings } from './alarmOrderRows';
+import { expectRings, noteMovedSeries } from './alarmOrderRows';
 import { columnsOf, keyJson, rowJson } from './rows';
 
 /**
@@ -137,9 +137,10 @@ let hearing: (handed: Handed[]) => void = () => undefined;
 /** On the server, who asked for a change is told the same as the phone, which may have it before the change is over. */
 export const onHanded = (listener: typeof hearing) => { hearing = listener; };
 /** What a change on the server took from one record to another goes to the phone, for its alarms, along with the rows. */
-async function saveHanded(db: Database) {
+export async function saveHanded(db: Database) {
   const handed = hearHanded();
   for (const { id, former } of handed) {
+    if (former === null) noteMovedSeries(id);
     await db.runAsync("INSERT INTO handed SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'), 0), ?, ?", id, former);
   }
   if (handed.length) hearing(handed);
