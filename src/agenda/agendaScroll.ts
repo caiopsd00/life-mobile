@@ -26,7 +26,8 @@ export function agendaPinchStep(startStep: AgendaStep, startSpan: number, span: 
 
 /** The scroll after the day count changes: the day under the fingers stays under them, and the days stay whole. */
 export function agendaPinchOffset(x: number, columnWidth: number, nextColumn: number, nextDays: number, focus: number) {
-  const day = Math.floor((x + focus) / columnWidth);
+  // A screen can stop a fraction of a pixel before the day it shows.
+  const day = Math.floor((x + focus + 1) / columnWidth);
   const column = Math.max(0, Math.min(nextDays - 1, Math.floor(focus / nextColumn)));
   return (day - column) * nextColumn;
 }

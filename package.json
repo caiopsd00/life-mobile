@@ -9,6 +9,7 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
+    "web": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start:dev": "LIFE_ANDROID_VARIANT=development LIFE_ANDROID_TARGET=samsung expo start --dev-client --scheme life-mobile-dev"
@@ -41,7 +42,10 @@
   "devDependencies": {
     "@types/luxon": "^3.7.1",
     "@types/react": "~19.3.3",
+    "react-dom": "19.3.0",
+    "react-native-web": "0.22.0",
     "typescript": "~6.0.3",
+    "vite": "8.4.1",
     "vitest": "^5.1.0"
   }
 }

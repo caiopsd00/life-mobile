@@ -5,6 +5,7 @@ import { errorMessage } from '../shared/text';
 import { Button, ErrorLabel, Icon, type IconName, s, Txt, useTheme } from '../ui';
 import { sendBackup } from './backup';
 import { RestoreCopy } from './RestoreCopy';
+import { sendToServer } from './mirror';
 import type { Phase, PhaseAction, PhaseState } from './phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { readPhases, runPhase, serverAddress } from './serverApi';
@@ -46,7 +47,11 @@ export function ServerPhases() {
     try {
       if (action.kind === 'copy') await sendBackup(address, done => say(done < 1 ? `Enviando ${Math.floor(done * 100)}%` : 'Conferindo no servidor…'));
       else if (action.kind === 'open' && action.url?.startsWith('https://')) await Linking.openURL(action.url);
-      else if (action.kind === 'server') await runPhase(address, phase.id, action.label);
+      else if (action.kind === 'server') {
+        await runPhase(address, phase.id, action.label);
+        // The comparison of the two databases is the phone's to do.
+        if (phase.id === 4) { say('Conferindo com o servidor…'); await sendToServer(true); }
+      }
       else throw new Error('Esta fase pede uma versão mais nova do Life.');
     } finally { await refresh(); }
   });

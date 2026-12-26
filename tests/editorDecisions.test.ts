@@ -5,7 +5,7 @@ import { otherZoneText } from '../src/editor/eventZone';
 import { mergedGoogleEdit } from '../src/googleCalendar/update';
 import { type Calendar, type Entry, type EventAlarm, freshEntry, newEventAlarm } from '../src/model';
 
-const meeting: Entry = { ...freshEntry('reuniao', 'trabalho', '2035-03-06'), title: 'Reunião', startTime: '10:00', endTime: '11:00', offsets: [10], googleSource: 'eu@exemplo.com',
+const meeting: Entry = { ...freshEntry('reuniao', 'trabalho', '2035-03-06'), title: 'Reunião', startTime: '10:00', endDay: '2035-03-06', endTime: '11:00', offsets: [10], googleSource: 'eu@exemplo.com',
   googleDetails: { attendees: ['ana', 'bia'].map(name => ({ email: `${name}@exemplo.com` })), reminders: [], usesDefaultReminders: false } };
 
 it('com o editor aberto, mostra o que mudou no Google e guarda só o que a pessoa mexeu', () => {

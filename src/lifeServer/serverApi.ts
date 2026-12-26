@@ -1,5 +1,6 @@
 import { fetch } from 'expo/fetch';
 import type { CopyManifest, KeptCopy } from './copyFormat';
+import type { MirrorAnswer, MirrorBatch, MirrorRange, MirrorRangeAnswer } from './mirrorFormat';
 import type { Phase } from './phaseFormat';
 
 const unreachable = 'Não consegui falar com o servidor. Confira se o Tailscale está ligado neste celular.';
@@ -32,6 +33,11 @@ export const startCopy = async (address: string, manifest: CopyManifest) =>
 export const sendPiece = (address: string, id: string, file: number, offset: number, piece: Uint8Array<ArrayBuffer>) =>
   ask<{ ok: true }>(address, `copia/${id}?arquivo=${file}&de=${offset}`, { method: 'PUT', body: piece });
 export const finishCopy = (address: string, id: string) => ask<{ name: string }>(address, `copia/${id}/fim`, { method: 'POST' });
+
+export const sendChanges = (address: string, batch: MirrorBatch) => ask<MirrorAnswer>(address, 'espelho', { method: 'POST', body: JSON.stringify(batch) });
+export const compareRows = (address: string, range: MirrorRange) => ask<MirrorRangeAnswer>(address, 'espelho/conferir', { method: 'POST', body: JSON.stringify(range) });
+/** The whole database was compared, `rows` rows of it. */
+export const finishComparing = (address: string, line: string, rows: number) => ask<{ ok: true }>(address, 'espelho/conferido', { method: 'POST', body: JSON.stringify({ line, rows }) });
 
 export const listCopies = async (address: string) => (await ask<{ copies: KeptCopy[] }>(address, 'copias')).copies;
 export const readCopy = (address: string, name: string) => ask<CopyManifest>(address, `copia/${name}`);

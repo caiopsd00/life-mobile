@@ -62,9 +62,10 @@ export type AlarmCardActions = {
 };
 
 /** One alarm of the list. `locked`: another change is being saved. `act` never changes, so a card is drawn again only when it changed. */
-export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, locked, selecting, picked, now, act }: {
+export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, locked, selecting, picked, now, act, readOnly }: {
   card: AlarmCardState; calendar?: Calendar; on: boolean; busy: boolean; locked: boolean; selecting: boolean; picked: boolean; now: DateTime;
-  act: AlarmCardActions;
+  /** `readOnly`: the card only shows and opens. */
+  act: AlarmCardActions; readOnly?: boolean;
 }) {
   const t = useTheme();
   const { entry, alarm, title } = card;
@@ -84,16 +85,16 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
   const waiting = until && `${card.postponedFrom === undefined ? 'Soneca' : 'Deslocado'} ${until.toFormat(until.hasSame(now, 'day') ? 'HH:mm' : until.diff(now, 'days').days < 6 ? 'ccc HH:mm' : 'dd/MM HH:mm', { locale: 'pt-BR' })}`;
   const status = on ? waiting ? waiting.toLowerCase()
     : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : '';
-  return <SwipeAlarm disabled={locked || selecting} remove={() => act.remove(card)}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
+  return <SwipeAlarm disabled={locked || selecting || !!readOnly} remove={() => act.remove(card)}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
     accessibilityState={selecting ? { checked: picked } : undefined}
-    accessibilityActions={[{ name: 'delete', label: 'Excluir despertador' }, { name: 'longpress', label: 'Selecionar' }]}
+    accessibilityActions={readOnly ? undefined : [{ name: 'delete', label: 'Excluir despertador' }, { name: 'longpress', label: 'Selecionar' }]}
     onAccessibilityAction={event => {
       if (event.nativeEvent.actionName === 'delete') void act.remove(card);
       if (event.nativeEvent.actionName === 'longpress') act.select(card);
     }}
-    accessibilityLabel={`${title}, ${card.time}, ${[header, status].filter(Boolean).join(', ')}. ${selecting ? '' : 'Toque para editar. Segure para selecionar.'}`}
+    accessibilityLabel={`${title}, ${card.time}, ${[header, status].filter(Boolean).join(', ')}. ${selecting || readOnly ? '' : 'Toque para editar. Segure para selecionar.'}`}
     onPress={() => selecting ? act.select(card) : act.open(card)}
-    onLongPress={() => { if (selecting || locked) return; Vibration.vibrate(15); act.select(card); }}
+    onLongPress={() => { if (selecting || locked || readOnly) return; Vibration.vibrate(15); act.select(card); }}
     android_ripple={{ color: `${color}55` }}
     style={{ borderRadius: 24, paddingHorizontal: 18, paddingVertical: 14, gap: 4, overflow: 'hidden', borderWidth: picked ? 2 : 1,
       backgroundColor: look.fill, borderColor: picked ? t.accent : on ? `${color}99` : t.border }}>
@@ -102,7 +103,7 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
       {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={look.text} />}
       <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={look.text}>{header}</Txt></View>
       <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} color={look.soft} lines={1}>{title}</Txt></View>
-      {!selecting && on && waitingRing(card) !== undefined && <View style={[s.row, { gap: 10 }]}>
+      {!selecting && !readOnly && on && waitingRing(card) !== undefined && <View style={[s.row, { gap: 10 }]}>
         {!!alarms && <>
           <CardAction text={waiting ?? 'Deslocar'} disabled={busy} onPress={() => act.move(card)}
             label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Deslocar o próximo toque de ${title}`} />
@@ -115,7 +116,7 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
     </View>
     <View style={s.between}>
       <Text style={{ fontSize: 46, lineHeight: 54, color: look.text, fontWeight: on ? '700' : '300', letterSpacing: -0.5 }}>{card.time}</Text>
-      <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={selecting || busy || !card.canRing && !on}
+      <Switch accessibilityLabel={`Despertador ${title}`} value={on} disabled={selecting || busy || !!readOnly || !card.canRing && !on}
         onValueChange={value => act.toggle(card, value)} trackColor={{ true: t.primary, false: t.border }}
         thumbColor={on ? t.switchThumb : undefined} />
     </View>

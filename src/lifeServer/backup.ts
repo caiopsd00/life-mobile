@@ -20,9 +20,9 @@ export const copiedProfile = 'life.profile';
 export const attachmentsFolder = () => new Directory(Paths.document, 'assistant-attachments');
 export const hashOf = async (bytes: Uint8Array<ArrayBuffer>) => bytesToHex(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)));
 
-async function readChoices(profile: string) {
+export async function readChoices(profile: string, keys = choices(profile)) {
   const found: Record<string, string> = {};
-  for (const key of choices(profile)) {
+  for (const key of keys) {
     const value = await SecureStore.getItemAsync(key);
     if (value !== null) found[key] = value;
   }

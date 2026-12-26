@@ -19,9 +19,11 @@ const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconNa
 // The parts left open stay open the next time, until the app closes.
 const openParts = new Set<string>();
 
-export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close }: {
+export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer }: {
   page: SettingsView; settings: DisplaySettings; calendars: Calendar[]; hasUnassigned: boolean;
   apply: (next: DisplaySettings) => Promise<void>; close: () => void;
+  /** On the computer nothing is created, so there are no defaults to choose, and no fingers to pinch with. */
+  onComputer?: boolean;
 }) {
   const { height } = useWindowDimensions();
   const [draft, setDraft] = useState(settings);
@@ -83,7 +85,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         summary={draft.agenda.view === 'list' ? 'Lista' : 'Grade'}>
         <Txt bold size={13}>Visualização</Txt>
         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: 10 }}>{agendaViews.map(option =>
-          <ViewChoice key={option.view} {...option} selected={draft.agenda.view === option.view}
+          <ViewChoice key={option.view} {...option} hint={onComputer && option.view === 'grid' ? 'As horas de cada dia, lado a lado.' : option.hint} selected={draft.agenda.view === option.view}
             choose={() => setDraft(current => ({ ...current, agenda: { ...current.agenda, view: option.view } }))} />)}</View>
         <Toggle label="Presenciais de agendas ocultas" hint="Mostra também os compromissos presenciais das agendas desmarcadas." value={filter.selection.inPerson}
           onChange={inPerson => setFilter(current => ({ ...current, selection: { ...current.selection, inPerson } }))} />
@@ -109,11 +111,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         }]} />}
         {groupList(['others'])}
       </Fold>}
-      {page === 'agenda' && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
+      {page === 'agenda' && !onComputer && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
         <EventDefaultsFields defaults={defaults} change={changeDefaults} />
         <Txt muted size={12}>Uma agenda pode ter o próprio padrão, em Agendas. O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </Fold>}
-      {inAlarms && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
+      {inAlarms && !onComputer && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
         <AlarmDefaultsFields defaults={defaults} change={changeDefaults} lead />
         <Txt muted size={12}>Valem para despertadores e compromissos criados daqui em diante. Cada um ainda pode ser ajustado.</Txt>
       </Fold>}

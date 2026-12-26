@@ -1,11 +1,17 @@
 import { createServer, type IncomingMessage } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import type { KeptCopy } from '../src/lifeServer/copyFormat.ts';
+import type { MirrorBatch, MirrorRange } from '../src/lifeServer/mirrorFormat.ts';
+import type { ViewQuestion } from '../src/lifeServer/viewFormat.ts';
 import { CopyError, type Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
 import { googlePage } from './googlePage.ts';
+import type { PhoneMirror } from './mirror.ts';
 import { deviceAddresses, isPrivateIPv6 } from './network.ts';
 import { describePhases, testActions } from './phases.ts';
 import type { GoogleReading } from './reading.ts';
+import type { LifeView } from './viewing.ts';
+import type { WebPage } from './webPage.ts';
 import type { WritingTests } from './writingTest.ts';
 
 const MAX_JSON = 4_000_000;
@@ -26,11 +32,13 @@ async function readBytes(request: IncomingMessage, limit: number) {
  * The Life's server. It listens only on this computer; the private network brings the requests in and says which device
  * each one came from. Only the listed devices are answered, and `hosts` keeps a site open in a browser from reaching it by another name.
  */
-export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, addressesOf = deviceAddresses }: {
-  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; addressesOf?: typeof deviceAddresses;
+export function createLifeServer({ copies, released, hosts, devices, google, reading, writing, mirror, view, web, addressesOf = deviceAddresses }: {
+  copies: Copies; released: () => number; hosts: string[]; devices: string[]; google: GoogleAccess; reading: GoogleReading; writing: WritingTests; mirror: PhoneMirror; view: LifeView; web: WebPage; addressesOf?: typeof deviceAddresses;
 }) {
   const origin = `https://${hosts[0]}`;
 
+  /** The phone is sending more than fits in one request. */
+  let many = false;
   const byIPv6 = new Map<string, boolean>();
   /** A browser may come by the IPv6 address of a device that is listed by its IPv4. */
   async function isListed(address: unknown) {
@@ -77,7 +85,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     };
     const [, root, what, id, action] = url.pathname.split('/');
     if (root !== 'api') return { status: 404, body: { error: 'Endereço desconhecido.' } };
-    if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`, released() >= 3 ? writing.state() : undefined) } };
+    if (request.method === 'GET' && what === 'fases') return { body: { phases: describePhases(released(), copies.list(), released() >= 2 ? reading.state() : undefined, `${origin}/google`, released() >= 3 ? writing.state() : undefined, released() >= 4 ? { address: origin, mirror: await mirror.state() } : undefined) } };
     // A page of another site cannot send this header without this server's permission.
     if (request.headers['x-life'] !== '1') return { status: 403, body: { error: 'Pedido recusado.' } };
     if (request.method === 'POST' && what === 'fases' && id === '2') {
@@ -97,6 +105,31 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
       else throw new CopyError('Pedido inválido.');
       return { body: { ok: true } };
     }
+    if (request.method === 'POST' && what === 'espelho') {
+      if (released() < 4) throw new CopyError('Esta fase ainda não foi liberada.');
+      if (!id) {
+        const batch = await readJson() as MirrorBatch;
+        const { taken, ...found } = await mirror.receive(batch);
+        if (taken && batch.changes.length) { if (batch.last) { reading.phoneChanged(batch.changes, many); many = false; } else many = true; }
+        return { body: found };
+      }
+      if (id === 'conferir') return { body: await mirror.compare(await readJson() as MirrorRange) };
+      if (id === 'conferido') {
+        const { line, rows } = await readJson() as { line: string; rows: number };
+        mirror.compared(line, rows);
+        return { body: { ok: true } };
+      }
+    }
+    if (request.method === 'POST' && what === 'fases' && id === '4') {
+      if (released() < 4) throw new CopyError('Esta fase ainda não foi liberada.');
+      mirror.askToCompare();
+      return { body: { ok: true } };
+    }
+    if (what === 'vida' && !id) {
+      const found = request.method === 'GET' ? await view.state() : request.method === 'POST' ? await view.ask(await readJson() as ViewQuestion) : undefined;
+      if (!found) throw new CopyError('Ainda não há o que mostrar. No celular, abra “Life no servidor” e faça a cópia.');
+      return { body: found };
+    }
     if (request.method === 'GET' && what === 'copias') {
       return { body: { copies: copies.list().map(({ name, at, version, counts, beforeRestore }): KeptCopy => ({ name, at, version, counts, beforeRestore })) } };
     }
@@ -114,21 +147,30 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     if (request.method === 'POST' && what === 'copia' && id && action === 'fim') {
       const saved = copies.finish(id);
       void copies.deliverPending();
+      // The page on the computer shows what came in it as soon as Google is read over it.
+      if (released() >= 2) void reading.run();
       return { body: { name: saved.name } };
     }
     return { status: 404, body: { error: 'Endereço desconhecido.' } };
   }
 
   return createServer(async (request, response) => {
-    const send = (status: number, body: unknown) => response.writeHead(status, {
+    const packed = String(request.headers['accept-encoding']).includes('gzip');
+    const give = (status: number, headers: Record<string, string>, bytes: Uint8Array | string, pack = false) => pack && packed
+      ? response.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }).end(gzipSync(bytes))
+      : response.writeHead(status, headers).end(bytes);
+    /** With `pack`, smaller on the way: the commitments of a few weeks are some megabytes. */
+    const send = (status: number, body: unknown, pack?: boolean) => give(status, {
       'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-    }).end(JSON.stringify(body));
+    }, JSON.stringify(body), pack);
     if (!hosts.includes(request.headers.host ?? '') || !await isListed(request.headers['x-forwarded-for'])) {
       send(403, { error: 'Este aparelho não tem acesso ao Life.' });
       return;
     }
     const url = URL.parse(request.url ?? '/', 'http://life');
     if (!url) { send(404, { error: 'Endereço desconhecido.' }); return; }
+    const file = request.method === 'GET' && web(url.pathname);
+    if (file) { give(200, file.headers, file.bytes, true); return; }
     if (url.pathname.startsWith('/google')) {
       page(request, url).then(({ status = 200, html, location }) => location
         ? response.writeHead(303, { Location: location, 'Cache-Control': 'no-store' }).end()
@@ -141,7 +183,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
     answer(request, url).then(result => 'bytes' in result
       ? response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }).end(result.bytes)
-      : send(result.status ?? 200, result.body), error => {
+      : send(result.status ?? 200, result.body, url.pathname === '/api/vida'), error => {
       if (error instanceof CopyError) { send(400, { error: error.message }); return; }
       console.error(error);
       send(500, { error: 'O servidor do Life falhou. Nada foi mudado no celular.' });

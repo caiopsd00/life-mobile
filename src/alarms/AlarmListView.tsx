@@ -44,7 +44,7 @@ function BulkAction({ icon, label, disabled, danger, onPress }: { icon: IconName
   </Pressable>;
 }
 
-export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, actions, queueRevision, report, onSelection }: {
+export function AlarmList({ entries, allEntries, calendars, tab, changeTab, openGroup, changeGroup, created, moved, open, actions, queueRevision, report, onSelection, readOnly }: {
   entries: Entry[];
   /** Every alarm, also outside the screen filters: names the dismissed ones, gives the next alarm and fills "Só próximos". */
   allEntries: Entry[];
@@ -59,6 +59,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   report: (error: string) => void;
   /** Gives the way to clear the selection while alarms are selected, and nothing otherwise. */
   onSelection: (clear?: () => void) => void;
+  /** The alarms can only be seen. */
+  readOnly?: boolean;
 }) {
   const t = useTheme(); const [sending, setSending] = useState<string>();
   const operation = useRef(false);
@@ -250,7 +252,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         const { entry, alarm } = item;
         const color = entry?.color || (entry?.calendarId ? byId.get(entry.calendarId)?.color : undefined) || t.accent;
         return <Pressable accessibilityRole={entry ? 'button' : undefined} disabled={!entry || !alarm}
-          accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry ? ' Toque para editar.' : ''}`}
+          accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry && !readOnly ? ' Toque para editar.' : ''}`}
           onPress={() => entry && alarm && open(entry, alarm.id)} android_ripple={{ color: `${color}55` }}
           style={[s.row, { marginBottom: rowSpace, gap: 12, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
           <Icon name="alarm-outline" size={20} color={color} />
@@ -299,10 +301,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     </View>}
     ListEmptyComponent={tab === 'all' && nextOnly && cards.length > 0
       ? <Card><Txt bold>Nenhum despertador vai tocar</Txt><Txt muted>Ligue um despertador ou desligue Só próximos para ver todos.</Txt></Card>
-      : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>Toque em Novo despertador ou escolha outras agendas nas configurações.</Txt></Card>}
+      : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>{readOnly ? 'Escolha outras agendas nas configurações.' : 'Toque em Novo despertador ou escolha outras agendas nas configurações.'}</Txt></Card>}
     renderItem={({ item: card }) => <View style={{ paddingBottom: rowSpace }}>
       <AlarmCard card={card} calendar={card.entry.calendarId === null ? undefined : byId.get(card.entry.calendarId)} on={isOn(card)}
-        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.key)} now={now} act={act} />
+        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.key)} now={now} act={act} readOnly={readOnly} />
     </View>} />}
     {selecting && tab !== 'dismissed' && <View style={{ flexDirection: 'row', paddingHorizontal: 6, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       {!!alarms && <BulkAction icon="time-outline" label="Deslocar" disabled={!soon.length || !!sending} onPress={() => setBulk('move')} />}

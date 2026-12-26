@@ -183,6 +183,32 @@ const migrations: Migration[] = [
     // its save began, to tell whether it went through.
     await db.execAsync('CREATE TABLE IF NOT EXISTS editor_drafts (profile TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, saving INTEGER);');
   },
+  // 24
+  async db => {
+    // The last change to each row the server also keeps (`mirrorFormat.ts`), numbered in order, beginning with the ones that are
+    // here now. And what tells this database from any other.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS mirror_line (id TEXT NOT NULL);
+      INSERT INTO mirror_line SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM mirror_line);
+      CREATE TABLE IF NOT EXISTS mirror_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, key TEXT NOT NULL, UNIQUE (tbl, key));`);
+    const keys = {
+      calendars: ['id'], entries: ['id'], google_accounts: ['email'], google_sources: ['id'], google_events: ['source_id', 'event_id'],
+      google_creations: ['source_id', 'remote_id'], google_outbox: ['entry_id'], display_settings: ['id'],
+      assistant_messages: ['id'], assistant_memory: ['profile', 'account'], assistant_costs: ['profile', 'account', 'message_id'],
+      decoration_removals: ['code'], review_progress: ['screen'],
+    };
+    // Written again as they were, the ones there are thousands of do not have to go again.
+    const same: Record<string, string> = { entries: 'WHEN (OLD.calendar_id, OLD.body) IS NOT (NEW.calendar_id, NEW.body)', google_events: 'WHEN OLD.body IS NOT NEW.body' };
+    for (const [table, columns] of Object.entries(keys)) {
+      const key = (row: string) => `json_array(${columns.map(column => `${row}${column}`).join(', ')})`;
+      const note = (row: string) => `DELETE FROM mirror_changes WHERE tbl = '${table}' AND key = ${key(row)};
+        INSERT INTO mirror_changes (tbl, key) VALUES ('${table}', ${key(row)});`;
+      await db.execAsync(`INSERT OR IGNORE INTO mirror_changes (tbl, key) SELECT '${table}', ${key('')} FROM ${table};
+        CREATE TRIGGER IF NOT EXISTS mirror_${table}_insert AFTER INSERT ON ${table} BEGIN ${note('NEW.')} END;
+        CREATE TRIGGER IF NOT EXISTS mirror_${table}_delete AFTER DELETE ON ${table} BEGIN ${note('OLD.')} END;
+        CREATE TRIGGER IF NOT EXISTS mirror_${table}_update AFTER UPDATE ON ${table} ${same[table] ?? ''} BEGIN ${note('NEW.')} END;
+        CREATE TRIGGER IF NOT EXISTS mirror_${table}_moved AFTER UPDATE OF ${columns.join(', ')} ON ${table} WHEN ${key('OLD.')} <> ${key('NEW.')} BEGIN ${note('OLD.')} END;`);
+    }
+  },
 ];
 
 export const databaseVersion = migrations.length;
