@@ -20,5 +20,7 @@ export type AlarmOrders = {
   expect: AlarmSpot[];
 };
 export type AlarmOrderName = keyof AlarmOrders;
+/** How late Android itself still rings an alarm it did not have in time. */
+export const latestRing = 30 * 60_000;
 /** `done`: how it went, once the phone tells. */
 export type AlarmOrder = { [Name in AlarmOrderName]: { id: number; at: number; name: Name; args: AlarmOrders[Name]; done?: boolean } }[AlarmOrderName];

@@ -1,4 +1,4 @@
-import type { AlarmOrder, AlarmOrderName, AlarmOrders } from '../protocol/alarmOrders';
+import { type AlarmOrder, type AlarmOrderName, type AlarmOrders, latestRing } from '../protocol/alarmOrders';
 import type { MirrorPhone } from '../protocol/mirrorFormat';
 import type { AlertJob } from '../model';
 import type { Snooze } from './alarmList';
@@ -26,12 +26,17 @@ export function afterOrders(told: Told, orders: AlarmOrder[], keeps: (ring: Snoo
       break;
     }
     case 'undoDismissal': {
-      const [source, at] = order.args;
+      const [source, at, own] = order.args;
       const record = dismissals.find(isAt(source, at));
       dismissals = dismissals.filter(item => item !== record);
-      const ring = off.get(`${source}@${at}`) ?? (record && record.how === 'snooze' ? { source, at, original: record.original }
-        : record && record.original !== at ? { source, at, original: record.original, postponedFrom: record.original } : undefined);
+      // By then Android no longer rings it.
+      if (at < Date.now() - latestRing) break;
+      const from = record?.original ?? own;
+      const ring = off.get(`${source}@${at}`) ?? (record?.how === 'snooze' ? { source, at, original: record.original }
+        : from !== undefined && from !== at ? { source, at, original: from, postponedFrom: from } : undefined);
       if (ring) held = [...held, ring];
+      const away = ring?.postponedFrom;
+      if (away && away > Date.now() && !dispensed.some(isAt(source, away))) dispensed = [...dispensed, { source, at: away }];
       break;
     }
     case 'moveAlarm': {
@@ -83,12 +88,19 @@ export function farAlarms({ told, waiting, order, keeps }: {
   const now = () => afterOrders(told() ?? nothing, waiting(), keeps);
   const ask = async <Name extends AlarmOrderName>(possible: boolean, name: Name, args: AlarmOrders[Name]) => { if (possible) await order(name, args); return possible; };
   const ahead = (...times: number[]) => times.every(at => at > Date.now());
+  /** The own times of the moved rings turned off here: the phone can hear of it all at once, and then it never had them so. */
+  const moved = new Map<string, number>();
   return {
     snoozes: () => now().snoozes, heldRings: () => now().heldRings, dispensed: () => now().dispensed, dismissals: () => now().dismissals, reactivated: () => now().reactivated,
-    dismissAlarm: (source, at) => ask(ahead(at), 'dismissAlarm', [source, at]),
+    dismissAlarm: (source, at) => {
+      const from = now().heldRings.find(isAt(source, at))?.postponedFrom;
+      if (from) moved.set(`${source}@${at}`, from);
+      return ask(ahead(at), 'dismissAlarm', [source, at]);
+    },
     undoDismissal: (source, at) => {
-      const own = now().dismissals.find(isAt(source, at));
-      return ask(true, 'undoDismissal', own && own.how === 'upcoming' && own.original !== at && ahead(own.original) ? [source, at, own.original] : [source, at]);
+      const record = now().dismissals.find(isAt(source, at));
+      const own = record ? record.how === 'upcoming' && record.original !== at ? record.original : undefined : moved.get(`${source}@${at}`);
+      return ask(true, 'undoDismissal', own && ahead(own) ? [source, at, own] : [source, at]);
     },
     moveAlarm: (source, at, to) => ask(ahead(at, to) && at !== to, 'moveAlarm', [source, at, to]),
     ringAgain: (job, at) => ask(ahead(at) && !now().heldRings.some(ring => ring.source === (JSON.parse(job) as AlertJob).source), 'ringAgain', [job, at]),

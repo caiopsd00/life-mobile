@@ -32,7 +32,7 @@ async function apart(entries = agenda()) {
 
 it('o que é feito nos despertadores pelo computador deixa o celular como se fosse feito nele, também ao desfazer', async () => {
   vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
-  for (const seed of process.env.SEMENTES?.split(',').map(Number) ?? [1, 2, 3, 4, 5, 6]) {
+  for (const seed of process.env.SEMENTES?.split(',').map(Number) ?? [1, 2, 3, 115, 118, 132]) {
     vi.setSystemTime(at('06:00'));
     const { next, among, under } = chance(seed);
     const own = await openSide();

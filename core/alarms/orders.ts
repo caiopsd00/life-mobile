@@ -1,17 +1,15 @@
 import { alarmOfSource, entryAlerts } from '../model';
-import type { AlarmOrder } from '../protocol/alarmOrders';
+import { type AlarmOrder, latestRing } from '../protocol/alarmOrders';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { answerAlarmOrders, forgetHanded, loadAlarmOrders, loadEntryContext, loadOverview, readHanded } from '../storage';
 import type { AlarmSpot, AlarmStatus, PhoneAlarms } from './phoneAlarms';
 import { ringAmong } from './plan';
 import { restoreSaved, ringOnceMore } from './rings';
 
-/** How late Android itself still rings an alarm it did not have in time. */
-const latest = 30 * 60_000;
 /** For what rings right away to get to Android still ahead. */
 const rightAway = 3000;
 /** When to ring what the computer set for this time: right away if it passed on the way, and not at all too long after it. */
-const ringFor = (at: number) => Date.now() - at > latest ? undefined : Math.max(at, Date.now() + rightAway);
+const ringFor = (at: number) => Date.now() - at > latestRing ? undefined : Math.max(at, Date.now() + rightAway);
 
 /** The ring the agenda, as it is now, gives this alarm at this time. */
 async function ringInAgenda({ source, at }: AlarmSpot) {
