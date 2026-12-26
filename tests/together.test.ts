@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Entry } from '../core/model';
 import { type SharedTable, sharedTables } from '../core/protocol/mirrorFormat';
@@ -362,4 +363,23 @@ it('um celular novo começa do Life que está no servidor, com as conversas, e o
   await app.follow.sendToServer();
   expect(who()).toEqual([`celular PATCH ${me}`]);
   expectSame();
+}, 60_000);
+
+it('ficar com o que está no celular põe esse Life no servidor, que antes guarda uma cópia do que tinha', async () => {
+  await (await connected()).exchange.passParts([family]);
+  await run('saveCalendar', [{ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent' }]);
+  const before = rowsOf(join(central(), 'life.db'));
+
+  takePhone('celular-novo', 'outro');
+  const app = await open();
+  await app.add('Só do novo');
+  await app.follow.sendToServer();
+  await app.exchange.stayWithPhone();
+  await until(async () => { await app.follow.sendToServer(); return JSON.stringify(rowsOf(join(central(), 'life.db'))) === JSON.stringify(rowsOf(join(phone.folder, 'life.db'))); });
+  expect(app.exchange.lifeApart()).toBeUndefined();
+  expect(await app.titles()).toEqual(['Só do novo']);
+  const kept = readdirSync(join(central(), 'copias')).filter(name => name.endsWith('-antes-de-receber-tudo.db.gz'));
+  expect(kept).toHaveLength(1);
+  writeFileSync(join(folder, 'antes.db'), gunzipSync(readFileSync(join(central(), 'copias', kept[0]))));
+  expect(rowsOf(join(folder, 'antes.db'))).toEqual(before);
 }, 60_000);

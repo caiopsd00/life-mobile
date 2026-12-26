@@ -19,14 +19,20 @@ const rowsAtOnce = 400;
 type Other = { cursor: number; asked: number };
 const heard = (db: Database, line: string) => db.getFirstAsync<Other>('SELECT cursor, asked FROM other_side WHERE line = ? AND heard', line);
 
-/** Another database of the phone than the last one to speak starts over: what is kept there comes again, and what is kept here stays. */
-const meet = (line: string) => writeReceived(async db => {
-  await dropRows(db, 'phone');
-  await db.runAsync('DELETE FROM display_settings');
-  await db.runAsync('DELETE FROM refused');
-  await db.runAsync('UPDATE other_side SET heard = 0');
-  await db.runAsync('INSERT INTO other_side (line, cursor, asked, heard) VALUES (?, 0, 0, 1) ON CONFLICT(line) DO UPDATE SET cursor = 0, heard = 1', line);
-});
+/**
+ * Another database of the phone than the last one to speak starts over: what is kept there comes again, and what is kept here stays.
+ * `keep`: a copy of what is here, before any of it goes.
+ */
+async function meet(line: string, keep: () => Promise<unknown>) {
+  if (await readBetweenWrites(db => db.getFirstAsync('SELECT 1 FROM other_side'))) await keep();
+  await writeReceived(async db => {
+    await dropRows(db, 'phone');
+    await db.runAsync('DELETE FROM display_settings');
+    await db.runAsync('DELETE FROM refused');
+    await db.runAsync('UPDATE other_side SET heard = 0');
+    await db.runAsync('INSERT INTO other_side (line, cursor, asked, heard) VALUES (?, 0, 0, 1) ON CONFLICT(line) DO UPDATE SET cursor = 0, heard = 1', line);
+  });
+}
 
 /**
  * Whether one of the two does not have what the server keeps: the phone is a new one, or one of the two databases went back to an
@@ -49,7 +55,7 @@ const answerApart = (request: ExchangeRequest) => readBetweenWrites(async (db): 
   apart: true, accounts: await listAccounts(db),
 } : undefined);
 
-/** Takes the parts the phone says that changed hands, or marks the ones it now knows about. `keep`: a copy of what is here, before any of it goes. */
+/** Takes the parts the phone says that changed hands, or marks the ones it now knows about. `keep`: as in `meet`. */
 async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () => Promise<unknown>) {
   const own = new Map((await readBetweenWrites(listSides)).map(item => [item.part, item]));
   const news = given.filter(({ part, epoch, side: to }) => {
@@ -153,8 +159,10 @@ export function answerExchange(request: ExchangeRequest, keep?: () => Promise<un
     if (request.version > databaseVersion) throw new Refused('O Life do celular é mais novo que o do servidor. Atualize o servidor e tente de novo.');
     const apart = await answerApart(request);
     if (apart) return apart;
-    if (!await readBetweenWrites(db => heard(db, request.line))) await meet(request.line);
-    await takeSides(request.sides, 'phone', keep);
+    let copy: Promise<unknown> | undefined;
+    const before = () => copy ??= Promise.resolve(keep?.());
+    if (!await readBetweenWrites(db => heard(db, request.line))) await meet(request.line, before);
+    await takeSides(request.sides, 'phone', before);
     if ((await readBetweenWrites(db => heard(db, request.line)))!.cursor === request.from) await takeRows(request);
     // The rest only once all the phone keeps is here: a part passed with something still to come would miss it.
     if (request.last && (await readBetweenWrites(db => heard(db, request.line)))!.cursor === request.to) {
