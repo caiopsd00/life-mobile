@@ -9,12 +9,15 @@ import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class AlarmReceiver : BroadcastReceiver() {
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
         /** The panel may take seconds to answer: apart, so it never holds the alarms. */
         private val panel = Executors.newSingleThreadExecutor()
+        /** Nor does the Life's server hold the panel, or the other way around: asleep, the phone only has internet for a few seconds. */
+        private val server = Executors.newSingleThreadExecutor()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -58,7 +61,7 @@ class AlarmReceiver : BroadcastReceiver() {
             AirDomoWatch.CHECK -> {
                 // Armed first, so a check that fails or is cut short never ends the watch.
                 AirDomoWatch.arm(context)
-                onPanel { AirDomoWatch.check(context) }
+                apart(server to { LifeServerWatch.check(context) }, panel to { AirDomoWatch.check(context) })
             }
             NOTICE_CLEANUP -> inBackground { NoticeGroups.sync(context) }
             // Blocked in Android's settings, what is armed stays as it is; allowed again, everything is armed as after a restart.
@@ -72,15 +75,16 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun inBackground(block: () -> Unit) = apart(worker, block)
-    private fun onPanel(block: () -> Unit) = apart(panel, block)
+    private fun inBackground(block: () -> Unit) = apart(worker to block)
 
-    private fun apart(thread: Executor, block: () -> Unit) {
+    /** The broadcast ends with the last of these. */
+    private fun apart(vararg work: Pair<Executor, () -> Unit>) {
         val result = goAsync()
-        thread.execute {
+        val left = AtomicInteger(work.size)
+        for ((thread, block) in work) thread.execute {
             try { block() }
             catch (error: RuntimeException) { Log.e(LOG_TAG, "Falha ao processar alertas.", error) }
-            finally { result.finish() }
+            finally { if (left.decrementAndGet() == 0) result.finish() }
         }
     }
 
