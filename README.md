@@ -60,7 +60,7 @@ Teste em um build Android próprio do Life, pois o Expo Go não inclui o módulo
 
 ## Assistente de eventos (OpenRouter)
 
-O Assistente usa o [OpenRouter](https://openrouter.ai) com a sua chave de API. Para gerar a chave, entre em openrouter.ai, adicione créditos em **Settings → Credits** e crie a chave em **Settings → API Keys**, de preferência com um limite de crédito. Abra a aba **Assistente**, cole a chave em **Chave do OpenRouter** e toque em **Salvar chave**. O Life confere a chave com o OpenRouter antes de guardá-la. A chave fica só no aparelho, no armazenamento seguro de cada perfil do Life, e vai apenas para o OpenRouter. Ela nunca vai para o Git, para o APK ou para um servidor do Life. Não há servidor do Life no caminho.
+O Assistente usa o [OpenRouter](https://openrouter.ai) com a sua chave de API. Para gerar a chave, entre em openrouter.ai, adicione créditos em **Settings → Credits** e crie a chave em **Settings → API Keys**, de preferência com um limite de crédito. Abra a aba **Assistente**, cole a chave em **Chave do OpenRouter** e toque em **Salvar chave**. O Life confere a chave com o OpenRouter antes de guardá-la. A chave fica só no aparelho, no armazenamento seguro de cada perfil do Life, e vai apenas para o OpenRouter. Ela nunca vai para o Git, para o APK ou para um servidor do Life: o celular fala direto com o OpenRouter.
 
 No computador, o Assistente fica no menu da página depois que o Life passa a ficar no servidor. A conversa, o modelo, os limites e as fotos são os mesmos do celular. A chave é outra colada: a do computador fica só no servidor (`openrouter.json`, legível apenas pelo dono) e nunca volta para a página; a do celular continua no celular. A resposta é escrita pela aba aberta: fechar a aba a interrompe, e a mensagem oferece **Tentar de novo**. Enter envia, Shift+Enter quebra a linha, e fotos e arquivos também entram colados ou arrastados.
 
@@ -97,6 +97,14 @@ Um compromisso novo usa duração de uma hora se você omitir o término, vai pa
 Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico local e não entram no contexto reenviado ao modelo. Compromissos sincronizados do Google podem ser vistos e editados com a sua aprovação. Para excluí-los, use o editor do Life ou o Google Agenda. A criação pelo chat salva no Life.
 
 No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correção de horário em mensagens separadas, uma conversa longa o bastante para gerar o resumo, o ditado e o envio de uma imagem e um PDF. Troque de modelo e de nível e confira o custo em cada resposta e o total na barra. Feche e reabra o app para conferir o histórico. Troque de perfil para validar o isolamento das conversas.
+
+## Life no computador
+
+O servidor do Life abre as telas do celular no navegador, pela rede privada (Tailscale), com o Air Domo no mesmo menu. Enquanto tudo é do celular, a página só mostra. Depois que o Life passa a ficar no servidor (fase 5, em **Life no servidor**), a página também cria, muda e exclui em **Agenda**, **Cronograma**, **Despertador** e **Assistente**, faz a **Revisão** e muda as **Agendas** e os **Padrões**. Cada agenda do Google tem um dono: a que ainda é do celular aparece no computador só para ver.
+
+O que muda no computador chega ao celular na hora, com o Life aberto nele, ou em alguns minutos, com o Life fechado. Quem toca os despertadores é sempre o celular; sem internet, eles tocam como estavam. Quando os dois mudam a mesma coisa sem saber um do outro, o Life junta o que dá e avisa o que não entrou. Restaurar uma cópia, importar arquivos do Google Agenda, conectar contas e buscar nos Contatos continuam só no celular.
+
+Com o teclado: **N** cria, as setas andam pelo período, **T** volta a Agenda para hoje, **Ctrl+Enter** ou **Ctrl+S** salva, **Esc** fecha e **Ctrl+Z** desfaz a última mudança enquanto o aviso está na tela. Com o mouse, arraste um compromisso para mudar o dia ou o horário; **Esc** no meio do arrasto o deixa onde estava. O que você está escrevendo fica guardado no navegador até salvar ou descartar.
 
 ## Painel do Air Domo
 

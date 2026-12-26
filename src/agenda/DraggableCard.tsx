@@ -58,7 +58,7 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
         if (!going || !onComputer) { setMoved(undefined); return; }
         setLeft(+item.start);
         const back = () => { if (!gesture.current.active) { setLeft(undefined); setMoved(undefined); } };
-        void going.then(done => { if (done) setTimeout(back, longestToShow); else back(); });
+        void going.then(done => { if (done) current.timer = setTimeout(back, longestToShow); else back(); });
       } else if (released && !current.travelled) {
         open(item);
       }
