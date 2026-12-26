@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { makeAction } from '../src/assistant/actions';
-import { chatTools, previewTool } from '../src/assistant/eventTool';
+import { makeAction } from '../core/assistant/actions';
+import { chatTools, previewTool } from '../core/assistant/eventTool';
 
 const context = { id: 'app-generated', calendarId: 'selected-locally', zone: 'America/Sao_Paulo' };
 const args = { title: 'Dentista', startDay: '2027-05-03', endDay: '2027-05-03', startTime: '09:30', endTime: '10:15', allDay: false, location: null, description: 'Levar exames' };

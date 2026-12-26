@@ -1,6 +1,6 @@
-import { profileCredential } from '../googleCalendar/access';
-import { getMyGooglePhoto } from '../googleCalendar/people';
-import { listGoogleAccounts } from '../storage';
+import { profileCredential } from '../../core/googleCalendar/access';
+import { getMyGooglePhoto } from '../../core/googleCalendar/people';
+import { listGoogleAccounts } from '../../core/storage';
 import type { Account } from './auth';
 import { type ProfilePhoto, readProfilePhoto, saveProfilePhoto } from './profilePhoto';
 

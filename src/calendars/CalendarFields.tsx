@@ -1,5 +1,5 @@
 import { Pressable, View } from 'react-native';
-import { type Calendar, colorNames, colors } from '../model';
+import { type Calendar, colorNames, colors } from '../../core/model';
 import { Chip, ChoiceField, s, Txt, useTheme } from '../ui';
 
 export function Colors({ value, change, inheritLabel }: { value: string; change: (color: string) => void; inheritLabel?: string }) {

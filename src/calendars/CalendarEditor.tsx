@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { type Calendar, calendarGroup, calendarNotifies, canCreateIn, type CreationDefaults, type SavedDefaults } from '../model';
-import { calendarDefaults, customizedDefaults } from '../settings/creationDefaults';
+import { type Calendar, calendarGroup, calendarNotifies, canCreateIn, type CreationDefaults, type SavedDefaults } from '../../core/model';
+import { calendarDefaults, customizedDefaults } from '../../core/settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from '../settings/DefaultsFields';
-import { saveError } from '../shared/text';
+import { saveError } from '../../core/shared/text';
 import { Button, ConfirmDialog, Field, Fold, FormActions, Icon, s, Section, SettingsGroup, Toggle, Txt, useTheme } from '../ui';
+import { onComputer } from '../shared/pointer';
 import { Colors } from './CalendarFields';
 import { calendarOrigin } from './CalendarList';
 
@@ -32,7 +33,7 @@ export function CalendarEditor({ original, calendars, general, useCount, existin
     try { await run(); close(); } catch (e) { setError(saveError(e)); } finally { setBusy(false); }
   };
   return <View style={s.screen}><ScrollView style={s.screen} keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>
-    <Section title="Dados da agenda"><Field label="Nome" value={draft.name} onChangeText={name => set(d => ({ ...d, name }))} maxLength={60} />
+    <Section title="Dados da agenda"><Field label="Nome" value={draft.name} onChangeText={name => set(d => ({ ...d, name }))} maxLength={60} autoFocus={onComputer && !draft.name} />
       <Colors value={draft.color} change={color => set(d => ({ ...d, color }))} />
     </Section>
     <View style={[s.row, { gap: 10, paddingHorizontal: 4 }]}>

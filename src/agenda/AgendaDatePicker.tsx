@@ -1,10 +1,11 @@
 import { DateTime, Info } from 'luxon';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { BackHandler, Keyboard, Pressable, ScrollView, View } from 'react-native';
+import { onComputer } from '../shared/pointer';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import { dayKey, today, type Calendar } from '../model';
+import { dayKey, today, type Calendar } from '../../core/model';
 import { CalendarGrid, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
-import type { AgendaSelection } from './agendaSelection';
+import type { AgendaSelection } from '../../core/settings/displaySettings';
 import { agendaMonthCounts } from './agendaView';
 import { agendaRange, entriesForRange } from './agendaQueries';
 
@@ -92,7 +93,7 @@ export function AgendaDatePicker({ day, revision, calendars, selection, query, c
       </View>)}
       <ErrorLabel message={error} />
     </View> : <View onLayout={e => setWidth(e.nativeEvent.layout.width)}>
-      {width > 0 ? <MonthPages key={`${dayKey(month)}:${width}`} width={width} months={compactMonth} change={changeMonth}
+      {width > 0 && !onComputer ? <MonthPages key={`${dayKey(month)}:${width}`} width={width} months={compactMonth} change={changeMonth}
         render={renderMonth} /> : renderMonth(month)}
     </View>}
   </View>;

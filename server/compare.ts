@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { DateTime } from 'luxon';
-import type { GoogleEvent } from '../src/googleCalendar/types.ts';
-import { type Entry, occurrences, onClock, repeats } from '../src/model/index.ts';
+import type { GoogleEvent } from '../core/googleCalendar/types.ts';
+import { type Entry, occurrences, onClock, repeats } from '../core/model/index.ts';
 
 /** `explained`: Google changed it after the copy. `unexplained`: the server and the phone understood it differently, or only one of them has it. */
 export type Difference = { same: number; explained: number; unexplained: number };

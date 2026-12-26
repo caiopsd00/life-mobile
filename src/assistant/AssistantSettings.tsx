@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
-import { errorMessage } from '../shared/text';
+import { errorMessage } from '../../core/shared/text';
 import { Button, Chip, ConfirmDialog, ErrorLabel, Field, Icon, ModalCard, SettingRow, SettingsGroup, Toggle, Txt, s, useTheme } from '../ui';
 import { CostControl } from './AssistantCosts';
-import { readAssistantLookups, saveAssistantLookups } from './readPreference';
+import { readAssistantLookups, saveAssistantLookups } from '../../core/assistant/readPreference';
 import {
   fetchCredits, fetchKeyInfo, readApiKey, readManagementKey, removeManagementKey, saveApiKey, saveManagementKey, type AccountCredits, type KeyInfo,
-} from './keys';
+} from '../../core/assistant/keys';
 import {
   effortLabel, featuredModels, fitEffort, loadCatalog, providerModels, providers, shortModel, type Effort, type ModelOption, type Provider,
-} from './models';
-import { formatCost, formatPrice, formatRate } from './prices';
-import { type AssistantSettings, type ModelChoice } from './settings';
+} from '../../core/assistant/models';
+import { formatCost, formatPrice, formatRate } from '../../core/assistant/prices';
+import { onComputer } from '../shared/pointer';
+import { type AssistantSettings, type ModelChoice } from '../../core/assistant/settings';
 
 /** Where the user pastes the OpenRouter key. It is checked with OpenRouter before it is kept on the phone. */
 export function KeySetup({ profile, saved, intro = true }: { profile: string; saved: () => void; intro?: boolean }) {
@@ -34,7 +35,7 @@ export function KeySetup({ profile, saved, intro = true }: { profile: string; sa
     </View>}
     <Field label="Chave do OpenRouter" value={key} onChangeText={setKey} placeholder="sk-or-v1-…" secureTextEntry autoCapitalize="none"
       autoCorrect={false} autoComplete="off" importantForAutofill="no" editable={!busy} onSubmitEditing={() => void save()} />
-    <Txt muted size={12}>Crie a chave em openrouter.ai, em Settings → API Keys, com um limite de crédito. Ela fica só neste aparelho, no armazenamento seguro, e vai apenas para o OpenRouter.</Txt>
+    <Txt muted size={12}>Crie a chave em openrouter.ai, em Settings → API Keys, com um limite de crédito. {onComputer ? 'Ela fica só no servidor do Life, não volta para esta tela e vai apenas para o OpenRouter. A do celular continua só no celular.' : 'Ela fica só neste aparelho, no armazenamento seguro, e vai apenas para o OpenRouter.'}</Txt>
     <Button title="Salvar chave" icon="key-outline" busy={busy} disabled={!key.trim()} onPress={() => void save()} />
     <ErrorLabel message={error} />
   </View>;
@@ -80,7 +81,7 @@ function ManagementKey({ profile }: { profile: string }) {
       <Txt muted size={12}>Opcional. Mostra o saldo de créditos da conta inteira no Controle de custos. Essa chave não responde ao chat: a chave acima continua sendo a do Assistente.</Txt>
       <Field label="Chave de gerenciamento" value={key} onChangeText={setKey} placeholder="sk-or-v1-…" secureTextEntry autoCapitalize="none"
         autoCorrect={false} autoComplete="off" importantForAutofill="no" editable={!busy} onSubmitEditing={() => void save()} />
-      <Txt muted size={12}>Crie em openrouter.ai, em Settings → Management Keys → Create New Key, de preferência com permissão Read only e uma data de validade. Ela fica só neste aparelho e vai apenas para o OpenRouter.</Txt>
+      <Txt muted size={12}>Crie em openrouter.ai, em Settings → Management Keys → Create New Key, de preferência com permissão Read only e uma data de validade. Ela fica só {onComputer ? 'no servidor do Life' : 'neste aparelho'} e vai apenas para o OpenRouter.</Txt>
       <Button title="Salvar chave de gerenciamento" icon="key-outline" busy={busy} disabled={!key.trim()} onPress={() => void save()} />
       <ErrorLabel message={error} />
     </>}
@@ -107,7 +108,7 @@ export function AssistantSettingsModal({ profile, account, settings, change, clo
     void readApiKey(profile).then(key => key ? fetchKeyInfo(key) : undefined)
       .then(setInfo, failure => setInfoError(errorMessage(failure, 'Não consegui ler o saldo da chave.')));
   };
-  useEffect(() => { void readAssistantLookups().then(setLookups); readInfo(); }, [profile]);
+  useEffect(() => { void readAssistantLookups(profile).then(setLookups); readInfo(); }, [profile]);
 
   const spent = info ? [info.usage !== null ? `Gasto: ${formatCost(info.usage)}` : '', info.remaining !== null ? `Restante: ${formatCost(info.remaining)}`
     : info.limit === null ? 'Sem limite de crédito' : ''].filter(Boolean).join(' · ') : undefined;
@@ -126,9 +127,9 @@ export function AssistantSettingsModal({ profile, account, settings, change, clo
           onChange={zdr => change({ ...settings, zdr })} />
         <Toggle icon="search-outline" label="Permitir que o Assistente consulte minha agenda" value={lookups}
           hint="Ele busca compromissos e despertadores para responder e preparar alterações. Alterar continua exigindo sua aprovação."
-          onChange={value => { setLookups(value); void saveAssistantLookups(value).catch(() => setError('Não consegui salvar a preferência.')); }} />
+          onChange={value => { setLookups(value); void saveAssistantLookups(profile, value).catch(() => setError('Não consegui salvar a preferência.')); }} />
         <SettingsGroup title="Chave do OpenRouter">
-          <SettingRow icon="key-outline" label={info?.label || 'Chave salva neste aparelho'} hint={spent ?? infoError ?? 'Consultando o saldo…'} />
+          <SettingRow icon="key-outline" label={info?.label || (onComputer ? 'Chave salva no servidor do Life' : 'Chave salva neste aparelho')} hint={spent ?? infoError ?? 'Consultando o saldo…'} />
           <SettingRow icon="wallet-outline" label="Controle de custos" hint="O gasto registrado no Life ao lado do que o OpenRouter informa."
             onPress={() => setCosts(true)} />
         </SettingsGroup>
@@ -144,7 +145,7 @@ export function AssistantSettingsModal({ profile, account, settings, change, clo
       close={() => setPicking(undefined)} choose={choice => { change({ ...settings, [picking]: choice }); setPicking(undefined); }} />}
     {costs && <CostControl scope={{ profile, account }} close={() => setCosts(false)} />}
     {removing && <ConfirmDialog title="Remover a chave?" icon="key-outline" danger confirmLabel="Remover"
-      description="A chave sai deste aparelho e o Assistente para até você colar outra. A conversa e o histórico continuam. A chave continua válida no OpenRouter até você revogá-la lá."
+      description={`A chave sai ${onComputer ? 'do servidor do Life e o Assistente para no computador' : 'deste aparelho e o Assistente para'} até você colar outra. A conversa e o histórico continuam. A chave continua válida no OpenRouter até você revogá-la lá.`}
       close={() => setRemoving(false)} confirm={() => void removeKey().catch(failure => setError(errorMessage(failure, 'Não consegui remover a chave.')))} />}
   </>;
 }

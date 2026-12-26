@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
-import { dayKey, type Calendar, type Entry } from '../model';
-import { loadEntriesBetween, readAgendaGridBlock, saveAgendaGridBlock } from '../storage';
-import type { AgendaSelection } from './agendaSelection';
+import { dayKey, type Calendar, type Entry } from '../../core/model';
+import { loadEntriesBetween, readAgendaGridBlock, saveAgendaGridBlock } from '../../core/storage';
+import type { AgendaSelection } from '../../core/settings/displaySettings';
 import { createAgendaDayCache, projectAgenda } from './agendaView';
 
 export function entriesForRange(from: DateTime, to: DateTime, revision: number, timeline = false) {

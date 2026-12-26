@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { readDomoCalendar } from '../airDomo/addressStore';
-import { domoCalendar } from '../airDomo/reservations';
-import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../model';
+import { domoCalendar } from '../../core/airDomo/reservations';
+import { eventStatuses, type Calendar, type EventStatus, type SavedDefaults } from '../../core/model';
 import { Button, ErrorLabel, Fold, Icon, ModalCard, type IconName, Toggle, Txt, s, useTheme } from '../ui';
 import {
   filterGroups, type AgendaView, type DisplaySettings, type FilteredScreen, type FilterGroup as FilterGroupId, type ScreenFilter,
-} from './displaySettings';
-import { creationDefaults } from './creationDefaults';
+} from '../../core/settings/displaySettings';
+import { creationDefaults } from '../../core/settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';
 
 export type SettingsView = FilteredScreen;
@@ -19,13 +19,17 @@ const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconNa
 // The parts left open stay open the next time, until the app closes.
 const openParts = new Set<string>();
 
-export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer }: {
+export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer, onlyView }: {
   page: SettingsView; settings: DisplaySettings; calendars: Calendar[]; hasUnassigned: boolean;
-  apply: (next: DisplaySettings) => Promise<void>; close: () => void;
-  /** On the computer nothing is created, so there are no defaults to choose, and no fingers to pinch with. */
+  /** `shown`: how they were when this opened. */
+  apply: (next: DisplaySettings, shown: DisplaySettings) => Promise<void>; close: () => void;
+  /** On the computer there are no fingers to pinch with. */
   onComputer?: boolean;
+  /** Nothing is created from here, so there are no defaults to choose. */
+  onlyView?: boolean;
 }) {
   const { height } = useWindowDimensions();
+  const [shown] = useState(settings);
   const [draft, setDraft] = useState(settings);
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -55,8 +59,8 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
       apply: (current, show) => ({ ...current, selection: { ...current.selection, unassigned: show } }) });
     return options.length ? [{ id, options }] : [];
   });
-  const shown = groups.flatMap(group => group.options);
-  const shownLabel = `${shown.filter(option => option.checked).length} de ${shown.length} ${shown.length === 1 ? 'agenda' : 'agendas'}`;
+  const options = groups.flatMap(group => group.options);
+  const shownLabel = `${options.filter(option => option.checked).length} de ${options.length} ${options.length === 1 ? 'agenda' : 'agendas'}`;
   const groupList = (ids: FilterGroupId[]) => groups.filter(({ id }) => ids.includes(id))
     .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} change={setFilter} {...part(id)} />);
   const defaults = creationDefaults(draft.defaults);
@@ -71,7 +75,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
     setBusy(true);
     setError(undefined);
     try {
-      await apply(draft);
+      await apply(draft, shown);
       close();
     } catch {
       setError('Não foi possível salvar as configurações.');
@@ -99,7 +103,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
               current.timeline.statuses.filter(item => item !== status) },
           }))} />)}
       </Fold>}
-      {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', shown.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
+      {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', options.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
         <AgendaOption label="Despertadores avulsos" checked={filter.standalone}
           toggle={() => setFilter(current => ({ ...current, standalone: !current.standalone }))} />
         {groupList(['mine', 'airbnb'])}
@@ -111,11 +115,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
         }]} />}
         {groupList(['others'])}
       </Fold>}
-      {page === 'agenda' && !onComputer && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
+      {page === 'agenda' && !onlyView && <Fold title="Padrões" summary="Para novos compromissos" {...part('defaults')}>
         <EventDefaultsFields defaults={defaults} change={changeDefaults} />
         <Txt muted size={12}>Uma agenda pode ter o próprio padrão, em Agendas. O som, a soneca e o volume gradual do despertador seguem os padrões da tela Despertador.</Txt>
       </Fold>}
-      {inAlarms && !onComputer && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
+      {inAlarms && !onlyView && <Fold title="Padrões" summary="Para novos despertadores" {...part('defaults')}>
         <AlarmDefaultsFields defaults={defaults} change={changeDefaults} lead />
         <Txt muted size={12}>Valem para despertadores e compromissos criados daqui em diante. Cada um ainda pode ser ajustado.</Txt>
       </Fold>}

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { onceUnwatched, screenWatched, uiSlice } from '../src/shared/uiSlice';
+import { onceUnwatched, screenWatched, uiSlice } from '../core/shared/uiSlice';
 
 afterEach(() => { screenWatched(true); vi.useRealTimers(); vi.unstubAllGlobals(); });
 

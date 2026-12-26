@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { freshEntry } from '../src/model';
-import { googleCreateBody } from '../src/googleCalendar/create';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { syncGoogleCalendars } from '../src/googleCalendar/sync';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { freshEntry } from '../core/model';
+import { googleCreateBody } from '../core/googleCalendar/create';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { syncGoogleCalendars } from '../core/googleCalendar/sync';
+import { runWith } from './support/device';
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(), listGoogleAccounts: vi.fn(), listGoogleSources: vi.fn(),
@@ -15,8 +16,8 @@ const mocks = vi.hoisted(() => ({
   listGoogleMoves: vi.fn(), noteGoogleSourceMissing: vi.fn(),
 }));
 
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
-vi.mock('../src/storage', () => ({
+runWith({ google: { authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }, workspace: { domain: 'corp.example.com', label: 'Empresa de teste' } });
+vi.mock('../core/storage', () => ({
   listGoogleAccounts: mocks.listGoogleAccounts, listGoogleSources: mocks.listGoogleSources,
   readGoogleEvents: mocks.readGoogleEvents, readGoogleEventFamilies: mocks.readGoogleEvents, saveGoogleSource: mocks.saveGoogleSource,
   retireGoogleSource: mocks.retireGoogleSource, advanceGoogleSource: mocks.advanceGoogleSource, noteGoogleSync: mocks.noteGoogleSync,
@@ -25,10 +26,10 @@ vi.mock('../src/storage', () => ({
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
   releaseLostOccurrences: async () => undefined, listDecorationRemovals: async () => [], listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
   refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
-  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
+  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing, agendasKeptHere: async () => () => true,
 }));
-vi.mock('../src/googleCalendar/api', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
+vi.mock('../core/googleCalendar/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../core/googleCalendar/api')>(),
   listGoogleCalendars: mocks.listGoogleCalendars, listGoogleChanges: mocks.listGoogleChanges,
   createGoogleEvent: mocks.createGoogleEvent, patchGoogleEvent: mocks.patchGoogleEvent,
 }));
@@ -37,10 +38,7 @@ const first = 'first@example.com';
 const second = 'second@example.com';
 const source = { id: 'shared@example.com', email: first, rank: 1, token: 'first-cursor' };
 
-afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_DOMAIN', 'corp.example.com');
-  vi.stubEnv('EXPO_PUBLIC_LIFE_WORKSPACE_LABEL', 'Empresa de teste');
   vi.resetAllMocks();
   mocks.authorize.mockImplementation(async (email: string) => ({ email, accessToken: `fixture:${email}` }));
   mocks.listGoogleSources.mockResolvedValue([source]);
@@ -124,7 +122,7 @@ it('mantém o bloqueio pendente se a única credencial for de alguém com acesso
 });
 
 it('envia ao Google as notificações e a cor mudadas no Life e só bloqueia o que o Google recusou', async () => {
-  const { GoogleCalendarHttpError } = await import('../src/googleCalendar/http');
+  const { GoogleCalendarHttpError } = await import('../core/googleCalendar/http');
   const changed = { entryId: 'changed', eventId: 'event-a', body: { reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] }, colorId: '11' }, notify: true };
   const refused = { entryId: 'refused', eventId: 'event-b', body: { colorId: null } };
   const later = { entryId: 'later', eventId: 'event-c', body: { colorId: '2' } };

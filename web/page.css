@@ -3,3 +3,13 @@ html, body, #root { height: 100%; margin: 0; }
 body { overflow: hidden; font-family: system-ui, sans-serif; background: #f3f5f2; }
 #root { display: flex; }
 @media (prefers-color-scheme: dark) { body { background: #151719; } }
+[role="button"]:hover, [role="link"]:hover, [role="radio"]:hover, [role="tab"]:hover { filter: brightness(.96); }
+:focus-visible { outline: 2px solid #6f8f00; outline-offset: 2px; }
+@media (prefers-color-scheme: dark) {
+  [role="button"]:hover, [role="link"]:hover, [role="radio"]:hover, [role="tab"]:hover { filter: brightness(1.12); }
+  :focus-visible { outline-color: #cbe614; }
+}
+/* A field of many lines grows with what is written in it, up to the height the screen gives it. */
+textarea { field-sizing: content; }
+/* Its round border is what shows that the keyboard is there. */
+textarea[aria-label="Mensagem para o Assistente"]:focus-visible { outline: none; }

@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
 import { matchesAgendaSelection } from '../src/agenda/agendaSelection';
-import { parseCalendarFile } from '../src/model/calendarImport';
+import { parseCalendarFile } from '../core/model/calendarImport';
 import { agendaEntryFilter, projectAgenda } from '../src/agenda/agendaView';
-import { freshEntry, newEventAlarm, nextOccurrence, occurrences, type Calendar, type Entry } from '../src/model';
+import { freshEntry, newEventAlarm, nextOccurrence, occurrences, type Calendar, type Entry } from '../core/model';
 import {
   agendaReviewFilter, alarmReviewQueue, resumeReviewQueue, reviewable, reviewFromPages, reviewKey, timelineReviewFilter, updateReviewQueue, withSeries,
 } from '../src/review/review';

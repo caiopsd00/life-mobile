@@ -6,7 +6,7 @@ const zones = ['America/Sao_Paulo', 'America/New_York', 'Europe/London', 'Austra
   'Pacific/Chatham', 'America/St_Johns', 'Asia/Kathmandu', 'Africa/Casablanca', 'Antarctica/Troll'];
 
 it('mantém exatamente os deslocamentos do Luxon, inclusive nas transições', { timeout: 60_000 }, async () => {
-  await import('../src/shared/zoneOffsets');
+  await import('../core/shared/zoneOffsets');
   expect(IANAZone.prototype.offset).not.toBe(exact);
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -31,7 +31,7 @@ it('mantém exatamente os deslocamentos do Luxon, inclusive nas transições', {
 });
 
 it('preserva datas locais na virada do horário de verão', async () => {
-  await import('../src/shared/zoneOffsets');
+  await import('../core/shared/zoneOffsets');
   const gap = DateTime.fromISO('2027-03-14T02:30', { zone: 'America/New_York' });
   expect(gap.toISO()).toBe('2027-03-14T03:30:00.000-04:00');
   const fold = DateTime.fromISO('2027-11-07T01:30', { zone: 'America/New_York' });

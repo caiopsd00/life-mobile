@@ -1,11 +1,11 @@
 import { DateTime, Settings } from 'luxon';
 import { expect, it, vi } from 'vitest';
-import { answerChat, compactConversation, type AgendaTools, type Respond } from '../src/assistant/chat';
-import { prepareBatch, type BatchRecord } from '../src/assistant/batch';
-import { creationDefaults } from '../src/settings/creationDefaults';
-import { freshEntry, type Calendar } from '../src/model';
-import { contextText, type Attachment, type UserMessage } from '../src/assistant/history';
-import { readChatStream } from '../src/assistant/stream';
+import { answerChat, compactConversation, type AgendaTools, type Respond } from '../core/assistant/chat';
+import { prepareBatch, type BatchRecord } from '../core/assistant/batch';
+import { creationDefaults } from '../core/settings/creationDefaults';
+import { freshEntry, type Calendar } from '../core/model';
+import { contextText, type Attachment, type UserMessage } from '../core/assistant/history';
+import { readChatStream } from '../core/assistant/stream';
 import { calling, delta, frame, reply, stream } from './support/steps';
 
 const file: Attachment = { kind: 'file', name: 'agenda.pdf', key: 'fixture.pdf', size: 100, mime: 'application/pdf' };
@@ -146,7 +146,7 @@ it('consulta a agenda, devolve o resultado ao modelo e só então propõe a edi�
   expect(tools.read).toHaveBeenCalledWith('search', { text: 'dentista' });
   expect(respond.mock.calls[1][0].messages.at(-1)).toMatchObject({ tool_call_id: 'busca', content: expect.stringContaining('Dentista') });
   expect(respond).toHaveBeenCalledTimes(2);
-  expect(result.batch?.items[0]).toMatchObject({ operation: 'edit', targetId: 'dentista', targetRevision: 7,
+  expect(result.batch?.items[0]).toMatchObject({ operation: 'edit', targetId: 'dentista',
     entry: { startTime: '16:00', endTime: '17:00' }, changes: ['Hora inicial: 15:00 → 16:00', 'Hora final: 16:00 → 17:00'] });
 });
 

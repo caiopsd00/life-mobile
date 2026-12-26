@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { getMyGooglePhoto, queryGooglePeople, warmGoogleContacts } from '../src/googleCalendar/people';
-import { guestEmails, matchGuestSuggestions, rememberGuests } from '../src/model/guests';
+import { getMyGooglePhoto, queryGooglePeople, warmGoogleContacts } from '../core/googleCalendar/people';
+import { guestEmails, matchGuestSuggestions, rememberGuests } from '../core/model/guests';
 
 afterEach(() => vi.unstubAllGlobals());
 

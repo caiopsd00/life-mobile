@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { Pressable, View } from 'react-native';
 import { AlarmControls } from '../alarms/AlarmSettings';
-import { ringIfOn } from '../alarms/alarmEdits';
-import { alarmDuration, alarmPauseSummary, offLabel } from '../alarms/alarmLabels';
-import { alarmPauseFor, alarmTitle, type Entry, type EventAlarm, nextAlarmTime } from '../model';
+import { ringIfOn } from '../../core/alarms/alarmEdits';
+import { alarmDuration, alarmPauseSummary, offLabel } from '../../core/alarms/alarmLabels';
+import { alarmPauseFor, alarmTitle, type Entry, type EventAlarm, nextAlarmTime } from '../../core/model';
 import { Button, Card, Icon, s, Txt, useTheme } from '../ui';
 
 /** The alarms of a commitment, one open at a time. */

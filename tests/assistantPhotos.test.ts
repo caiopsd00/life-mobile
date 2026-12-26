@@ -63,10 +63,11 @@ vi.mock('expo-image-manipulator', () => {
   return { ImageManipulator: { manipulate }, SaveFormat: { JPEG: 'jpeg' } };
 });
 
-import { photoScale, pickPhotos, removeLostAttachments } from '../src/assistant/attachments';
-import { answerChat, messagesWithPhotos, type Respond } from '../src/assistant/chat';
+import { photoScale } from '../core/assistant/attachmentFormat';
+import { pickPhotos, removeLostAttachments } from '../src/assistant/attachments';
+import { answerChat, messagesWithPhotos, type Respond } from '../core/assistant/chat';
 import { reply } from './support/steps';
-import { contextText, type Attachment, type Message, type UserMessage } from '../src/assistant/history';
+import { contextText, type Attachment, type Message, type UserMessage } from '../core/assistant/history';
 
 const photo = (key: string): Attachment => ({ kind: 'image', key, name: `${key}.jpg`, mime: 'image/jpeg', size: 1000 });
 const asked = (count: number, prefix: string, text = 'Crie todos'): UserMessage =>

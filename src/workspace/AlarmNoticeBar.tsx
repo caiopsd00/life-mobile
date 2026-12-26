@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import type { AlarmNotice } from '../alarms/alarmActions';
+import type { AlarmNotice } from '../../core/alarms/alarmActions';
 import { s, Txt, useTheme } from '../ui';
 
 /** The last notice of the alarm list, which leaves by itself; one that can be undone stays longer. */

@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
-import { standaloneWeekdays, type Entry, type EventAlarm } from '../model';
+import { standaloneWeekdays, type Entry, type EventAlarm } from '../../core/model';
 import { alarmReviewFields, type ReviewField } from '../review/review';
 import { Button, Icon, ModalCard, SettingsGroup, Txt, s, useTheme } from '../ui';
-import { bulkAlarmFields, changesInBulk, editAlarmInBulk, type BulkAlarmField } from './alarmEdits';
-import type { AlarmCardState } from './alarmList';
+import { bulkAlarmFields, changesInBulk, editAlarmInBulk, type BulkAlarmField } from '../../core/alarms/alarmEdits';
+import type { AlarmCardState } from '../../core/alarms/alarmList';
 import { AlarmControls } from './AlarmSettings';
 import { WeekdayCircles } from './AlarmFields';
 

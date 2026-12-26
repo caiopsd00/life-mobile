@@ -1,0 +1,11 @@
+{
+  "name": "life-server",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "dependencies": {
+    "luxon": "^3.7.2"
+  }
+}

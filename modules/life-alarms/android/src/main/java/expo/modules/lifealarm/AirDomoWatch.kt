@@ -18,10 +18,7 @@ import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Date
-import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
@@ -61,10 +58,6 @@ internal object AirDomoWatch {
     private const val CONTACT_CHANNEL = "air-domo-contact"
     private const val CONTACT_TAG = "air-domo-contact"
     private const val NOTICE_TAG = "air-domo:"
-    /** A broadcast has little time: a panel that does not answer is asked again on the next turn. */
-    private const val TIMEOUT = 8_000
-    /** The most one question takes: [TIMEOUT] starts again at each address and at each read. */
-    private const val ANSWER = 15_000L
     private val asking = ReentrantLock()
     /** Without an answer for this long there is nowhere to solve the case: its alarm waits in silence for the panel to be back. */
     private const val SILENCE = 15 * 60_000L
@@ -173,21 +166,12 @@ internal object AirDomoWatch {
         }, answer.optLong("askAt").takeIf { it > 0L })
     }
 
-    /** What the panel at [address] says, or null without a whole answer within [limit], from the search for the address to the last read. */
-    fun ask(address: String, limit: Long = ANSWER): PanelAnswer? = runCatching {
-        val connection = URL("$address/api/attention").openConnection() as HttpURLConnection
-        connection.connectTimeout = TIMEOUT
-        connection.readTimeout = TIMEOUT
-        connection.instanceFollowRedirects = false
-        val answer = FutureTask { if (connection.responseCode != 200) null else parse(connection.inputStream.bufferedReader().use { it.readText() }) }
-        thread(name = "air-domo-ask", isDaemon = true) { answer.run() }
-        // Nothing interrupts the search for an address: past the limit its thread is left to end by itself.
-        try { answer.get(limit, TimeUnit.MILLISECONDS) } finally { connection.disconnect() }
-    }.getOrNull()
+    /** What the panel at [address] says, or null without its answer within [limit]. */
+    fun ask(address: String, limit: Long = ANSWER_LIMIT): PanelAnswer? = askPrivately("$address/api/attention", limit)?.let { runCatching { parse(it) }.getOrNull() }
 
     /** One question at a time, each with its answer followed. Waiting for the one before has a limit too: a broadcast has little time. */
     fun check(context: Context) {
-        if (asking.tryLock(ANSWER, TimeUnit.MILLISECONDS)) try { follow(context) } finally { asking.unlock() }
+        if (asking.tryLock(ANSWER_LIMIT, TimeUnit.MILLISECONDS)) try { follow(context) } finally { asking.unlock() }
     }
 
     private fun follow(context: Context) {
@@ -281,7 +265,11 @@ class AirDomoWatchService : JobService() {
         thread(name = "air-domo-watch") {
             // Armed first: the check brings the next one forward when it has to.
             AirDomoWatch.arm(applicationContext)
+            val server = thread(name = "life-server-watch") {
+                runCatching { LifeServerWatch.check(applicationContext) }.onFailure { Log.w(LOG_TAG, "Consulta ao servidor do Life falhou.", it) }
+            }
             runCatching { AirDomoWatch.check(applicationContext) }.onFailure { Log.w(LOG_TAG, "Consulta ao painel falhou.", it) }
+            server.join()
             jobFinished(params, false)
         }
         return true

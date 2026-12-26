@@ -2,6 +2,7 @@ package expo.modules.lifealarm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** The longest ring and the longest snooze, in minutes: just under a day. */
 private const val MAX_MINUTES = 24 * 60 - 1
@@ -225,6 +226,18 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     /** The rings that no longer depend on the plan: they wait for another time or in the queue, ring now, or are late. */
     fun held(now: Long) = jobs.filter {
         it.optString("mode") == ALARM && !domoAlarm(it) && (!idleAlarm(it) || it.optBoolean("snoozed") || it.getLong("at") <= now)
+    }
+
+    /**
+     * Changes with what the app tells the server of the rings apart from the plan and of the dismissed ones. Not with time alone:
+     * the server knows the times, and Android would wake the app for nothing.
+     */
+    fun heldMark(): String {
+        val rings = jobs.filter { it.optString("mode") == ALARM && !domoAlarm(it) && (!idleAlarm(it) || it.optBoolean("snoozed")) }
+            .map { "${heldKey(it)} ${it.getLong("at")} ${it.has(POSTPONED)} ${it.optBoolean(AGAIN)}" }
+        val away = handled.filter { it.optBoolean("dispensed") }.map { "${it.optString("source")} ${it.getLong("at")}" }
+        val off = dismissals.map { "${it.getString("source")} ${it.getLong("at")} ${it.getLong("dismissedAt")}" }
+        return UUID.nameUUIDFromBytes(listOf(rings, away, off).joinToString("|") { it.sorted().joinToString("\n") }.toByteArray()).toString()
     }
 
     /**

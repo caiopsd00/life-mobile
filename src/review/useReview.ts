@@ -1,9 +1,8 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type FilteredScreen, screenSelection, type ScreenFilter } from '../settings/displaySettings';
-import type { AgendaSelection } from '../agenda/agendaSelection';
-import { type Calendar, dayKey, type Entry, type EventStatus } from '../model';
-import * as db from '../storage';
+import { type FilteredScreen, screenSelection, type ScreenFilter, type AgendaSelection } from '../../core/settings/displaySettings';
+import { type Calendar, dayKey, type Entry, type EventStatus } from '../../core/model';
+import * as db from '../../core/storage';
 import {
   agendaReviewFilter, alarmReviewQueue, resumeReviewQueue, reviewable, type ReviewField, reviewFromPages, type ReviewItem, reviewKey, type ReviewProgress,
   type SeriesOrigins, timelineReviewFilter, updateReviewQueue, withSeries,
@@ -26,10 +25,12 @@ type Shown = {
   alarms?: Entry[];
   agendaCalendars?: Calendar[]; agendaSelection: AgendaSelection;
   timelineCalendars?: Calendar[]; timelineScreen: ScreenFilter; timelineStatuses: EventStatus[];
+  /** What is on screen and cannot be changed from here. */
+  leftOut?: (entry: Entry) => boolean;
 };
 
 /** One pass through the commitments or alarms of a screen. The queue follows what changes along the way. */
-export function useReview({ data, alarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses }: Shown) {
+export function useReview({ data, alarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, leftOut }: Shown) {
   const [session, setSession] = useState<ReviewSession>();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -48,17 +49,18 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
     const idle = requestIdleCallback(() => {
       const now = DateTime.local();
       const read = async (): Promise<ReviewItem[] | undefined> => {
-        if (reviewedAlarms) return alarmReviewQueue(reviewedAlarms, now);
+        if (reviewedAlarms) return alarmReviewQueue(leftOut ? reviewedAlarms.filter(entry => !leftOut(entry)) : reviewedAlarms, now);
+        const inReview = (shows: (entry: Entry) => boolean) => leftOut ? (entry: Entry) => !leftOut(entry) && shows(entry) : shows;
         if (screen === 'agenda') {
-          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), agendaReviewFilter(agendaCalendars!, agendaSelection), now, request.signal);
+          return reviewFromPages(db.reviewEntryPages(dayKey(now.minus({ days: 2 }))), inReview(agendaReviewFilter(agendaCalendars!, agendaSelection)), now, request.signal);
         }
         const entries = await db.loadTimelineCandidates('9999-12-31');
-        return reviewFromPages([withSeries(entries)], timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', timelineScreen)),
+        return reviewFromPages([withSeries(entries)], inReview(timelineReviewFilter(entries, timelineCalendars!, screenSelection('timeline', timelineScreen))),
           now, request.signal, timelineStatuses);
       };
       void read().then(async items => {
         // Without it, the review only starts from the beginning.
-        if (!paused.current.has(screen)) paused.current.set(screen, await db.loadReviewProgress(screen).catch(() => undefined));
+        if (!paused.current.has(screen)) paused.current.set(screen, await db.loadReviewProgress<ReviewProgress>(screen).catch(() => undefined));
         if (!items || request.signal.aborted) return;
         setSession(current => {
           if (!current || current.key !== key) return current;
@@ -68,7 +70,7 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
       }).catch(() => { if (!request.signal.aborted) setFailed(true); });
     }, { timeout: 700 });
     return () => { request.abort(); cancelIdleCallback(idle); };
-  }, [key, screen, data, reviewedAlarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, attempt]);
+  }, [key, screen, data, reviewedAlarms, agendaCalendars, agendaSelection, timelineCalendars, timelineScreen, timelineStatuses, leftOut, attempt]);
 
   const kind = screen === 'alarms' ? 'alarms' : 'events';
   const retry = () => setAttempt(value => value + 1);
@@ -78,7 +80,7 @@ export function useReview({ data, alarms, agendaCalendars, agendaSelection, time
     /** The item on screen; none while the fields are being chosen and after the last one. */
     item: (session?.fields && session.items?.[session.index]) || undefined,
     choices: session?.paused?.fields ?? choices.current[kind],
-    start(screen: FilteredScreen) { setSession({ key: Symbol(), screen, items: null, index: 0, reached: 0 }); },
+    start(screen: FilteredScreen) { paused.current.delete(screen); setSession({ key: Symbol(), screen, items: null, index: 0, reached: 0 }); },
     /** Starts the queue from the beginning, or goes on with the one left halfway. */
     choose(fields: ReviewField[], resumed?: ReviewProgress) {
       if (!session?.items) return;

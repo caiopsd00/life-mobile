@@ -61,6 +61,10 @@ class LifeAlarmsModule : Module() {
         Function("status") { AlarmSystem.status(context) }
         AsyncFunction("watchAirDomo") { address: String -> AirDomoWatch.update(context, address) }
         Function("checkAirDomo") { AirDomoWatch.checkNow(context) }
+        AsyncFunction("followServer") { address: String, line: String, cursor: Double, held: String ->
+            LifeServerWatch.follow(context, ServerKnown(address, line, cursor.toLong(), held))
+        }
+        Function("heldMark") { AlarmQueue.heldMark(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
         Function("heldRings") { AlarmQueue.held(context) }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
-import { googleCalendarAvailable } from '../googleCalendar/access';
-import { onGoogleSync, releaseSending, sendQueuedGoogleCreation, syncGoogleCalendars } from '../googleCalendar/sync';
+import { device } from '../../core/device';
+import { onGoogleSync, releaseSending, sendQueuedGoogleCreation, syncGoogleCalendars } from '../../core/googleCalendar/sync';
 
 const firstSyncDelay = 3000;
 const syncInterval = 120_000;
@@ -18,7 +18,7 @@ export function useGoogleSync(refresh: () => void) {
   /** Sends the commitments waiting in the Google outbox; a failure leaves them there for the next sync. */
   const sendOutbox = useCallback(() => void sendQueuedGoogleCreation().catch(() => undefined), []);
   useEffect(() => {
-    if (!googleCalendarAvailable) return;
+    if (!device.google) return;
     let disposed = false;
     let syncing = false;
     let ready = false;

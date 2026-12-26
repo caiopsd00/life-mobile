@@ -1,18 +1,18 @@
 import { DateTime } from 'luxon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, Pressable, SectionList, Switch, Text, View } from 'react-native';
-import { passedAlarmJob, repeats, type Calendar, type Entry } from '../model';
+import { passedAlarmJob, repeats, type Calendar, type Entry } from '../../core/model';
 import { Card, ConfirmDialog, Icon, Txt, s, useTheme, type IconName } from '../ui';
-import { plural, type AlarmActions } from './alarmActions';
-import { alarms } from './alarms';
+import { plural, type AlarmActions } from '../../core/alarms/alarmActions';
+import { alarms } from '../phone/alarms';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, snoozesBySource, upcomingRingCards, waitingRing, type AlarmCardState, type Snooze,
-} from './alarmList';
-import { seriesAlarms } from './alarmSeries';
-import { dismissedCards, type Dismissal } from './dismissals';
+} from '../../core/alarms/alarmList';
+import { seriesAlarms } from '../../core/alarms/alarmSeries';
+import { dismissedCards, type Dismissal } from '../../core/alarms/dismissals';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
 import { AlarmCard, type AlarmCardActions } from './AlarmCard';
-import { ringMoment, waitLabel } from './alarmLabels';
+import { ringMoment, waitLabel } from '../../core/alarms/alarmLabels';
 import { readNextOnly, saveNextOnly } from './alarmListPreference';
 import { BulkMoveDialog, MoveAlarmDialog } from './MoveAlarm';
 import { RingAgainDialog } from './RingAgain';
@@ -59,9 +59,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   report: (error: string) => void;
   /** Gives the way to clear the selection while alarms are selected, and nothing otherwise. */
   onSelection: (clear?: () => void) => void;
-  /** The alarms can only be seen. */
-  readOnly?: boolean;
+  /** The alarms can only be seen, or the ones of these commitments. */
+  readOnly?: boolean | ((entry: Entry) => boolean);
 }) {
+  const onlyShown = (entry: Entry) => typeof readOnly === 'function' ? readOnly(entry) : !!readOnly;
   const t = useTheme(); const [sending, setSending] = useState<string>();
   const operation = useRef(false);
   const [toMove, setToMove] = useState<AlarmCardState>();
@@ -169,6 +170,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   useEffect(() => () => reportSelection.current(undefined), []);
   useEffect(() => clearSelection(), [tab, nextOnly, clearSelection]);
   const shownCards = useMemo(() => sections.flatMap(section => section.data), [sections]);
+  const pickable = typeof readOnly === 'function' ? shownCards.filter(card => !readOnly(card.entry)) : shownCards;
   // Cards that left the list, after a change or a filter, leave the selection. A closed group keeps its selected cards.
   const chosen = useMemo(() => (everyAlarm ? shownCards : listed).filter(card => selected.has(card.key)), [everyAlarm, shownCards, listed, selected]);
   useEffect(() => { if (selecting && chosen.length !== selected.size) setSelected(new Set(chosen.map(card => card.key))); }, [chosen, selected, selecting]);
@@ -225,10 +227,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         <Icon name="close" size={22} color={t.text} />
       </Pressable>
       <View style={s.screen}><Txt bold size={17}>{plural(selected.size, 'selecionado', 'selecionados')}</Txt></View>
-      <Pressable accessibilityRole="button" accessibilityLabel={selected.size === shownCards.length ? 'Desmarcar todos' : 'Selecionar todos'}
-        onPress={() => setSelected(selected.size === shownCards.length ? new Set() : new Set(shownCards.map(card => card.key)))}
+      <Pressable accessibilityRole="button" accessibilityLabel={selected.size === pickable.length ? 'Desmarcar todos' : 'Selecionar todos'}
+        onPress={() => setSelected(selected.size === pickable.length ? new Set() : new Set(pickable.map(card => card.key)))}
         style={[s.row, { gap: 6, padding: 10 }]}>
-        <Icon name={selected.size === shownCards.length ? 'checkbox' : 'square-outline'} size={20} color={t.accent} />
+        <Icon name={selected.size === pickable.length ? 'checkbox' : 'square-outline'} size={20} color={t.accent} />
         <Txt bold size={13}>Todos</Txt>
       </Pressable>
     </View> : <View accessibilityRole="tablist" style={[s.row, { paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: t.border }]}>
@@ -252,7 +254,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
         const { entry, alarm } = item;
         const color = entry?.color || (entry?.calendarId ? byId.get(entry.calendarId)?.color : undefined) || t.accent;
         return <Pressable accessibilityRole={entry ? 'button' : undefined} disabled={!entry || !alarm}
-          accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry && !readOnly ? ' Toque para editar.' : ''}`}
+          accessibilityLabel={`${item.title}. Desativado ${item.when}. ${item.detail}.${entry && !onlyShown(entry) ? ' Toque para editar.' : ''}`}
           onPress={() => entry && alarm && open(entry, alarm.id)} android_ripple={{ color: `${color}55` }}
           style={[s.row, { marginBottom: rowSpace, gap: 12, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }]}>
           <Icon name="alarm-outline" size={20} color={color} />
@@ -301,10 +303,10 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     </View>}
     ListEmptyComponent={tab === 'all' && nextOnly && cards.length > 0
       ? <Card><Txt bold>Nenhum despertador vai tocar</Txt><Txt muted>Ligue um despertador ou desligue Só próximos para ver todos.</Txt></Card>
-      : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>{readOnly ? 'Escolha outras agendas nas configurações.' : 'Toque em Novo despertador ou escolha outras agendas nas configurações.'}</Txt></Card>}
+      : <Card><Txt bold>Nenhum despertador nos filtros atuais</Txt><Txt muted>{readOnly === true ? 'Escolha outras agendas nas configurações.' : 'Toque em Novo despertador ou escolha outras agendas nas configurações.'}</Txt></Card>}
     renderItem={({ item: card }) => <View style={{ paddingBottom: rowSpace }}>
       <AlarmCard card={card} calendar={card.entry.calendarId === null ? undefined : byId.get(card.entry.calendarId)} on={isOn(card)}
-        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.key)} now={now} act={act} readOnly={readOnly} />
+        busy={sending === card.source} locked={!!sending} selecting={selecting} picked={selected.has(card.key)} now={now} act={act} readOnly={onlyShown(card.entry)} />
     </View>} />}
     {selecting && tab !== 'dismissed' && <View style={{ flexDirection: 'row', paddingHorizontal: 6, borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       {!!alarms && <BulkAction icon="time-outline" label="Deslocar" disabled={!soon.length || !!sending} onPress={() => setBulk('move')} />}

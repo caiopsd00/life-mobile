@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { defaultScreenFilter, filterGroups, screenCalendars, screenSelection } from '../src/settings/displaySettings';
-import { type Calendar, calendarGroup, calendarNotifies } from '../src/model';
+import { defaultScreenFilter, filterGroups, screenCalendars, screenSelection } from '../core/settings/displaySettings';
+import { type Calendar, calendarGroup, calendarNotifies } from '../core/model';
 
 const agenda = (id: string, data: Partial<Calendar> = {}): Calendar => ({ id, name: id, color: '#cae211', mode: 'silent', visible: true, ...data });
 const account = 'eu@example.com';

@@ -1,17 +1,17 @@
 import { DateTime } from 'luxon';
 import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, View } from 'react-native';
-import { repeatLabel, ringMoment } from '../src/alarms/alarmLabels';
-import { snoozesBySource } from '../src/alarms/alarmList';
-import { alarms as phone } from '../src/alarms/alarms';
+import { repeatLabel, ringMoment } from '../core/alarms/alarmLabels';
+import { snoozesBySource } from '../core/alarms/alarmList';
+import { alarms as phone } from '../src/phone/alarms';
 import { DescriptionLinks } from '../src/editor/DescriptionLinks';
 import { otherZoneText } from '../src/editor/eventZone';
 import { SyncedGoogleDetails } from '../src/editor/GoogleGuests';
-import { repeatSummary, seriesRepeat } from '../src/editor/repeatSummary';
+import { repeatSummary, seriesRepeat } from '../core/editor/repeatSummary';
 import {
   alarmSource, alarmTitle, attendanceFor, type Calendar, type Entry, entryAlerts, eventAlarms, eventStatus, eventStatuses, labels, lastDay, nextAlarmFiring, type Occurrence, occurrenceStatusKey, repeats,
-} from '../src/model';
-import { recurringOccurrence } from '../src/model/recurringEvents';
+} from '../core/model';
+import { recurringOccurrence } from '../core/model/recurringEvents';
 import { Icon, type IconName, ModalSurface, s, Txt, useTheme } from '../src/ui';
 import { useArea } from './phone/area';
 import { loadEntryContext } from './storage';
@@ -85,6 +85,7 @@ export function Details({ opened, calendars, revision, close }: { opened: Opened
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel="Fechar" onPress={close} style={[s.iconButton, { borderRadius: 22, backgroundColor: t.alt }]}><Icon name="close" size={19} color={t.muted} /></Pressable>
     </View>
+    {calendar?.keptByPhone && <Txt muted>Esta agenda ainda é cuidada pelo celular. Mude por lá.</Txt>}
     {gone && <Txt color={t.danger}>Este compromisso foi excluído ou mudou de lugar.</Txt>}
     <ScrollView style={{ maxHeight: Math.max(160, area.height * 0.68) }} contentContainerStyle={{ gap: 4, paddingBottom: 4 }}>
       {!!repetition && <Line icon="repeat-outline" text={repetition} />}

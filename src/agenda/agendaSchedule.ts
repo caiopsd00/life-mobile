@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { dayKey } from '../model';
+import { dayKey } from '../../core/model';
 import type { ShownOccurrence } from './agendaView';
 
 /** The days the list reads at a time, toward the past or the future. */

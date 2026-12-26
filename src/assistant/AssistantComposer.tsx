@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { type ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { Button, ErrorLabel, Icon, ModalCard, Txt, s, useTheme, type IconName } from '../ui';
+import { focusWhenFree, onComputer, sendsWithEnter, withMouse } from '../shared/pointer';
 import { attachmentUri } from './attachments';
-import { type Attachment } from './history';
+import { type Attachment } from '../../core/assistant/history';
 
 type Props = {
   text: string; files: Attachment[]; error?: string; disabled: boolean;
@@ -21,6 +22,9 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
   const t = useTheme();
   const [showSources, setShowSources] = useState(false);
   const [focused, setFocused] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  // On the computer the field is ready as the conversation opens, and again as an answer ends; on the phone it would bring the keyboard up.
+  useEffect(() => { if (withMouse && !disabled) focusWhenFree(input.current); }, [disabled]);
   const canSend = !disabled && (!!text.trim() || files.length > 0);
   const photos = files.filter(file => file.kind === 'image');
   const documents = files.filter(file => file.kind === 'file');
@@ -65,10 +69,10 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
       {recording ? <DictationControls typed={text} heard={heard} level={level} finish={dictate} send={sendDictation} cancel={cancelDictation} /> : <View style={[s.row, { alignItems: 'flex-end', gap: 4 }]}>
         <RoundControl icon="add" label="Adicionar foto ou arquivo" disabled={disabled}
           onPress={() => { Keyboard.dismiss(); setShowSources(true); }} filled />
-        <TextInput multiline value={text} onChangeText={onText}
-          editable={!disabled} placeholder="Mensagem para o Assistente" placeholderTextColor={t.muted}
+        <TextInput ref={input} multiline value={text} {...sendsWithEnter(() => { if (canSend) send(); })} onChangeText={onText}
+          editable={!disabled} placeholder={withMouse ? 'Mensagem para o Assistente. Enter envia, Shift+Enter quebra a linha' : 'Mensagem para o Assistente'} placeholderTextColor={t.muted}
           accessibilityLabel="Mensagem para o Assistente" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-          style={{ flex: 1, minHeight: 44, maxHeight: 112, fontSize: 15, paddingTop: 11, paddingBottom: 9,
+          style={{ flex: 1, minHeight: 44, maxHeight: onComputer ? 240 : 112, fontSize: 15, paddingTop: 11, paddingBottom: 9,
             paddingHorizontal: 4, color: t.text, textAlignVertical: 'top' }} />
         {speechSupported && !sending && !text.trim() && !files.length ? <RoundControl icon="mic" label="Falar mensagem" disabled={disabled} onPress={dictate} filled primary />
           : <>
@@ -81,7 +85,7 @@ export function AssistantComposer({ text, files, error, disabled, sending, recor
     {showSources && <ModalCard title="Adicionar à mensagem" icon="attach-outline" close={() => setShowSources(false)}>
       <Button title="Fotos" variant="secondary" icon="image-outline"
         onPress={() => { setShowSources(false); attach('image'); }} />
-      <Txt size={12} muted>Fotos recentes, prints e câmera. Escolha quantas quiser.</Txt>
+      <Txt size={12} muted>{onComputer ? 'Quantas quiser. Também dá para colar um print com Ctrl+V ou soltar arquivos aqui.' : 'Fotos recentes, prints e câmera. Escolha quantas quiser.'}</Txt>
       <Button title="Arquivos" variant="secondary" icon="folder-open-outline"
         onPress={() => { setShowSources(false); attach('file'); }} />
       <Txt size={12} muted>PDF, texto ou Office, quantos quiser, até 2 MB juntos.</Txt>

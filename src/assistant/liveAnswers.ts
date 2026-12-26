@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { AssistantMessage, ChatMessage, ChatScope } from './history';
-import type { answerTurn } from './turn';
+import type { AssistantMessage, ChatMessage, ChatScope } from '../../core/assistant/history';
+import type { answerTurn } from '../../core/assistant/turn';
 
 /**
  * The answers on their way, one for each profile. They belong to the app and not to the chat's screen: leaving it does not stop

@@ -1,12 +1,12 @@
 import { strToU8 } from 'fflate';
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { duplicateEntry } from '../src/editor/duplicateEntry';
-import { repeatSummary, simpleRepeat } from '../src/editor/repeatSummary';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { freshEntry, isFinished, legacyEntry, newEventAlarm, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../src/model';
-import { settleEdit } from '../src/model/edits';
-import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../src/model/recurringEvents';
+import { duplicateEntry } from '../core/editor/duplicateEntry';
+import { repeatSummary, simpleRepeat } from '../core/editor/repeatSummary';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { freshEntry, isFinished, legacyEntry, newEventAlarm, nextOccurrence, occurrences, occurrenceStatusKey, withCountedUntil, type Entry } from '../core/model';
+import { settleEdit } from '../core/model/edits';
+import { occurrenceDraft, planRecurringChange, shiftEntry, recurringOccurrence, type RecurringAction } from '../core/model/recurringEvents';
 import { alertJobs } from './support/alerts';
 
 const at = (date: string) => DateTime.fromISO(date, { zone: 'UTC' });

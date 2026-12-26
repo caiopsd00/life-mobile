@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
-import { nextRingLabel, offLabel, repeatLabel } from '../src/alarms/alarmLabels';
-import { freshEntry } from '../src/model';
+import { nextRingLabel, offLabel, repeatLabel } from '../core/alarms/alarmLabels';
+import { freshEntry } from '../core/model';
 
 const alarm = (data: Partial<ReturnType<typeof freshEntry>>) => ({ ...freshEntry('a', null, '2027-01-04', 'alarm'), ...data });
 

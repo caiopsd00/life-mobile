@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { describe, expect, it } from 'vitest';
-import { effectiveMode, freshEntry, nextAlarmTime, occurrences, validateEntry, type Calendar, type Entry } from '../src/model';
+import { effectiveMode, freshEntry, nextAlarmTime, occurrences, validateEntry, type Calendar, type Entry } from '../core/model';
 import { alertJobs, planAlerts } from './support/alerts';
 
 const at = (iso: string, zone = 'America/Sao_Paulo') => DateTime.fromISO(iso, { zone });

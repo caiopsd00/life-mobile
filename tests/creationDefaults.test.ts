@@ -2,8 +2,8 @@ import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
 import {
   builtInDefaults, calendarDefaults, creationDefaults, customizedDefaults, newCommitment, switchDefaults, withArrivalDefaults,
-} from '../src/settings/creationDefaults';
-import { entryAlerts, freshEntry, newEventAlarm, planEntryAlerts, validateEntry, type Entry } from '../src/model';
+} from '../core/settings/creationDefaults';
+import { entryAlerts, freshEntry, newEventAlarm, planEntryAlerts, validateEntry, type Entry } from '../core/model';
 
 it('usa os padrões embutidos e descarta valores inválidos salvos', () => {
   expect(creationDefaults()).toEqual(builtInDefaults);

@@ -1,0 +1,497 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DateTime, Settings } from 'luxon';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AlarmNotice } from '../core/alarms/alarmActions';
+import type { EditorDraft } from '../core/editor/editorDraft';
+import type { Entry } from '../core/model';
+import { toWire } from '../core/protocol/wire';
+import type { RecurringScope } from '../core/model/recurringEvents';
+import { createLifeServer } from '../server/app';
+import type { GoogleAccess } from '../server/google';
+import { keptLife } from '../server/keptLife';
+import { fakeAndroid } from './support/fakeAndroid';
+import { at, FakeGoogle } from './support/fakeGoogle';
+import { expoFetch, newPhone, phone } from './support/phoneHere';
+
+vi.mock('expo', async () => (await import('./support/phoneHere')).expo);
+vi.mock('react-native', async () => (await import('./support/phoneHere')).reactNative);
+vi.mock('expo-crypto', async () => (await import('./support/phoneHere')).expoCrypto);
+vi.mock('expo-secure-store', async () => (await import('./support/phoneHere')).expoSecureStore);
+vi.mock('expo-sqlite', async () => (await import('./support/phoneHere')).expoSqlite);
+vi.mock('expo-file-system', async () => (await import('./support/phoneHere')).expoFileSystem);
+vi.mock('expo/fetch', async () => (await import('./support/phoneHere')).expoFetch);
+vi.mock('../src/assistant/attachments', () => ({ encodeAttachment: async () => undefined }));
+
+/** The page on the computer, with the Life's own rules, asking the real server for what it reads and saves; the alarms ring on the phone. */
+
+const me = 'eu@exemplo.com';
+const work = 'projeto@group.calendar.google.com';
+const family = 'familia@group.calendar.google.com';
+const day = '2035-03-05';
+/** Where the phone is: far enough from midnight for what rings in a while to be still today, and not where the computer thinks it is. */
+const noon = () => { const ahead = 12 - DateTime.utc().hour; return `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`; };
+let folder: string;
+let google: FakeGoogle;
+let overHttp: Server;
+let server: Server;
+let life: ReturnType<typeof keptLife>;
+let android: ReturnType<typeof fakeAndroid>;
+let kept: Map<string, string>;
+/** What the network does to a request of the page: `lost`, the answer does not come back. */
+type Fate = 'lost' | 'offline' | undefined;
+let network: (action: string) => Fate | Promise<Fate>;
+/** Everything the page asked to be done, in the order it got to the server. */
+let arrived: string[];
+const listen = async (target: Server) => { await new Promise<void>(resolve => { target.listen(0, '127.0.0.1', resolve); }); return (target.address() as AddressInfo).port; };
+
+/** The way of the page to the server. */
+async function fromPage(path: string, init: RequestInit) {
+  const action = path.slice('/api/vida/'.length);
+  const fate = await network(action);
+  if (fate === 'offline') throw new TypeError('Failed to fetch');
+  if (action) arrived.push(action);
+  const answer = await expoFetch.fetch(`https://life.teste${path}`, init as Parameters<typeof expoFetch.fetch>[1]);
+  if (fate) throw new TypeError('Failed to fetch');
+  return answer;
+}
+
+beforeEach(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'life-computador-'));
+  newPhone(join(folder, 'celular'));
+  phone.store.set('life.local.account.v1', JSON.stringify({ id: 'perfil', name: 'Perfil de teste', email: me, salt: '', verifier: '', biometric: false, rounds: 1 }));
+  phone.store.set('life.air-domo.address.v1', 'https://life.teste/');
+  android = fakeAndroid();
+  phone.alarms = android.native;
+  google = new FakeGoogle({ id: me, summary: 'Pessoal' }, { id: work, summary: 'Projeto' }, { id: family, summary: 'Família' });
+  overHttp = createServer((request, response) => void (async () => {
+    let body = '';
+    for await (const piece of request) body += piece;
+    const answer = await google.fetch(`https://www.googleapis.com${request.url}`, { method: request.method, body: body || undefined, headers: { Authorization: request.headers.authorization! } });
+    response.writeHead(answer.status).end(await answer.text());
+  })().catch(() => response.destroy()));
+  vi.stubEnv('LIFE_TEST_GOOGLE', `http://127.0.0.1:${await listen(overHttp)}`);
+  vi.stubEnv('NODE_OPTIONS', `--import=data:text/javascript,${encodeURIComponent(`const send = fetch;
+    globalThis.fetch = (url, init) => send(String(url).replace('https://www.googleapis.com', process.env.LIFE_TEST_GOOGLE), init);`)}`);
+  const access = { connected: () => [me], current: async (email: string) => ({ email, accessToken: `teste:${email}:servidor` }), forget: () => undefined } as unknown as GoogleAccess;
+  mkdirSync(join(folder, 'central'));
+  life = keptLife(join(folder, 'central'), access, 50);
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, released: () => 5, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: { fallBehind: () => undefined } as never,
+    view: { state: async () => undefined } as never });
+  phone.port = await listen(server);
+  Settings.defaultZone = noon();
+  network = () => undefined;
+  arrived = [];
+  kept = new Map();
+  vi.stubGlobal('addEventListener', () => undefined);
+  vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
+  vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init) : google.fetch(url, init));
+});
+afterEach(async () => {
+  Settings.defaultZone = 'system';
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await life.close();
+  server.closeAllConnections();
+  await Promise.all([server, overHttp].map(item => new Promise(resolve => item.close(resolve))));
+  rmSync(folder, { recursive: true, force: true });
+});
+
+const googleParts = ['sync', 'eventActions', 'seriesFirst', 'peopleSearch'].map(name => `../core/googleCalendar/${name}`);
+/** The Life on the phone, which leaves everything but the agenda of the family with the server. */
+async function openPhone(parts = [me, work]) {
+  vi.resetModules();
+  vi.doMock('expo', async () => (await import('./support/phoneHere')).expo);
+  for (const path of ['../core/storage', ...googleParts]) vi.doUnmock(path);
+  await import('../src/phone/device');
+  const [storage, sync, exchange, alarms] = [await import('../core/storage'), await import('../core/googleCalendar/sync'), await import('../src/lifeServer/exchange'), await import('../core/alarms/alarms')];
+  await storage.connectGoogleAccount(me);
+  await storage.setGoogleWritePermission(me, true);
+  await sync.syncGoogleCalendars();
+  await life.connected();
+  if (parts.length) await exchange.passParts(parts); else await exchange.talk('https://life.teste/');
+  google.requests.length = 0;
+  const talk = () => exchange.talk('https://life.teste/');
+  return { storage, talk, /** What came from the computer gets to the alarms, and the server hears how they are. */ async deliver() { await talk(); await alarms.configureAlerts(); await talk(); } };
+}
+
+/** The page, as the build puts it together. */
+async function openPage() {
+  vi.resetModules();
+  vi.doMock('expo', () => import('../web/phone/expo'));
+  vi.doMock('../core/storage', () => import('../web/storage'));
+  for (const path of googleParts) vi.doMock(path, () => import('../web/google'));
+  Settings.defaultZone = 'system';
+  await import('../web/device');
+  const [page, storage, engine, { recordActions }, { recordEdits }, { alarmActions }, model, recurring, drafts, list, { device }] = [await import('../web/life'), await import('../web/storage'), await import('../web/google'),
+    await import('../core/records/recordActions'), await import('../core/records/recordEdits'), await import('../core/alarms/alarmActions'), await import('../core/model'), await import('../core/model/recurringEvents'),
+    await import('../core/editor/editorDraft'), await import('../core/alarms/alarmList'), await import('../core/device')];
+  await page.reload();
+  const data = () => { const { data, error } = page.lifeNow(); if (error || !data) throw new Error(error); return data; };
+  let notice: AlarmNotice | undefined;
+  const notify = (next?: AlarmNotice) => { notice = next; };
+  const rules = () => {
+    const { calendars } = data().overview;
+    const alarms = alarmActions({ write: page.write, calendars, notify, queueChanged: page.queueChanged });
+    const records = recordActions({ write: page.write, refresh: page.refresh, reload: page.reload, calendars, sendOutbox: () => undefined, syncNow: () => void engine.syncGoogleCalendars(), seriesContinued: () => undefined });
+    return { alarms, records, edits: recordEdits({ write: page.write, records, alarmActions: alarms, notify, leaving: change => drafts.leavingDraft('perfil', change) }) };
+  };
+  const entries = () => storage.loadEntriesBetween('0001-01-01', '9999-12-31', 0);
+  const find = async (title: string) => { const entry = (await entries()).find(item => item.title === title); if (!entry) throw new Error(`Falta ${title}`); return entry; };
+  return { page, storage, data, entries, find, rules, model, drafts, device, notice: () => notice, undo: async () => { const undo = notice!.undo!; notice = undefined; await undo(); },
+    agenda: (name: string) => data().overview.calendars.find(calendar => calendar.name === name)!,
+    titles: async () => (await entries()).map(({ title }) => title).sort(),
+    /** Changes one day of a series, with the days after it or all of them, as the editor does. */
+    async changeSeries(series: Entry, on: string, scope: RecurringScope, change?: Partial<Entry>) {
+      const occurrence = recurring.recurringOccurrence(series, on)!;
+      await rules().edits.changeSeries({ series, original: series, occurrence, scope, newId: scope === 'all' ? undefined : crypto.randomUUID(),
+        ...(change ? { edited: { ...recurring.occurrenceDraft(series, occurrence), ...change } } : {}) }, series);
+    },
+    /** The list of alarms, as its screen puts it together. */
+    async cards() {
+      const native = device.alarms!;
+      return list.alarmCards(await storage.loadAlarmEntries(), DateTime.local(), list.snoozesBySource(native.snoozes()), new Set(native.dispensed().map(({ source, at }) => list.alarmDispatchKey(source, at))));
+    } };
+}
+const event = (name: string, more: object = {}) => ({ id: name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, ''), summary: name, start: at(day, '10:00'), end: at(day, '11:00'), ...more });
+const until = (check: () => unknown) => vi.waitFor(async () => { if (!await check()) throw new Error('Ainda não.'); }, { timeout: 10_000, interval: 20 });
+const drawn = (agenda: string) => google.shows(agenda, '2035-03-01', '2035-03-10');
+const names = (agenda: string) => drawn(agenda).map(line => line.slice(17));
+const sent = () => google.requests.filter(({ method }) => method !== 'GET').map(({ method }) => method);
+
+it('salva, muda de agenda, exclui e desfaz pela página, no Life e no Google, e a agenda do celular fica só para ver', async () => {
+  google.put(me, event('Dentista'));
+  google.put(family, event('Almoço'));
+  const cell = await openPhone();
+  const pc = await openPage();
+  expect([pc.data().state.editable, DateTime.local().zoneName]).toEqual([true, noon()]);
+  expect(pc.data().overview.calendars.map(({ name, keptByPhone }) => [name, !!keptByPhone]).sort()).toEqual([['Família', true], ['Pessoal', false], ['Projeto', false]]);
+
+  const dentist = await pc.find('Dentista');
+  const { revision } = pc.data();
+  await pc.rules().edits.save({ ...dentist, title: 'Médico' }, dentist, true);
+  expect(pc.data().revision).toBeGreaterThan(revision);
+  expect(await pc.titles()).toEqual(['Almoço', 'Médico']);
+  await until(() => names(me)[0] === 'Médico');
+  await pc.undo();
+  await until(() => names(me)[0] === 'Dentista');
+
+  const lunch = await pc.find('Almoço');
+  await expect(pc.rules().edits.save({ ...lunch, status: 'done' }, lunch, true)).rejects.toThrow('cuidado pelo celular');
+  expect(await pc.titles()).toEqual(['Almoço', 'Dentista']);
+  // What the page shows of an agenda is never saved with it.
+  await pc.storage.saveCalendar({ ...pc.agenda('Família'), color: '#123456' });
+  await cell.talk();
+  expect((await cell.storage.loadOverview()).calendars.find(({ name }) => name === 'Família')).toMatchObject({ color: '#123456' });
+  expect((await cell.storage.loadOverview()).calendars.some(calendar => 'keptByPhone' in calendar)).toBe(false);
+
+  const { event: moved } = await pc.rules().edits.moveCalendar(dentist.id, pc.agenda('Projeto').id);
+  expect([names(me), names(work), moved.googleSource]).toEqual([[], ['Dentista'], work]);
+  await pc.rules().edits.remove(moved);
+  expect([names(work), await pc.titles()]).toEqual([[], ['Almoço']]);
+
+  // Only in the Life, and then sent to Google.
+  const own: Entry = { ...pc.model.freshEntry('pc', null, day), title: 'Do computador' };
+  await pc.rules().edits.save(own, own, false);
+  await pc.rules().edits.publish({ ...await pc.find('Do computador'), calendarId: pc.agenda('Pessoal').id }, false);
+  await until(() => names(me)[0] === 'Do computador');
+  await until(async () => { await cell.talk(); return (await cell.storage.loadEntriesBetween(day, day, (await cell.storage.loadOverview()).revision)).some(entry => entry.title === 'Do computador' && entry.googleSource); });
+}, 60_000);
+
+it('muda um dia, este e os seguintes e a série toda; o que se desfaz a tempo nem sai para o Google', async () => {
+  google.put(me, event('Aula', { recurrence: ['RRULE:FREQ=DAILY;COUNT=5'] }));
+  await openPhone();
+  const pc = await openPage();
+  const before = drawn(me);
+  for (const scope of ['this', 'following', 'all'] as const) {
+    await pc.changeSeries(await pc.find('Aula'), '2035-03-07', scope, { title: 'Prova' });
+    expect(await pc.titles()).toEqual(expect.arrayContaining(['Prova']));
+    await pc.undo();
+    expect(await pc.titles()).toEqual(['Aula']);
+  }
+  // Until the notice goes away nothing is sent, and what was undone never is.
+  await new Promise(resolve => { setTimeout(resolve, 700); });
+  expect([sent(), drawn(me)]).toEqual([[], before]);
+
+  await pc.changeSeries(await pc.find('Aula'), '2035-03-06', 'this', { title: 'Prova' });
+  pc.notice()!.leave!();
+  await until(() => names(me).join() === 'Aula,Prova,Aula,Aula,Aula');
+  await until(async () => !(await pc.entries()).some(entry => entry.googlePush));
+  await pc.changeSeries(await pc.find('Aula'), '2035-03-08', 'following', { title: 'Curso' });
+  pc.notice()!.leave!();
+  await until(() => names(me).join() === 'Aula,Prova,Aula,Curso,Curso');
+  // Deleted, it goes to Google at once, after what still waits.
+  await until(async () => !(await pc.entries()).some(entry => entry.googlePush || entry.googlePending));
+  await pc.changeSeries(await pc.find('Aula'), '2035-03-05', 'this');
+  expect(names(me).join()).toBe('Prova,Aula,Curso,Curso');
+  expect(pc.notice()!.text).toContain('Isso não volta');
+}, 60_000);
+
+it('cria, adia, dispensa e desliga despertadores pela página, com Desfazer, e quem toca é o celular', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const time = DateTime.local().plus({ hours: 3 }).startOf('minute');
+  const [own, later] = [time.toMillis(), time.plus({ minutes: 10 }).toMillis()];
+  const ahead = () => android.ahead(own + 3_600_000).length;
+  const held = (native = pc.device.alarms!) => native.heldRings().map(({ at, postponedFrom }) => [at, postponedFrom]);
+  const clock: Entry = { ...pc.model.freshEntry('acordar', null, time.toISODate()!, 'alarm'), title: 'Acordar', startTime: time.toFormat('HH:mm'), endTime: time.toFormat('HH:mm'), alarmTime: time.toFormat('HH:mm') };
+  await pc.rules().edits.save(clock, clock, false);
+  await cell.deliver();
+  expect(ahead()).toBe(1);
+
+  // On screen at once, before the phone hears of it, and only once after it does.
+  await pc.rules().alarms.move([{ source: 'acordar', at: own, to: later, waiting: false }]);
+  expect([held(), held(android.native)]).toEqual([[[later, own]], []]);
+  expect((await pc.cards())[0]).toMatchObject({ snoozedUntil: later });
+  await cell.talk();
+  await pc.page.reload();
+  expect(held()).toEqual([[later, own]]);
+  await cell.deliver();
+  await pc.page.reload();
+  expect([held(), held(android.native), pc.data().state.orders]).toEqual([[[later, own]], [[later, own]], undefined]);
+
+  await pc.rules().alarms.dismiss(await pc.cards());
+  expect(held()).toEqual([]);
+  await cell.deliver();
+  expect(ahead()).toBe(0);
+  await pc.undo();
+  await cell.deliver();
+  expect(held(android.native)).toEqual([[later, own]]);
+
+  await pc.page.reload();
+  await pc.rules().alarms.setActive(await pc.cards(), false);
+  expect((await pc.find('Acordar')).enabled).toBe(false);
+  await cell.deliver();
+  expect(ahead()).toBe(0);
+  await pc.undo();
+  await cell.deliver();
+  await pc.page.reload();
+  expect([held(), held(android.native)]).toEqual([[[later, own]], [[later, own]]]);
+  // Opened again before the phone made its plan, the page knows which commitment that ring is of.
+  await pc.device.alarms!.askForPlan!();
+  const again = await openPage();
+  expect(held(again.device.alarms!)).toEqual([[later, own]]);
+}, 60_000);
+
+it('com a rede caindo no meio, o toque e o despertador mudam juntos ou ficam os dois como estavam', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const [rang, later] = [DateTime.local().minus({ minutes: 2 }), DateTime.local().plus({ hours: 1 }).startOf('minute').toMillis()];
+  const time = rang.toFormat('HH:mm');
+  const clock: Entry = { ...pc.model.freshEntry('acordar', null, rang.toISODate()!, 'alarm'), title: 'Acordar', startTime: time, endTime: time, alarmTime: time, frequency: 'daily' };
+  await pc.rules().edits.save(clock, clock, false);
+  await cell.deliver();
+  await pc.rules().alarms.ringAgain([{ entry: clock, alarm: pc.model.eventAlarms(clock)[0] }], later);
+  /** Whether the alarm is on in the agenda, and what is to ring once the phone hears of everything. */
+  const both = async () => {
+    network = () => undefined;
+    await cell.deliver();
+    await pc.page.reload();
+    return [(await pc.find('Acordar')).enabled !== false, android.native.heldRings().map(({ at }) => at)];
+  };
+  expect(await both()).toEqual([true, [later]]);
+  /** The network goes away as this is asked, or once it got there. */
+  const cut = (action: string, after = false) => { let gone = false; network = asked => { const now = gone; gone ||= asked === action; return now || gone && !after ? 'offline' : undefined; }; };
+
+  cut('applyEdits');
+  await expect(pc.rules().alarms.setActive(await pc.cards(), false)).rejects.toThrow('pode não ter sido feita');
+  expect(await both()).toEqual([true, [later]]);
+  const cards = await pc.cards();
+  cut('applyEdits', true);
+  await pc.rules().alarms.setActive(cards, false);
+  expect(await both()).toEqual([false, []]);
+  cut('undoEntries', true);
+  await pc.undo();
+  expect(await both()).toEqual([true, [later]]);
+}, 90_000);
+
+it('o toque adiado segue a parte nova da série, some com a série que mudou de dia e não some nas mudanças seguintes', async () => {
+  const cell = await openPhone();
+  const pc = await openPage();
+  const today = DateTime.local().toISODate()!;
+  /** A series of every day, since three days ago, whose alarm rings as it starts. */
+  const daily = (id: string, time: DateTime): Entry => ({ ...pc.model.freshEntry(id, null, DateTime.local().minus({ days: 3 }).toISODate()!), title: id, startTime: time.toFormat('HH:mm'),
+    endDay: DateTime.local().minus({ days: 2 }).toISODate()!, endTime: '00:00', frequency: 'daily', mode: 'alarm', alarms: [{ ...pc.model.newEventAlarm('a0'), alarmOffset: 0 }] });
+  const held = (native = pc.device.alarms!) => native.heldRings().map(({ source, at }) => [source.split(':')[0], at]);
+  const both = async () => { await cell.deliver(); await pc.page.reload(); return [held(), held(android.native)]; };
+  const nextDay = async (title: string) => {
+    const series = await pc.find(title);
+    const on = series.startDay > today ? series.startDay : today;
+    await pc.changeSeries(series, on, 'all', { startDay: DateTime.fromISO(on).plus({ days: 1 }).toISODate()!, endDay: DateTime.fromISO(on).plus({ days: 2 }).toISODate()! });
+  };
+  const time = DateTime.local().plus({ minutes: 40 }).startOf('minute');
+  const [own, later] = [time.toMillis(), time.plus({ minutes: 10 }).toMillis()];
+  const aula = daily('Aula', time);
+  await pc.rules().edits.save(aula, aula, false);
+  await both();
+  const move = () => pc.rules().alarms.move([{ source: 'Aula:alarm:a0', at: own, to: later, waiting: false }]);
+  await move();
+  await both();
+
+  await pc.changeSeries(await pc.find('Aula'), today, 'following', { title: 'Curso' });
+  expect(held()).toHaveLength(1);
+  const { id: part } = await pc.find('Curso');
+  expect(await both()).toEqual([[[part, later]], [[part, later]]]);
+  // Undone, it is again of the series, also while the phone still says it is of the part that is gone.
+  await pc.undo();
+  expect(held()).toHaveLength(1);
+  expect(arrived).not.toContain('dismissAlarm');
+  expect(await both()).toEqual([[['Aula', later]], [['Aula', later]]]);
+
+  // Each day of it goes to the next one: the ring now at that time is the one of yesterday.
+  await nextDay('Aula');
+  expect(held()).toEqual([]);
+  // Also in a page that did not make the change.
+  expect(held((await openPage()).device.alarms!)).toEqual([]);
+  expect(await both()).toEqual([[], []]);
+  // From then on a ring of that series is as any other.
+  await move();
+  expect(held()).toEqual([['Aula', later]]);
+  expect(await both()).toEqual([[['Aula', later]], [['Aula', later]]]);
+
+  // One that rings only once, and already did, is not among the ones ahead.
+  const rang = DateTime.local().minus({ minutes: 2 });
+  const once: Entry = { ...pc.model.freshEntry('Remedio', null, today, 'alarm'), title: 'Remedio', startTime: rang.toFormat('HH:mm'), endTime: rang.toFormat('HH:mm'), alarmTime: rang.toFormat('HH:mm') };
+  await pc.rules().edits.save(once, once, false);
+  await pc.rules().alarms.ringAgain([{ entry: once, alarm: pc.model.eventAlarms(once)[0] }], later);
+  await pc.device.alarms!.askForPlan!();
+  await pc.page.reload();
+  expect(held()).toContainEqual(['Remedio', later]);
+  expect((await both())[1]).toContainEqual(['Remedio', later]);
+
+  const treino = daily('Treino', DateTime.local().minus({ minutes: 2 }));
+  await pc.rules().edits.save(treino, treino, false);
+  await nextDay('Treino');
+  const entry = await pc.find('Treino');
+  await pc.rules().alarms.ringAgain([{ entry, alarm: entry.alarms![0] }], later);
+  await both();
+  await pc.changeSeries(entry, DateTime.local().plus({ days: 1 }).toISODate()!, 'all', { title: 'Corrida' });
+  expect(held()).toContainEqual(['Treino', later]);
+  expect((await both())[1]).toContainEqual(['Treino', later]);
+  expect(arrived).not.toContain('dismissAlarm');
+}, 60_000);
+
+const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
+it('se o servidor para com a mudança já no Google, a página não diz que nada mudou; e não repete a que ficou velha', async () => {
+  google.put(me, event('Dentista'));
+  await openPhone();
+  const pc = await openPage();
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const down = google.fail(() => { down(); process.kill(central(), 'SIGKILL'); }, ({ method }) => method === 'DELETE');
+  await expect(pc.rules().records.remove(await pc.find('Dentista'))).rejects.toThrow('reiniciou no meio');
+  expect(drawn(me)).toEqual([]);
+
+  // The computer slept with the answer on its way, and meanwhile the same was changed elsewhere.
+  await pc.page.reload();
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Um' };
+  await pc.storage.saveEntry(entry);
+  const clock = vi.spyOn(Date, 'now');
+  network = async action => {
+    if (action !== 'saveEntry' || clock.getMockImplementation()) return;
+    const now = Date.now() + 11 * 60_000;
+    clock.mockImplementation(() => now);
+    return 'lost';
+  };
+  try { await expect(pc.storage.saveEntry({ ...entry, title: 'Dois' }, entry)).rejects.toThrow('pode não ter sido feita'); } finally { clock.mockRestore(); }
+  expect(arrived.filter(action => action === 'saveEntry')).toHaveLength(2);
+}, 60_000);
+
+it('a resposta que se perde não repete a mudança, os pedidos seguem a ordem e uma falha não trava os próximos', async () => {
+  await openPhone();
+  const pc = await openPage();
+  const plans = async () => (await pc.storage.loadAlarmOrders()).filter(({ name }) => name === 'plan').length;
+  const once = (action: string, fate: Fate, meanwhile?: () => Promise<unknown>) => {
+    let left = true;
+    network = async path => { if (path !== action || !left) return; left = false; await meanwhile?.(); return fate; };
+  };
+  once('orderAlarm', 'lost');
+  await pc.storage.orderAlarm('plan', []);
+  expect([arrived.splice(0), await plans()]).toEqual([['orderAlarm', 'orderAlarm'], 1]);
+  once('orderAlarm', 'offline');
+  await pc.storage.orderAlarm('plan', []);
+  expect(await plans()).toBe(2);
+
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Um' };
+  const [, , read] = await Promise.all([pc.storage.saveEntry(entry), pc.storage.saveEntry({ ...entry, title: 'Dois' }, entry), pc.storage.loadEntryContext('nota')]);
+  expect(read.entry!.title).toBe('Dois');
+
+  // It changed elsewhere between the reading and the change: made again over how it is, nothing of the two is lost.
+  const now = read.entry!;
+  once('applyEdits', undefined, () => life.run('saveEntry', { id: 'de-fora', args: toWire([{ ...now, location: 'Sala 2' }, now]) }));
+  arrived = [];
+  const [edit] = await pc.storage.changeEntries(['nota', 'nota', 'nao-existe'], item => ({ ...item, title: `${item.title}!` }));
+  expect(arrived).toEqual(['applyEdits', 'applyEdits']);
+  expect([edit.after, await pc.find('Dois!')]).toEqual([expect.objectContaining({ location: 'Sala 2' }), expect.objectContaining({ location: 'Sala 2' })]);
+
+  // The server that begins again in the middle cannot tell whether it was done.
+  await pc.page.reload();
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  network = action => action === 'deleteEntry' && arrived.at(-1) !== 'deleteEntry' ? 'lost' : undefined;
+  const removal = pc.rules().records.remove(edit.after!);
+  await until(() => arrived.at(-1) === 'deleteEntry');
+  await until(async () => !(await life.ask({ read: 'records', args: [['nota']] }) as { entries: unknown[] }).entries.length);
+  process.kill(central(), 'SIGKILL');
+  await expect(removal).rejects.toThrow('reiniciou no meio');
+  expect(await pc.titles()).toEqual([]);
+
+  network = action => action === 'saveEntry' ? 'offline' : undefined;
+  const lost = pc.storage.saveEntry(entry);
+  const plan = pc.storage.orderAlarm('plan', []);
+  await expect(lost).rejects.toThrow('pode não ter sido feita');
+  await plan;
+  expect(await pc.titles()).toEqual([]);
+}, 60_000);
+
+it('o rascunho fica no navegador até ser salvo, os Padrões valem nos dois aparelhos e o jeito de ver só aqui', async () => {
+  const cell = await openPhone();
+  let pc = await openPage();
+  const entry: Entry = { ...pc.model.freshEntry('nota', null, day), title: 'Nota' };
+  await pc.storage.saveEntry(entry);
+  const draft = (value: Entry, existing: boolean, title: string) => ({ type: 'entry', existing, value, changes: { initial: value, edited: { ...value, title } } }) as EditorDraft;
+  await pc.drafts.keepEditorDraft('perfil', draft(entry, true, 'Nota nova'));
+  pc = await openPage();
+  expect((await pc.drafts.openEditorDraft('perfil')).draft).toMatchObject({ existing: true, changes: { edited: { title: 'Nota nova' } } });
+  // Saved with the page closed before its editor was, it is not offered again; nor is one just created, or one deleted elsewhere.
+  await pc.drafts.leavingDraft('perfil', () => pc.storage.saveEntry({ ...entry, title: 'Nota nova' }, entry));
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: false });
+  const created = { ...entry, id: 'outra' };
+  await pc.drafts.keepEditorDraft('perfil', draft(created, false, 'Outra'));
+  await pc.drafts.leavingDraft('perfil', () => pc.storage.saveEntry(created));
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: false });
+  await pc.drafts.keepEditorDraft('perfil', draft(created, true, 'Mudou'));
+  await pc.storage.deleteEntry('outra');
+  pc = await openPage();
+  expect(await pc.drafts.openEditorDraft('perfil')).toEqual({ lost: true });
+  expect([...kept.keys()]).toEqual([]);
+
+  const before = (await cell.storage.loadDisplaySettings())?.timeline;
+  await pc.storage.changeDisplaySettings(current => ({ ...current, timeline: { ...current.timeline, statuses: ['done'] }, defaults: { ...current.defaults, event: { duration: 45 } } as typeof current.defaults }));
+  await cell.talk();
+  expect(await pc.storage.loadDisplaySettings()).toMatchObject({ timeline: { statuses: ['done'] }, defaults: { event: { duration: 45 } } });
+  expect(await cell.storage.loadDisplaySettings()).toMatchObject({ defaults: { event: { duration: 45 } } });
+  expect((await cell.storage.loadDisplaySettings())!.timeline.statuses).not.toEqual(['done']);
+  expect(before?.statuses).not.toEqual(['done']);
+}, 60_000);
+
+it('com tudo ainda no celular a página só mostra, e nada do que ela pedir muda o Life', async () => {
+  google.put(me, event('Aula', { recurrence: ['RRULE:FREQ=DAILY;COUNT=3'] }));
+  google.put(me, { ...event('Aula'), id: 'aula_20350306T130000Z', recurringEventId: 'aula', originalStartTime: at('2035-03-06', '10:00'), start: at('2035-03-06', '15:00'), end: at('2035-03-06', '16:00') });
+  const cell = await openPhone([]);
+  const pc = await openPage();
+  expect(pc.data().state).toMatchObject({ editable: false, phone: { live: true } });
+  expect(pc.data().overview.calendars.some(calendar => 'keptByPhone' in calendar)).toBe(false);
+  const pages = async (from: typeof cell.storage.reviewEntryPages) => { const found = []; for await (const page of from('2030-01-01')) found.push(...page.map(({ entry, seriesId }) => [entry.id, seriesId])); return found; };
+  const found = await pages(pc.storage.reviewEntryPages);
+  expect(found).toEqual(await pages(cell.storage.reviewEntryPages));
+  expect(new Set(found.map(([, series]) => series)).size).toBe(1);
+  const [series] = (await pc.entries()).filter(entry => !entry.icalParentId);
+  await expect(pc.rules().edits.save({ ...series, status: 'done' }, series, true)).rejects.toThrow('cuidado pelo celular');
+  await expect(pc.storage.saveDefaults({} as never)).rejects.toThrow('cuidado pelo celular');
+  await cell.talk();
+  expect((await cell.storage.loadEntryContext(series.id)).entry!.status).not.toBe('done');
+}, 60_000);

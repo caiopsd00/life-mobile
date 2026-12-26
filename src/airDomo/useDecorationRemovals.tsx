@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import type { AlarmNotice } from '../alarms/alarmActions';
-import { errorMessage } from '../shared/text';
+import type { AlarmNotice } from '../../core/alarms/alarmActions';
+import { errorMessage } from '../../core/shared/text';
 import { useLocalQuery } from '../shared/useLocalQuery';
-import * as db from '../storage';
+import * as db from '../../core/storage';
 import { Button, ErrorLabel, ModalCard, Txt } from '../ui';
-import { shortDay } from './reservations';
+import { shortDay } from '../../core/airDomo/reservations';
 
 /** Asks, one at a time, whether the money of each decoration deleted straight in Google Agenda leaves the revenue. `version` grows with each sync. */
 export function useDecorationRemovals({ version, settle, notify }: {

@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import type { Calendar, Entry } from '../model';
+import type { Calendar, Entry } from '../../core/model';
 import { Icon, Txt, s, useTheme } from '../ui';
-import { detailRows, whenText } from './entryText';
+import { detailRows, whenText } from '../../core/assistant/entryText';
 
 /** A record as it is or as it will be saved; `brief` leaves out what is not needed to recognize it. */
 export function EntryDetails({ entry, calendars, brief, newRepeat, titled = true }: {

@@ -1,18 +1,19 @@
 import { DateTime, Settings } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
-import { type Calendar, freshEntry } from '../src/model';
-import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../src/model/recurringEvents';
-import { builtInDefaults } from '../src/settings/creationDefaults';
+import { type Calendar, freshEntry } from '../core/model';
+import { occurrenceDraft, planRecurringChange, recurringOccurrence } from '../core/model/recurringEvents';
+import { builtInDefaults } from '../core/settings/creationDefaults';
+import { runWith } from './support/device';
 
 const mocks = vi.hoisted(() => ({ calendars: [] as Calendar[], replacePlan: vi.fn(), entries: vi.fn(), display: vi.fn(), quick: vi.fn(() => [] as unknown[]),
   acknowledge: vi.fn(), context: vi.fn(), save: vi.fn(), reactivated: vi.fn(() => [] as string[]), held: vi.fn(() => [] as unknown[]), dispensed: vi.fn(() => [] as unknown[]), restore: vi.fn(), notices: vi.fn(async () => [] as unknown[]), removeNotices: vi.fn(),
   updateNotices: vi.fn(), dismissals: vi.fn(() => [] as unknown[]) }));
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
+runWith({ alarms: { replacePlan: mocks.replacePlan, reactivated: mocks.reactivated, heldRings: mocks.held, dispensed: mocks.dispensed, restoreDispensed: mocks.restore,
   quickAlarms: mocks.quick, acknowledgeQuickAlarms: mocks.acknowledge, eventNotices: mocks.notices, removeEventNotices: mocks.removeNotices,
-  updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals }) }));
-vi.mock('../src/storage', () => ({
+  updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals } });
+vi.mock('../core/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
-  loadEntryContext: mocks.context, saveEntry: mocks.save,
+  loadEntryContext: mocks.context, saveEntry: mocks.save, readHanded: async () => [], loadAlarmOrders: async () => [],
 }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.calendars = []; });
 
@@ -21,7 +22,7 @@ it('manda a soneca padrão do app em cada despertador, para a fila nativa juntar
   const day = '2027-01-07';
   mocks.entries.mockResolvedValue([{ ...freshEntry('a', null, day, 'alarm'), title: 'Acordar', startTime: '07:00', snooze: 5 }]);
   mocks.display.mockResolvedValue({ defaults: { alarm: { snooze: 7 } } });
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   await configureAlerts();
   const jobs = JSON.parse(mocks.replacePlan.mock.calls[0][0]);
   expect(jobs.filter((job: { mode: string }) => job.mode === 'alarm')).toEqual(
@@ -38,7 +39,7 @@ it('a soneca e o toque deslocado só caem quando o próprio toque deixa de exist
   const [today, saturday] = [at('2027-01-07'), at('2027-01-09')];
   mocks.held.mockReturnValue([{ source: 'acordar', at: today + 660_000, original: today }, { source: 'acordar', at: saturday + 3_600_000, original: saturday, postponedFrom: saturday }]);
   mocks.display.mockResolvedValue(undefined);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const verdicts = async (...entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return Object.values(JSON.parse(mocks.replacePlan.mock.lastCall![5])).map(ring => typeof ring === 'object'); };
   expect(await verdicts(daily)).toEqual([true, true]);
   expect(await verdicts({ ...daily, skipDay: '2027-01-08 2027-01-10', alarmNoticeOffset: 30, title: 'Outro nome' })).toEqual([true, true]);
@@ -70,7 +71,7 @@ it('depois de uma viagem, a soneca e o toque deslocado do despertador avulso con
   mocks.held.mockReturnValue([{ source: 'acordar', at: today + 600_000, original: today, zone: home }]);
   mocks.entries.mockResolvedValue([alarm]);
   mocks.display.mockResolvedValue(undefined);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   await configureAlerts();
   const [jobs, held] = [0, 5].map(index => JSON.parse(mocks.replacePlan.mock.lastCall![index]));
   expect(held).toMatchObject({ [`acordar@${today}`]: { at: today } });
@@ -88,7 +89,7 @@ it('a soneca e a dispensa seguem o próprio toque quando a edição da série mu
   const [today, tomorrow] = [at('2027-01-07'), at('2027-01-08')];
   mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
   mocks.dispensed.mockReturnValue([{ source: 'aula', at: tomorrow }]);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const planned = async (entry: unknown) => {
     mocks.entries.mockResolvedValue([entry]);
     await configureAlerts();
@@ -117,7 +118,7 @@ it('a ocorrência que se separa da série leva a soneca, o toque deslocado e a d
   mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
   mocks.dispensed.mockReturnValue([{ source: 'aula', at: tomorrow }]);
   mocks.display.mockResolvedValue(undefined);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const verdicts = async (...entries: unknown[]) => {
     mocks.entries.mockResolvedValue(entries);
     await configureAlerts();
@@ -153,7 +154,7 @@ it('dividida a série e fechado o Life antes do plano, a soneca vai para a parte
   const today = at('2027-01-07', '07:00');
   mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
   mocks.display.mockResolvedValue(undefined);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const verdict = async (entries: unknown[]) => { mocks.entries.mockResolvedValue(entries); await configureAlerts(); return JSON.parse(mocks.replacePlan.mock.lastCall![5])[`aula@${today}`]; };
   const [ended, next] = divided({});
   expect(await verdict([ended, next])).toMatchObject({ source: 'natacao', title: 'Natação' });
@@ -163,7 +164,7 @@ it('dividida a série e fechado o Life antes do plano, a soneca vai para a parte
   // Another series at the same time, or a new part that begins on another day, does not have that ring.
   expect([await verdict([ended, sent]), await verdict(divided({ startDay: '2027-01-08', endDay: '2027-01-08' }))]).toEqual([false, false]);
   // With the Life still open, the part it knows of comes before one of another series divided at the same moment.
-  const { takeOver } = await import('../src/shared/takenOver');
+  const { takeOver } = await import('../core/shared/takenOver');
   takeOver('natacao', ['aula']);
   expect(await verdict([{ ...next, id: 'pilates', title: 'Pilates' }, ended, next])).toMatchObject({ source: 'natacao' });
   mocks.held.mockReturnValue([]);
@@ -177,7 +178,7 @@ it('a soneca segue depois de o compromisso acabar, e só Finalizado a cala, tamb
   const today = at('2027-01-07');
   mocks.held.mockReturnValue([{ source: 'aula', at: today + 660_000, original: today }]);
   mocks.display.mockResolvedValue(undefined);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const plan = async (entry: unknown) => {
     mocks.entries.mockResolvedValue([entry]);
     await configureAlerts();
@@ -202,7 +203,7 @@ it('manda ao Android a identidade do despertador desligado que toca mais uma vez
   const off = { ...freshEntry('off', null, '2027-01-07', 'alarm'), startTime: '07:00', enabled: false };
   mocks.entries.mockResolvedValue([off, { ...off, id: 'outro' }]);
   mocks.reactivated.mockReturnValue(['off']);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const signatures = async () => { await configureAlerts(); return JSON.parse(mocks.replacePlan.mock.lastCall![1]); };
   const first = await signatures();
   expect(Object.keys(first)).toEqual(['off']);
@@ -221,7 +222,7 @@ it('o toque de Reativar hoje cai quando o compromisso fica só com a notificaç�
   const entry = { ...freshEntry('aula', null, '2027-01-07'), startTime: '07:30', endTime: '08:30', alarmOffset: 30, alarmEnabled: false, mode: 'alarm' as const };
   mocks.reactivated.mockReturnValue(['aula']);
   mocks.held.mockReturnValue([{ source: 'aula', at: at + 7_200_000, original: at, postponedFrom: at, again: true }]);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const verdict = async (value: unknown) => {
     mocks.entries.mockResolvedValue([value]);
     await configureAlerts();
@@ -245,7 +246,8 @@ it('salva o despertador criado na notificação do evento antes do plano e só e
   mocks.context.mockImplementation(async (id: string) => ({ entry: id === 'reuniao' || id === 'quick-salvo' ? event : undefined }));
   mocks.entries.mockResolvedValue([event]);
   mocks.display.mockResolvedValue({ defaults: { alarm: { snooze: 7 } } });
-  const { configureAlerts, takeQuickAlarmsSaved } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
+  const { takeQuickAlarmsSaved } = await import('../core/alarms/plan');
   await configureAlerts();
   expect(mocks.save).toHaveBeenCalledOnce();
   expect(mocks.save.mock.calls[0][0]).toMatchObject({ id: 'quick-novo', kind: 'alarm', title: 'Reunião', frequency: 'none', snooze: 7, enabled: true });
@@ -262,8 +264,8 @@ it('salva o despertador criado na notificação do evento antes do plano e só e
 it('acha o despertador da notificação tocada: avulso, de compromisso, criado na notificação do evento ou já excluído', async () => {
   const now = DateTime.fromISO('2027-01-07T06:00', { zone: 'America/Sao_Paulo' });
   vi.useFakeTimers({ now: now.toMillis(), toFake: ['Date'] });
-  const { alarmSource, newEventAlarm } = await import('../src/model');
-  const { loadAlarm } = await import('../src/alarms/alarms');
+  const { alarmSource, newEventAlarm } = await import('../core/model');
+  const { loadAlarm } = await import('../core/alarms/alarms');
   const clock = freshEntry('avulso', null, '2027-01-07', 'alarm');
   const event = { ...freshEntry('reuniao', 'agenda', '2027-01-07'), title: 'Reunião', mode: 'alarm' as const,
     alarms: [newEventAlarm('primary'), newEventAlarm('segundo')] };
@@ -298,7 +300,7 @@ it('tira da barra só a notificação de evento excluído, concluído, finalizad
   mocks.context.mockImplementation(async (id: string) => ({ entry: saved.get(id) }));
   mocks.quick.mockReturnValue([]);
   mocks.entries.mockResolvedValue([]);
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   await configureAlerts();
   expect(mocks.removeNotices.mock.calls).toEqual([[['movido', 'excluido', 'concluido', 'finalizado', 'dia finalizado']]]);
   // The ones that stay go to Android with the name and the end of now.
@@ -328,7 +330,7 @@ it('avisa do dia inteiro pelo relógio do aparelho, mesmo numa agenda de outro f
     mocks.held.mockReturnValue([{ source: 'feriado', at: at('12T22:10'), original: at('12T22:00') }]);
     // O segundo foi planejado antes de uma viagem, à meia-noite de outro fuso; o último é do dia em que o evento estava antes.
     mocks.notices.mockResolvedValue([['certo', at('12T00:00')], ['viagem', Date.UTC(2027, 0, 12)], ['movido', at('11T00:00')]].map(([tag, start]) => ({ tag, source: 'feriado', start })));
-    const { configureAlerts } = await import('../src/alarms/alarms');
+    const { configureAlerts } = await import('../core/alarms/alarms');
     const plan = async () => { await configureAlerts(); return mocks.replacePlan.mock.lastCall!.map(value => typeof value === 'string' ? JSON.parse(value) : value); };
     const [jobs, , , , , held] = await plan();
     expect(jobs.map((job: { mode: string; at: number }) => [job.mode, job.at])).toEqual([['notification', at('11T09:00')], ['alarm', at('12T22:00')]]);
@@ -350,7 +352,7 @@ it('salvar o despertador devolve o toque dispensado, menos o horário próprio d
   const [now, hour] = [Date.now(), 3_600_000];
   const snoozed = { source: 'acordar', at: now + 600_000, original: now - 300_000 };
   const moved = { source: 'acordar', at: now + 26 * hour, original: now + 24 * hour, postponedFrom: now + 24 * hour };
-  const { restoreSavedAlarm } = await import('../src/alarms/alarms');
+  const { restoreSavedAlarm } = await import('../core/alarms/alarms');
   const restores = async (...held: unknown[]) => {
     mocks.held.mockReturnValue(held); mocks.restore.mockClear();
     await restoreSavedAlarm('acordar');
@@ -362,7 +364,7 @@ it('salvar o despertador devolve o toque dispensado, menos o horário próprio d
 });
 
 it('pede um plano novo quando muda no despertador padrão o que os botões dos avisos e a soneca em grupo usam', async () => {
-  const { samePlannedAlarm } = await import('../src/alarms/alarms');
+  const { samePlannedAlarm } = await import('../core/alarms/plan');
   const { alarm } = builtInDefaults;
   const changes: Partial<typeof alarm>[] = [{ sound: 'silent' }, { sound: 'custom', alarmTone: { uri: 'content://toque', title: 'Sino' } }, { vibrate: false }, { snooze: 5 },
     { ringMinutes: 2 }, { rampSeconds: 0 }];
@@ -381,7 +383,7 @@ it('agenda sem notificações cala só os avisos dela, tira da barra os que já 
   mocks.quick.mockReturnValue([]);
   mocks.context.mockImplementation(async (id: string) => ({ entry: entries.find(entry => entry.id === id) }));
   mocks.notices.mockResolvedValue(entries.map(entry => ({ tag: entry.id, source: entry.id, start: +DateTime.fromISO(`2027-01-08T${entry.startTime}`, { zone }) })));
-  const { configureAlerts } = await import('../src/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
   const plan = async (notify?: boolean) => {
     mocks.calendars = [agenda('trabalho', notify), agenda('pessoal')];
     await configureAlerts();

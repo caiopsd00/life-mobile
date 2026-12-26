@@ -742,5 +742,66 @@ fun main() {
     check(!AirDomoWatch.outOfTouch(day - 5 * minute, 1, hour, day) && AirDomoWatch.outOfTouch(day - 5 * minute, 2, hour, day))
     check(!AirDomoWatch.outOfTouch(day - 4 * minute, 3, hour, day) && !AirDomoWatch.outOfTouch(day - 8 * hour, 3, minute, day))
     println("Despertador do Air Domo OK")
+
+    // The Life's server: only its own whole answer counts, and it is asked as the app asks it.
+    check(LifeServerWatch.parse("""{"line":"a1","mark":7}""") == ServerMark("a1", 7L))
+    check(listOf("", "[]", """{"error":"x"}""", """{"line":"a1"}""").all { LifeServerWatch.parse(it) == null })
+    ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { server ->
+        val request = mutableListOf<String>()
+        val told = thread(isDaemon = true) { runCatching {
+            for (answer in listOf("200 OK", "400 Bad Request")) server.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader()
+                generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }.toCollection(request)
+                socket.getOutputStream().write("HTTP/1.1 $answer\r\nConnection: close\r\n\r\n{\"line\":\"a1\",\"mark\":7}".toByteArray())
+            }
+        } }
+        val address = "http://127.0.0.1:${server.localPort}/"
+        check(LifeServerWatch.ask(address) == ServerMark("a1", 7L) && LifeServerWatch.ask(address) == null)
+        told.join()
+        check(request.first().startsWith("GET /api/troca/marca ") && request.any { it.equals("x-life: 1", ignoreCase = true) })
+    }
+    // It calls the app for another database, for something new and for what the server does not know of the alarms, and for nothing else.
+    val far = AlarmTurns()
+    var farPlan = listOf(alarm("work", day + hour), alarm("gym", day + 2 * hour))
+    val farSources = JSONObject().put("work", "v1").put("gym", "v1")
+    var known = ServerKnown("https://life.teste:10443/", "a1", 7L, far.heldMark())
+    fun behind(line: String = "a1", mark: Long = 7L) = LifeServerWatch.behind(known, ServerMark(line, mark), far.heldMark())
+    /** The app sends the plan and tells the server how the alarms are. */
+    fun renew(now: Long, mark: Long = known.cursor) { far.replace(farPlan, farSources, JSONObject(), now, 0L); known = known.copy(cursor = mark, held = far.heldMark()) }
+    renew(day)
+    check(!behind() && !behind(mark = 3L) && behind(line = "b2") && behind(mark = 8L))
+    renew(day, mark = 8L)
+    check(!behind(mark = 8L))
+    // Moved, turned off, brought back, snoozed and let go of: each one is to tell, once. The renewal itself, twice over, and the time that goes by are not.
+    val steps = listOf<(Long) -> Boolean>(
+        { now -> far.move("work", day + hour, day + 90 * minute, now) }, 
+        // Turned off, the agenda skips it.
+        { now -> far.dismissWaiting("gym", day + 2 * hour, now).also { farPlan = farPlan.take(1) } },
+        { now -> far.undoDismissal("gym", day + 2 * hour, now) != null },
+        // A moved ring that begins to ring at its time is as it was told; its snooze is not.
+        { now -> far.collect(ALARM, now) && !behind() && far.finish(checkNotNull(far.selectAlarm(now)), now, snooze = true) != null },
+        { now -> far.cancelSnooze("work", now) })
+    for ((index, step) in steps.withIndex()) {
+        val now = if (index < 3) day + index * minute else day + (90 + index) * minute
+        check(step(now)) { "Passo $index" }
+        check(behind()) { "Passo $index não conta" }
+        renew(now + 1_000L)
+        check(!behind())
+        renew(now + 2_000L)
+        check(!behind() && AlarmTurns(JSONObject(far.encode().toString())).heldMark() == known.held)
+    }
+    // The panel's alarm is no word for the server.
+    far.ringDomo(DOMO_APPROVE, day + 100 * minute)
+    check(!behind())
+
+    // One renewal at a time; what the server has during its own takes one more at its end, and only one.
+    val renewals = RenewalTurns()
+    check(renewals.asked(845) && renewals.start(842) && renewals.asked(845) && !renewals.start(845) && renewals.current == 842)
+    check(!renewals.asked(845) && !renewals.askedMeanwhile() && renewals.end(842) && renewals.current == 845)
+    check(!renewals.asked(845) && !renewals.asked(845))
+    check(renewals.end(845) && renewals.askedMeanwhile() && !renewals.askedMeanwhile() && renewals.current == null && renewals.asked(845))
+    // Stopped by Android while it waits, it leaves the other one alone.
+    check(renewals.start(845) && !renewals.start(842) && renewals.runs(842) && !renewals.end(842) && renewals.current == 845 && !renewals.runs(842) && renewals.end(845))
+    println("Novidades do servidor do Life OK")
     println("Fila persistente: recuperação, ordem, soneca, deduplicação e lembretes em lote OK")
 }

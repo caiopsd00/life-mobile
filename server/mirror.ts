@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
-import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../src/lifeServer/mirrorFormat.ts';
+import { copyDatabase } from '../core/protocol/copyFormat.ts';
+import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../core/protocol/mirrorFormat.ts';
 import { CopyError } from './copies.ts';
-import { overDatabase } from './phone/sqlite.ts';
+import { overDatabase } from './database.ts';
 
-const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../src/storage/migrations.ts'), import('../src/lifeServer/mirrorFormat.ts')]);
+const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
 /** A whole comparison of the two databases; `different`: rows the server had otherwise, or that only one of them had. */
 export type MirrorCheck = { at: number; rows: number; different: number; samples: string[] };
@@ -17,6 +17,8 @@ type Kept = {
   line?: string; past: string[];
   /** When the phone last spoke. */
   at?: number; phone?: MirrorPhone; check?: MirrorCheck;
+  /** The phone went on with the Life the server keeps, and what it did there was not all told here: going back, the two are compared first. */
+  behind?: boolean;
 };
 /** `name` tells what the database is now from what it was at any other moment. */
 export type MirrorState = { name: string; path: string; at: number; phone?: MirrorPhone; check?: MirrorCheck };
@@ -29,7 +31,10 @@ function columnsOf(db: DatabaseSync, table: MirrorTable, names: string[]) {
   if (!names.length || names.some(name => !known.has(name))) throw new CopyError('O celular mandou uma parte que o servidor não conhece.');
   return names;
 }
-/** Leaves a row as the phone has it now, or without it. */
+/**
+ * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` does the same where the server keeps the
+ * Life: what changes here may have to change there.
+ */
 export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: MirrorRow | null) {
   db.prepare(`DELETE FROM ${table} WHERE ${same(table)}`).run(...key);
   if (!row) return;
@@ -65,7 +70,7 @@ export function phoneMirror(folder: string, now = Date.now) {
     try {
       // The rows of one change arrive one by one: here only the whole of them has to agree.
       db.exec('PRAGMA synchronous = NORMAL;');
-      await migrate(overDatabase(db) as unknown as Parameters<typeof migrate>[0]);
+      await migrate(overDatabase(db));
       db.exec(`${mirrorTables.flatMap(table => ['insert', 'delete', 'update', 'moved'].map(kind => `DROP TRIGGER IF EXISTS mirror_${table}_${kind};`)).join('')}
         DELETE FROM mirror_changes; CREATE TABLE IF NOT EXISTS mirror_cursor (cursor INTEGER NOT NULL, mended INTEGER NOT NULL); INSERT INTO mirror_cursor SELECT 0, 0 WHERE NOT EXISTS (SELECT 1 FROM mirror_cursor);`);
     } catch (error) { db.close(); throw error; }
@@ -104,7 +109,7 @@ export function phoneMirror(folder: string, now = Date.now) {
         Object.assign(kept, { line, check: undefined, phone: undefined });
       }
       save({ ...kept, at: now(), phone: phone ?? kept.phone });
-      const check = asked || now() - (kept.check?.at ?? 0) > CHECK_EVERY;
+      const check = asked || !!kept.behind || now() - (kept.check?.at ?? 0) > CHECK_EVERY;
       if (check) found = { line, different: 0, samples: [] };
       asked = false;
       return { cursor: to, check, taken: true };
@@ -142,11 +147,17 @@ export function phoneMirror(folder: string, now = Date.now) {
       if (kept.line !== line || found?.line !== line || !Number.isInteger(rows)) return;
       const { different, samples } = found;
       found = undefined;
-      if (different) console.error(`Espelho: ${different} diferenças.`, samples);
-      save({ ...kept, check: { at: now(), rows, different, samples } });
+      if (different) console.error(`Espelho: ${different} diferenças${kept.behind ? ' do tempo em que o servidor cuidava do Life' : ''}.`, samples);
+      // Those were expected, and are already put right.
+      save({ ...kept, behind: undefined, check: { at: now(), rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
     },
     /** The next time the phone speaks, the two are compared. */
     askToCompare() { asked = true; },
+    /** The phone goes on with the Life the server keeps, and tells it no more here. */
+    fallBehind() {
+      const kept = read();
+      if (kept.line && !kept.behind) save({ ...kept, behind: true });
+    },
 
     /** Nothing until all of the phone's database arrived. */
     async state(): Promise<MirrorState | undefined> {

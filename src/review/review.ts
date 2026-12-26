@@ -1,9 +1,10 @@
 import { DateTime } from 'luxon';
-import { matchesAgendaSelection, type AgendaSelection } from '../agenda/agendaSelection';
+import { matchesAgendaSelection } from '../agenda/agendaSelection';
+import type { AgendaSelection, FilteredScreen } from '../../core/settings/displaySettings';
 import { agendaEntryFilter } from '../agenda/agendaView';
-import { alarmCards } from '../alarms/alarmList';
-import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../model';
-import { uiSlice } from '../shared/uiSlice';
+import { alarmCards } from '../../core/alarms/alarmList';
+import { eventStatus, nextOccurrence, occurrenceStatusKey, type Calendar, type Entry, type EventStatus, type Occurrence } from '../../core/model';
+import { uiSlice } from '../../core/shared/uiSlice';
 
 /** What the user can choose to see and edit in a review of commitments. */
 export const eventReviewFields = [
@@ -39,6 +40,8 @@ export const alarmReviewFields = [
   { id: 'ring', label: 'Tempo de toque', icon: 'hourglass-outline' },
   { id: 'notice', label: 'Aviso antes de tocar', icon: 'notifications-outline' },
 ] as const;
+
+export const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 
 export type ReviewField = (typeof eventReviewFields | typeof alarmReviewFields)[number]['id'];
 

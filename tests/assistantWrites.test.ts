@@ -3,20 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { makeAction, previewEdit } from '../src/assistant/actions';
-import { emptyUsage } from '../src/assistant/history';
-import { prepareBatch, type BatchItem, type BatchTool } from '../src/assistant/batch';
-import type { GoogleEvent } from '../src/googleCalendar/types';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { freshEntry, occurrences, type Calendar, type Entry } from '../src/model';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { occurrenceDraft, recurringOccurrence } from '../src/model/recurringEvents';
-import { creationDefaults } from '../src/settings/creationDefaults';
+import { makeAction, previewEdit } from '../core/assistant/actions';
+import { emptyUsage } from '../core/assistant/history';
+import { prepareBatch, type BatchItem, type BatchTool } from '../core/assistant/batch';
+import type { GoogleEvent } from '../core/googleCalendar/types';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { freshEntry, occurrences, type Calendar, type Entry } from '../core/model';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { occurrenceDraft, recurringOccurrence } from '../core/model/recurringEvents';
+import { creationDefaults } from '../core/settings/creationDefaults';
 
 /** What a proposal approved in the chat leaves in the database, item by item. */
 
-vi.mock('expo-sqlite', () => import('../server/phone/sqlite'));
-vi.mock('expo-file-system', () => import('../server/phone/files'));
 /** The files a cleaning would keep, as asked when the conversation opens. */
 const kept = vi.hoisted(() => ({ files: [] as string[] }));
 vi.mock('../src/assistant/attachments', () => ({ removeLostAttachments: async (inUse: () => Promise<Set<string>>) => { kept.files = [...await inUse()].sort(); } }));
@@ -32,8 +30,8 @@ afterEach(() => { vi.useRealTimers(); for (const folder of folders.splice(0)) rm
 async function life(folder = mkdtempSync(join(tmpdir(), 'life-assistente-'))) {
   vi.resetModules();
   if (!folders.includes(folder)) folders.push(folder);
-  (await import('expo-sqlite') as unknown as typeof import('../server/phone/sqlite')).useDatabaseFolder(folder);
-  const storage = await import('../src/storage');
+  (await import('../server/device')).runHere(folder);
+  const storage = await import('../core/storage');
   await storage.saveCalendar(local);
   let made = 0;
   const records = async (...ids: string[]) => storage.loadAssistantRecords(ids);
@@ -296,7 +294,7 @@ it('desfaz o que foi aprovado e devolve o estado exato, sem mexer no que mudou d
 
 it.each(['this', 'following', 'all'] as const)('desfaz a mudança de parte de uma série feita pelo cartão de um registro: %s', async reach => {
   const { storage, records, agenda } = await life();
-  const { tookOver, takeMovedSeries } = await import('../src/shared/takenOver');
+  const { tookOver, takeMovedSeries } = await import('../core/shared/takenOver');
   const weekly = event('aula', '2027-03-01', '10:00', '11:00', { frequency: 'weekly' });
   await storage.saveEntry(weekly);
   const shown = await agenda();
@@ -325,7 +323,7 @@ it('troca o status de um dia que a série já tinha marcado, sem mexer no dos ou
 
 it('devolve na hora a soneca do item que não foi gravado, e no Desfazer a dos que voltaram', async () => {
   const { storage, prepare } = await life();
-  const { bringRingsBack, editsOf, keepingRings } = await import('../src/assistant/undo');
+  const { bringRingsBack, editsOf, keepingRings } = await import('../core/assistant/undo');
   for (const id of ['fica', 'muda', 'sai']) await storage.saveEntry(alarm(id, '2027-03-09', '07:00'));
   const { id, items } = await prepare(['update_alarms', { items: [{ id: 'fica', startTime: '08:00' }, { id: 'muda', startTime: '08:00' }] }], ['delete_records', { ids: ['sai'] }]);
   await storage.saveEntry({ ...alarm('fica', '2027-03-09', '07:00'), title: 'Outro nome' });

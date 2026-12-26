@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { errorMessage, ownMessage } from '../src/shared/text';
+import { errorMessage, ownMessage } from '../core/shared/text';
 
 const coded = (code: string, message: string) => Object.assign(new Error(message), { code });
 
@@ -25,7 +25,7 @@ it('diz em português o que houve e o que fazer, sem mostrar o texto técnico do
 it('mostra como está toda mensagem escrita pelo Life, também as do módulo do Google', () => {
   expect(errorMessage(coded('ERR_GOOGLE_TIMEOUT', 'O Google demorou para responder. Confira a internet e tente de novo.'), 'Falhou.')).toBe('O Google demorou para responder. Confira a internet e tente de novo.');
   // The page that checks the password has its own errors, which never leave it.
-  const written = globSync(['src/**/*.{ts,tsx}', 'modules/*/android/src/main/**/*.kt']).filter(file => !file.endsWith('passwordCrypto.ts')).flatMap(file =>
+  const written = globSync(['{src,core}/**/*.{ts,tsx}', 'modules/*/android/src/main/**/*.kt']).filter(file => !file.endsWith('passwordCrypto.ts')).flatMap(file =>
     [...readFileSync(file, 'utf8').matchAll(/(?:new \w*(?:Error|Validation|Answer)|fail|promise\.reject)\((?:[\w, ]*"[A-Z_]+", )?(['"`])((?:(?!\1).)+)\1/g)].map(match => match[2]!));
   expect(written.length).toBeGreaterThan(150);
   expect(written.filter(message => !ownMessage(new Error(message)))).toEqual([]);

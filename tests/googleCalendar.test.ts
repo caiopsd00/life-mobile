@@ -1,12 +1,12 @@
 import { DateTime } from 'luxon';
 import { afterEach, expect, it, vi } from 'vitest';
-import { textLinks } from '../src/shared/text';
-import { plainDescription } from '../src/googleCalendar/description';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { listGoogleChanges } from '../src/googleCalendar/api';
-import type { GoogleEvent } from '../src/googleCalendar/types';
-import { keepLocalGooglePreferences, mergeGoogleEvents, projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { occurrences } from '../src/model';
+import { textLinks } from '../core/shared/text';
+import { plainDescription } from '../core/googleCalendar/description';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { listGoogleChanges } from '../core/googleCalendar/api';
+import type { GoogleEvent } from '../core/googleCalendar/types';
+import { keepLocalGooglePreferences, mergeGoogleEvents, projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { occurrences } from '../core/model';
 import { alertJobs } from './support/alerts';
 
 const calendar = { id: 'work@example.com', summary: 'Trabalho', timeZone: 'America/New_York' };

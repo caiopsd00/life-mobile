@@ -3,8 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { DateTime } from 'luxon';
-import { useAccounts } from './phone/expo.ts';
-import { useDatabaseFolder } from './phone/sqlite.ts';
+import { runHere } from './device.ts';
 import { onlyInAgenda, testAgenda } from './testAgenda.ts';
 import { type Cut, testCases } from './testCases.ts';
 import { openTestLife, zone } from './testLife.ts';
@@ -32,8 +31,7 @@ for (const { id: event, status, recurringEventId } of await google.kept(id)) if 
 const database = join(folder, 'banco');
 rmSync(database, { recursive: true, force: true });
 mkdirSync(database, { mode: 0o700 });
-useDatabaseFolder(database);
-useAccounts(async () => credential, async () => credential);
+runHere(database, { read: async () => credential, write: async () => credential });
 
 // What was asked and answered, for when a case goes wrong. It is all of the test agenda.
 const requests = join(folder, 'pedidos.txt');
@@ -60,7 +58,7 @@ const cut: Cut = (how, times = Infinity) => {
   return () => { interrupted = undefined; };
 };
 
-const life = await openTestLife(credential.email);
+const life = await openTestLife(database, credential.email);
 const trial = { life, google: testAgenda(credential.accessToken, inside), agenda: id, cut, pause: wait };
 const cases: TestResult['cases'] = [];
 for (const { name, run } of testCases) {

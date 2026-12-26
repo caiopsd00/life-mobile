@@ -1,47 +1,25 @@
-import { type ChildProcess, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-import type { ViewAnswer, ViewQuestion, ViewState } from '../src/lifeServer/viewFormat.ts';
-
-const script = fileURLToPath(new URL('./view.ts', import.meta.url));
-const ANSWER_LIMIT = 60_000;
+import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
+import { startWorker, type Worker } from './worker.ts';
 
 /** The database the page shows now: its folder, and when what is in it was read. */
 export type Shown = { folder: string } & Omit<ViewState, 'version'>;
 
 /** Reads the database for the page, in a process of its own that is changed for another one when the database is. */
 export function lifeView(shown: () => Promise<Shown | undefined>) {
-  let reader: { folder: string; child: ChildProcess; waiting: Map<number, { done: (answer: ViewAnswer) => void; fail: (error: Error) => void }> } | undefined;
-  let turn = 0;
+  let reader: { folder: string; worker: Worker } | undefined;
 
   function readerOf(folder: string) {
-    if (reader?.folder === folder) return reader;
-    reader?.child.disconnect();
-    const child = fork(script, [folder], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-    const opened = reader = { folder, child, waiting: new Map() };
-    child.on('message', ({ turn, result, failed }: { turn: number; result: ViewAnswer; failed?: boolean }) => {
-      const asked = opened.waiting.get(turn);
-      if (failed) asked?.fail(new Error('A leitura do banco falhou.')); else asked?.done(result);
-    });
-    const ended = () => {
-      if (reader === opened) reader = undefined;
-      for (const { fail } of opened.waiting.values()) fail(new Error('A leitura do banco parou no meio.'));
-    };
-    child.on('error', ended);
-    child.on('exit', ended);
-    return opened;
+    if (reader?.folder === folder) return reader.worker;
+    reader?.worker.close();
+    const worker = startWorker('./view.ts', [folder], () => { throw new Error('Pedido desconhecido.'); }, () => { if (reader?.worker === worker) reader = undefined; });
+    reader = { folder, worker };
+    return worker;
   }
-
-  function askIn(folder: string, question: ViewQuestion) {
-    const { child, waiting } = readerOf(folder);
-    const mine = ++turn;
-    let timer: NodeJS.Timeout;
-    return new Promise<ViewAnswer>((done, fail) => {
-      timer = setTimeout(() => { fail(new Error('A leitura do banco demorou demais.')); child.kill(); }, ANSWER_LIMIT);
-      waiting.set(mine, { done, fail });
-      child.send({ turn: mine, question });
-    }).finally(() => { clearTimeout(timer); waiting.delete(mine); });
-  }
+  const askIn = (folder: string, question: ViewQuestion) => {
+    const worker = readerOf(folder);
+    return worker.ask<ViewAnswer>(question, { late: worker.kill });
+  };
 
   return {
     async ask(question: ViewQuestion) {
@@ -55,7 +33,7 @@ export function lifeView(shown: () => Promise<Shown | undefined>) {
       const seen = createHash('sha1').update(JSON.stringify([await askIn(folder, { read: 'overview' }), from.device])).digest('base64url');
       return { version: `${folder.split('/').at(-1)}:${seen}`, ...from };
     },
-    close: () => reader?.child.disconnect(),
+    close: () => reader?.worker.close(),
   };
 }
 export type LifeView = ReturnType<typeof lifeView>;

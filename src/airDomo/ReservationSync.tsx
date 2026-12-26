@@ -1,15 +1,15 @@
-import { randomUUID } from 'expo-crypto';
 import { type RefObject, useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { requireAgendaRead } from '../googleCalendar/sync';
-import type { Calendar, CreationDefaults, Entry } from '../model';
-import { calendarDefaults } from '../settings/creationDefaults';
-import { errorMessage } from '../shared/text';
-import * as db from '../storage';
+import { device } from '../../core/device';
+import { requireAgendaRead } from '../../core/googleCalendar/sync';
+import type { Calendar, CreationDefaults, Entry } from '../../core/model';
+import { calendarDefaults } from '../../core/settings/creationDefaults';
+import { errorMessage } from '../../core/shared/text';
+import * as db from '../../core/storage';
 import { Button, ChoiceField, ErrorLabel, RadioRow, s, Section, Txt } from '../ui';
 import { readDomoCalendar, saveDomoCalendar } from './addressStore';
-import { type AgendaSource, markMapped, readRun } from './panelApi';
-import { type AgendaPlan, askDecorationMoves, bookingsAsChanges, decorationMove, domoCalendar, openChoices, type PanelBookings, type PanelRegistration, planChanges, planDecorations, planLeft, type Question, reservationMark, withAnswers, writableCalendars } from './reservations';
+import { type AgendaSource, markMapped, readRun } from '../../core/airDomo/panelApi';
+import { type AgendaPlan, askDecorationMoves, bookingsAsChanges, decorationMove, domoCalendar, openChoices, type PanelBookings, type PanelRegistration, planChanges, planDecorations, planLeft, type Question, reservationMark, withAnswers, writableCalendars } from '../../core/airDomo/reservations';
 
 type Step = { at: 'start' } | { at: 'comparing' } | { at: 'review'; plan: AgendaPlan; problems: string[] }
   | { at: 'applying'; plan: AgendaPlan; done: number } | { at: 'finished'; created: number; adjusted: number; removed: number };
@@ -64,7 +64,7 @@ export function ReservationSync({ address, source, calendars, general, publish, 
       ]) : [[], []];
       const agenda = [...new Map([...near, ...coded].map(entry => [entry.id, entry])).values()];
       const defaults = calendarDefaults(general, calendar);
-      const plan = askDecorationMoves(planDecorations(planChanges(changes, calendar, defaults, agenda, randomUUID), decorations, calendar, defaults, agenda, randomUUID),
+      const plan = askDecorationMoves(planDecorations(planChanges(changes, calendar, defaults, agenda, device.newId), decorations, calendar, defaults, agenda, device.newId),
         changes, calendar, agenda);
       setAnswers({});
       setMoves([]);

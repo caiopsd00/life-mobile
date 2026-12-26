@@ -1,12 +1,12 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { View } from 'react-native';
-import { alarmTitle, passedAlarmJob, type Entry, type EventAlarm } from '../model';
+import { alarmTitle, passedAlarmJob, type Entry, type EventAlarm } from '../../core/model';
 import { Button, ErrorLabel, ModalCard, TimeField, Txt, s } from '../ui';
-import type { AlarmActions } from './alarmActions';
-import { alarms } from './alarms';
+import type { AlarmActions } from '../../core/alarms/alarmActions';
+import { alarms } from '../phone/alarms';
 import { useDialogJob } from './MoveAlarm';
-import { againToday } from './move';
+import { againToday } from '../../core/alarms/move';
 
 type PassedAlarm = { entry: Entry; alarm: EventAlarm };
 

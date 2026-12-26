@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { costByModel, costTotals, periodStarts } from '../src/assistant/costs';
+import { costByModel, costTotals, periodStarts } from '../core/assistant/costs';
 
 const utc = (iso: string) => Date.parse(`${iso}Z`);
 // Domingo, 21:30 em Brasília: já é segunda em UTC, como o OpenRouter conta.

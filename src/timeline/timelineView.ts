@@ -1,13 +1,10 @@
 import { DateTime } from 'luxon';
 import type { AgendaEntry, ShownOccurrence } from '../agenda/agendaView';
-import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from '../model';
-import { uiSlice } from '../shared/uiSlice';
+import { eventStatus, nextOccurrence, occurrences, occurrenceStatusKey, type Entry, type EventStatus, type Occurrence } from '../../core/model';
+import type { TimelineFilters, TimelineScale } from '../../core/settings/displaySettings';
+import { uiSlice } from '../../core/shared/uiSlice';
 import { pinchRatio } from '../shared/pinch';
 
-const timelineScales = { hours: 'Horas', days: 'Dias', months: 'Mês' } as const;
-export type TimelineScale = keyof typeof timelineScales;
-/** The statuses shown, and the zoom chosen by pinching: the sideways level (with its scale) and the row height. */
-export type TimelineFilters = { scale: TimelineScale; statuses: EventStatus[]; zoom?: number; rowHeight?: number };
 const history = new WeakMap<Entry, Map<string, DateTime | null>>();
 
 function earliestMatching(entry: Entry, statuses: ReadonlySet<EventStatus>, day: DateTime) {
@@ -199,6 +196,10 @@ export function timelineZoomAnchor(instant: DateTime, focus: number, zoom: numbe
   const pad = Math.max(Math.floor(columnCounts[scale] / 3), Math.ceil(viewport / column));
   return { position: +unitStart.minus({ [scale]: pad }), scroll: Math.max(0, (pad + fraction) * column - focus) };
 }
+
+/** The columns to add to the usual ones for a wide window to be full from `scroll` on; none on a phone. */
+export const columnsMissing = (zoom: number, scroll: number, viewport: number) =>
+  Math.max(0, Math.ceil((scroll + viewport) / timelineZooms[zoom].column) + 1 - columnCounts[timelineZooms[zoom].scale]);
 
 /** Beyond this many columns the Timeline moves instead of growing, so it never gets too heavy to draw. */
 const grownLimit = 4;

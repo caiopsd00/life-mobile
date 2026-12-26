@@ -1,11 +1,14 @@
 package expo.modules.lifealarm
 
+import android.Manifest
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.facebook.react.ReactApplication
@@ -18,16 +21,17 @@ import com.facebook.react.jstasks.HeadlessJsTaskContext
 import java.util.UUID
 
 internal object AlarmRenewal {
-    private const val JOB_ID = 842
+    const val REGULAR = 842
+    private const val SERVER = 845
     private const val REGULAR_INTERVAL = 6 * 60 * 60_000L
     private var queuedAt: Long? = null
-    private var running = false
+    val turns = RenewalTurns()
 
     @Synchronized fun update(context: Context, enabled: Boolean, replenishAt: Long, urgent: Boolean = false) {
-        if (running || !AlarmSystem.unlocked(context)) return
+        if (turns.runs(REGULAR) || !AlarmSystem.unlocked(context)) return
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (!enabled) {
-            scheduler.cancel(JOB_ID)
+            scheduler.cancel(REGULAR)
             queuedAt = null
             return
         }
@@ -35,27 +39,42 @@ internal object AlarmRenewal {
         val candidate = if (urgent) now else minOf(now + REGULAR_INTERVAL, replenishAt.takeIf { it > 0 } ?: Long.MAX_VALUE)
         val target = if (urgent) now else maxOf(now + 15 * 60_000L, candidate)
         val existing = queuedAt
-        if (existing != null && existing <= target && scheduler.getPendingJob(JOB_ID) != null) return
-        val job = JobInfo.Builder(JOB_ID, ComponentName(context, AlarmRenewalService::class.java))
+        if (existing != null && existing <= target && scheduler.getPendingJob(REGULAR) != null) return
+        val job = JobInfo.Builder(REGULAR, ComponentName(context, AlarmRenewalService::class.java))
             .setMinimumLatency((target - now).coerceAtLeast(0))
             .setPersisted(true)
             .build()
         if (scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) queuedAt = target
     }
 
-    @Synchronized fun started() {
-        queuedAt = null
-        running = true
+    /**
+     * Right away and apart from the regular one, for what the server has for the alarms: also with none in the plan yet, as before
+     * the first one made on the computer. One that did not begin gives way to this, which may find Android with time to give again.
+     */
+    @Synchronized fun now(context: Context) {
+        if (!AlarmSystem.unlocked(context) || !turns.asked(SERVER)) return
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        val job = { JobInfo.Builder(SERVER, ComponentName(context, AlarmRenewalService::class.java)).apply {
+            // Asleep, Android only gives internet to the one that asks for it, and only lets an app that may see the network ask.
+            if (context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) == PackageManager.PERMISSION_GRANTED)
+                setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        } }
+        if (Build.VERSION.SDK_INT >= 31 && scheduler.schedule(job().setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS) return
+        // Android gives each app so much time in a hurry. The old ones refuse a job with no condition at all.
+        scheduler.schedule(job().setMinimumLatency(0L).build())
     }
 
-    @Synchronized fun stopped() {
-        running = false
+    /** Android started this one. Tells whether it is its turn already. */
+    @Synchronized fun started(job: Int): Boolean {
+        if (job == REGULAR) queuedAt = null
+        return turns.start(job)
     }
 }
 
 class AlarmRenewalService : JobService() {
     private val main = Handler(Looper.getMainLooper())
-    private var current: JobParameters? = null
+    /** What Android started each renewal with, by its job. */
+    private val started = mutableMapOf<Int, JobParameters>()
     private var token: String? = null
     private var host: ReactHost? = null
     private var listener: ReactInstanceEventListener? = null
@@ -63,9 +82,14 @@ class AlarmRenewalService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         if (!AlarmSystem.unlocked(this)) return false
-        val react = (application as? ReactApplication)?.reactHost ?: return false
-        AlarmRenewal.started()
-        current = params
+        if ((application as? ReactApplication)?.reactHost == null) return false
+        started[params.jobId] = params
+        if (AlarmRenewal.started(params.jobId)) begin()
+        return true
+    }
+
+    private fun begin() {
+        val react = checkNotNull((application as ReactApplication).reactHost)
         host = react
         val request = UUID.randomUUID().toString()
         token = request
@@ -82,7 +106,6 @@ class AlarmRenewalService : JobService() {
         react.addReactInstanceEventListener(launch)
         val context = react.currentReactContext
         if (context?.hasActiveReactInstance() == true) startTask(context, request) else react.start()
-        return true
     }
 
     private fun startTask(context: ReactContext, request: String) {
@@ -104,27 +127,35 @@ class AlarmRenewalService : JobService() {
     private fun clear() {
         main.removeCallbacks(timeout)
         removeListener()
-        current = null
         token = null
         host = null
         if (active === this) active = null
-        AlarmRenewal.stopped()
     }
 
     private fun finish(success: Boolean) {
-        val params = current ?: return
+        val params = started.remove(AlarmRenewal.turns.current) ?: return
         clear()
-        jobFinished(params, !success)
+        AlarmRenewal.turns.end(params.jobId)
+        // What the server has and did not come, the next question to it finds again.
+        jobFinished(params, !success && params.jobId == AlarmRenewal.REGULAR)
         if (success) AlarmQueue.scheduleRenewal(this)
+        if (AlarmRenewal.turns.askedMeanwhile()) AlarmRenewal.now(this)
+        if (started.isNotEmpty()) begin()
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        if (current === params) clear()
-        return true
+        // Known by its job: Android does not give back the same object it started it with.
+        if (started.remove(params.jobId) != null && AlarmRenewal.turns.end(params.jobId)) {
+            clear()
+            if (started.isNotEmpty()) begin()
+        }
+        return params.jobId == AlarmRenewal.REGULAR
     }
 
     override fun onDestroy() {
-        if (current != null) clear()
+        if (started.isNotEmpty()) clear()
+        for (job in started.keys) AlarmRenewal.turns.end(job)
+        started.clear()
         super.onDestroy()
     }
 

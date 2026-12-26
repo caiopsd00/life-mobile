@@ -1,8 +1,8 @@
 import { lazy, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { CalendarList } from '../calendars/CalendarList';
-import type { Calendar } from '../model';
-import * as db from '../storage';
+import type { Calendar } from '../../core/model';
+import * as db from '../../core/storage';
 import { s, Txt, useTheme } from '../ui';
 
 const GoogleCalendarSync = lazy(() => import('../calendars/GoogleCalendarSync').then(module => ({ default: module.GoogleCalendarSync })));
@@ -17,9 +17,9 @@ export type CalendarTab = (typeof tabs)[number]['id'];
 /** The import works but is hidden for now, at the user's request: to show it again, take it out of here. */
 const hiddenTabs: CalendarTab[] = ['import'];
 
-export function CalendarsPage({ tab, changeTab, calendars, open, add, write, refresh, googleRevision }: {
+export function CalendarsPage({ tab, changeTab, calendars, open, add, write, refresh, googleRevision, openServer }: {
   tab: CalendarTab; changeTab: (tab: CalendarTab) => void; calendars: Calendar[]; open: (calendar: Calendar) => void; add: () => void;
-  write: (job: () => Promise<unknown>) => Promise<void>; refresh: () => void; googleRevision: number;
+  write: (job: () => Promise<unknown>) => Promise<void>; refresh: () => void; googleRevision: number; openServer: () => void;
 }) {
   const t = useTheme();
   // An import in progress keeps its files while the other tabs are visited.
@@ -44,6 +44,6 @@ export function CalendarsPage({ tab, changeTab, calendars, open, add, write, ref
         return result;
       }} />}
     </View>
-    <View style={shown('google')}>{tab === 'google' && <GoogleCalendarSync revision={googleRevision} updated={refresh} />}</View>
+    <View style={shown('google')}>{tab === 'google' && <GoogleCalendarSync revision={googleRevision} updated={refresh} openServer={openServer} />}</View>
   </View>;
 }

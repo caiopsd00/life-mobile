@@ -10,7 +10,7 @@
     "start": "expo start",
     "android": "expo run:android",
     "web": "vite build --config web/vite.config.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.phone.json",
     "test": "vitest run",
     "start:dev": "LIFE_ANDROID_VARIANT=development LIFE_ANDROID_TARGET=samsung expo start --dev-client --scheme life-mobile-dev"
   },
@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@types/luxon": "^3.7.1",
+    "@types/node": "^26.6.11",
     "@types/react": "~19.3.3",
     "react-dom": "19.3.0",
     "react-native-web": "0.22.0",

@@ -1,13 +1,9 @@
-import * as SecureStore from 'expo-secure-store';
-import { alarms } from '../alarms/alarms';
+import { panelAddressKey, readPanelAddress } from '../../core/airDomo/address';
+import { device } from '../../core/device';
+import { alarms } from '../phone/alarms';
 
-const key = 'life.air-domo.address.v1';
 /** What the alarm module gives, in place of an alarm, when the user opened the app from a call of the panel. */
 export const airDomoSource = 'air-domo';
-
-export async function readPanelAddress() {
-  return await SecureStore.getItemAsync(key).catch(() => null) ?? '';
-}
 
 /** With an address, the phone asks the panel in the background what waits for the host, and rings or notifies. */
 const watch = (address: string) => alarms?.watchAirDomo(address).catch(() => undefined);
@@ -18,7 +14,7 @@ export function checkAirDomo() {
 }
 
 export async function savePanelAddress(address: string) {
-  await SecureStore.setItemAsync(key, address);
+  await device.choices.save(panelAddressKey, address);
   await watch(address);
 }
 
@@ -33,9 +29,9 @@ const domoKey = 'life.air-domo.owner-calendar.v1';
 
 /** The agenda that receives the reservations, chosen on this phone. */
 export async function readDomoCalendar() {
-  return await SecureStore.getItemAsync(domoKey).catch(() => null) ?? '';
+  return await device.choices.read(domoKey).catch(() => null) ?? '';
 }
 
 export function saveDomoCalendar(id: string) {
-  return SecureStore.setItemAsync(domoKey, id);
+  return device.choices.save(domoKey, id);
 }

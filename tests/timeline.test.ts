@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
 import { expect, it } from 'vitest';
 import { agendaEntryFilter, type AgendaEntry } from '../src/agenda/agendaView';
-import { parseCalendarFile } from '../src/model/calendarImport';
-import { localGoogleEventSettings } from '../src/googleCalendar/update';
+import { parseCalendarFile } from '../core/model/calendarImport';
+import { localGoogleEventSettings } from '../core/googleCalendar/update';
 import {
   eventStatus, freshEntry, newEventAlarm, occurrenceStatusKey, timelineTitle, timelineTitleOptions, type Calendar, type Entry, type EventStatus,
-} from '../src/model';
+} from '../core/model';
 import {
   barScrollTarget, canGrow, offscreenSide, projectTimeline, timelineBoundaries, timelineInstantAt, timelineOffset, timelinePinchRow, timelinePinchZoom,
   timelineBar, timelineDragSnap, timelineNow, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms,

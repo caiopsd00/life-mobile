@@ -1,11 +1,13 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
-import { dayKey, weekdayLabels } from '../model';
-import { Button, IconButton, Txt } from './basics';
+import { dayKey, weekdayLabels } from '../../core/model';
+import { onComputer } from '../shared/pointer';
+import { Button, IconButton, Txt, TypedField } from './basics';
 import { ModalCard } from './modals';
 import { s } from './styles';
 import { Icon, useTheme } from './theme';
+import { typedDay } from './typed';
 
 export function CalendarGrid({ month, changeMonth, select, startDay, endDay, compact, counts, todayDay }: {
   month: DateTime; changeMonth: (month: DateTime) => void; select: (day: string) => void; startDay?: string; endDay?: string;
@@ -58,6 +60,9 @@ export function DateField({ label, value, change, clear }: { label: string; valu
       <Txt bold>{shown}</Txt><Icon name="calendar-outline" size={17} />
     </Pressable>
     {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
+      {onComputer && <TypedField label="Digite a data" wrong="Essa data não existe. Digite como 25/12." value={value ? shown : ''} read={text => typedDay(text, value ? DateTime.fromISO(value) : undefined)}
+        change={day => setMonth(DateTime.fromISO(day).startOf('month'))} confirm={day => { change(day); setMonth(undefined); }}
+        step={direction => { const day = DateTime.fromISO(value || dayKey(DateTime.local())).plus({ days: direction }); change(dayKey(day)); setMonth(day.startOf('month')); }} />}
       <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />
       <View style={s.row}>{clear && <Button style={{ flex: 1 }} variant="secondary" title="Limpar" onPress={() => { change(''); setMonth(undefined); }} />}
         <Button style={{ flex: 1 }} variant="secondary" title="Fechar" onPress={() => setMonth(undefined)} /></View>

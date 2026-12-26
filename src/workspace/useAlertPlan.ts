@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { alarms, configureAlerts, takeQuickAlarmsSaved } from '../alarms/alarms';
-import { calendarNotifies, reminderCalendarLabel } from '../model';
-import { onceUnwatched } from '../shared/uiSlice';
-import type { Overview } from '../storage';
+import { configureAlerts } from '../../core/alarms/alarms';
+import { takeQuickAlarmsSaved } from '../../core/alarms/plan';
+import { alarms } from '../phone/alarms';
+import { calendarNotifies, reminderCalendarLabel } from '../../core/model';
+import { onceUnwatched } from '../../core/shared/uiSlice';
+import type { Overview } from '../../core/storage';
 
 /** Whether two readings of the agenda give Android the same plan of alerts. */
 const samePlan = (a: Overview, b: Overview) => a.revision === b.revision && a.zone === b.zone && a.calendars.length === b.calendars.length
@@ -15,10 +17,11 @@ export function useAlertPlan(data: Overview | undefined, refresh: () => void) {
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const last = useRef<{ data: Overview; attempt: number; done: Promise<void> }>(null);
-  const send = useCallback((next: Overview) => {
+  /** `always`: also with the agenda as Android has it, for what it does not tell, as the orders of the computer for the alarms. */
+  const send = useCallback((next: Overview, always = false) => {
     if (!alarms) return;
     const previous = last.current;
-    if (previous?.attempt === attempt && samePlan(previous.data, next)) return previous.done;
+    if (!always && previous?.attempt === attempt && samePlan(previous.data, next)) return previous.done;
     const done = configureAlerts().then(() => {
       if (takeQuickAlarmsSaved()) refresh();
       if (last.current?.done === done) setError(undefined);

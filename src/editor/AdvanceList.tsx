@@ -1,5 +1,5 @@
 import { View } from 'react-native';
-import { maxNotificationAdvance } from '../model';
+import { maxNotificationAdvance } from '../../core/model';
 import { DurationField, IconButton, s } from '../ui';
 
 /** How long before the start each reminder goes out: each one changes or leaves, and a new one enters while there is room. */

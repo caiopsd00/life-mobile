@@ -1,10 +1,10 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
-import { colorNames, colors, countedUntil, maxRepeatCount, monthlyWeekOptions, type Entry, type Frequency } from '../model';
-import type { RepeatValues } from '../model/icalSchedule';
+import { colorNames, colors, countedUntil, maxRepeatCount, monthlyWeekOptions, type Entry, type Frequency } from '../../core/model';
+import type { RepeatValues } from '../../core/model/icalSchedule';
 import { Button, ChoiceField, DateField, ErrorLabel, Icon, ModalCard, RadioRow, Txt, s, useTheme } from '../ui';
-import { customStart, monthlyWeekWords, readyRepeats, repeatLimitText, repeatRuleText, repeatSummary, type Custom, type RepeatLimit } from './repeatSummary';
+import { customStart, monthlyWeekWords, readyRepeats, repeatLimitText, repeatRuleText, repeatSummary, type Custom, type RepeatLimit } from '../../core/editor/repeatSummary';
 
 const sorted = (days: number[]) => [...new Set(days)].sort((a, b) => a - b).join();
 const sameRepeat = (a: RepeatValues, b: RepeatValues) => a.frequency === b.frequency && (a.frequency === 'none' || (a.interval || 1) === (b.interval || 1)

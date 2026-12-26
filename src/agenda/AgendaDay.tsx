@@ -1,14 +1,15 @@
 import { DateTime } from 'luxon';
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { entryEditBlock } from '../googleCalendar/rights';
-import { dayKey, isFinished } from '../model';
+import { entryEditBlock } from '../../core/googleCalendar/rights';
+import { dayKey, isFinished } from '../../core/model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
 import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';
 import { cardLook, inviteResponse, washLook } from './cardColors';
 import { Stripes } from './Stripes';
 import type { ShownOccurrence } from './agendaView';
+import { pressedAt, withMouse } from '../shared/pointer';
 
 const horizontalCardGap = 2;
 const verticalCardGap = 2;
@@ -36,7 +37,7 @@ export const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
 export const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
-  add?: (day: string, time: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
+  add?: (day: string, time?: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
   drag?: DragControl; lifted: boolean;
 }) {
   const t = useTheme();
@@ -53,6 +54,7 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
   }, [list, day, hourHeight, height, minCardHeight, width, lineHeight]);
 
   const label = useMemo(() => day.toFormat('dd/MM'), [day]);
+  const from = useRef<ReturnType<typeof pressedAt>>(undefined);
   // One touch target per day instead of one per slot: the slot comes from the touch position.
   const lines = useMemo(() => <View pointerEvents="none">
     {ticks.map(time => <View key={time} style={{ height: slotHeight, borderColor: t.border,
@@ -63,9 +65,12 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
     zIndex: lifted ? 10 : 0, elevation: lifted ? 10 : 0 }}>
     {!add ? lines : <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
       accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
+      onPressIn={event => { from.current = withMouse ? pressedAt(event) : undefined; }}
       onPress={event => {
-        const slot = Math.max(0, Math.min(ticks.length - 1, Math.floor(event.nativeEvent.locationY / slotHeight)));
-        add(dayKey(day), clockFormat(ticks[slot]));
+        // Pulled with a mouse, it starts where the pull did.
+        const at = from.current ?? pressedAt(event);
+        const slot = at && Math.max(0, Math.min(ticks.length - 1, Math.floor(at.y / slotHeight)));
+        add(dayKey(day), slot === undefined ? undefined : clockFormat(ticks[slot]));
       }}>{lines}</Pressable>}
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
       const title = item.entry.title || '(Sem título)';

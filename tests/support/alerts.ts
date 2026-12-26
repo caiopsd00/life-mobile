@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { planEntryAlerts, type Calendar, type Entry } from '../../src/model';
+import { planEntryAlerts, type Calendar, type Entry } from '../../core/model';
 
 /** The alerts of several records together, in order, as the app plans them one by one. */
 export function planAlerts(entries: Entry[], calendars: Calendar[], now: DateTime = DateTime.local()) {

@@ -1,11 +1,11 @@
 import { DateTime } from 'luxon';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { frequencies, onClock, weekdayLabels, type Calendar, type Entry } from '../model';
+import { frequencies, onClock, weekdayLabels, type Calendar, type Entry } from '../../core/model';
 import { Button, Card, Icon, Txt, s, useTheme, type IconName } from '../ui';
-import { batchSummary, type BatchItem, type BatchProposal } from './batch';
+import { batchSummary, type BatchItem, type BatchProposal } from '../../core/assistant/batch';
 import { DetailsToggle, ProposalAlerts } from './EntryDetails';
-import { newRepeat } from './entryText';
+import { newRepeat } from '../../core/assistant/entryText';
 import { useProposalAlerts } from './useProposalAlerts';
 
 const operationIcon: Record<BatchItem['operation'], IconName> = { create: 'add-circle-outline', edit: 'create-outline', delete: 'trash-outline' };

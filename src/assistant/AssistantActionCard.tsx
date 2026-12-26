@@ -3,24 +3,25 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EntryEditor } from '../editor/Editor';
-import { editReachesGoogle } from '../googleCalendar/update';
+import { editReachesGoogle } from '../../core/googleCalendar/update';
 import { NotifyGuestsDialog } from '../editor/EditorDialogs';
 import { editorBack } from '../editor/editorBack';
-import { canCreateIn, repeats, type Calendar, type Entry } from '../model';
-import { recurringScopes, type RecurringScope } from '../model/recurringEvents';
-import { creationDefaults } from '../settings/creationDefaults';
-import { loadAssistantParent, loadAssistantTargets, loadDisplaySettings } from '../storage';
-import { errorMessage } from '../shared/text';
+import { canCreateIn, repeats, type Calendar, type Entry } from '../../core/model';
+import { recurringScopes, type RecurringScope } from '../../core/model/recurringEvents';
+import { creationDefaults } from '../../core/settings/creationDefaults';
+import { loadAssistantParent, loadAssistantTargets, loadDisplaySettings } from '../../core/storage';
+import { errorMessage } from '../../core/shared/text';
+import { onComputer } from '../shared/pointer';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { Button, Card, ChoiceField, ErrorLabel, ModalHeading, ModalSurface, Txt, s, useTheme } from '../ui';
 import {
   categoryLabel, operationLabel, preferredCalendar, presentSelection, previewEdit, type Approval, type AssistantAction, type DraftReview, type ProposalEdit,
   type Target,
-} from './actions';
+} from '../../core/assistant/actions';
 import { EntryDetails, ProposalAlerts } from './EntryDetails';
-import { dayText, newRepeat } from './entryText';
-import { googleOccurrenceBlock, guestsToAsk } from './googleRules';
-import { people, proposedChange } from './proposalAlerts';
+import { dayText, newRepeat } from '../../core/assistant/entryText';
+import { googleOccurrenceBlock, guestsToAsk } from '../../core/assistant/googleRules';
+import { people, proposedChange } from '../../core/assistant/proposalAlerts';
 import { useProposalAlerts } from './useProposalAlerts';
 
 const onlyItem = new Set([0]);
@@ -111,7 +112,7 @@ export function AssistantActionCard({ action, calendars, disabled, confirm, deny
   return <Card style={{ padding: 10, gap: 8 }}>
     <Txt bold size={16}>{operationLabel[action.operation]} {categoryLabel[action.kind]}</Txt>
     {!!presentSelection(action.selector) && <Txt size={13} muted>{presentSelection(action.selector)}</Txt>}
-    {action.operation === 'view' && <Txt size={13} muted>Os resultados aparecem nesta conversa, no aparelho, depois da confirmação.</Txt>}
+    {action.operation === 'view' && <Txt size={13} muted>Os resultados aparecem nesta conversa depois da confirmação.</Txt>}
     {needsTarget && <>
       {!targets.value && !targets.error && <ActivityIndicator color={t.accent} />}
       {targets.value?.items.length ? <ChoiceField label="Escolher o registro"
@@ -164,7 +165,7 @@ function ProposalEditor({ draft, series, keepImportedRepeat, calendars, existing
   const { value: settings } = useLocalQuery('defaults', 0, loadDisplaySettings);
   const requestClose = () => { if (!editorBack.current?.()) close(); };
   return <ModalSurface layout="page" close={requestClose}>
-    <SafeAreaView style={[s.screen, { backgroundColor: t.background }]}>
+    <SafeAreaView style={[s.screen, { backgroundColor: t.background }, onComputer && { width: '100%', maxWidth: 640, alignSelf: 'center' }]}>
       <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={top} style={s.screen}>
         <View style={{ padding: 12, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           <ModalHeading title="Editar proposta" icon="pencil-outline" close={requestClose} />

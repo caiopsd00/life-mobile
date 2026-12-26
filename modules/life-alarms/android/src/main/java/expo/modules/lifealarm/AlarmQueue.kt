@@ -467,6 +467,8 @@ internal object AlarmQueue {
 
     @Synchronized fun held(c: Context): List<Map<String, Any>> = state(c).held(System.currentTimeMillis()).map(::ringMap)
 
+    @Synchronized fun heldMark(c: Context) = state(c).heldMark()
+
     @Synchronized fun cancelSnooze(c: Context, source: String): Boolean {
         val state = state(c)
         if (!state.cancelSnooze(source, System.currentTimeMillis())) return false

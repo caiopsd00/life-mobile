@@ -15,14 +15,15 @@ import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
 import { onlyInAgenda } from '../server/testAgenda';
+import { keptLife } from '../server/keptLife';
 import { phoneMirror } from '../server/mirror';
 import { lifeView } from '../server/viewing';
-import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../src/lifeServer/mirrorFormat';
+import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../core/protocol/mirrorFormat';
 import { webPage } from '../server/webPage';
 import { testAgendas, writingTest } from '../server/writingTest';
-import { projectGoogleCalendar } from '../src/googleCalendar/projection';
-import { countedTables } from '../src/lifeServer/copyFormat';
-import type { Phase } from '../src/lifeServer/phaseFormat';
+import { projectGoogleCalendar } from '../core/googleCalendar/projection';
+import { countedTables } from '../core/protocol/copyFormat';
+import type { Phase } from '../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from '../src/lifeServer/phaseRun';
 import { FakeGoogle } from './support/fakeGoogle';
 
@@ -40,6 +41,7 @@ let reading: ReturnType<typeof googleReading>;
 let writing: ReturnType<typeof writingTest>;
 let view: ReturnType<typeof lifeView>;
 let mirror: ReturnType<typeof phoneMirror>;
+let central: ReturnType<typeof keptLife>;
 
 const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
   start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
@@ -118,11 +120,12 @@ beforeEach(async () => {
   reading = googleReading(join(folder, 'leitura'), copies, access, mirror);
   writing = writingTest(join(folder, 'teste'), copies, access, { pause: 5, fetcher: written.fetch as typeof fetch });
   view = lifeView(reading.shown);
+  central = keptLife(join(folder, 'central'), access);
   const page = join(folder, 'pagina');
   mkdirSync(join(page, 'assets'), { recursive: true });
   writeFileSync(join(page, 'index.html'), '<title>Life</title>');
   writeFileSync(join(page, 'assets/life-1.js'), 'life()');
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, web: webPage(page, 'life.teste'),
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, life: central, web: webPage(page, 'life.teste'),
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
@@ -133,6 +136,7 @@ afterEach(async () => {
   await copies.deliverPending();
   await Promise.all([server, google].map(item => new Promise(resolve => item.close(resolve))));
   await mirror.close();
+  await central.close();
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -289,7 +293,7 @@ it('keeps the later steps locked, with nothing to press', () => {
   const releases = releaseStore(join(folder, 'fase.json'));
   expect(releases.read()).toBe(1);
   expect(describePhases(1, []).map(phase => [phase.state, phase.actions.length])).toEqual([['ready', 1], ['locked', 0], ['locked', 0], ['locked', 0]]);
-  expect(() => releases.save(5)).toThrow();
+  expect(() => releases.save(6)).toThrow();
   releases.save(2);
   expect(releases.read()).toBe(2);
 });
@@ -299,20 +303,16 @@ const run = promisify(execFile);
 async function phoneDatabase(accounts = [mail], use = '') {
   const path = join(folder, 'celular');
   mkdirSync(path, { recursive: true });
-  const root = new URL('../', import.meta.url).href;
+  const root = new URL('..', import.meta.url).href;
   await run(process.execPath, ['--input-type=module', '-e', `
     await import('${root}server/loader.ts');
-    (await import('${root}server/phone/sqlite.ts')).useDatabaseFolder(${JSON.stringify(path)});
-    const accounts = await import('${root}server/phone/expo.ts');
     const allow = async email => ({ email, accessToken: email });
-    accounts.useAccounts(allow);
-    // Unlike the server, the phone may write.
-    accounts.requireOptionalNativeModule('LifeGoogleCalendar').authorizeCreate = allow;
-    const storage = await import('${root}src/storage/index.ts');
-    const model = await import('${root}src/model/index.ts');
+    (await import('${root}server/device.ts')).runHere(${JSON.stringify(path)}, { read: allow, write: allow });
+    const storage = await import('${root}core/storage/index.ts');
+    const model = await import('${root}core/model/index.ts');
     for (const email of ${JSON.stringify(accounts)}) { await storage.connectGoogleAccount(email); await storage.setGoogleWritePermission(email, true); }
     ${use}
-    await (await import('${root}src/googleCalendar/sync.ts')).syncGoogleCalendars();
+    await (await import('${root}core/googleCalendar/sync.ts')).syncGoogleCalendars();
     process.exit();`]);
   const db = new DatabaseSync(join(path, 'life.db'));
   db.exec("INSERT OR IGNORE INTO google_outbox (entry_id, body) VALUES ('espera', '{}'); PRAGMA journal_mode = DELETE;");
@@ -323,7 +323,7 @@ const post = (path: string, form: Record<string, string>, origin = 'https://life
 const client = { id: '1-abc.apps.googleusercontent.com', secret: 'segredo-de-teste' };
 /** Connects an account to the server, on its page and on Google's, where he may enter with another one. */
 async function connect(email: string, entered = email, purpose: keyof typeof scopes = 'read') {
-  const consent = new URL((await post(purpose === 'read' ? '/google/conectar' : '/google/teste', { email })).location!);
+  const consent = new URL((await post({ read: '/google/conectar', test: '/google/teste', write: '/google/escrever' }[purpose], { email })).location!);
   expect(consent.searchParams.get('scope')).toBe(`openid email ${scopes[purpose]}`);
   return call('GET', `/google/retorno?code=${entered}&state=${consent.searchParams.get('state')}`);
 }
@@ -392,6 +392,34 @@ it('reads Google with the authorization given on the page, never writes, and say
   await reading.run();
   expect(await secondPhase()).toMatchObject({ note: expect.stringContaining('Falta conectar 1 conta'), actions: [{ label: 'Conectar o Google' }] });
   expect((await call('GET', '/google')).text).toContain(`Conectar ${mail}`);
+});
+
+it('only changes his agendas with an authorization of its own, whole, asked for once the last step is released', async () => {
+  await send(phoneCopy(await phoneDatabase()));
+  const release = releaseStore(join(folder, 'fase.json')).save;
+  release(4);
+  await post('/google/cliente', client);
+  expect((await call('GET', '/google')).text).not.toContain('Mudar os seus compromissos');
+  expect((await post('/google/escrever', { email: mail })).status).toBe(404);
+  await connect(mail);
+  release(5);
+  expect(await phaseNow(5)).toMatchObject({ state: 'ready', note: expect.stringContaining(`na conta do Google: ${mail}`), actions: [{ kind: 'open', label: 'Permitir mudanças no Google', url: 'https://life.teste/google' }] });
+  expect((await call('GET', '/google')).text).toContain(`Permitir ${mail}`);
+
+  // With a box left empty on Google's page, and with more than what was asked, nothing is kept.
+  expect((await connect(mail, mail, 'write')).text).toContain('Faltou marcar uma permissão');
+  granted = `${scopes.write} https://www.googleapis.com/auth/calendar`;
+  expect((await connect(mail, mail, 'write')).text).toContain('não foi só a de ver as agendas e mudar os eventos delas');
+  expect((await phaseNow(5)).actions).toMatchObject([{ label: 'Permitir mudanças no Google' }]);
+  granted = scopes.write;
+  expect((await connect(mail, mail, 'write')).text).toContain('Tudo permitido');
+  expect(await phaseNow(5)).toMatchObject({ note: expect.stringMatching(/^O celular ainda está mandando tudo/), actions: [] });
+  expect(JSON.parse(readFileSync(join(folder, 'google.json'), 'utf8'))).toMatchObject({ accounts: { [mail]: mail }, write: { [mail]: mail } });
+
+  // Google ends it by itself: what reads goes on, and the way to give it again is there.
+  expired = [mail];
+  await expect(googleAccess(join(folder, 'google.json'), '', network).credential(mail, 'write')).rejects.toThrow('Conecte de novo');
+  expect((await call('GET', '/google')).text).toMatch(new RegExp(`Permitir ${mail}.*Renovar ${mail}`, 's'));
 });
 
 it('starts over from each new copy, and a reading that dies halfway leaves nothing that looks right', async () => {
@@ -468,7 +496,7 @@ it('shows on the computer what the last reading left, without a way to change it
   expect(await state()).toMatchObject({ phone: { at: copies.list()[0].at }, google: { problem: expect.stringContaining('parou no meio') } });
   expect((await shown()).titles).toEqual(second.titles);
 
-  expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(500);
+  expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(400);
   expect((await call('POST', 'vida', '{}', { 'x-life': '' })).status).toBe(403);
 }, 30_000);
 
@@ -548,6 +576,20 @@ function databaseOf(...events: ReturnType<typeof event>[]) {
   db.close();
   return path;
 }
+
+it('does not go back a step while the phone may not know that everything is its own again', async () => {
+  const run = async (...args: string[]) => (await promisify(execFile)(process.execPath, ['server/liberar.ts', ...args], { env: { ...process.env, LIFE_SERVER_DATA: folder } }).catch((error: { stderr: string }) => ({ stdout: error.stderr }))).stdout;
+  mkdirSync(join(folder, 'central'));
+  const db = new DatabaseSync(join(folder, 'central', 'life.db'));
+  db.exec("CREATE TABLE sides (part TEXT, side TEXT, epoch INTEGER, known INTEGER); INSERT INTO sides VALUES ('life', 'server', 1, 1);");
+  expect(await run('4', '--mesmo-assim')).toContain('ainda cuida de uma parte');
+  db.exec("UPDATE sides SET side = 'phone', known = 0;");
+  expect(await run('4')).toContain('ainda não confirmou');
+  expect(await run('4', '--mesmo-assim')).toContain('Fase liberada: 4');
+  db.exec('UPDATE sides SET known = 1;');
+  db.close();
+  expect(await run('3')).toContain('Fase liberada: 3');
+});
 
 it('ignores a forgotten cancellation only when the series shows the same days', () => {
   const compare = (forgotten: string) => compareDatabases(databaseOf(series, dayOf(forgotten, { status: 'cancelled' })), databaseOf(series), new Set(), now);

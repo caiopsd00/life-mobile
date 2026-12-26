@@ -1,5 +1,5 @@
 import { Animated, Pressable, Text } from 'react-native';
-import { isFinished } from '../model';
+import { isFinished } from '../../core/model';
 import { Icon, useTheme } from '../ui';
 import { ambientIcon, localTime, responseLabels } from './AgendaDay';
 import { cardLook, inviteResponse } from './cardColors';

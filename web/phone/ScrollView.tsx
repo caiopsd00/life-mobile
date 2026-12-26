@@ -77,6 +77,17 @@ export function ScrollView({ ref, contentOffset, onScrollBeginDrag, onScrollEndD
       const sideways = shiftKey || Math.abs(deltaX) > Math.abs(deltaY);
       if (sideways === !!props.horizontal) begin();
     };
+    // A wheel of numbers goes one at a time, however far the mouse says it turned.
+    const { snapToInterval: row } = props;
+    let turned = 0;
+    const turn = (event: WheelEvent) => {
+      event.preventDefault();
+      turned += event.deltaY;
+      if (Math.abs(turned) < Math.min(row!, 40)) return;
+      begin();
+      node.scrollTop = (Math.round(node.scrollTop / row!) + Math.sign(turned)) * row!;
+      turned = 0;
+    };
     // On the scrollbar itself, not on what is inside.
     const press = ({ target }: PointerEvent) => { if (target === node) begin(); };
     const scroll = () => {
@@ -90,7 +101,8 @@ export function ScrollView({ ref, contentOffset, onScrollBeginDrag, onScrollEndD
       if (held.current !== undefined) tellPlaces(content, places);
       latest.current.onContentSizeChange?.(content.offsetWidth, content.offsetHeight);
     });
-    node.addEventListener('wheel', wheel, { passive: true });
+    if (row) node.addEventListener('wheel', turn, { passive: false });
+    else node.addEventListener('wheel', wheel, { passive: true });
     node.addEventListener('pointerdown', press);
     node.addEventListener('scroll', scroll, { passive: true });
     // With the space around the content, which the library itself leaves out.
@@ -98,6 +110,7 @@ export function ScrollView({ ref, contentOffset, onScrollBeginDrag, onScrollEndD
     return () => {
       clearTimeout(timer);
       node.removeEventListener('wheel', wheel);
+      node.removeEventListener('wheel', turn);
       node.removeEventListener('pointerdown', press);
       node.removeEventListener('scroll', scroll);
       resized.disconnect();

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ownMessage } from '../src/shared/text.ts';
+import { ownMessage } from '../core/shared/text.ts';
 import type { Copies } from './copies.ts';
 import type { GoogleAccess } from './google.ts';
 import { testAgenda } from './testAgenda.ts';

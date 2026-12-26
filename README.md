@@ -60,7 +60,9 @@ Teste em um build Android próprio do Life, pois o Expo Go não inclui o módulo
 
 ## Assistente de eventos (OpenRouter)
 
-O Assistente usa o [OpenRouter](https://openrouter.ai) com a sua chave de API. Para gerar a chave, entre em openrouter.ai, adicione créditos em **Settings → Credits** e crie a chave em **Settings → API Keys**, de preferência com um limite de crédito. Abra a aba **Assistente**, cole a chave em **Chave do OpenRouter** e toque em **Salvar chave**. O Life confere a chave com o OpenRouter antes de guardá-la. A chave fica só no aparelho, no armazenamento seguro de cada perfil do Life, e vai apenas para o OpenRouter. Ela nunca vai para o Git, para o APK ou para um servidor do Life. Não há servidor do Life no caminho.
+O Assistente usa o [OpenRouter](https://openrouter.ai) com a sua chave de API. Para gerar a chave, entre em openrouter.ai, adicione créditos em **Settings → Credits** e crie a chave em **Settings → API Keys**, de preferência com um limite de crédito. Abra a aba **Assistente**, cole a chave em **Chave do OpenRouter** e toque em **Salvar chave**. O Life confere a chave com o OpenRouter antes de guardá-la. A chave fica só no aparelho, no armazenamento seguro de cada perfil do Life, e vai apenas para o OpenRouter. Ela nunca vai para o Git, para o APK ou para um servidor do Life: o celular fala direto com o OpenRouter.
+
+No computador, o Assistente fica no menu da página depois que o Life passa a ficar no servidor. A conversa, o modelo, os limites e as fotos são os mesmos do celular. A chave é outra colada: a do computador fica só no servidor (`openrouter.json`, legível apenas pelo dono) e nunca volta para a página; a do celular continua no celular. A resposta é escrita pela aba aberta: fechar a aba a interrompe, e a mensagem oferece **Tentar de novo**. Enter envia, Shift+Enter quebra a linha, e fotos e arquivos também entram colados ou arrastados.
 
 Na barra superior do chat, o botão com o nome do modelo abre as configurações do Assistente:
 - **Modelo do chat** e **Raciocínio**: a aba **Sugeridos** mostra Claude Opus 5.5, Claude Sonnet 5.5, GPT-6.2 Sol, Gemini 3.8 Flash, Claude Haiku 5.5 e DeepSeek V4.1 Flash. As abas **Anthropic**, **OpenAI**, **Google** e **Meta** listam todos os modelos de cada empresa, do mais novo ao mais antigo. Cada linha traz o nome do modelo à esquerda e, à direita, o preço em US$ por milhão de tokens no formato Entrada / Saída (modelos `:free` aparecem como Grátis). A busca cobre o catálogo inteiro. Ficam de fora só os modelos que não usam ferramentas (o Assistente precisa delas para consultar a agenda e propor mudanças), os que não respondem em texto, as variantes `:batch` e os roteadores sem preço fixo. A lista vem do catálogo público do OpenRouter, então modelos novos aparecem sem atualizar o Life. Os níveis de raciocínio são os que cada modelo aceita. Ao trocar de modelo, o Life mantém o nível mais próximo do escolhido.
@@ -96,6 +98,14 @@ Consultas confirmadas exibem resultados no aparelho. Eles ficam no histórico lo
 
 No Samsung, teste com a sua chave: uma confirmação e um descarte, uma correção de horário em mensagens separadas, uma conversa longa o bastante para gerar o resumo, o ditado e o envio de uma imagem e um PDF. Troque de modelo e de nível e confira o custo em cada resposta e o total na barra. Feche e reabra o app para conferir o histórico. Troque de perfil para validar o isolamento das conversas.
 
+## Life no computador
+
+O servidor do Life abre as telas do celular no navegador, pela rede privada (Tailscale), com o Air Domo no mesmo menu. Enquanto tudo é do celular, a página só mostra. Depois que o Life passa a ficar no servidor (fase 5, em **Life no servidor**), a página também cria, muda e exclui em **Agenda**, **Cronograma**, **Despertador** e **Assistente**, faz a **Revisão** e muda as **Agendas** e os **Padrões**. Cada agenda do Google tem um dono: a que ainda é do celular aparece no computador só para ver.
+
+O que muda no computador chega ao celular na hora, com o Life aberto nele, ou em alguns minutos, com o Life fechado. Quem toca os despertadores é sempre o celular; sem internet, eles tocam como estavam. Quando os dois mudam a mesma coisa sem saber um do outro, o Life junta o que dá e avisa o que não entrou. Restaurar uma cópia, importar arquivos do Google Agenda, conectar contas e buscar nos Contatos continuam só no celular.
+
+Com o teclado: **N** cria, as setas andam pelo período, **T** volta a Agenda para hoje, **Ctrl+Enter** ou **Ctrl+S** salva, **Esc** fecha e **Ctrl+Z** desfaz a última mudança enquanto o aviso está na tela. Com o mouse, arraste um compromisso para mudar o dia ou o horário; **Esc** no meio do arrasto o deixa onde estava. O que você está escrevendo fica guardado no navegador até salvar ou descartar.
+
 ## Painel do Air Domo
 
 No menu lateral, **Airbnb Flow**, **Airbnb Finance**, **Personal Finance** e **LinkedIn Flow** abrem dentro do app as partes do painel, que roda no servidor (projeto `air-domo`). A conexão passa pelo Tailscale: ligue o app Tailscale no celular, com a mesma conta do servidor, e cole uma vez o endereço `https://…ts.net` do painel. O endereço fica só no aparelho. No topo, há botões para recarregar e para trocar o endereço. Links para outros sites abrem fora do app. Se o painel não abrir, confira o Tailscale do celular; se ele estiver ligado, o servidor pode estar fora do ar.
@@ -106,16 +116,19 @@ Com o endereço salvo, o celular pergunta ao painel a cada 5 minutos o que esper
 
 ## Organização do código
 
-`src/` é dividido por assunto, e cada pasta guarda as telas e as regras dela:
+O Life roda em três lugares, e o que eles dividem fica num núcleo que não conhece nenhum deles:
 
-- `model/`: compromissos, agendas, recorrência, importação de iCal e plano de alertas, sem tela nem banco.
-- `storage/`: o SQLite local. Só aqui há SQL; `migrations.ts` guarda a estrutura e as versões do banco.
-- `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
-- `assistant/`: conversa, propostas e custos do Assistente.
-- `lifeServer/`: a cópia de segurança e as fases da ida do Life para o servidor (o servidor em si fica em `server/`, na raiz; veja `AGENTS.md`).
-- `airDomo/`: a tela que abre o painel do Air Domo e a que leva os resultados dele à agenda do domo.
-- `agenda/`, `timeline/`, `alarms/`, `calendars/`, `editor/`, `review/`, `settings/`, `account/` e `permissions/`: as telas de cada área.
-- `workspace/`: o que liga as áreas na tela principal. `ui/` tem os componentes comuns, e `shared/`, as funções sem assunto próprio.
+- `core/`: as regras, sem tela e sem nada do Android. O que elas precisam de fora (abrir o banco, contas do Google, despertadores, chaves) está em `core/device.ts`, e cada lugar entrega o seu.
+  - `model/`: compromissos, agendas, recorrência, importação de iCal e plano de alertas.
+  - `storage/`: o SQLite, com o SQL das telas e das regras (o servidor e as cópias de segurança têm o deles); `migrations.ts` guarda a estrutura e as versões do banco.
+  - `googleCalendar/`: leitura, envio e regras de edição do Google Agenda. `api.ts`, `people.ts` e `http.ts` falam com o Google, e `sync.ts` coordena a atualização.
+  - `assistant/`: conversa, propostas e custos do Assistente.
+  - `alarms/`, `editor/`, `records/`, `settings/` e `airDomo/`: as regras de cada área. `protocol/` é o que o celular, o servidor e a página trocam.
+- `src/`: o app do celular. `phone/` entrega ao núcleo a parte do Android; `lifeServer/` manda cada mudança e as cópias de segurança ao servidor; `workspace/` liga as áreas na tela principal; `ui/` tem os componentes comuns; as outras pastas são as telas de cada área.
+- `server/`: o servidor do Life, que roda só no computador (veja `AGENTS.md`).
+- `web/`: o Life no computador, com as mesmas telas de `src/`.
+
+`tests/boundaries.test.ts` confere que uma parte não entra na outra e que o núcleo e o servidor só usam as bibliotecas do `package.json` deles.
 
 O código Android próprio fica em `modules/`: `life-alarms` (despertadores e notificações), `life-dictation` (ditado do Assistente), `life-google-calendar` (contas e autorizações do Google) e `life-network` (tenta IPv4 e IPv6 em turnos, para uma rede com o IPv6 quebrado não travar os pedidos ao Google).
 
@@ -145,7 +158,7 @@ Confirme que você está na raiz do repositório do Life com `git rev-parse --sh
 Se o repositório ainda estiver sem commits, registre os arquivos do projeto antes do primeiro build:
 
 ```sh
-git add .gitignore .env.example README.md app.json app.config.ts eas.json index.ts modules package.json package-lock.json src tests tsconfig.json
+git add .gitignore .env.example README.md app.json app.config.ts core eas.json index.ts modules package.json package-lock.json src tests tsconfig.json
 git commit -m "Preparar primeiro APK do Life"
 ```
 

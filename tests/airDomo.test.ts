@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
 import { isPanelArea, panelPage } from '../src/airDomo/areas';
-import { panelAddress, samePanel } from '../src/airDomo/address';
+import { panelAddress, samePanel } from '../core/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
-import { askDecorationMoves, bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations, planLeft, withAnswers } from '../src/airDomo/reservations';
-import { type Calendar, type Entry, newEventAlarm } from '../src/model';
-import { entryAlerts, freshEntry } from '../src/model/entries';
-import { builtInDefaults } from '../src/settings/creationDefaults';
+import { askDecorationMoves, bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations, planLeft, withAnswers } from '../core/airDomo/reservations';
+import { type Calendar, type Entry, newEventAlarm } from '../core/model';
+import { entryAlerts, freshEntry } from '../core/model/entries';
+import { builtInDefaults } from '../core/settings/creationDefaults';
 
 it('aceita o endereço do painel só em https, com ou sem o https digitado', () => {
   expect(panelAddress(' macbook-domo.exemplo.ts.net ')).toBe('https://macbook-domo.exemplo.ts.net/');

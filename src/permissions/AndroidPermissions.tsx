@@ -1,7 +1,7 @@
 import { isRunningInExpoGo } from 'expo';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Linking, PermissionsAndroid, Platform, ScrollView, StyleSheet, View } from 'react-native';
-import { alarms } from '../alarms/alarms';
+import { alarms } from '../phone/alarms';
 import { canDictate } from '../assistant/dictation';
 import { Button, Card, ErrorLabel, Icon, Txt, s, useTheme } from '../ui';
 import { isPermissionPending, nextPermission, permissionAfterGrant, permissionSteps, type PermissionKey, type SetupStatus } from './permissionFlow';

@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { dayKey, type Entry } from '../model';
+import { dayKey, type Entry } from '../../core/model';
 
 /** The cities whose name in Portuguese, or its article, is not the one written in the zone. */
 const cities: Record<string, string> = {

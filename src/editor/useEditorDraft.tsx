@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, ModalCard, Txt } from '../ui';
-import { draftText, type EditorDraft, keepEditorDraft, leavingDraft, openEditorDraft } from './editorDraft';
+import { draftText, type EditorDraft, keepEditorDraft, leavingDraft, openEditorDraft } from '../../core/editor/editorDraft';
 
 /**
  * Offers, as the app opens, what was left in an editor. Until the user answers, no other editor keeps its draft over that one:

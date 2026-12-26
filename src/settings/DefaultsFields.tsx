@@ -1,6 +1,6 @@
 import { AlarmSoundField } from '../alarms/AlarmFields';
-import { alarmDuration, rampOptions } from '../alarms/alarmLabels';
-import { type CreationDefaults, maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze, type SavedDefaults } from '../model';
+import { alarmDuration, rampOptions } from '../../core/alarms/alarmLabels';
+import { type CreationDefaults, maxAlarmAdvance, maxNotificationAdvance, maxRingMinutes, maxSnooze, type SavedDefaults } from '../../core/model';
 import { ChoiceField, DurationField, SettingsGroup, Toggle } from '../ui';
 
 type DefaultsProps = { defaults: CreationDefaults; change: (change: SavedDefaults) => void; title?: string };
