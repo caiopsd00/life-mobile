@@ -22,7 +22,8 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { loadAlarm, samePlannedAlarm } from '../core/alarms/alarms';
+import { loadAlarm } from '../core/alarms/alarms';
+import { samePlannedAlarm } from '../core/alarms/plan';
 import { alarms } from './phone/alarms';
 import * as auth from './account/auth';
 import {

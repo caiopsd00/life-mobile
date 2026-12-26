@@ -26,6 +26,8 @@ export async function openSide(folder?: string, name = '', server?: LifeServer) 
   const parts = {
     storage: await import('../../core/storage'), phone: await import('../../core/storage/exchangePhone'), server: await import('../../core/storage/exchangeServer'),
     model: await import('../../core/model'), recurring: await import('../../core/model/recurringEvents'), taken: await import('../../core/shared/takenOver'),
+    device: (await import('../../core/device')).device, alarms: await import('../../core/alarms/alarms'), alarmList: await import('../../core/alarms/alarmList'),
+    alarmPlan: await import('../../core/alarms/plan'), alarmActions: await import('../../core/alarms/alarmActions'), far: await import('../../core/alarms/farAlarms'),
     sync: await import('../../core/googleCalendar/sync'), events: await import('../../core/googleCalendar/eventActions'), first: await import('../../core/googleCalendar/seriesFirst'),
   };
   const path = join(folder, 'life.db');

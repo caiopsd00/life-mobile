@@ -38,25 +38,29 @@ type Talked = {
 
 async function goThrough(address: string, wait: number | undefined, signal: AbortSignal): Promise<Talked> {
   let limit = rowsAtOnce;
-  for (let refused = 0; ;) {
-    // Taking back a change of a series has to find it still here.
-    const held = keepsBack();
-    const request = await readExchange(cursor, limit, held);
-    const phone = request.last ? await phoneNow() : undefined;
-    const now = JSON.stringify(phone);
-    if (phone && now !== toldPhone) request.phone = phone;
-    if (limit > 1 && JSON.stringify(request.changes).length > largest) { limit = Math.ceil(limit / 4); continue; }
-    const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
-    const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
-    const { left, changed } = await takeAnswer(answer);
-    if (changed) for (const listener of listeners) listener();
-    if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
-    cursor = answer.cursor;
-    if (answer.apart) return { apart: true };
-    if (answer.cursor !== request.to || !request.last) continue;
-    if (phone) toldPhone = now;
-    if (held && left || !left && !answer.more) return { check: answer.check };
-  }
+  let news = false;
+  try {
+    for (let refused = 0; ;) {
+      // Taking back a change of a series has to find it still here.
+      const held = keepsBack();
+      const request = await readExchange(cursor, limit, held);
+      const phone = request.last ? await phoneNow() : undefined;
+      const now = JSON.stringify(phone);
+      if (phone && now !== toldPhone) request.phone = phone;
+      if (limit > 1 && JSON.stringify(request.changes).length > largest) { limit = Math.ceil(limit / 4); continue; }
+      const quiet = request.last && !request.changes.length && !request.asked.length && !request.phone;
+      const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
+      const { left, changed } = await takeAnswer(answer);
+      news ||= changed;
+      if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
+      cursor = answer.cursor;
+      if (answer.apart) return { apart: true };
+      if (answer.cursor !== request.to || !request.last) continue;
+      if (phone) toldPhone = now;
+      if (held && left || !left && !answer.more) return { check: answer.check };
+    }
+  // Only once, and with all that came: the screens and the alarms read everything again.
+  } finally { if (news) for (const listener of listeners) listener(); }
 }
 
 /** Takes each side up to what the other has. `wait`: with nothing to tell, stays until the server has something, for up to this long. */

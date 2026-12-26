@@ -12,6 +12,8 @@ export {
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
 export { loadDisplaySettings, changeDisplaySettings, saveDefaults, saveDisplaySettings } from './displaySettings';
+export { answerAlarmOrders, loadAlarmOrders, orderAlarm } from './alarmOrders';
+export { forgetHanded, readHanded } from './exchangePhone';
 export { loadReviewProgress, saveReviewProgress } from './reviewProgress';
 export { markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
 export { saveEntry, changeEntries, applyEdits, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';

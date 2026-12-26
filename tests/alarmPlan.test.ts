@@ -13,7 +13,7 @@ runWith({ alarms: { replacePlan: mocks.replacePlan, reactivated: mocks.reactivat
   updateEventNotices: mocks.updateNotices, dismissals: mocks.dismissals } });
 vi.mock('../core/storage', () => ({
   loadOverview: async () => ({ calendars: mocks.calendars, revision: 0 }), loadAlarmEntries: mocks.entries, keepAlarmEntries: () => undefined, loadDisplaySettings: mocks.display,
-  loadEntryContext: mocks.context, saveEntry: mocks.save,
+  loadEntryContext: mocks.context, saveEntry: mocks.save, readHanded: async () => [], loadAlarmOrders: async () => [],
 }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.calendars = []; });
 
@@ -246,7 +246,8 @@ it('salva o despertador criado na notificação do evento antes do plano e só e
   mocks.context.mockImplementation(async (id: string) => ({ entry: id === 'reuniao' || id === 'quick-salvo' ? event : undefined }));
   mocks.entries.mockResolvedValue([event]);
   mocks.display.mockResolvedValue({ defaults: { alarm: { snooze: 7 } } });
-  const { configureAlerts, takeQuickAlarmsSaved } = await import('../core/alarms/alarms');
+  const { configureAlerts } = await import('../core/alarms/alarms');
+  const { takeQuickAlarmsSaved } = await import('../core/alarms/plan');
   await configureAlerts();
   expect(mocks.save).toHaveBeenCalledOnce();
   expect(mocks.save.mock.calls[0][0]).toMatchObject({ id: 'quick-novo', kind: 'alarm', title: 'Reunião', frequency: 'none', snooze: 7, enabled: true });
@@ -363,7 +364,7 @@ it('salvar o despertador devolve o toque dispensado, menos o horário próprio d
 });
 
 it('pede um plano novo quando muda no despertador padrão o que os botões dos avisos e a soneca em grupo usam', async () => {
-  const { samePlannedAlarm } = await import('../core/alarms/alarms');
+  const { samePlannedAlarm } = await import('../core/alarms/plan');
   const { alarm } = builtInDefaults;
   const changes: Partial<typeof alarm>[] = [{ sound: 'silent' }, { sound: 'custom', alarmTone: { uri: 'content://toque', title: 'Sino' } }, { vibrate: false }, { snooze: 5 },
     { ringMinutes: 2 }, { rampSeconds: 0 }];

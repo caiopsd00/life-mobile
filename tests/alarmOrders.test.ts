@@ -1,0 +1,207 @@
+import { DateTime, Settings } from 'luxon';
+import { afterEach, expect, it, vi } from 'vitest';
+import { type Entry, freshEntry, newEventAlarm } from '../core/model';
+import { alarmScreen, computerOf, expectSameAlarms, holds } from './support/alarmsApart';
+import { chance } from './support/chance';
+import { fakeAndroid } from './support/fakeAndroid';
+import { openSide, twoSides } from './support/twoSides';
+
+const zone = 'America/Sao_Paulo';
+const day = '2027-01-07';
+const at = (time: string, date = day) => DateTime.fromISO(`${date}T${time}`, { zone }).toMillis();
+const minute = 60_000;
+Settings.defaultZone = zone;
+afterEach(() => { vi.useRealTimers(); });
+
+const clock = (id: string, time: string, extra: Partial<Entry> = {}): Entry =>
+  ({ ...freshEntry(id, null, day, 'alarm'), title: id, zone, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, ...extra });
+const event = (id: string, time: string, offsets: number[], extra: Partial<Entry> = {}): Entry => ({ ...freshEntry(id, null, day), title: id, zone, startDay: day, endDay: day, startTime: time,
+  endTime: DateTime.fromISO(`${day}T${time}`).plus({ hours: 1 }).toFormat('HH:mm'), mode: 'alarm', alarms: offsets.map((alarmOffset, index) => ({ ...newEventAlarm(`a${index}`), alarmOffset })), ...extra });
+const agenda = () => [clock('diario', '07:00', { frequency: 'daily', startDay: '2027-01-04', endDay: '2027-01-04' }), clock('cedo', '05:00', { frequency: 'daily', startDay: '2027-01-04', endDay: '2027-01-04' }),
+  clock('unico', '09:00'), event('reuniao', '12:00', [0, 30]), event('aula', '10:00', [15], { frequency: 'daily' })];
+
+/** The Life with these commitments kept by the server, and Android already with their plan. */
+async function apart(entries = agenda()) {
+  const sides = await twoSides();
+  await sides.pass(['*']);
+  const computer = computerOf(sides);
+  for (const entry of entries) await sides.server.storage.saveEntry(entry);
+  await computer.deliver();
+  return { sides, ...computer };
+}
+
+it('o que é feito nos despertadores pelo computador deixa o celular como se fosse feito nele, também ao desfazer', async () => {
+  vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
+  for (const seed of process.env.SEMENTES?.split(',').map(Number) ?? [1, 2, 3, 4, 5, 6]) {
+    vi.setSystemTime(at('06:00'));
+    const { next, among, under } = chance(seed);
+    const own = await openSide();
+    const android = fakeAndroid();
+    own.device.alarms = android.native;
+    const here = alarmScreen(own);
+    for (const entry of agenda()) await own.storage.saveEntry(entry);
+    await own.alarms.configureAlerts();
+    const there = await apart();
+    const both = [here, there.screen];
+    const trail: string[] = [];
+    for (let step = 0; step < 24; step++) {
+      vi.setSystemTime(Date.now() + 1000);
+      const picked = next();
+      const kind = among(['dismiss', 'dismiss', 'stop', 'move', 'move', 'back', 'again', 'turn', 'turn', 'edit', 'time', 'remove', 'undo', 'undo', 'undo', 'time passes', 'time passes'] as const);
+      const amount = 1 + Math.floor(next() * 90);
+      const together = under(0.4);
+      trail.push(`${kind} ${picked.toFixed(2)} ${amount}${together ? ' entregue' : ''}`);
+      if (kind === 'time passes') {
+        await there.deliver();
+        const snooze = together ? 1 + Math.floor(amount / 10) : undefined;
+        for (let passed = 0; passed < amount; passed += 5) {
+          vi.setSystemTime(Date.now() + 5 * minute);
+          for (const one of [android, there.android]) one.ring(snooze);
+        }
+        // The phone tells what rang when the Life runs there again.
+        await there.deliver();
+        await own.alarms.configureAlerts();
+      } else for (const screen of both) {
+        const cards = await screen.cards();
+        const card = cards[Math.floor(picked * cards.length)];
+        if (!card) continue;
+        const ring = card.snoozedUntil ?? card.nextAt;
+        const { actions } = screen;
+        const side = screen === here ? own : there.sides.server;
+        const job = {
+          dismiss: () => card.active && actions.dismiss([card]),
+          stop: () => card.snoozedUntil !== undefined && card.postponedFrom === undefined && actions.stopSnooze(card),
+          move: () => card.active && actions.move([{ source: card.source, at: ring!, to: Date.now() + amount * minute, waiting: card.snoozedUntil !== undefined }]),
+          back: () => card.postponedFrom !== undefined && card.postponedFrom > Date.now() && actions.undoMove(card.source, card.snoozedUntil!, card.postponedFrom),
+          again: () => card.snoozedUntil === undefined && actions.ringAgain([card], Date.now() + amount * minute),
+          turn: () => actions.setActive([card], !card.active),
+          edit: () => actions.edit([card], (entry, alarm) => entry.kind === 'alarm' ? { ...entry, vibrate: !entry.vibrate, enabled: true, skipDay: '' }
+            : { ...entry, alarms: entry.alarms!.map(item => item.id === alarm.id ? { ...item, vibrate: !item.vibrate, alarmEnabled: true, alarmSkipDay: '' } : item) }),
+          // As the editor saves another time.
+          time: async () => {
+            const before = card.entry;
+            const startTime = DateTime.fromMillis(Date.now() + amount * minute).toFormat('HH:mm');
+            const after = { ...before, startTime, ...(before.kind === 'alarm' ? { endTime: startTime, alarmTime: startTime } : { endTime: '23:59' }) };
+            const bringRingsBack = await actions.editingRings([{ before, after }], wake => screen.write(async () => { await side.storage.saveEntry(after, before); await wake(); }));
+            if (together) { await screen.write(() => side.storage.saveEntry(before, after)); await bringRingsBack(); }
+          },
+          remove: () => actions.remove([card]),
+          undo: () => screen.undo(),
+        }[kind];
+        await Promise.resolve(job()).catch(() => undefined);
+      }
+      const story = `semente ${seed}: ${trail.join(' → ')}`;
+      // Before it gets to the phone, the computer already shows how it will be.
+      expectSameAlarms(holds(there.sides.server.device.alarms!, there.screen), holds(android.native, here), story);
+      if (together) await there.deliver();
+      const shown = async (screen: typeof here) => (await screen.cards()).map(({ entry: _entry, alarm: _alarm, ...card }) => card);
+      expect(await shown(there.screen), story).toEqual(await shown(here));
+    }
+    await there.deliver();
+    const story = `semente ${seed}: ${trail.join(' → ')}`;
+    expectSameAlarms(holds(there.android.native, there.screen), holds(android.native, here), story);
+    expect(there.android.ahead(Date.now() + 3 * 86_400_000), story).toEqual(android.ahead(Date.now() + 3 * 86_400_000));
+    expect(there.android.rang, story).toEqual(android.rang);
+    there.sides.expectSame();
+    expect(await there.sides.server.storage.loadAlarmOrders(true)).toEqual([]);
+  }
+}, 60_000);
+
+it('o toque marcado no computador que passou no caminho toca na hora em que o celular recebe, uma vez só', async () => {
+  vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
+  const { sides, android, screen, deliver } = await apart([clock('acordar', '07:00', { frequency: 'daily' }), event('visita', '08:00', [0])]);
+  const { storage } = sides.server;
+  const change = async (id: string, extra: Partial<Entry>) => {
+    const before = (await storage.loadEntryContext(id)).entry!;
+    await screen.write(() => storage.saveEntry({ ...before, ...extra }, before));
+  };
+  const heard = () => android.rang.splice(0).map(ring => [ring.source, DateTime.fromMillis(ring.at).toFormat('HH:mm'), DateTime.fromMillis(ring.own).toFormat('HH:mm')]);
+  /** The clock goes on and what is due rings. */
+  const until = (time: string) => { while (Date.now() < at(time)) { vi.setSystemTime(Date.now() + 10_000); android.ring(); } };
+  // 7:00 became 6:30, and the phone only heard of it at 6:35.
+  await change('acordar', { startTime: '06:30', endTime: '06:30', alarmTime: '06:30' });
+  until('06:35');
+  expect(heard()).toEqual([]);
+  await deliver();
+  until('07:30');
+  expect(heard()).toEqual([['acordar', '06:35', '06:30']]);
+  await deliver();
+  // In time, it rings at its own time and not again.
+  await change('visita', { startTime: '07:40', endTime: '08:40' });
+  await deliver();
+  until('07:42');
+  await deliver();
+  until('08:30');
+  expect(heard()).toEqual([['visita:alarm:a0', '07:40', '07:40']]);
+  // Turned off on the phone after the change, or too late to matter, it does not ring; and the computer is told of the one that was lost.
+  await change('acordar', { startTime: '08:45', endTime: '08:45', alarmTime: '08:45' });
+  until('09:20');
+  await deliver();
+  until('10:00');
+  expect(heard()).toEqual([]);
+  expect((await storage.loadAlarmOrders()).filter(order => order.done === false).map(order => order.args)).toEqual([[{ source: 'acordar', at: at('08:45') }]]);
+  // The one in the plan rings meanwhile, and the user turns it off: the new time, a little before, does not call again.
+  await change('acordar', { startTime: '10:20', endTime: '10:20', alarmTime: '10:20' });
+  await deliver();
+  await change('acordar', { startTime: '10:10', endTime: '10:10', alarmTime: '10:10' });
+  until('10:25');
+  await deliver();
+  until('11:00');
+  expect(heard()).toEqual([['acordar', '10:20', '10:20']]);
+});
+
+it('uma ordem que chega tarde ou não dá mais para fazer nunca segura o plano, e o computador fica sabendo', async () => {
+  vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });
+  const { sides, android, screen, deliver } = await apart([clock('diario', '07:00', { frequency: 'daily' }), clock('outro', '08:00', { frequency: 'daily' })]);
+  const { storage } = sides.server;
+  const notDone = async () => (await storage.loadAlarmOrders()).filter(order => order.done === false).map(({ name, args }) => [name, ...args]);
+  const card = async (id: string) => (await screen.cards()).find(item => item.source === id)!;
+  // Moved to 6:20, it gets there at 6:25: it rings right away.
+  await screen.actions.move([{ source: 'diario', at: at('07:00'), to: at('06:20'), waiting: false }]);
+  vi.setSystemTime(at('06:25'));
+  await deliver();
+  vi.setSystemTime(at('06:26'));
+  android.ring(10);
+  expect(android.rang.splice(0)).toEqual([{ source: 'diario', at: at('06:26'), own: at('07:00') }]);
+  await deliver();
+  // Its snooze returns at 6:36. Turned off at 6:35 on the computer, by then it already rings again, and the snooze that follows is another one.
+  vi.setSystemTime(at('06:35'));
+  await screen.actions.stopSnooze(await card('diario'));
+  vi.setSystemTime(at('06:37'));
+  android.ring(10);
+  await deliver();
+  expect(await notDone()).toEqual([['dismissAlarm', 'diario', at('06:36')]]);
+  expect(android.native.snoozes()).toMatchObject([{ source: 'diario', at: at('06:47') }]);
+  // One that was moved and turned off is in the phone's list, and comes back from there.
+  await screen.actions.move([{ source: 'outro', at: at('08:00'), to: at('08:30'), waiting: false }]);
+  await deliver();
+  await screen.actions.dismiss([await card('outro')]);
+  await deliver();
+  expect(android.native.dismissals()).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'outro', at: at('08:30'), original: at('08:00'), how: 'upcoming' })]));
+  await screen.undo();
+  await deliver();
+  expect(android.native.heldRings()).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'outro', at: at('08:30'), postponedFrom: at('08:00') })]));
+  await screen.actions.undoMove('outro', at('08:30'), at('08:00'));
+  await deliver();
+  // An order nobody understands, or that Android refuses with an error, only stays undone.
+  await storage.orderAlarm('moveAlarm', ['outro', at('08:00'), at('09:00')]);
+  await storage.orderAlarm('piscar' as 'plan', []);
+  const { moveAlarm } = android.native;
+  android.native.moveAlarm = async () => { throw new Error('sem espaço'); };
+  await storage.saveEntry(clock('novo', '10:00'));
+  await deliver();
+  android.native.moveAlarm = moveAlarm;
+  expect(android.ahead(at('10:01'))).toEqual(expect.arrayContaining([expect.stringContaining('novo'), expect.stringContaining('outro')]));
+  expect((await notDone()).map(([name]) => name)).toEqual(['dismissAlarm', 'moveAlarm', 'piscar']);
+  // Android without the plan: what depends on it waits, and is not lost.
+  const { replacePlan } = android.native;
+  android.native.replacePlan = async () => { throw new Error('sem permissão'); };
+  await storage.saveEntry(clock('mais', '11:00'));
+  await sides.talk();
+  await expect(sides.phone.alarms.configureAlerts()).rejects.toThrow('sem permissão');
+  expect((await sides.phone.storage.loadAlarmOrders(true)).map(({ name }) => name)).toEqual(['expect']);
+  android.native.replacePlan = replacePlan;
+  await deliver();
+  expect(await storage.loadAlarmOrders(true)).toEqual([]);
+  expect(android.ahead(at('11:01')).join()).toContain('mais');
+});

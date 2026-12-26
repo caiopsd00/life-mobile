@@ -9,12 +9,16 @@ export type AlarmDiagnostics = {
   ringingAt?: number; audioAt?: number; vibrationAt?: number; screenAt?: number; failureAt?: number; failure?: string;
 };
 export type AlarmTone = { title: string; uri: string };
+/** A ring of an alarm, by the time it rings at. */
+export type AlarmSpot = { source: string; at: number };
 /** The part of Android that rings, built into the same APK (`modules/life-alarms`). */
 export type PhoneAlarms = {
   status: () => AlarmStatus;
   diagnostics: () => AlarmDiagnostics;
   replacePlan: (jobs: string, signatures: string, pauses: string, generatedAt: number, replenishAt: number, held: string) => Promise<AlarmStatus>;
   completeRenewal: (request: string, success: boolean) => void;
+  /** Only where the alarms are of another device: that one makes its own plan, when this gets there. */
+  askForPlan?: () => Promise<unknown>;
   /** Asks the Air Domo panel every 5 minutes for the guest messages that need the host; an empty address stops it. */
   watchAirDomo: (address: string) => Promise<void>;
   /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
@@ -43,7 +47,7 @@ export type PhoneAlarms = {
   /** Brings back a ring `dismissAlarm` turned off, as it was; false when it can no longer ring. */
   undoDismissal: (source: string, at: number) => Promise<boolean>;
   cancelSnooze: (source: string) => Promise<boolean>;
-  dispensed: () => { source: string; at: number }[];
+  dispensed: () => AlarmSpot[];
   /** Recently dismissed alarms; each new one clears those dismissed more than 12 hours earlier. */
   dismissals: () => Dismissal[];
   restoreDispensed: (source: string) => Promise<void>;

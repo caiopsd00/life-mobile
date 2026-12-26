@@ -1,5 +1,6 @@
 import type { Dismissal } from '../alarms/dismissals';
 import type { Snooze } from '../alarms/alarmList';
+import type { AlarmSpot } from '../alarms/phoneAlarms';
 
 /**
  * What the phone tells the server to keep it with the same database, agreed between the two. Each change to a row of these tables
@@ -10,7 +11,7 @@ export const mirrored = {
   calendars: ['id'], entries: ['id'], google_accounts: ['email'], google_sources: ['id'], google_events: ['source_id', 'event_id'],
   google_creations: ['source_id', 'remote_id'], google_outbox: ['entry_id'], display_settings: ['id'],
   assistant_messages: ['id'], assistant_memory: ['profile', 'account'], assistant_costs: ['profile', 'account', 'message_id'],
-  decoration_removals: ['code'], review_progress: ['screen'], life_settings: ['id'],
+  decoration_removals: ['code'], review_progress: ['screen'], life_settings: ['id'], alarm_orders: ['id'],
 } as const;
 export type MirrorTable = keyof typeof mirrored;
 export const mirrorTables = Object.keys(mirrored) as MirrorTable[];
@@ -28,7 +29,7 @@ export type MirrorPhone = {
   /** The company its build knows, whose account points to the work agenda. */
   workspace?: { domain?: string; label?: string };
   preferences: Record<string, string>;
-  alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: { source: string; at: number }[]; dismissals: Dismissal[]; reactivated: string[] };
+  alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: AlarmSpot[]; dismissals: Dismissal[]; reactivated: string[] };
 };
 /**
  * The rows that changed after `from`, up to `to`; without a row, it is gone. `line` tells this database from any other, also from

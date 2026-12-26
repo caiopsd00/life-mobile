@@ -2,6 +2,7 @@ import type { Database } from './database';
 import { type AskedRow, lifePart, type PartSide, restPart, type Side } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRow, mirrored, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { hearHanded } from '../shared/takenOver';
+import { expectRings } from './alarmOrderRows';
 import { columnsOf, keyJson, rowJson } from './rows';
 
 /**
@@ -30,7 +31,7 @@ const partOf: Record<SharedTable, (row: string) => string> = {
   google_events: bySource, google_creations: bySource, decoration_removals: bySource,
   google_outbox: row => `coalesce((SELECT ${entryPart('calendar_id')} FROM (SELECT calendar_id FROM entries WHERE id = json_extract(${row}, '$.entry_id')
     UNION ALL SELECT json_extract(before, '$.calendar_id') FROM touched WHERE tbl = 'entries' AND before IS NOT NULL AND key = json_array(json_extract(${row}, '$.entry_id')) LIMIT 1)), '${restPart}')`,
-  assistant_messages: ofLife, assistant_memory: ofLife, assistant_costs: ofLife, review_progress: ofLife, life_settings: ofLife,
+  assistant_messages: ofLife, assistant_memory: ofLife, assistant_costs: ofLife, review_progress: ofLife, life_settings: ofLife, alarm_orders: ofLife,
 };
 
 /** Notes each row a change touches as it was before it, with every column the tables have now. */
@@ -84,7 +85,6 @@ export async function settle(db: Database, asked = false) {
   const here = await db.getFirstAsync<{ side: Side; noting: number }>('SELECT side, noting FROM this_side');
   if (!here?.noting) return;
   const every = await readTouched(db, asked);
-  await db.runAsync('DELETE FROM touched');
   const touched = every.filter(({ before, after }) => before !== after);
   const inServer = ({ was, now }: Touched) => was === 'server' || now === 'server';
   // What the server keeps is not for the phone to tell, even where nothing changed.
@@ -94,11 +94,14 @@ export async function settle(db: Database, asked = false) {
   if (here.side === 'server') {
     if (ofPhone) throw new Refused(phoneKeeps);
     await saveHanded(db);
+    // What the phone asked for is already in its alarms.
+    if (!asked) await expectRings(db, touched.filter(({ table }) => table === 'entries'));
   } else if (ofServer.length) {
     if (goesAcross(touched)) throw new Refused(between);
     await ask(db, ofServer.map(({ table, key, before, after }): AskedRow =>
       [table, JSON.parse(key) as MirrorKey, parsed(before), parsed(after)]));
   }
+  await db.runAsync('DELETE FROM touched');
 }
 
 /** Whether a record would leave one of the two and appear in the other: neither could make that whole. */

@@ -42,7 +42,7 @@ function handedBack(rows: AskedRow[]): Handed[] {
 export type Exchanged = {
   /** There are still changes here for the server, and what it has only comes in after them. */
   left: boolean;
-  /** Something of the server came in. */
+  /** Something of the server came in, even if only that it refused a change. */
   changed: boolean;
 };
 
@@ -71,7 +71,7 @@ export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
     for (const { id, former } of handed) await db.runAsync('INSERT INTO handed VALUES (0, ?, ?)', id, former);
     await db.runAsync('DELETE FROM other_side');
     await db.runAsync('INSERT INTO other_side VALUES (?, ?, 0, 1, ?)', answer.line, answer.upto, JSON.stringify(answer.accounts ?? []));
-    return { left, changed: changed > 0 };
+    return { left, changed: changed > 0 || refused.size > 0 };
   }, async (db, { left }) => {
     if (!left && !answer.apart && !answer.more) await takeSides(db, answer.sides);
   });

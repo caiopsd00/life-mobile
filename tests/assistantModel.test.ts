@@ -6,11 +6,11 @@ import { runWith } from './support/device';
 import { delta, frame } from './support/steps';
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), key: vi.fn(), settings: vi.fn(), context: vi.fn(), saveMemory: vi.fn(), save: vi.fn(),
+  fetch: vi.fn(), key: vi.fn(), settings: vi.fn(), context: vi.fn(), saveMemory: vi.fn(), save: vi.fn(), alive: vi.fn(async () => undefined),
 }));
 
 vi.mock('../core/storage', () => ({
-  chatContext: mocks.context, saveChatMemory: mocks.saveMemory, updateChatReply: mocks.save,
+  chatContext: mocks.context, saveChatMemory: mocks.saveMemory, updateChatReply: mocks.save, keepAnswering: mocks.alive,
   loadOverview: async () => ({ calendars: [], revision: 0 }), loadDisplaySettings: async () => undefined,
   loadAssistantRecords: async () => new Map(), loadEntriesBetween: async () => [], loadStandaloneAlarms: async () => [],
 }));
@@ -231,6 +231,8 @@ it('espera enquanto chega qualquer coisa, mesmo só a proposta sendo escrita, e 
     const start = delta({ tool_calls: [{ index: 0, id: 'lote', function: { name: 'create_alarms', arguments: '{"items":[{"startTime":"08:00"}]}' } }] });
     mocks.fetch.mockImplementationOnce(slowly(writing, 240, start + delta({}, 'tool_calls') + usage(0.4) + 'data: [DONE]\n\n'));
     expect(await turn(250)).toMatchObject({ status: 'complete', batch: { items: [{ operation: 'create' }] }, cost: { total: 0.4 } });
+    // The other device hears of it while it goes on.
+    expect(mocks.alive.mock.calls).toEqual([[scope, 5], [scope, 5], [scope, 5], [scope, 5]]);
     mocks.fetch.mockImplementationOnce(slowly(writing, 5));
     expect(await turn(200)).toMatchObject({ status: 'error', error: expect.stringMatching(/3 minutos sem mandar nada/), cost: { total: null } });
     const job = new AbortController();

@@ -5,7 +5,8 @@ import {
 import { wentToOtherDays } from '../shared/takenOver';
 import * as db from '../storage';
 import { device } from '../device';
-import { configureAlerts, restoreSavedAlarm, ringAgainToday, ringAmong } from './alarms';
+import { configureAlerts, restoreSavedAlarm, ringAgainToday } from './alarms';
+import { ringAmong } from './plan';
 import { activationNotice, relativeDay } from './alarmLabels';
 import { changedAlarms, dismissNextRing, onItsRing, setAlarmActive, willRing, withoutEventAlarm } from './alarmEdits';
 import type { AlarmCardState, Snooze } from './alarmList';

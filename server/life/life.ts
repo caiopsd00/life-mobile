@@ -34,7 +34,7 @@ const CHECK_EVERY = 20 * 60 * minute;
 /** The answer that waits for something to tell never takes longer than this, for the connection not to be taken for dead. */
 const LONGEST_WAIT = 25_000;
 /** What the page shows that is not in the agendas nor in the commitments. */
-const alsoShown = ['decoration_removals', 'review_progress', 'assistant_messages'] as const;
+const alsoShown = ['decoration_removals', 'review_progress', 'assistant_messages', 'alarm_orders'] as const;
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /**
