@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DateTime, Settings } from 'luxon';
@@ -6,25 +6,29 @@ import { device } from '../../core/device.ts';
 import { queue } from '../../core/googleCalendar/access.ts';
 import { sendQueuedGoogleCreation, syncGoogleCalendars } from '../../core/googleCalendar/sync.ts';
 import { copyDatabase } from '../../core/protocol/copyFormat.ts';
-import { type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart } from '../../core/protocol/exchangeFormat.ts';
+import { type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, type Handed, lifePart } from '../../core/protocol/exchangeFormat.ts';
 import type { MirrorPhone } from '../../core/protocol/mirrorFormat.ts';
+import type { ActionAnswer, ActionRequest } from '../../core/protocol/pageActions.ts';
 import type { ViewQuestion, ViewState } from '../../core/protocol/viewFormat.ts';
 import { fromWire, toWire } from '../../core/protocol/wire.ts';
 import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../../core/storage/exchangeServer.ts';
 import * as db from '../../core/storage/index.ts';
 import { lastChangeIn, readAlarmsMark } from '../../core/storage/mirrorChanges.ts';
-import { Refused } from '../../core/storage/sides.ts';
+import { onHanded, Refused } from '../../core/storage/sides.ts';
 import type { MirrorCheck } from '../mirror.ts';
 import { answerRead } from '../reads.ts';
 import { actionNamed } from './actions.ts';
 import type { brakedNetwork } from './brake.ts';
 import { copyDatabaseTo, databaseCopies } from './dailyCopy.ts';
 
-/** `line`: the phone's database, once all of it is here; `at`: when it last spoke; `told`: up to which change of this database it has. */
-type Kept = { line?: string; at?: number; told?: number; phone?: MirrorPhone; check?: MirrorCheck };
+/**
+ * `line`: the phone's database, once all of it is here; `at`: when it last spoke; `told`: up to which change of this database it has;
+ * `carried`: the orders for the alarms it had been through when it told `phone`.
+ */
+type Kept = { line?: string; at?: number; told?: number; phone?: MirrorPhone; carried?: number[]; check?: MirrorCheck };
 /** What `keptLife.ts` asks of this process. */
 export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] } | { copyFor: 'phone' }
-  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string; id: string; args: unknown } | { accounts: string[] } | { release: true };
+  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string } & ActionRequest | { accounts: string[] } | { release: true };
 
 /** A copy of the database in a file of its own, and what the phone keeps outside it. */
 export type LifeCopy = { path: string; phone: MirrorPhone };
@@ -94,7 +98,9 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     const answer = await answerExchange(request, () => copies.save(`${DateTime.local().toFormat("yyyy-MM-dd'T'HHmmss")}-antes-de-receber-tudo`));
     if (answer.apart) return answer;
     const whole = request.last && answer.cursor === request.to;
-    if (request.phone || whole) save({ ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now(), told: answer.upto } : {}) });
+    // With nothing new to say of itself, the phone is as it was: also after an order that changed nothing there.
+    const carried = request.last ? { carried: (await db.loadAlarmOrders()).flatMap(({ id, done }) => done === undefined ? [] : id) } : {};
+    if (request.phone || whole) save({ ...carried, ...(request.phone ? { phone: request.phone } : {}), ...(whole ? { line: request.line, at: now(), told: answer.upto } : {}) });
     if (request.asked.length) sendSoon();
     const complete = (given: ExchangeAnswer): ExchangeAnswer => {
       const check = whole && !given.more && (compareNow || now() - (kept.check?.at ?? 0) > CHECK_EVERY);
@@ -115,13 +121,23 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   }
 
   /** What was asked lately, by its id: the same one again is only told what came of it. */
-  const asked = new Map<string, { at: number; result: Promise<unknown> }>();
-  function run(name: string, id: string, args: unknown) {
+  const asked = new Map<string, { at: number; result: Promise<ActionAnswer> }>();
+  const opening = randomUUID();
+  /** What each action still being done took from one record to another. What another one took meanwhile is as true. */
+  const taking = new Set<Handed[]>();
+  onHanded(handed => { for (const list of taking) list.push(...handed); });
+  async function act(name: string, args: unknown): Promise<ActionAnswer> {
+    const handed: Handed[] = [];
+    taking.add(handed);
+    try { return { result: toWire(await actionNamed(name)(...fromWire(args) as unknown[])), ...(handed.length ? { handed } : {}) }; } finally { taking.delete(handed); }
+  }
+  function run(name: string, { id, args, opening: first }: ActionRequest) {
     used = now();
     for (const [old, { at }] of asked) if (now() - at > 10 * minute) asked.delete(old);
     const before = asked.get(id);
     if (before) return before.result;
-    const result = (async () => toWire(await actionNamed(name)(...fromWire(args) as unknown[])))();
+    if (first !== undefined && first !== opening) throw new Refused('O servidor reiniciou no meio desta mudança e não sabe se ela foi feita. Confira como ficou antes de tentar de novo.');
+    const result = act(name, args);
     asked.set(id, { at: now(), result });
     result.then(sendSoon, () => undefined);
     return result;
@@ -135,9 +151,13 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     const accounts = await db.listGoogleAccounts();
     const reads = accounts.flatMap(({ syncedAt }) => syncedAt ?? []);
     const problem = network.braked() ? 'O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda e libere no celular, em “Life no servidor”.' : accounts.find(account => account.problem)?.problem;
-    const seen = digest(JSON.stringify([await answerRead({ read: 'overview' }), kept.phone, await lastChangeIn(alsoShown)]));
-    return { version: `servidor:${seen}`, phone: { at: kept.at, live: true }, device: kept.phone, ...(accounts.length ? { google: { at: reads.length ? Math.min(...reads) : undefined, problem: problem ?? undefined } } : {}),
-      editable: await keepsLife() };
+    const [overview, changed, editable, every] = [await answerRead({ read: 'overview' }), await lastChangeIn(alsoShown), await keepsLife(), await db.loadAlarmOrders()];
+    // Read last and all at once: what the phone told and what it had carried out by then go together.
+    const { at, phone, carried } = kept;
+    const orders = every.filter(({ id }) => !carried?.includes(id));
+    const seen = digest(JSON.stringify([overview, phone, orders, changed]));
+    return { version: `servidor:${seen}`, phone: { at: at!, live: true }, device: phone, opening, ...(orders.length ? { orders } : {}), ...(accounts.length ? { google: { at: reads.length ? Math.min(...reads) : undefined, problem: problem ?? undefined } } : {}),
+      editable };
   }
 
   return {
@@ -148,7 +168,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
       // The phone asks it asleep, every few minutes: that is not someone using the Life.
       if ('mark' in question) return readAlarmsMark();
       if ('phase' in question) return { at: kept.line ? kept.at : undefined, check: kept.check, stopped: network.braked(), problems: (await db.listGoogleAccounts()).flatMap(({ email, problem }) => problem ? [`${email}: ${problem}`] : []) } satisfies LifePhase;
-      if ('run' in question) return run(question.run, question.id, question.args);
+      if ('run' in question) return run(question.run, question);
       if ('compare' in question) {
         const { different, ...answer } = await compareWithPhone(question.compare, digest);
         const { line } = question.compare;

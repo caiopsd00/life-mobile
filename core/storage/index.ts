@@ -15,7 +15,7 @@ export { loadDisplaySettings, changeDisplaySettings, saveDefaults, saveDisplaySe
 export { answerAlarmOrders, loadAlarmOrders, orderAlarm } from './alarmOrders';
 export { forgetHanded, readHanded } from './exchangePhone';
 export { loadReviewProgress, saveReviewProgress } from './reviewProgress';
-export { markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
+export { type DraftOutcome, draftOutcome, markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
 export { saveEntry, changeEntries, applyEdits, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
 export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {

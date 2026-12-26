@@ -20,7 +20,7 @@ import type { WebPage } from './webPage.ts';
 import type { WritingTests } from './writingTest.ts';
 
 const MAX_JSON = 4_000_000;
-/** What the phone tells and what it asks can go together. */
+/** What the phone tells and what it asks can go together, and an agenda file comes whole from the page. */
 const MAX_EXCHANGE = 16_000_000;
 const MAX_PIECE = 8_000_000;
 
@@ -163,7 +163,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
     if (request.method === 'POST' && (what === 'troca' || what === 'vida' && id)) {
       if (!kept) throw new CopyError(notReleased);
-      if (what === 'vida') return { body: { result: await life.run(id, await readJson() as ActionRequest) } };
+      if (what === 'vida') return { body: await life.run(id, await readJson(MAX_EXCHANGE) as ActionRequest) };
       if (!id) return { body: await life.exchange(await readJson(MAX_EXCHANGE) as ExchangeRequest) };
       if (id === 'conferir') return { body: await life.compare(await readJson() as ExchangeRange) };
       if (id === 'conferido') {

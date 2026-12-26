@@ -43,7 +43,7 @@ export async function calendarUseCount(id: string) {
 }
 export async function saveCalendar(c: Calendar) {
   const { googleWritable: _writable, googlePrimaryAccount: _primary, googlePrimaryWritable: _primaryWritable, googleMeetSupported: _meetSupported,
-    googleReadAccount: _readAccount, googleWriteAccount: _writeAccount, googleEditor: _editor, ...calendar } = c;
+    googleReadAccount: _readAccount, googleWriteAccount: _writeAccount, googleEditor: _editor, keptByPhone: _kept, ...calendar } = c;
   await writeTransaction(async transaction => {
     // Only one agenda receives new commitments first, and only one receives Fora do escritório.
     for (const flag of ['preferred', 'outOfOffice'] as const) {

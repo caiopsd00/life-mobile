@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import type { AlarmsMark, ExchangeAnswer, ExchangeRange, ExchangeRequest } from '../core/protocol/exchangeFormat.ts';
 import type { MirrorRangeAnswer } from '../core/protocol/mirrorFormat.ts';
-import type { ActionRequest } from '../core/protocol/pageActions.ts';
+import type { ActionAnswer, ActionRequest } from '../core/protocol/pageActions.ts';
 import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
 import type { GoogleAccess } from './google.ts';
 import type { LifeCopy, LifePhase, LifeQuestion } from './life/life.ts';
@@ -46,7 +46,7 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     /** Whether it is what the page shows: from then on, what the phone told before is no longer followed. */
     async whole() { return whole ||= !!await this.state(); },
     phase: () => ask<LifePhase>({ phase: true }),
-    run: (name: string, { id, args }: ActionRequest) => ask<unknown>({ run: name, id, args }, ACTION_LIMIT),
+    run: (name: string, { id, args, opening }: ActionRequest) => ask<ActionAnswer>({ run: name, id, args, opening }, ACTION_LIMIT),
     /** An account was just authorized to write. */
     connected: () => ask<void>({ accounts: google.connected('write') }),
     /** Goes on writing to Google after the brake. */

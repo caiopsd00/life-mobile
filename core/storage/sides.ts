@@ -1,5 +1,5 @@
 import type { Database } from './database';
-import { type AskedRow, lifePart, type PartSide, restPart, type Side } from '../protocol/exchangeFormat';
+import { type AskedRow, type Handed, lifePart, type PartSide, restPart, type Side } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRow, mirrored, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { hearHanded } from '../shared/takenOver';
 import { expectRings } from './alarmOrderRows';
@@ -65,9 +65,10 @@ async function readTouched(db: Database, asked: boolean): Promise<Touched[]> {
   const keeper = (part: string) => sideOf(part, asked ? asPhoneKnows : 'side');
   for (const { tbl: table } of await db.getAllAsync<{ tbl: SharedTable }>('SELECT DISTINCT tbl FROM touched')) {
     const same = mirrored[table].map((column, index) => `r.${column} = json_extract(t.key, '$[${index}]')`).join(' AND ');
+    // By the name of what is read: without it, a part that looks for another row of `touched` would read that one's own `before`.
     const side = (row: string) => `CASE WHEN ${row} IS NOT NULL THEN ${keeper(partOf[table](row))} END`;
-    found.push(...await db.getAllAsync<Touched>(`SELECT '${table}' AS "table", key, before, after, ${side('before')} AS was, ${side('after')} AS now FROM (
-      SELECT t.key, t.before, (SELECT ${rowJson(await columnsOf(db, table), 'r.')} FROM ${table} r WHERE ${same}) AS after FROM touched t WHERE t.tbl = '${table}')`));
+    found.push(...await db.getAllAsync<Touched>(`SELECT '${table}' AS "table", key, before, after, ${side('changed.before')} AS was, ${side('changed.after')} AS now FROM (
+      SELECT t.key, t.before, (SELECT ${rowJson(await columnsOf(db, table), 'r.')} FROM ${table} r WHERE ${same}) AS after FROM touched t WHERE t.tbl = '${table}') changed`));
   }
   return found;
 }
@@ -132,11 +133,16 @@ async function ask(db: Database, rows: AskedRow[]) {
   else await db.runAsync('DELETE FROM asked WHERE id = ?', last.id);
 }
 
+let hearing: (handed: Handed[]) => void = () => undefined;
+/** On the server, who asked for a change is told the same as the phone, which may have it before the change is over. */
+export const onHanded = (listener: typeof hearing) => { hearing = listener; };
 /** What a change on the server took from one record to another goes to the phone, for its alarms, along with the rows. */
 async function saveHanded(db: Database) {
-  for (const { id, former } of hearHanded()) {
+  const handed = hearHanded();
+  for (const { id, former } of handed) {
     await db.runAsync("INSERT INTO handed SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'mirror_changes'), 0), ?, ?", id, former);
   }
+  if (handed.length) hearing(handed);
 }
 
 export const listSides = (db: Database) => db.getAllAsync<PartSide & { known: number }>('SELECT part, side, epoch, known FROM sides ORDER BY part');

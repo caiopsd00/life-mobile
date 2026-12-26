@@ -16,6 +16,8 @@ export type Calendar = {
   googlePrimaryAccount?: string; googlePrimaryWritable?: boolean; googleMeetSupported?: boolean;
   /** The connected account can change this agenda in Google, even if the Life may only read it. */
   googleEditor?: boolean;
+  /** Only on the computer: the phone is still the one that changes this agenda. */
+  keptByPhone?: boolean;
   /** Position in the user's list of agendas. */
   order?: number;
   /** New commitments start in this agenda. */
