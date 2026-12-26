@@ -4,6 +4,7 @@ import { countedTables } from '../lifeServer/copyFormat';
 import { database, databaseFolder, write } from './connection';
 import { bringDecorationRemovals } from './decorationRemovals';
 import { databaseVersion, migrate } from './migrations';
+import { startNewLine } from './mirrorChanges';
 import { changesMade, countRows } from './snapshot';
 
 const arrivingName = 'life-restaurar.db';
@@ -88,6 +89,7 @@ export async function takeRestoredDatabase(mark: number) {
       const step = own + await lastRevision(db);
       await restored.withTransactionAsync(async () => {
         await restored.runAsync('UPDATE agenda_entry_changes SET revision = revision + ?', step);
+        await restored.execAsync(startNewLine);
         await restored.runAsync("INSERT OR REPLACE INTO agenda_entry_changes (revision, id) VALUES (?, 'life:restored')", own + step + 1);
       });
       await SQLite.backupDatabaseAsync({ sourceDatabase: restored, destDatabase: db }).catch((error: unknown) => {

@@ -47,6 +47,7 @@ import { useEditorDraft } from './editor/useEditorDraft';
 import { recordEdits } from './workspace/recordEdits';
 import { shiftEntry } from './model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
+import { followWithServer } from './lifeServer/mirror';
 import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
@@ -197,6 +198,8 @@ function Workspace({ account, accountChanged, leave }: {
   }, [readLocal]);
   const plan = useAlertPlan(data, refresh);
   const google = useGoogleSync(refresh);
+  // The Life Dev has a database of its own, which must not take the place of this one on the server.
+  useEffect(() => __DEV__ ? undefined : followWithServer(), []);
   const revision = data?.revision ?? 0;
   const calendars = data?.calendars;
 

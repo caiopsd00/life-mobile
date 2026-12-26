@@ -1,7 +1,7 @@
 import './loader.ts';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
 import type { GoogleEvent } from '../src/googleCalendar/types.ts';
 import { copyDatabase } from '../src/lifeServer/copyFormat.ts';
@@ -17,8 +17,11 @@ import { comparisonFile, type ReadingOrder } from './reading.ts';
  * another. The order comes through the input; what comes out is what kept Google from being read, for the user.
  */
 
-/** The server's database for a copy: the phone's, without permission to send and with everything to be read again. It has its place only once it is whole. */
-function prepareBase({ folder, copy, copied }: ReadingOrder) {
+/**
+ * The server's database: the one of the phone, without permission to send. To compare with a copy, everything is read again; over
+ * what the phone tells at each change, only what is new in Google since the phone read it. It has its place only once it is whole.
+ */
+async function prepareBase({ folder, copy, copied, live }: ReadingOrder) {
   const base = join(folder, copy);
   if (existsSync(base)) return base;
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -26,11 +29,15 @@ function prepareBase({ folder, copy, copied }: ReadingOrder) {
   // One that stopped halfway.
   rmSync(preparing, { recursive: true, force: true });
   mkdirSync(preparing, { mode: 0o700 });
-  copyFileSync(copied, join(preparing, copyDatabase));
+  if (live) {
+    // The phone may be changing it now: SQLite copies one moment of it.
+    const source = new DatabaseSync(copied, { readOnly: true, timeout: 5000 });
+    try { await backup(source, join(preparing, copyDatabase), { rate: 100_000 }); } finally { source.close(); }
+  } else copyFileSync(copied, join(preparing, copyDatabase));
   const db = new DatabaseSync(join(preparing, copyDatabase));
   try {
     db.exec(`BEGIN; UPDATE google_accounts SET can_create = 0, contacts_enabled = 0, directory_enabled = 0, synced_at = NULL, problem = NULL;
-      UPDATE google_sources SET sync_token = NULL, write_email = NULL; DELETE FROM google_outbox; COMMIT;`);
+      UPDATE google_sources SET ${live ? '' : 'sync_token = NULL, '}write_email = NULL; DELETE FROM google_outbox; COMMIT;`);
   } finally { db.close(); }
   renameSync(preparing, base);
   return base;
@@ -48,7 +55,7 @@ const notingDeleted = (fetcher: typeof fetch, path: string): typeof fetch => asy
 };
 
 async function read(order: ReadingOrder) {
-  const base = prepareBase(order);
+  const base = await prepareBase(order);
   const deletedPath = join(base, 'excluidos');
   useDatabaseFolder(base);
   useAccounts(async email => order.credentials.find(credential => credential.email === email)!);
@@ -66,7 +73,7 @@ async function read(order: ReadingOrder) {
   };
   // Agendas read whole can bring the warning about events the Life does not show. They were read all the same, and it does not come back.
   const problem = await sync() && await sync();
-  if (problem) return problem;
+  if (problem || order.live) return problem;
 
   const deleted = new Set(readFileSync(deletedPath, 'utf8').split('\n'));
   const last: Comparison = { copy: order.copy, at: Date.now(), ...compareDatabases(order.copied, join(base, copyDatabase), deleted, undefined, order.tests) };

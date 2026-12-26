@@ -1,4 +1,5 @@
 import type { Entry } from '../model';
+import type { MirrorPhone } from './mirrorFormat';
 
 /** What the page of the Life on a computer asks its server, agreed between the two. It only reads. */
 
@@ -16,6 +17,8 @@ export type ViewState = {
   version: string;
   /** When the phone last sent what it has (`live`), or when the copy shown was made. */
   phone?: { at: number; live: boolean };
+  /** What the phone keeps outside its database, once it tells each change. */
+  device?: MirrorPhone;
   /** When the server last read Google, and what has kept it from reading since. */
-  google?: { at: number; problem?: string };
+  google?: { at?: number; problem?: string };
 };

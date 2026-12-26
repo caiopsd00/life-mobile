@@ -10,7 +10,7 @@ const ANSWER_LIMIT = 60_000;
 export type Shown = { folder: string } & Omit<ViewState, 'version'>;
 
 /** Reads the database for the page, in a process of its own that is changed for another one when the database is. */
-export function lifeView(shown: () => Shown | undefined) {
+export function lifeView(shown: () => Promise<Shown | undefined>) {
   let reader: { folder: string; child: ChildProcess; waiting: Map<number, { done: (answer: ViewAnswer) => void; fail: (error: Error) => void }> } | undefined;
   let turn = 0;
 
@@ -45,14 +45,14 @@ export function lifeView(shown: () => Shown | undefined) {
 
   return {
     async ask(question: ViewQuestion) {
-      const now = shown();
+      const now = await shown();
       return now && askIn(now.folder, question);
     },
     async state(): Promise<ViewState | undefined> {
-      const now = shown();
+      const now = await shown();
       if (!now) return;
       const { folder, ...from } = now;
-      const seen = createHash('sha1').update(JSON.stringify(await askIn(folder, { read: 'overview' }))).digest('base64url');
+      const seen = createHash('sha1').update(JSON.stringify([await askIn(folder, { read: 'overview' }), from.device])).digest('base64url');
       return { version: `${folder.split('/').at(-1)}:${seen}`, ...from };
     },
     close: () => reader?.child.disconnect(),

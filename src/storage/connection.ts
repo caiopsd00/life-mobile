@@ -66,9 +66,22 @@ export function prepareDatabase() {
 }
 
 let writeQueue = Promise.resolve();
-export function write<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+/** Reads what no write may change meanwhile, waiting for the turn of one. */
+export function readBetweenWrites<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
   const result = writeQueue.then(async () => operation(await writeConnection()));
   writeQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+const writeListeners = new Set<() => void>();
+/** Calls back after each write; returns how to stop. */
+export function onWritten(listener: () => void) {
+  writeListeners.add(listener);
+  return () => void writeListeners.delete(listener);
+}
+export function write<T>(operation: (db: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  const result = readBetweenWrites(operation);
+  void result.then(() => { for (const listener of writeListeners) listener(); }, () => undefined);
   return result;
 }
 

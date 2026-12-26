@@ -6,8 +6,9 @@ export let defaultDatabaseDirectory = '/nonexistent';
 /** Where the database the server works on is. Never the folder of a safety copy. */
 export const useDatabaseFolder = (folder: string) => { defaultDatabaseDirectory = folder; };
 
-export async function openDatabaseAsync(name: string) {
-  const db = new DatabaseSync(join(defaultDatabaseDirectory, name), { enableForeignKeyConstraints: false });
+export const openDatabaseAsync = async (name: string) => overDatabase(new DatabaseSync(join(defaultDatabaseDirectory, name), { enableForeignKeyConstraints: false }));
+
+export function overDatabase(db: DatabaseSync) {
   return {
     async execAsync(sql: string) { db.exec(sql); },
     async getFirstAsync(sql: string, ...values: SQLInputValue[]) { return db.prepare(sql).get(...values) ?? null; },

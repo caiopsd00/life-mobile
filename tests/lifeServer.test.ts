@@ -15,7 +15,9 @@ import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
 import { onlyInAgenda } from '../server/testAgenda';
+import { phoneMirror } from '../server/mirror';
 import { lifeView } from '../server/viewing';
+import { type MirrorBatch, mirrored, type MirrorRow, mirrorTables } from '../src/lifeServer/mirrorFormat';
 import { webPage } from '../server/webPage';
 import { testAgendas, writingTest } from '../server/writingTest';
 import { projectGoogleCalendar } from '../src/googleCalendar/projection';
@@ -37,6 +39,7 @@ let copies: ReturnType<typeof copiesStore>;
 let reading: ReturnType<typeof googleReading>;
 let writing: ReturnType<typeof writingTest>;
 let view: ReturnType<typeof lifeView>;
+let mirror: ReturnType<typeof phoneMirror>;
 
 const event = (id: string, summary: string, etag = 'v1') => ({ id, etag, iCalUID: `${id}@google.com`, status: 'confirmed', summary,
   start: { dateTime: '2030-01-10T10:00:00-03:00' } as { dateTime: string; timeZone?: string }, end: { dateTime: '2030-01-10T11:00:00-03:00' } as { dateTime: string; timeZone?: string } });
@@ -111,14 +114,15 @@ beforeEach(async () => {
 
   copies = copiesStore(join(folder, 'copias'), mac, undefined, () => free);
   const access = googleAccess(join(folder, 'google.json'), 'https://life.teste/google/retorno', network);
-  reading = googleReading(join(folder, 'leitura'), copies, access);
+  mirror = phoneMirror(join(folder, 'espelho'));
+  reading = googleReading(join(folder, 'leitura'), copies, access, mirror);
   writing = writingTest(join(folder, 'teste'), copies, access, { pause: 5, fetcher: written.fetch as typeof fetch });
   view = lifeView(reading.shown);
   const page = join(folder, 'pagina');
   mkdirSync(join(page, 'assets'), { recursive: true });
   writeFileSync(join(page, 'index.html'), '<title>Life</title>');
   writeFileSync(join(page, 'assets/life-1.js'), 'life()');
-  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, view, web: webPage(page, 'life.teste'),
+  server = createLifeServer({ copies, released: releaseStore(join(folder, 'fase.json')).read, hosts: ['life.teste'], devices: [phone], google: access, reading, writing, mirror, view, web: webPage(page, 'life.teste'),
     addressesOf: async address => privateNetwork[address] ?? Promise.reject(new Error('sem resposta')) });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
 });
@@ -128,6 +132,7 @@ afterEach(async () => {
   view.close();
   await copies.deliverPending();
   await Promise.all([server, google].map(item => new Promise(resolve => item.close(resolve))));
+  await mirror.close();
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -466,6 +471,64 @@ it('shows on the computer what the last reading left, without a way to change it
   expect((await call('POST', 'vida', JSON.stringify({ read: 'saveEntry', args: [{}] }))).status).toBe(500);
   expect((await call('POST', 'vida', '{}', { 'x-life': '' })).status).toBe(403);
 }, 30_000);
+
+it('once the phone tells each change, shows it right away and reads Google over it, also when Google does not answer', async () => {
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  agendas = { [mail]: [event('a', 'Um'), event('b', 'Dois')] };
+  const path = await phoneDatabase([mail], `
+    await storage.saveEntry({ ...model.freshEntry('acordar', null, '2030-02-02', 'alarm'), title: 'Acordar', startTime: '07:00' });`);
+  releaseStore(join(folder, 'fase.json')).save(4);
+  await post('/google/cliente', client);
+  await send(phoneCopy(path));
+  await connect(mail);
+  await reading.run();
+  const line = '0'.repeat(32);
+  const tell = async (from: number, to: number, changes: MirrorBatch['changes'], more: Partial<MirrorBatch> = {}) =>
+    (await call('POST', 'espelho', JSON.stringify({ line, version: 24, from, to, last: true, changes, ...more } satisfies MirrorBatch))).body as { cursor?: number; error?: string };
+  const state = async () => JSON.parse((await call('GET', 'vida')).text) as { version: string; phone: { live: boolean }; google?: { at?: number; problem?: string }; device?: object };
+  const titles = async () => {
+    const { entries } = JSON.parse((await call('POST', 'vida', JSON.stringify({ read: 'between', args: ['2030-01-01', '2030-12-31'] }))).text) as { entries: [string, string][] };
+    const { bodies } = JSON.parse((await call('POST', 'vida', JSON.stringify({ bodies: entries.map(([id]) => id) }))).text) as { bodies: [string, string, { title: string }][] };
+    return bodies.map(([,, { title }]) => title).sort();
+  };
+  const db = new DatabaseSync(path);
+  const rows = mirrorTables.flatMap(table => (db.prepare(`SELECT * FROM ${table}`).all() as MirrorRow[]).map(row => [table, mirrored[table].map(column => row[column] as string), row] as MirrorBatch['changes'][number]));
+  const alarm = rows.find(([table, [id]]) => table === 'entries' && id === 'acordar')![2]!;
+  db.close();
+  const named = (title: string) => ({ ...alarm, body: JSON.stringify({ ...JSON.parse(alarm.body as string) as object, title }) });
+
+  expect(await tell(-1, -1, [], { last: false })).toEqual({ cursor: 0 });
+  expect((await tell(0, 1, [], { version: 999 })).error).toContain('precisa ser atualizado');
+  expect((await tell(0, 1, [['sqlite_master' as 'entries', ['x'], null]])).error).toContain('não conhece');
+  // Half of it is not the phone's database yet: the page goes on with the copy.
+  await tell(0, 1, rows.slice(0, 2), { last: false });
+  expect((await state()).phone.live).toBe(false);
+  const device = { zone: 'America/Sao_Paulo', preferences: {}, alarms: { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [] } };
+  // Meanwhile Google changed, after the phone read it.
+  changes = [event('b', 'Dois, mudado no Google', 'v2')];
+  arrived = [];
+  await tell(1, 50, rows.slice(2), { phone: device });
+  await reading.run();
+  expect(await state()).toMatchObject({ phone: { live: true }, device, google: { at: expect.any(Number) } });
+  expect(await titles()).toEqual(['Acordar', 'Dois, mudado no Google', 'Um']);
+  expect(arrived.filter(request => !request.startsWith('GET '))).toEqual([]);
+  expect(await phaseNow(4)).toMatchObject({ state: 'checking', note: expect.stringContaining('https://life.teste') });
+
+  // The same request again, with its answer lost, changes nothing.
+  expect(await tell(1, 50, rows.slice(2))).toEqual({ cursor: 50 });
+  failing = { [`${mail}/events`]: 599 };
+  const before = (await state()).version;
+  await tell(50, 51, [['entries', ['acordar'], named('Acordar mais cedo')]]);
+  expect(await titles()).toEqual(['Acordar mais cedo', 'Dois, mudado no Google', 'Um']);
+  await reading.run();
+  expect(await state()).toMatchObject({ version: expect.not.stringMatching(before), google: { problem: expect.stringContaining('parou no meio') } });
+  expect(await titles()).toEqual(['Acordar mais cedo', 'Dois, mudado no Google', 'Um']);
+  failing = {};
+  await tell(51, 52, [['entries', ['acordar'], null]]);
+  await reading.run();
+  expect(await titles()).toEqual(['Dois, mudado no Google', 'Um']);
+  expect(readdirSync(join(folder, 'leitura')).filter(name => name.startsWith('espelho-'))).toHaveLength(1);
+}, 40_000);
 
 /** A daily series, and one of its days as Google keeps it apart. */
 const series = { ...event('serie', 'Treino'), recurrence: ['RRULE:FREQ=DAILY;COUNT=5'],

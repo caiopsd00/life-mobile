@@ -2,7 +2,8 @@
  * The Life's database. Screens and services import only from here; the files next to this one are its parts:
  * `connection` opens the database and lines up the writes, `migrations` evolves its tables, and each other file keeps one subject.
  */
-export { prepareDatabase } from './connection';
+export { onWritten, prepareDatabase } from './connection';
+export { readMirrorBatch, readMirrorRows } from './mirrorChanges';
 export { NewerDatabaseError } from './migrations';
 export { withDatabaseSnapshot } from './snapshot';
 export { canRestore, countUnsent, dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from './restored';

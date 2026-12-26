@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Phase } from '../src/lifeServer/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
+import type { MirrorState } from './mirror.ts';
 import type { Reading } from './reading.ts';
 import { testAgendaName } from './testAgenda.ts';
 import type { WritingTest } from './writingTest.ts';
@@ -26,7 +27,7 @@ const steps = [
   { title: 'Cópia de segurança', text: 'Copia tudo o que está no Life para o servidor e para o Mac. Não muda nada no celular nem no Google.' },
   { title: 'Servidor lê o Google', text: 'O servidor só lê o Google Agenda, e eu comparo com o que está no Life. Não escreve nada.' },
   { title: 'Teste de escrita', text: 'O servidor cria, muda e exclui compromissos só numa agenda de teste, separada das suas.' },
-  { title: 'Life pelo web', text: 'O servidor assume o envio ao Google no lugar do celular. Dá para voltar atrás.' },
+  { title: 'Life pelo web', text: 'Você abre o Life no computador, só para ver. O celular manda cada mudança na hora para o servidor, e o Google continua com o celular.' },
 ];
 
 const total = (value: number, one: string, many: string) => `${value.toLocaleString('pt-BR')} ${value === 1 ? one : many}`;
@@ -68,14 +69,23 @@ function writingPhase({ email, allowed, done, problem, last, agenda }: WritingTe
     note: [problem, result, !allowed && (!last || agenda) && `Falta autorizar no Google a conta ${email}. Essa permissão só alcança a agenda de teste.`].filter(Boolean).join(' ') || undefined };
 }
 
-export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest): Phase[] {
+function webPhase({ address, mirror }: { address: string; mirror?: MirrorState }): Pick<Phase, 'state' | 'note' | 'actions'> {
+  const open = `No computador, com o Tailscale ligado, abra ${address}`;
+  if (!mirror) return { state: 'ready', note: `${open}\nO celular ainda está mandando tudo pela primeira vez. Deixe o Life aberto por um instante.`, actions: [] };
+  const { at, check } = mirror;
+  const compared = !check ? 'Falta a primeira conferência, que roda sozinha com o Life aberto.'
+    : `Conferido em ${moment(check.at)}: ${check.different ? `${total(check.different, 'diferença', 'diferenças')} entre o celular e o servidor, já corrigidas. O Claude vê o motivo.` : `tudo igual em ${total(check.rows, 'registro', 'registros')}.`}`;
+  return { state: check?.different ? 'failed' : 'checking', note: `${open}\nCelular em dia em ${moment(at)}. ${compared}`, actions: [{ kind: 'server', label: 'Conferir agora' }] };
+}
+
+export function describePhases(released: number, copies: SavedCopy[], reading?: Reading, googleUrl = '', writing?: WritingTest, web?: Parameters<typeof webPhase>[0]): Phase[] {
   const last = copies.at(-1);
   return steps.map(({ title, text }, index): Phase => {
     const id = index + 1;
     if (id === 1) return { id, title, text, state: !last ? 'ready' : released > 1 ? 'done' : 'checking',
       note: last && `${copyNote(last)}${released > 1 ? '' : ' Agora o Claude confere antes de liberar a próxima fase.'}`,
       actions: [{ kind: 'copy', label: last ? 'Copiar de novo' : 'Fazer a cópia' }, ...(last ? [{ kind: 'restore' as const, label: 'Restaurar uma cópia' }] : [])] };
-    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : undefined;
+    const phase = released < id ? undefined : id === 2 && reading ? readingPhase(reading, googleUrl) : id === 3 && writing?.email ? writingPhase(writing, googleUrl) : id === 4 && web ? webPhase(web) : undefined;
     if (phase) return { id, title, text, ...phase, ...(released > id && phase.state === 'checking' ? { state: 'done' as const } : {}) };
     return { id, title, text, state: 'locked', actions: [],
       note: id <= released ? 'A fase anterior foi conferida. Esta ainda está sendo preparada.' : `Libera depois que a fase ${id - 1} for conferida.` };

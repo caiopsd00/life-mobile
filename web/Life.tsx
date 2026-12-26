@@ -39,7 +39,7 @@ const clock = (at: number) => {
 };
 /** Where what is on screen comes from, and from when. */
 function freshness({ phone, google }: ViewState) {
-  return [google && `Google Agenda lido ${clock(google.at)}.`, google?.problem,
+  return [google?.at && `Google Agenda lido ${clock(google.at)}.`, google?.problem,
     phone && (phone.live ? `Celular em dia ${clock(phone.at)}.` : `Despertadores e ajustes do Life como estavam no celular ${clock(phone.at)}.`)].filter((part): part is string => !!part);
 }
 

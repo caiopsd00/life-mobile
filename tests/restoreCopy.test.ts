@@ -8,7 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
 import { copiesStore } from '../server/copies';
+import { phoneMirror } from '../server/mirror';
 import type { KeptCopy } from '../src/lifeServer/copyFormat';
+import { type MirrorBatch, mirrorTables } from '../src/lifeServer/mirrorFormat';
 import { at, FakeGoogle } from './support/fakeGoogle';
 
 /** The phone and the Life's server, each with its own code, and a Google in memory: a copy goes, time passes and the copy comes back. */
@@ -24,6 +26,7 @@ vi.mock('expo', () => {
     : name === 'LifeAlarms' ? { heldRings: () => [], dismissals: () => [], dispensed: () => [], reactivated: () => [], quickAlarms: () => [], eventNotices: async () => [],
       replacePlan: async (jobs: string) => { phone.plan = JSON.parse(jobs); return {}; } } : null };
 });
+vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
 vi.mock('expo-crypto', async () => ({ ...await import('node:crypto'), CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
   digest: (name: string, bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest(name, bytes) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async (key: string) => phone.store.get(key) ?? null, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
@@ -75,7 +78,11 @@ vi.mock('expo/fetch', () => ({ fetch: (url: string, { method = 'GET', headers, b
 let folder: string;
 let server: Server;
 let copies: ReturnType<typeof copiesStore>;
+let mirror: ReturnType<typeof phoneMirror>;
+/** The changes that asked the server to read Google again. */
+let noticed: MirrorBatch['changes'];
 let free: number;
+let released: number;
 /** The copies are moments apart, as their names and their order need. */
 let clock: number;
 beforeEach(async () => {
@@ -84,9 +91,12 @@ beforeEach(async () => {
   mkdirSync(phone.folder);
   phone.store.set('life.local.account.v1', JSON.stringify({ id: 'perfil', name: 'Perfil de teste', email: me, salt: '', verifier: '', biometric: false, rounds: 1 }));
   free = Infinity;
+  released = 1;
   clock = Date.parse('2030-01-01T12:00:00Z');
   copies = copiesStore(join(folder, 'copias'), { ready: async () => { throw new Error('Mac dormindo'); }, send: async () => undefined }, () => clock += 60_000, () => free);
-  server = createLifeServer({ copies, released: () => 1, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: {} as never, writing: {} as never, view: {} as never, web: () => undefined });
+  mirror = phoneMirror(join(folder, 'espelho'), () => clock);
+  noticed = [];
+  server = createLifeServer({ copies, released: () => released, hosts: ['life.teste'], devices: ['100.64.0.7'], google: {} as never, reading: { run: async () => undefined, phoneChanged: (changes: MirrorBatch['changes']) => { noticed.push(...changes); } } as never, writing: {} as never, mirror, view: {} as never, web: () => undefined });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   phone.port = (server.address() as AddressInfo).port;
 });
@@ -94,6 +104,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await copies.deliverPending();
   await new Promise(resolve => server.close(resolve));
+  await mirror.close();
   rmSync(folder, { recursive: true, force: true });
 });
 
@@ -368,4 +379,101 @@ it('não troca nada quando a cópia não serve ou algo dá errado no caminho', a
   phone.damage = damage;
   await app.restore(copy);
   expect(await app.titles()).toEqual(['Acordar mais tarde']);
+});
+
+/** Every row the server has to have, on the phone and on it. */
+async function bothSides() {
+  const here = await mirror.state();
+  return [join(phone.folder, 'life.db'), here!.path].map(path => {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try { return Object.fromEntries(mirrorTables.map(table => [table, (db.prepare(`SELECT * FROM ${table}`).all() as object[]).map(row => JSON.stringify(row, Object.keys(row).sort())).sort()])); } finally { db.close(); }
+  });
+}
+async function expectSame() {
+  const [there, here] = await bothSides();
+  expect(here).toEqual(there);
+}
+
+it('o servidor fica com o mesmo banco do celular a cada mudança, mesmo perdendo respostas, e conserta e anota o que estiver diferente', async () => {
+  vi.spyOn(console, 'error').mockReturnValue(undefined);
+  const google = new FakeGoogle({ id: me });
+  for (let day = 1; day <= 28; day++) for (let part = 0; part < 16; part++) google.put(me, event(`c${day}-${part}`, `Compromisso ${day}`, `2035-03-${String(day).padStart(2, '0')}`));
+  let app = await life(google);
+  await app.storage.connectGoogleAccount(me);
+  await app.storage.setGoogleWritePermission(me, true);
+  await app.sync();
+  phone.store.set('life.air-domo.address.v1', address);
+  phone.store.set('life.alarm.next-only.v1', '1');
+  let { sendToServer } = await import('../src/lifeServer/mirror');
+
+  // Until the step is released the server takes nothing, and the phone goes on as always.
+  await sendToServer();
+  expect(await mirror.state()).toBeUndefined();
+  released = 4;
+  // An answer is lost halfway: part of it is there, and it is not shown as the phone's.
+  let answers = 0;
+  phone.damage = (path, body) => path.endsWith('/espelho') && ++answers === 2 ? new Uint8Array() : body;
+  await sendToServer();
+  expect(await mirror.state()).toBeUndefined();
+  await sendToServer();
+  await expectSame();
+  expect(await mirror.state()).toMatchObject({ phone: { preferences: { 'life.alarm.next-only.v1': '1' } }, check: { different: 0 } });
+  expect((await mirror.state())!.check!.rows).toBeGreaterThan(28 * 16 * 2);
+
+  // With nothing new it does not even ask.
+  answers = 0;
+  await sendToServer();
+  expect(answers).toBe(0);
+
+  noticed = [];
+  await app.storage.saveEntry({ ...app.model.freshEntry('acordar', null, '2035-03-05', 'alarm'), title: 'Acordar', startTime: '07:00' });
+  await sendToServer();
+  expect(noticed.map(([table, key]) => [table, key])).toEqual([['entries', ['acordar']]]);
+  await expectSame();
+  const moved = await app.find('Compromisso 3');
+  await app.screen.save({ ...moved, title: 'Outro nome' }, moved);
+  await app.storage.deleteEntry('acordar');
+  google.put(me, { ...google.event(me, 'c5-1')!, status: 'cancelled' });
+  await app.sync();
+  await sendToServer();
+  await expectSame();
+
+  // The app closes and opens: it only asks from where to go on.
+  app = await life(google);
+  ({ sendToServer } = await import('../src/lifeServer/mirror'));
+  noticed = [];
+  await sendToServer();
+  expect(noticed).toEqual([]);
+
+  // Whatever went wrong on the server, the comparison finds it, takes what the phone has and says so.
+  const broken = new DatabaseSync((await mirror.state())!.path);
+  broken.exec(`UPDATE entries SET body = json_set(body, '$.title', 'Errado') WHERE json_extract(body, '$.title') = 'Outro nome';
+    DELETE FROM google_events WHERE event_id = 'c9-1'; INSERT INTO entries VALUES ('intruso', NULL, '{}');`);
+  broken.close();
+  const { name } = (await mirror.state())!;
+  mirror.askToCompare();
+  await sendToServer(true);
+  await expectSame();
+  const mended = (await mirror.state())!;
+  expect(mended.check).toMatchObject({ different: 3, samples: expect.arrayContaining(['entries ["intruso"]: sobrava no servidor']) });
+  expect(mended.name).not.toBe(name);
+
+  // A copy takes the place of everything: the server starts over, and what it had before is not taken any more.
+  await app.keep();
+  const { line } = await app.storage.readMirrorBatch(-1, 1);
+  await app.storage.saveEntry({ ...app.model.freshEntry('depois', null, '2035-03-05', 'alarm'), title: 'Depois da cópia', startTime: '08:00' });
+  await sendToServer();
+  await app.restore((await app.list())[0]);
+  await sendToServer();
+  await expectSame();
+  expect(await app.titles()).not.toContain('Depois da cópia');
+  await expect(mirror.receive({ line, version: 1, from: 0, to: 0, last: true, changes: [] })).rejects.toThrow('tomou o lugar');
+
+  // A server that has more than the phone ever had kept another database.
+  const ahead = new DatabaseSync((await mirror.state())!.path);
+  ahead.exec('UPDATE mirror_cursor SET cursor = 1000000');
+  ahead.close();
+  app = await life(google);
+  await (await import('../src/lifeServer/mirror')).sendToServer(true);
+  await expectSame();
 });
