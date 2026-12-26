@@ -17,10 +17,11 @@ export function useAlertPlan(data: Overview | undefined, refresh: () => void) {
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const last = useRef<{ data: Overview; attempt: number; done: Promise<void> }>(null);
-  const send = useCallback((next: Overview) => {
+  /** `always`: also with the agenda as Android has it, for what it does not tell, as the orders of the computer for the alarms. */
+  const send = useCallback((next: Overview, always = false) => {
     if (!alarms) return;
     const previous = last.current;
-    if (previous?.attempt === attempt && samePlan(previous.data, next)) return previous.done;
+    if (!always && previous?.attempt === attempt && samePlan(previous.data, next)) return previous.done;
     const done = configureAlerts().then(() => {
       if (takeQuickAlarmsSaved()) refresh();
       if (last.current?.done === done) setError(undefined);

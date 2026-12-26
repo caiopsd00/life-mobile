@@ -1,5 +1,6 @@
 import type { CreationDefaults } from '../model';
-import { sameValue } from '../model/joinEdits';
+import { joinValues, sameValue } from '../model/joinEdits';
+import { creationDefaults } from '../settings/creationDefaults';
 import { agendaViewSettings, defaultDisplaySettings, type DisplaySettings, withScreenFilters } from '../settings/displaySettings';
 import type { Database } from './database';
 import { database, writeTransaction } from './connection';
@@ -33,15 +34,25 @@ const writeDefaults = (db: Database, defaults: CreationDefaults) => db.runAsync(
   ON CONFLICT(id) DO UPDATE SET body = excluded.body WHERE body <> excluded.body`, JSON.stringify(defaults));
 export const saveDefaults = (defaults: CreationDefaults) => writeTransaction(async db => { await writeDefaults(db, defaults); });
 
+/** Each choice by itself, over what is saved now. */
+function joinDefaults(saved: CreationDefaults | undefined, shown: CreationDefaults | undefined, chosen: CreationDefaults) {
+  if (sameValue(chosen, shown)) return saved;
+  const [now, was] = [creationDefaults(saved), creationDefaults(shown)];
+  return creationDefaults({ alarm: joinValues(now.alarm, was.alarm, chosen.alarm), event: joinValues(now.event, was.event, chosen.event) });
+}
+
 /**
- * How this device shows the screens stays in it; what new commitments start with is the same in every one, and is only written when it
- * is not what was `shown`: another device may have changed it since.
+ * How this device shows the screens stays in it; what new commitments start with is the same in every one, and only what is not as it
+ * was `shown` is written: another device may have changed the rest since. Gives what they start with now.
  */
-export async function saveDisplaySettings({ defaults, ...own }: DisplaySettings, shown?: DisplaySettings) {
-  await writeTransaction(async transaction => {
+export async function saveDisplaySettings({ defaults, ...own }: DisplaySettings, shown?: DisplaySettings): Promise<CreationDefaults | undefined> {
+  return writeTransaction(async transaction => {
+    const saved = await savedDefaults(transaction);
+    const chosen = defaults && shown ? joinDefaults(saved, shown.defaults, defaults) : defaults;
     await transaction.runAsync('INSERT INTO display_settings VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body', JSON.stringify(own));
-    if (defaults && !sameValue(defaults, shown?.defaults)) await writeDefaults(transaction, defaults);
+    if (chosen) await writeDefaults(transaction, chosen);
     // The screens keep their own filters now; an agenda is no longer hidden for all of them at once.
     await transaction.runAsync("UPDATE calendars SET body = json_set(body, '$.visible', json('true')) WHERE json_extract(body, '$.visible') = 0");
+    return chosen ?? saved;
   });
 }

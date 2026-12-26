@@ -140,6 +140,15 @@ it('os Padrões e a conversa com o Assistente são dos dois; como as telas apare
   await life.talk();
   expect(await life.server.storage.loadDisplaySettings()).toMatchObject({ agenda: { view: defaultDisplaySettings.agenda.view }, defaults: { alarm: { snooze: 12 } } });
 
+  // Nor does one where something else of them was chosen: each choice stays as it was last made.
+  const shown = { ...list, defaults: snooze(12) };
+  await life.server.storage.saveDefaults(snooze(20));
+  await life.talk();
+  const chosen = creationDefaults({ alarm: { snooze: 12, vibrate: false }, event: { offsets: [30] } });
+  expect(await life.phone.storage.saveDisplaySettings({ ...list, defaults: chosen }, shown)).toEqual(creationDefaults({ alarm: { snooze: 20, vibrate: false }, event: { offsets: [30] } }));
+  await life.talk();
+  expect((await life.server.storage.loadDisplaySettings())?.defaults).toMatchObject({ alarm: { snooze: 20, vibrate: false }, event: { offsets: [30] } });
+
   const scope = { profile: 'eu', account: 'conta' };
   const say = (side: Side, text: string) => side.storage.startChatTurn(scope, { role: 'user', text, attachments: [] });
   const there = await say(life.server, 'Do computador');

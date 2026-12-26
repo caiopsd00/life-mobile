@@ -21,11 +21,13 @@ const openParts = new Set<string>();
 
 export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, close, onComputer }: {
   page: SettingsView; settings: DisplaySettings; calendars: Calendar[]; hasUnassigned: boolean;
-  apply: (next: DisplaySettings) => Promise<void>; close: () => void;
+  /** `shown`: how they were when this opened. */
+  apply: (next: DisplaySettings, shown: DisplaySettings) => Promise<void>; close: () => void;
   /** On the computer nothing is created, so there are no defaults to choose, and no fingers to pinch with. */
   onComputer?: boolean;
 }) {
   const { height } = useWindowDimensions();
+  const [shown] = useState(settings);
   const [draft, setDraft] = useState(settings);
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -55,8 +57,8 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
       apply: (current, show) => ({ ...current, selection: { ...current.selection, unassigned: show } }) });
     return options.length ? [{ id, options }] : [];
   });
-  const shown = groups.flatMap(group => group.options);
-  const shownLabel = `${shown.filter(option => option.checked).length} de ${shown.length} ${shown.length === 1 ? 'agenda' : 'agendas'}`;
+  const options = groups.flatMap(group => group.options);
+  const shownLabel = `${options.filter(option => option.checked).length} de ${options.length} ${options.length === 1 ? 'agenda' : 'agendas'}`;
   const groupList = (ids: FilterGroupId[]) => groups.filter(({ id }) => ids.includes(id))
     .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} change={setFilter} {...part(id)} />);
   const defaults = creationDefaults(draft.defaults);
@@ -71,7 +73,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
     setBusy(true);
     setError(undefined);
     try {
-      await apply(draft);
+      await apply(draft, shown);
       close();
     } catch {
       setError('Não foi possível salvar as configurações.');
@@ -99,7 +101,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
               current.timeline.statuses.filter(item => item !== status) },
           }))} />)}
       </Fold>}
-      {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', shown.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
+      {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', options.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
         <AgendaOption label="Despertadores avulsos" checked={filter.standalone}
           toggle={() => setFilter(current => ({ ...current, standalone: !current.standalone }))} />
         {groupList(['mine', 'airbnb'])}

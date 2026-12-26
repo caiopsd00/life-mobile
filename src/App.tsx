@@ -30,6 +30,7 @@ import {
   colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm,
 } from '../core/model';
 import * as db from '../core/storage';
+import { sameValue } from '../core/model/joinEdits';
 import { errorMessage } from '../core/shared/text';
 import { screenWatched } from '../core/shared/uiSlice';
 import { useLocalQuery } from './shared/useLocalQuery';
@@ -51,6 +52,7 @@ import { shiftEntry } from '../core/model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
 import { followWithServer } from './lifeServer/follow';
 import { useAlertPlan } from './workspace/useAlertPlan';
+import { useServerNews } from './workspace/useServerNews';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from '../core/airDomo/panelApi';
@@ -168,6 +170,12 @@ function Workspace({ account, accountChanged, leave }: {
     displayRead.current = true;
     if (saved) setDisplay(saved);
   }, []);
+  /** What new commitments start with is of every device, and may have changed on another; the rest of the settings is of this one. */
+  const readDefaults = useCallback(async () => {
+    if (!displayRead.current) return readDisplay();
+    const saved = (await db.loadDisplaySettings())?.defaults;
+    if (saved) setDisplay(current => sameValue(current.defaults, saved) ? current : { ...current, defaults: saved });
+  }, [readDisplay]);
   useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
   useEffect(() => { void readDisplay().catch(() => undefined).finally(() => setDisplayLoaded(true)); }, [readDisplay]);
   const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
@@ -200,6 +208,9 @@ function Workspace({ account, accountChanged, leave }: {
   }, [readLocal]);
   const plan = useAlertPlan(data, refresh);
   const google = useGoogleSync(refresh);
+  const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
+  const queueChanged = () => setAlarmQueueRevision(value => value + 1);
+  useServerNews({ readLocal, sendPlan: plan.send, queueChanged, readDefaults });
   // The Life Dev has a database of its own, which must not take the place of this one on the server.
   useEffect(() => __DEV__ ? undefined : followWithServer(), []);
   const revision = data?.revision ?? 0;
@@ -217,7 +228,6 @@ function Workspace({ account, accountChanged, leave }: {
   const [createdAlarm, setCreatedAlarm] = useState<string>();
   const showCreatedAlarm = (entry: Entry) => { setAlarmTab('all'); setCreatedAlarm(entry.id); };
   const [alarmNotice, notifyAlarm] = useAlarmNotice();
-  const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
   // While alarms are selected, the back button clears the selection and the new alarm button gives way to the actions.
   const alarmSelection = useRef<() => void>(undefined);
   const [alarmSelecting, setAlarmSelecting] = useState(false);
@@ -325,7 +335,6 @@ function Workspace({ account, accountChanged, leave }: {
     setEditor(undefined);
   }, [eventAlarmGone]);
 
-  const queueChanged = () => setAlarmQueueRevision(value => value + 1);
   const write = async (job: () => Promise<unknown>) => {
     await job();
     // The plan is sent in the background; a failure appears in the alarm banner. It may pass a snooze on to another record.
@@ -368,14 +377,14 @@ function Workspace({ account, accountChanged, leave }: {
     setDisplay(change);
     void db.changeDisplaySettings(change).catch(() => undefined);
   };
-  const applySettings = async (next: DisplaySettings) => {
-    await db.saveDisplaySettings(next, display);
+  const applySettings = async (next: DisplaySettings, shown: DisplaySettings) => {
+    const saved = await db.saveDisplaySettings(next, shown);
     // The plan in Android carries the default alarm.
-    if (!samePlannedAlarm(creationDefaults(next.defaults).alarm, defaults.alarm)) plan.resend();
+    if (!samePlannedAlarm(creationDefaults(saved).alarm, defaults.alarm)) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.
     if (calendars?.some(calendar => !calendar.visible)) await readLocal();
     if (next.timeline !== timelineFilters || next.screens.timeline !== screens.timeline) setTimelinePosition(undefined);
-    setDisplay(next);
+    setDisplay({ ...next, defaults: saved });
   };
   const navigate = (p: Page) => {
     if (p === 'agenda') { setAgendaVisited(true); followToday(); }
