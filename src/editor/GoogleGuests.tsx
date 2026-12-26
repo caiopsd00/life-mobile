@@ -131,7 +131,7 @@ export function GoogleGuestPicker({ account, guests, savedContacts, localContact
 
   return <>
     <Txt bold size={15}>Participantes</Txt>
-    {recipients.map(email => <View key={email.toLowerCase()} style={[s.row, { minHeight: 42 }]}>
+    {recipients.map(email => <View key={email.toLowerCase()} style={[s.row, { minHeight: 44 }]}>
       <GuestIdentity person={byEmail.get(email.toLowerCase()) ?? { email }} />
       {onOptional && <Chip text="Opcional" selected={optionalSet.has(email.toLowerCase())} onPress={() => onOptional(optionalSet.has(email.toLowerCase())
         ? (optional ?? []).filter(item => item.toLowerCase() !== email.toLowerCase()) : [...(optional ?? []), email])} />}

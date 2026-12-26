@@ -2,7 +2,7 @@ import type * as SQLite from 'expo-sqlite';
 import type { BatchRecord } from '../assistant/batch';
 import type { Entry } from '../model';
 import { database } from './connection';
-import { decodeEntry, type EntryRow } from './entries';
+import { decodeEntry, type EntryRow, pendingColumns } from './entries';
 import { insertEntry } from './entryRows';
 import { sendsToGoogle } from './googleAccess';
 import { queueCreation } from './googleCreations';
@@ -10,7 +10,7 @@ import { queueCreation } from './googleCreations';
 /** The records the Assistant works on, with the revision each approval is checked against. */
 
 export type AssistantRow = EntryRow & { calendarName: string | null };
-export const assistantSelect = `SELECT e.id, e.rowid, e.body, o.attempted, o.problem, c.name AS calendarName,
+export const assistantSelect = `SELECT e.id, e.rowid, e.body, ${pendingColumns}, c.name AS calendarName,
   coalesce(ch.revision, 0) AS revision FROM entries e
   LEFT JOIN google_outbox o ON o.entry_id = e.id
   LEFT JOIN (SELECT id, json_extract(body, '$.name') AS name FROM calendars) c ON c.id = e.calendar_id

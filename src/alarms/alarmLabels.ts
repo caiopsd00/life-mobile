@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
-import { dayKey, eventAlarms, frequencies, nextAlarmFiring, rampChoices, weekdayLabels, type AlarmPause, type Entry } from '../model';
+import type { AlarmRef } from './alarmSeries';
+import { dayKey, frequencies, nextAlarmFiring, rampChoices, weekdayLabels, type AlarmPause, type Entry } from '../model';
 
 export const weekdayNames = ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo'];
 
@@ -54,14 +55,20 @@ export function waitLabel(minutes: number) {
   return days === 1 ? 'em 1 dia' : `em ${days} dias`;
 }
 
-/** "Hoje, 07:00 · em 8 h 12 min", "Amanhã, 07:00 · em 1 dia" or "sex. 12/12, 07:00 · em 2 dias". */
-export function nextRingLabel(next: DateTime, now: DateTime) {
+/** "Hoje, 07:00", "Amanhã, 07:00" or "sex. 12/12, 07:00". */
+export function ringMoment(next: DateTime, now: DateTime) {
   const local = next.setZone(now.zone).setLocale('pt-BR');
   const days = Math.round(local.startOf('day').diff(now.startOf('day'), 'days').days);
   const day = days === 0 ? 'Hoje' : days === 1 ? 'Amanhã' : local.toFormat(days < 7 ? 'ccc' : 'ccc dd/MM');
-  const minutes = Math.ceil((+next - +now) / 60_000);
-  return `${day}, ${local.toFormat('HH:mm')} · ${waitLabel(minutes)}`;
+  return `${day}, ${local.toFormat('HH:mm')}`;
 }
+
+/** "Hoje, 07:00 · em 8 h 12 min". */
+export const nextRingLabel = (next: DateTime, now: DateTime) => `${ringMoment(next, now)} · ${waitLabel(Math.ceil((+next - +now) / 60_000))}`;
+
+/** "Amanhã, 07:00 · desligado": an alarm that is off, with when it would ring, if it still can. */
+export const offLabel = (at: number | undefined, now: DateTime) =>
+  at === undefined ? 'Desligado' : `${ringMoment(DateTime.fromMillis(at), now)} · desligado`;
 
 /** "Hoje", "Amanhã", "Sexta-feira" within the week, or "sex., 12/12". */
 export function relativeDay(at: DateTime, now: DateTime) {
@@ -73,10 +80,9 @@ export function relativeDay(at: DateTime, now: DateTime) {
 }
 
 /** The short notice shown after switching an alarm on: when it rings next, counted from now. */
-export function activationNotice(entry: Entry, alarmId: string, now: DateTime = DateTime.local()) {
-  const alarms = eventAlarms(entry);
-  const next = nextAlarmFiring(entry, now, alarms.find(item => item.id === alarmId) ?? alarms[0]);
-  return next ? `Despertador ativado · toca ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Despertador ativado';
+export function activationNotice(alarms: AlarmRef[], now: DateTime = DateTime.local()) {
+  const next = Math.min(...alarms.map(({ entry, alarm }) => nextAlarmFiring(entry, now, alarm)?.at ?? Infinity));
+  return next < Infinity ? `Despertador ativado · toca ${waitLabel(Math.ceil((next - +now) / 60_000))}` : 'Despertador ativado';
 }
 
 /** "1 d 2 h 30 min" */

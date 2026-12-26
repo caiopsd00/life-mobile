@@ -7,10 +7,10 @@ import {
 import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
 import { agendaSteps, agendaViewSettings } from '../src/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
-import { agendaListSections } from '../src/agenda/agendaSchedule';
-import { agendaMonthCounts, createAgendaDayCache, projectAgenda } from '../src/agenda/agendaView';
+import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
+import { agendaMonthCounts, createAgendaDayCache, dayOnReturn, projectAgenda } from '../src/agenda/agendaView';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
-import { freshEntry, type Calendar } from '../src/model';
+import { dayKey, freshEntry, type Calendar } from '../src/model';
 import { alertJobs } from './support/alerts';
 
 it('puts appointments that start together side by side', () => {
@@ -41,7 +41,7 @@ it('keeps each card of a crowded group readable and opens the rest from a button
 
 it('softens event colors and picks readable text', () => {
   expect(blendColor('#ffffff', '#000000', 0.5)).toBe('#808080');
-  expect(readableText('#cae211')).toBe('#14161a');
+  expect(readableText('#cae211')).toBe('#000000');
   expect(readableText('#1e3a8a')).toBe('#ffffff');
 });
 
@@ -240,6 +240,58 @@ it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada o
     ['2026-12-28', ['Férias', 'Plantão']],
     ['2026-12-29', ['Plantão']],
   ]);
+});
+
+it('desenha na lista só os dias perto do que está no topo e diz quanto há para cada lado', () => {
+  const heights = [500, 500, 100, 900, 300, 300, 300];
+  expect(agendaListWindow(heights, 3, 500)).toEqual({ first: 1, last: 5, above: 1100, below: 900 });
+  // Ao abrir, com o dia no começo da lista, não há passado acima dele.
+  expect(agendaListWindow(heights, 0, 500)).toEqual({ first: 0, last: 1, above: 0, below: 2400 });
+});
+
+it('relê a lista toda quando algo muda no meio de uma página, sem perder dias, e tenta de novo o lado que falhou', async () => {
+  const first = DateTime.fromISO('2026-12-24', { zone: 'America/Sao_Paulo' });
+  const starts = [-60, 0, 60, 120].map(days => first.plus({ days }));
+  let shown!: AgendaListDays;
+  let failing = false;
+  const asked: string[] = [];
+  // Each version of the agenda has one commitment at the start of each page.
+  const reading = (version: string, found = starts) => async (from: DateTime, to: DateTime) => {
+    asked.push(`${version} ${dayKey(from)} ${dayKey(to)}`);
+    if (failing) throw new Error('banco ocupado');
+    return found.filter(start => start >= from && start < to).map(start => ({ key: `${dayKey(start)} ${version}`, start })) as never;
+  };
+  const settled = async () => { await new Promise(resolve => setTimeout(resolve)); return asked.splice(0); };
+  const show = (days: AgendaListDays) => { shown = days; };
+  const reader = agendaListReader(first);
+  reader.follow(reading('antes'), show);
+  expect(await settled()).toEqual(['antes 2026-12-24 2027-02-22']);
+  reader.more('future');
+  reader.follow(reading('depois'), show);
+  expect(await settled()).toEqual(['antes 2027-02-22 2027-04-23', 'depois 2026-12-24 2027-04-23']);
+  expect(shown.items.map(item => item.key)).toEqual(['2026-12-24 depois', '2027-02-22 depois']);
+
+  failing = true;
+  reader.more('past');
+  await settled();
+  expect(shown).toMatchObject({ error: 'Não consegui carregar estes dias.', loading: undefined });
+  failing = false;
+  reader.retry();
+  expect(await settled()).toEqual(['depois 2026-10-25 2026-12-24']);
+  expect(shown.items).toHaveLength(3);
+  expect(shown.error).toBeUndefined();
+
+  // A search left in the middle does not go on through the empty months.
+  reader.follow(reading('busca', []), show);
+  await settled();
+  reader.more('future');
+  reader.follow();
+  expect(await settled()).toEqual(['busca 2027-04-23 2027-06-22']);
+});
+
+it('a Agenda deixada em hoje segue para o dia novo, e outro dia escolhido fica', () => {
+  expect(dayOnReturn('2026-12-23', '2026-12-23', '2026-12-24')).toBe('2026-12-24');
+  expect(dayOnReturn('2026-12-20', '2026-12-23', '2026-12-24')).toBe('2026-12-20');
 });
 
 it('counts only the projected agenda occurrences that overlap each date in the picked month', async () => {

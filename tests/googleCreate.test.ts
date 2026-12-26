@@ -96,7 +96,7 @@ it('looks up the same event on a conflict after an uncertain delivery', async ()
   const returned = { ...draft, iCalUID: 'google-event@example.com' };
   const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 409 })).mockResolvedValueOnce(Response.json(returned));
   vi.stubGlobal('fetch', fetch);
-  expect(await createGoogleEvent('fixture-token', 'google@example.com', draft)).toEqual(returned);
+  expect(await createGoogleEvent('fixture-token', 'google@example.com', draft)).toEqual({ event: returned, earlier: true });
   const url = new URL(fetch.mock.calls[0][0]);
   expect(fetch.mock.calls[0][1].method).toBe('POST');
   expect(url.searchParams.get('sendUpdates')).toBe('none');
@@ -148,7 +148,7 @@ it('envia Fora do escritório com recusa só para novos conflitos e mantém o bl
 
   const fetch = vi.fn().mockResolvedValue(Response.json(body));
   vi.stubGlobal('fetch', fetch);
-  const remote = await createGoogleEvent('fixture-token', 'person@corp.example.com', body);
+  const { event: remote } = await createGoogleEvent('fixture-token', 'person@corp.example.com', body);
   expect(confirmedOutOfOffice(remote, body)).toBe(true);
   expect(confirmedOutOfOffice({ ...remote, outOfOfficeProperties: { autoDeclineMode: 'declineAllConflictingInvitations' } }, body)).toBe(false);
   expect(new URL(fetch.mock.calls[0][0]).searchParams.get('sendUpdates')).toBeNull();
@@ -161,7 +161,7 @@ it('envia convites somente quando confirmado e confirma uma tentativa anterior s
   expect(draft.attendees).toEqual([{ email: 'Guest@example.com' }, { email: 'other@example.org' }]);
   const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 409 })).mockResolvedValueOnce(Response.json(draft));
   vi.stubGlobal('fetch', fetch);
-  await expect(createGoogleEvent('test-token', 'calendar', draft)).resolves.toEqual(draft);
+  await expect(createGoogleEvent('test-token', 'calendar', draft)).resolves.toEqual({ event: draft, earlier: true });
   const [post, get] = fetch.mock.calls;
   expect(new URL(post[0]).searchParams.get('sendUpdates')).toBe('all');
   expect(JSON.parse(post[1].body).attendees).toEqual(draft.attendees);
@@ -234,7 +234,7 @@ it('cria no Google com avisos por e-mail, convidados opcionais, permissões e re
 });
 
 it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcionais, permissões e a resposta a um convite', async () => {
-  const { stageGoogleEdit } = await import('../src/googleCalendar/update');
+  const { pushBody, stageGoogleEdit } = await import('../src/googleCalendar/update');
   const prior = { ...freshEntry('g', 'calendar', '2028-04-12'), title: 'Reunião', endDay: '2028-04-12', zone: 'America/Sao_Paulo',
     startTime: '10:00', endTime: '11:00', googleSource: 'work', googleEventId: 'ev', meeting: 'https://meet.google.com/abc', googleAlertOverride: false,
     googleDetails: { reminders: [{ method: 'email', minutes: 60 }], usesDefaultReminders: false,
@@ -243,16 +243,18 @@ it('leva ao Google disponibilidade, visibilidade, Meet removido, e-mails, opcion
     optionalGuests: ['ana@example.com'], guestPermissions: { modify: true, invite: true, seeList: true } }, { writable: true, defaults: [] });
   expect(pushed).toBe(true);
   expect(entry.googlePush).toEqual({
-    fields: { transparency: 'transparent', visibility: 'private', conferenceData: null, guestsCanModify: true,
-      attendees: [{ email: 'me@example.com', organizer: true }, { email: 'ana@example.com', responseStatus: 'accepted', optional: true }] },
+    fields: { transparency: 'transparent', visibility: 'private', conferenceData: null, guestsCanModify: true },
+    guests: { optional: { 'ana@example.com': true } },
     reminders: { useDefault: false, overrides: [{ method: 'email', minutes: 60 }, { method: 'email', minutes: 1440 }] },
   });
   // A guest's answer goes alone, so Google changes only it, and reaches the organizer.
   const invitation = { ...prior, googleDetails: { ...prior.googleDetails, organizer: { email: 'boss@example.com' },
     attendees: [{ email: 'boss@example.com', organizer: true }, { email: 'me@example.com', responseStatus: 'needsAction' }] } };
-  expect(stageGoogleEdit(invitation, { ...invitation, googleResponse: { status: 'declined', comment: 'Viajando', email: 'ME@example.com' } },
-    { writable: true, defaults: [] }).entry.googlePush).toEqual({ notify: true,
-    fields: { attendees: [{ email: 'me@example.com', responseStatus: 'declined', comment: 'Viajando' }], attendeesOmitted: true } });
+  const { googlePush } = stageGoogleEdit(invitation, { ...invitation, googleResponse: { status: 'declined', comment: 'Viajando', email: 'ME@example.com' } },
+    { writable: true, defaults: [] }).entry;
+  expect(googlePush).toMatchObject({ notify: true });
+  expect(pushBody(googlePush!, invitation.googleDetails.attendees)).toEqual({ attendeesOmitted: true,
+    attendees: [{ email: 'me@example.com', responseStatus: 'declined', comment: 'Viajando' }] });
 });
 
 it('trata como organizador o evento de uma agenda secundária, que o Google assina com o endereço da própria agenda', async () => {
@@ -289,11 +291,12 @@ it('segue as permissões do Google: convidado sem permissão e evento travado n�
 });
 
 it('troca os participantes do Google mantendo as respostas de quem fica, o organizador e as salas', async () => {
-  const { googleGuestList } = await import('../src/googleCalendar/update');
+  const { guestChange, withGuestChange } = await import('../src/googleCalendar/update');
   const current = [{ email: 'me@example.com', organizer: true }, { email: 'Ana@example.com', responseStatus: 'accepted' },
     { email: 'bia@example.com' }, { email: 'sala@resource.calendar.google.com', resource: true }];
-  expect(googleGuestList(current, ['ana@example.com', 'bia@example.com'])).toBeUndefined();
-  expect(googleGuestList(current, ['ana@example.com', 'caio@example.com'])).toEqual([current[0], current[3], current[1], { email: 'caio@example.com' }]);
+  expect(guestChange(current, ['ana@example.com', 'bia@example.com'], [])).toBeUndefined();
+  expect(withGuestChange(current, guestChange(current, ['ana@example.com', 'caio@example.com'], [])))
+    .toEqual([current[0], current[1], current[3], { email: 'caio@example.com' }]);
 });
 
 it('cria a parte nova de uma série dividida com os convidados sem convidá-los de novo', async () => {

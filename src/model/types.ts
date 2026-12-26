@@ -65,6 +65,8 @@ export type EventAlarm = AlarmSettings & { id: string; text?: string };
 export type RecurrencePoint = number | string;
 export type RecurrenceDates = {
   startDay: string; endDay: string; startTime: string; endTime: string; allDay: boolean; zone: string;
+  /** Absent in a series moved before this was kept (see `legacyEntry`). */
+  weekdays?: number[];
 };
 export type GoogleResponse = 'accepted' | 'declined' | 'tentative';
 export type GuestPermissions = { modify: boolean; invite: boolean; seeList: boolean };
@@ -74,8 +76,12 @@ export type GoogleEditChoices = {
   googleColorChoice?: string | null;
   /** The guests chosen, and whether Google e-mails them about the change. */
   googleGuests?: string; googleNotify?: boolean;
-  /** The user's answer to an invitation, with an optional note for the organizer. */
-  googleResponse?: { status: GoogleResponse; comment?: string; email?: string };
+  /** The user's answer to an invitation, with an optional note for the organizer; none yet when an answer is taken back. */
+  googleResponse?: { status: GoogleResponse | 'needsAction'; comment?: string; email?: string };
+  /** The edit that made the event repeat is taken back: it is a single event again. */
+  googleSingle?: boolean;
+  /** The description Google had before the edit taken back, with its formatting. */
+  googleDescription?: string;
 };
 export type Entry = AlarmSettings & GoogleEditChoices & {
   id: string; calendarId: string | null; title: string; kind: Kind;
@@ -104,11 +110,12 @@ export type Entry = AlarmSettings & GoogleEditChoices & {
   /** Guests marked optional, and what guests may do, as in Google Agenda. Kept for a new event; read when saving a synced one. */
   optionalGuests?: string[]; guestPermissions?: GuestPermissions;
   googleEventId?: string; googleMeetStatus?: 'pending' | 'failure';
-  googlePending?: { attempted: boolean; problem: string | null }; googleCreated?: boolean;
+  /** A new event on its way to Google; `blocked` when Google refused it, `continues` when it is the new part of a split series, which only ends in Google once this one is there. */
+  googlePending?: { attempted: boolean; problem: string | null; blocked?: boolean; continues?: boolean }; googleCreated?: boolean;
   googleLocalDetails?: { guests: string; meeting: string; attachment: string };
 };
 export type Occurrence = { entry: Entry; day: string; start: DateTime; end: DateTime; key: string; recurrencePoint?: RecurrencePoint };
-type ReminderDetails = {
+export type ReminderDetails = {
   calendar?: string;
   start: number;
   end: number;
@@ -119,6 +126,8 @@ export type AlertJob = { id: string; source: string; at: number; title: string; 
   /** Minutes before the ring from which the alarm is in the notifications; none when the user turned its notice off. */
   noticeLead?: number;
   alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails;
+  /** The zone that gave a clock alarm this time: the ring keeps it in a snooze taken on a trip. */
+  zone?: string;
   /** The app's default snooze, for alarms snoozed together with different snoozes. */
   groupSnooze?: number;
   /** The user's default alarm, for the buttons of an event notification that create one 1 hour or 30 minutes before. */

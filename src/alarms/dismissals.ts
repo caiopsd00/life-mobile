@@ -1,10 +1,10 @@
 import { DateTime } from 'luxon';
 import { alarmSource, alarmTitle, type Entry, type EventAlarm, eventAlarms } from '../model';
 
-/** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. */
-export type Dismissal = { source: string; at: number; dismissedAt: number; how: string };
+/** A dismissed alarm as Android records it: on the ringing screen, before it rang, or while snoozed. `original`: the ring's own time. */
+export type Dismissal = { source: string; at: number; original: number; dismissedAt: number; how: string };
 export type DismissedCard = Dismissal & { key: string; title: string; when: string; detail: string; entry?: Entry; alarm?: EventAlarm };
-const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada' };
+const dismissalHow: Record<string, string> = { ring: 'Desativado tocando', upcoming: 'Dispensado antes de tocar', snooze: 'Soneca desativada', finished: 'Compromisso finalizado' };
 
 /** "07:03", "Ontem, 23:10" or "12/12, 08:00"; inside a sentence, "às 07:03", "ontem às 23:10"… */
 function clockLabel(at: DateTime, now: DateTime, inSentence = false) {
@@ -25,7 +25,7 @@ export function dismissedCards(entries: Entry[], records: Dismissal[], now: Date
       ...record, ...found, key: `${record.source}:${record.at}:${record.dismissedAt}`,
       title: found ? alarmTitle(found.entry, found.alarm) : record.source.startsWith('quick:') ? 'Despertador de um evento' : 'Despertador excluído',
       when: clockLabel(DateTime.fromMillis(record.dismissedAt).setZone(now.zone), now),
-      detail: `${dismissalHow[record.how] ?? 'Desativado'} · ${record.how === 'upcoming' ? 'tocaria' : 'tocou'} ${clockLabel(due, now, true)}`,
+      detail: `${dismissalHow[record.how] ?? 'Desativado'} · ${record.how === 'upcoming' || record.at > record.dismissedAt ? 'tocaria' : 'tocou'} ${clockLabel(due, now, true)}`,
     };
   });
 }

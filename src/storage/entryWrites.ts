@@ -1,15 +1,21 @@
 import type * as SQLite from 'expo-sqlite';
 import { importedTimingChanged } from '../model/icalSchedule';
-import type { Entry } from '../model';
+import { mergedGoogleEdit } from '../googleCalendar/update';
+import { type Entry, keepUntouched } from '../model';
 import { moveException } from '../model/recurringEvents';
 import { write, writeTransaction } from './connection';
-import { deleteLocalEntry, saveLocalEntry } from './entryRows';
+import { readEntry } from './entries';
+import { deleteEntryRow, deleteLocalEntry, saveLocalEntry } from './entryRows';
 import { writeGoogleEntry } from './googleEntries';
 import { changedInSync } from './googleEventRows';
 
 /** Saves a record; for a Google event, resolves to whether a change now waits to be sent to Google. */
 export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
-  if (e.googleSource || e.googlePending) return writeTransaction(db => writeEntry(db, e));
+  if (e.googleSource || e.googlePending) return writeTransaction(async db => {
+    // The event can have changed since it was opened: only what the user changed goes over it.
+    const current = original?.id === e.id ? await readEntry(db, e.id) : undefined;
+    return writeEntry(db, current ? mergedGoogleEdit(current, original!, e) : e);
+  });
   if (original?.icalSeries && (!e.icalSeries || importedTimingChanged(original, e) || original.calendarId !== e.calendarId)) {
     return writeTransaction(async transaction => {
       await writeEntry(transaction, e);
@@ -25,6 +31,32 @@ export async function saveEntry(e: Entry, original?: Entry): Promise<boolean> {
   }
   return write(db => writeEntry(db, e));
 }
+
+/** What a change did to a record: without `after`, it was deleted. */
+export type EntryEdit = { before: Entry; after?: Entry };
+
+/** Changes or deletes records as they are now, whatever a screen still shows of them, all or none. One that no longer exists is left out. */
+export const changeEntries = (ids: Iterable<string>, change: (entry: Entry) => Entry | undefined) => writeTransaction(async db => {
+  const edits: EntryEdit[] = [];
+  for (const id of new Set(ids)) {
+    const before = await readEntry(db, id);
+    if (!before) continue;
+    const after = change(before);
+    if (after) await writeEntry(db, after);
+    else await deleteEntryRow(db, id);
+    edits.push({ before, after });
+  }
+  return edits;
+});
+
+/** Takes these changes back: only what each one changed returns, over the record as it is now, and one deleted exists again. */
+export const undoEntries = (edits: EntryEdit[]) => writeTransaction(async db => {
+  for (const { before, after } of edits) {
+    const current = await readEntry(db, before.id);
+    if (!current !== !after) throw new Error(current ? 'O registro já existe.' : 'O registro não existe mais.');
+    await writeEntry(db, current ? keepUntouched(current, after!, before) : before);
+  }
+});
 
 export async function writeEntry(db: SQLite.SQLiteDatabase, e: Entry) {
   if (e.googleSource || e.googlePending) return writeGoogleEntry(db, e);

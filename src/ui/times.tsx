@@ -178,7 +178,7 @@ export function TimeField({ label, value, change, large, hero }: {
       <Text style={{ color: t.text, fontSize: 76, fontWeight: '300', letterSpacing: -1, includeFontPadding: false }}>{value}</Text>
       <Txt size={13} bold color={t.accent}>Alterar horário</Txt>
     </Pressable> :
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={() => setEditing(true)} style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
       <Txt bold size={large ? 42 : 17}>{value}</Txt><Icon name="time-outline" size={large ? 28 : 17} />
     </Pressable>}
     {editing && <TimePickerDialog title={label} value={value} close={() => setEditing(false)}
@@ -226,7 +226,7 @@ export function DurationField({ label, value, change, min = 0, max, preview, wit
     <Pressable accessibilityRole="button" accessibilityLabel={`${label}. ${display}`}
       onPress={openEditor}
       style={[s.field, s.between, { backgroundColor: t.input, borderColor: t.border }]}>
-      <Txt bold size={17}>{display}</Txt><Icon name="time-outline" size={17} />
+      <View style={{ flexShrink: 1 }}><Txt bold size={17}>{display}</Txt></View><Icon name="time-outline" size={17} />
     </Pressable></>}
     {editing && <ModalCard title={label} icon="timer-outline" close={() => setEditing(undefined)}>
       {preview && <Txt size={15} color={t.accent} bold>{preview(editing.minutes, editing.openedAt)}</Txt>}

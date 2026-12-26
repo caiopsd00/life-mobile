@@ -1,6 +1,8 @@
 import { Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { repeatSummary, scheduleRepeat, type RepeatValues } from '../src/editor/repeatSummary';
+import { customStart, readyRepeats, repeatSummary, seriesLimit, seriesRepeat } from '../src/editor/repeatSummary';
+import { type RepeatValues, scheduleRepeat } from '../src/model/icalSchedule';
+import { freshEntry } from '../src/model';
 
 let previousZone: typeof Settings.defaultZone;
 beforeAll(() => { previousZone = Settings.defaultZone; Settings.defaultZone = 'America/Sao_Paulo'; });
@@ -33,4 +35,27 @@ it('lê a regra de uma série do Google, e não inventa quando ela foge do que o
   expect(scheduleRepeat(schedule('RRULE:FREQ=DAILY;UNTIL=20270105T025959Z'))?.until).toBe('2027-01-04');
   expect(scheduleRepeat(schedule('RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1'))).toBeUndefined();
   expect(scheduleRepeat(schedule('RDATE:20261220T120000'))).toBeUndefined();
+});
+
+it('personalizar uma série do Google começa com todos os dias dela, não só com o da data', () => {
+  // Fio dental às quartas e domingos, aberto num domingo.
+  const flossing = scheduleRepeat('BEGIN:VCALENDAR\nBEGIN:VEVENT\nRRULE:FREQ=WEEKLY;BYDAY=WE,SU\nEND:VEVENT\nEND:VCALENDAR');
+  expect(customStart(flossing, 7)).toMatchObject({ frequency: 'weekly', ends: 'never' });
+  expect([...customStart(flossing, 7).weekdays].sort()).toEqual([3, 7]);
+  expect(customStart(rule({ until: '2027-01-31' }), 5)).toMatchObject({ weekdays: [5], ends: 'date' });
+  expect(customStart(undefined, 7)).toMatchObject({ weekdays: [7], ends: 'never' });
+  // Divided before Google knows, this part of it ends on the day before the other one.
+  const daily = { ...freshEntry('serie', 'agenda', '2027-01-04'), zone: 'America/Sao_Paulo', icalSeries: true, recurrenceRange: { before: Date.UTC(2027, 0, 10, 12) },
+    icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nRRULE:FREQ=DAILY;COUNT=20\nEND:VEVENT\nEND:VCALENDAR' };
+  expect(seriesRepeat(daily)).toMatchObject({ frequency: 'daily', count: undefined, until: '2027-01-09' });
+});
+
+it('a lista pronta mantém o fim que o compromisso tem, também numa regra do Google que o Life não sabe dizer', () => {
+  const texts = (limit: Parameters<typeof readyRepeats>[1]) => readyRepeats(start, limit).slice(0, 3).map(({ values }) => repeatSummary(values, start));
+  expect(texts({ until: '2027-01-31' })).toEqual(['Não se repete', 'Todos os dias, até 31/01/2027', 'Toda semana: sexta, até 31/01/2027']);
+  expect(texts({ until: '2027-01-31', count: 7 })).toEqual(['Não se repete', 'Todos os dias, 7 vezes', 'Toda semana: sexta, 7 vezes']);
+  const odd = { ...freshEntry('serie', 'agenda', start), icalSeries: true, icalSchedule: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1;UNTIL=20270201T025959Z\nEND:VEVENT\nEND:VCALENDAR' };
+  expect(seriesLimit(odd).until).toBe('2027-01-31');
+  expect(seriesLimit({ ...odd, icalSchedule: odd.icalSchedule.replace('UNTIL=20270201T025959Z', 'COUNT=9') })).toEqual({ until: '', count: 9 });
+  expect(customStart(undefined, 5, seriesLimit(odd))).toMatchObject({ weekdays: [5], until: '2027-01-31', ends: 'date' });
 });

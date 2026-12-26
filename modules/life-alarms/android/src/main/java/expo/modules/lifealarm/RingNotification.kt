@@ -9,8 +9,10 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.format.DateFormat
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import java.util.Date
 
 private const val RING_GROUP = "life.group.ringing"
 
@@ -24,6 +26,10 @@ private fun withQueue(title: String, waiting: Int): CharSequence {
         setSpan(StyleSpan(Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 }
+
+/** When the alarm that rings only now was due, for the screen and the notification. */
+internal fun missedText(context: Context, alarm: RingingAlarm): String? =
+    alarm.missedAt?.let { missedText(it, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context)) }
 
 /**
  * The notification of the alarm that rings: it opens the alarm screen and has the same actions, for when the screen did not
@@ -47,10 +53,13 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
     val standard = snoozeMinutes(alarm.job)
     // With a single alarm, "all" would repeat "Soneca": the middle button is a longer snooze instead.
     val waiting = queued - 1
-    val actions = listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
+    // The panel's alarm has a single way out: its case opens, the alarm snoozes, and only the panel ends it.
+    val case = if (domoAlarm(alarm.job)) OpenedAlarm.launch(context, OpenedAlarm.AIR_DOMO, alarm.commandKey, ringing = alarm) else null
+    val actions = if (case != null) listOf("Abrir caso" to case) else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
         "Desativar" to service(DISMISS))
     // Three buttons leave no room for the length, so the text carries it.
-    val text = "Soneca de ${snoozeLength(standard)}"
+    val text = if (case != null) "Toca até você resolver no painel"
+        else listOfNotNull(missedText(context, alarm), "Soneca de ${snoozeLength(standard)}").joinToString(" · ")
     @Suppress("DEPRECATION")
     fun base(): Notification.Builder {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, ALARM))
@@ -61,7 +70,9 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
             builder.setGroup(RING_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
         }
         return builder.setSmallIcon(R.drawable.life_notification).setContentTitle(withQueue("Despertador · Life", waiting))
-            .setColor(RingColors.LIME).setOnlyAlertOnce(true).setFullScreenIntent(automatic, true).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(tapped)
+            .setColor(RingColors.LIME).setOnlyAlertOnce(true).setFullScreenIntent(automatic, true).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(case ?: tapped)
+            // Since Android 14 an unlocked phone lets the user swipe even this one away: it comes back, as the sound goes on.
+            .setDeleteIntent(service(REFRESH))
             .apply { for ((label, intent) in actions) addAction(Notification.Action.Builder(null, label, intent).build()) }
     }
     // When personal content is hidden, keep the two controls on the

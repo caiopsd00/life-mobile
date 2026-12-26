@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { type AlarmPause, dayKey, validateAlarmPause } from '../model';
 import { maxRangeOccurrences, rangeScope, type RecurringScope, recurringScopes } from '../model/recurringEvents';
-import { Button, DateField, ModalCard, RadioRow, s, Txt } from '../ui';
+import { Button, ConfirmDialog, DateField, ModalCard, RadioRow, s, Txt } from '../ui';
 
 /** The questions asked before a commitment is saved or deleted. */
 
@@ -37,6 +37,23 @@ export function NotifyGuestsDialog({ deleting, about, emails, occurrences, choos
     <Button title={deleting ? 'Excluir e enviar e-mail' : 'Enviar'} variant={deleting ? 'danger' : 'primary'} icon="send-outline" onPress={() => choose(true)} />
     <Button title={deleting ? 'Excluir sem enviar' : 'Não enviar'} variant="secondary" onPress={() => choose(false)} />
     <Button title="Voltar" variant="secondary" onPress={close} />
+  </ModalCard>;
+}
+
+/** Before a whole Google series goes to another time or day, when Google would take days of it back to being like the others. */
+export function StartOverDialog({ days, move, close }: { days: number; move: () => void; close: () => void }) {
+  return <ConfirmDialog title="Mover a série inteira?" icon="repeat-outline" confirmLabel="Mover mesmo assim" cancelLabel="Não mover"
+    description={`${days === 1 ? '1 dia mudado ou excluído à parte volta' : `${days} dias mudados ou excluídos à parte voltam`} ao padrão da série. O Google Agenda faz isso quando a série muda de hora ou de dia.`}
+    confirm={move} close={close} />;
+}
+
+/** Deleting a decoration the guest paid for: its money is another matter, and may stay in the domo's revenue. */
+export function DecorationRemovalDialog({ choose, close }: { choose: (counted: boolean) => void; close: () => void }) {
+  return <ModalCard title="Excluir a decoração?" icon="trash-outline" close={close}>
+    <Txt muted>Ela sai da agenda, com os despertadores. A reserva do hóspede não muda. Se você devolveu o dinheiro da decoração, tire também do faturamento.</Txt>
+    <Button title="Excluir e tirar do faturamento" variant="danger" onPress={() => choose(false)} />
+    <Button title="Excluir e manter no faturamento" variant="danger" onPress={() => choose(true)} />
+    <Button title="Cancelar" variant="secondary" onPress={close} />
   </ModalCard>;
 }
 

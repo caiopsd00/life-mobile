@@ -6,20 +6,26 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 
 /** The alarm whose notification was tapped, kept until the app asks for it, even if the app was closed or locked. */
 internal object OpenedAlarm {
     const val SOURCE = "source"
+    /** In place of an alarm: the app opens on the Air Domo panel. The app knows it by this same name. */
+    const val AIR_DOMO = "air-domo"
     private fun store(context: Context) = context.getSharedPreferences("life_opened_alarm", Context.MODE_PRIVATE)
 
-    /** Opens the app on one alarm. `notice` tells apart the notifications that can be on screen together. */
-    fun launch(context: Context, source: String, notice: String): PendingIntent = PendingIntent.getActivity(context, 54,
+    /** Opens the app on one alarm, and snoozes it if it is [ringing]. `notice` tells apart the notifications that can be on screen together. */
+    fun launch(context: Context, source: String, notice: String, ringing: RingingAlarm? = null): PendingIntent = PendingIntent.getActivity(context, 54,
         // PendingIntent identity ignores extras: bind each notification to its alarm.
-        Intent(context, OpenAlarmActivity::class.java).putExtra(SOURCE, source)
+        Intent(context, OpenAlarmActivity::class.java).putExtra(SOURCE, source).putExtra(EXTRA_ALARM_ID, ringing?.commandKey)
             .setData(Uri.Builder().scheme("life-alarm").authority("open").appendPath(notice).build()),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    fun tapped(context: Context, source: String) = store(context).edit().putString(SOURCE, source).apply()
+    /** Before the first unlock there is nowhere to keep it, and asking for the storage would end the process. */
+    fun tapped(context: Context, source: String) {
+        if (AlarmSystem.unlocked(context)) store(context).edit().putString(SOURCE, source).apply()
+    }
 
     /** The tapped alarm, once. */
     @Synchronized fun take(context: Context): String? {
@@ -37,6 +43,10 @@ class OpenAlarmActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intent.getStringExtra(OpenedAlarm.SOURCE)?.let { OpenedAlarm.tapped(this, it) }
+        intent.getStringExtra(EXTRA_ALARM_ID)?.let { ringing ->
+            runCatching { startService(Intent(this, RingService::class.java).setAction(SNOOZE).putExtra(EXTRA_ALARM_ID, ringing)) }
+                .onFailure { Log.w(LOG_TAG, "Não foi possível pôr em soneca ao abrir o caso.", it) }
+        }
         packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
         finish()
     }

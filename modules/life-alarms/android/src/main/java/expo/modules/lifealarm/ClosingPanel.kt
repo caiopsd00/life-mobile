@@ -132,6 +132,9 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
         visibility = View.GONE
     }
 
+    /** Draws an open list again: its alarms may have changed on their notifications. */
+    fun refresh() { if (waitsForOk) fill() }
+
     private fun rows() = runCatching { summaryRows(RingScreen.outcomes, AlarmQueue.returns(context)) }.getOrDefault(emptyList())
 
     /**
@@ -249,8 +252,10 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
     }
 
     private fun dismiss(row: SummaryRow, at: Long) {
-        runCatching { AlarmQueue.dismiss(context, row.source, at) }.onFailure { AlarmDiagnostics.failure(context, "Desativar pela lista", it) }
-        RingScreen.outcomes += TurnOutcome(row.source, row.title, false, System.currentTimeMillis())
+        val off = runCatching { AlarmQueue.dismiss(context, row.source, at) }
+            .onFailure { AlarmDiagnostics.failure(context, "Desativar pela lista", it) }.getOrDefault(false)
+        // One that no longer returns at that time goes on: the list shows when it does.
+        if (off) RingScreen.outcomes += TurnOutcome(row.source, row.title, false, System.currentTimeMillis())
         fill()
     }
 }

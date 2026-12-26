@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import org.json.JSONObject
 import java.util.Date
 
@@ -17,6 +18,8 @@ internal const val QUICK_ALARM = "life.alarm.QUICK_ALARM"
  */
 internal object EventReminders {
     private const val ID = 1
+    /** The event as its notification shows it, kept in the notification. */
+    private const val JOB = "life.event"
 
     /**
      * Brings back, in silence, every event already notified and still ahead whose notification is gone. Only after an
@@ -29,6 +32,8 @@ internal object EventReminders {
     }
 
     fun post(context: Context, job: JSONObject, quiet: Boolean = false) {
+        val until = eventNoticeEnd(job)
+        if (until != null && until <= System.currentTimeMillis()) return remove(context, listOf(eventTag(job)))
         val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
         val dateFormat = android.text.format.DateFormat.getMediumDateFormat(context)
         @Suppress("DEPRECATION")
@@ -47,20 +52,38 @@ internal object EventReminders {
                 else if (choice.minutes == 60) "⏰ 1 h antes" else "⏰ ${choice.minutes} min antes"
             builder.addAction(Notification.Action.Builder(null, label, action(context, job, choice)).build())
         }
-        val notification = NoticeGroups.join(context, builder, NoticeGroup.EVENTS, start, quiet).setSmallIcon(R.drawable.life_notification)
+        val notification = NoticeGroups.join(context, builder, NoticeGroup.EVENTS, start, quiet, until = until).setSmallIcon(R.drawable.life_notification)
             .setContentTitle(job.optString("title").ifBlank { "Lembrete" })
             .setContentText(when_).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
-            .setContentIntent(AlarmSystem.launch(context)).build()
+            .setContentIntent(AlarmSystem.launch(context))
+            .addExtras(Bundle().apply { if (reminder != null) putString(JOB, job.toString()) }).build()
         AlarmSystem.notify(context).notify(eventTag(job), ID, notification)
     }
 
     /** The event notifications on screen, for the app to say which ones no longer match the agenda. */
     fun shown(context: Context): List<EventNotice> = AlarmSystem.notify(context).activeNotifications.mapNotNull { eventNotice(it.tag) }
 
-    fun remove(context: Context, tags: List<String>) {
-        for (tag in tags) if (eventNotice(tag) != null) AlarmSystem.notify(context).cancel(tag, ID)
+    /**
+     * The events of the notifications on screen as they are now, from the app, each by the `tag` of its notification: another
+     * name, agenda or end takes the place of the one shown, in silence, and so does the occurrence that left its series.
+     */
+    fun update(context: Context, events: List<JSONObject>) {
+        val shown = AlarmSystem.notify(context).activeNotifications.associate { it.tag to it.notification.extras.getString(JOB) }
+        val changed = HashMap<String, JSONObject>()
+        for (event in events) {
+            val tag = event.getString("tag")
+            // Without its texts yet, it is completed by itself.
+            val job = eventNow(JSONObject(shown[tag] ?: continue), event) ?: continue
+            changed[tag] = job
+            post(context, job, quiet = true)
+            if (eventTag(job) != tag) remove(context, listOf(tag))
+        }
+        if (changed.isEmpty()) return
+        AlarmQueue.updateEvents(context, changed)
         NoticeGroups.sync(context)
     }
+
+    fun remove(context: Context, tags: List<String>) = NoticeGroups.cancel(context, tags.filter { eventNotice(it) != null }, ID)
 
     /** A tap on a button. One that already exists only redraws the notification, without changing anything. */
     fun create(context: Context, intent: Intent) {

@@ -24,6 +24,18 @@ export function removeAttachment(attachment: Attachment) {
   try { const file = fileFor(attachment); if (file.exists) file.delete(); } catch { /* The history already removed the reference. */ }
 }
 
+/**
+ * Deletes files that no message uses: the app closed with them in a draft. Called before a draft can exist; the folder is
+ * listed before the messages are read, so a file that joins one meanwhile is never taken for a lost one.
+ */
+export async function removeLostAttachments(inUse: () => Promise<Set<string>>) {
+  const folder = directory();
+  const files = folder.exists ? folder.list().filter(item => item instanceof File) : [];
+  if (!files.length) return;
+  const used = await inUse();
+  for (const file of files) if (!used.has(file.name)) try { file.delete(); } catch { /* It stays for the next time. */ }
+}
+
 export type PickProgress = (done: number, total: number) => void;
 
 /** Documents come from the file manager: PDF, text and Office files, as many as fit in 2 MB together. */

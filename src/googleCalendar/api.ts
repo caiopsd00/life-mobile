@@ -7,7 +7,7 @@ type Page<T> = { items?: T[]; nextPageToken?: string; nextSyncToken?: string };
 
 const apiRoot = 'https://www.googleapis.com/calendar/v3';
 const calendarFields = 'nextPageToken,items(id,summary,summaryOverride,timeZone,accessRole,backgroundColor,primary,defaultReminders(method,minutes),conferenceProperties(allowedConferenceSolutionTypes))';
-const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties(autoDeclineMode),htmlLink,colorId,organizer(email,displayName,self),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,self,optional,resource,responseStatus,comment),attendeesOmitted,guestsCanModify,locked,guestsCanInviteOthers,guestsCanSeeOtherGuests,hangoutLink,conferenceData(createRequest(status),conferenceSolution(key),entryPoints(entryPointType,uri,label)),attachments(fileUrl,title,mimeType),extendedProperties(private)';
+const eventProperties = 'id,etag,iCalUID,status,recurringEventId,originalStartTime,summary,description,location,start,end,recurrence,visibility,transparency,eventType,outOfOfficeProperties,focusTimeProperties,workingLocationProperties,source,anyoneCanAddSelf,htmlLink,colorId,organizer(email,displayName,self),creator(email,displayName),reminders(useDefault,overrides(method,minutes)),attendees(email,displayName,organizer,self,optional,resource,responseStatus,comment,additionalGuests),attendeesOmitted,guestsCanModify,locked,guestsCanInviteOthers,guestsCanSeeOtherGuests,hangoutLink,conferenceData(createRequest(status),conferenceSolution,entryPoints,conferenceId,signature,notes),attachments(fileUrl,title,mimeType),extendedProperties';
 const eventFields = `nextPageToken,nextSyncToken,items(${eventProperties})`;
 
 async function httpError(response: Response) {
@@ -67,7 +67,8 @@ export async function listGoogleChanges(token: string, calendarId: string, previ
     try {
       return { ...await list<GoogleEvent>(token, path, { ...parameters, syncToken: previousToken }, true), full: false };
     } catch (error) {
-      if (!googleRefused(error, 410)) throw error;
+      // 410 is an old cursor and 400 one Google does not recognize: either way, only the whole agenda gives another.
+      if (!googleRefused(error, 400, 410)) throw error;
     }
   }
   return { ...await list<GoogleEvent>(token, path, parameters, true), full: true };
@@ -76,7 +77,7 @@ export async function listGoogleChanges(token: string, calendarId: string, previ
 type EventWrite = { method: 'POST' | 'PATCH'; body: GoogleCreateBody | { conferenceData: ConferenceData } | GooglePushJob['body'] | Record<string, never>;
   etag?: string; notify?: boolean; query?: Record<string, string> };
 async function requestGoogleEvent(token: string, path: string, write?: EventWrite) {
-  const { quietGuests, ...body } = (write?.body ?? {}) as GoogleCreateBody;
+  const { quietGuests, edited: _edited, ...body } = (write?.body ?? {}) as GoogleCreateBody;
   const query = new URLSearchParams({ fields: eventProperties });
   if (write && body.eventType !== 'outOfOffice') {
     query.set('sendUpdates', write.notify || write.method === 'POST' && body.attendees?.length && !quietGuests ? 'all' : 'none');
@@ -93,14 +94,13 @@ async function requestGoogleEvent(token: string, path: string, write?: EventWrit
     headers: { 'Content-Type': 'application/json', ...(write.etag ? { 'If-Match': write.etag } : {}) } } : undefined);
 }
 
+/** Creates an event. `earlier` when Google already had it from a previous try, whose answer did not reach the phone: it is then as it was sent that time. */
 export async function createGoogleEvent(token: string, calendarId: string, body: GoogleCreateBody) {
-  const path = eventsPath(calendarId);
   try {
-    return await requestGoogleEvent(token, path, { method: 'POST', body });
+    return { event: await requestGoogleEvent(token, eventsPath(calendarId), { method: 'POST', body }), earlier: false };
   } catch (error) {
     if (!googleRefused(error, 409)) throw error;
-    // A previous attempt can have reached Google even if its response did not reach the phone.
-    return requestGoogleEvent(token, `${path}/${encodeURIComponent(body.id)}`);
+    return { event: await requestGoogleEvent(token, eventPath(calendarId, body.id)), earlier: true };
   }
 }
 
@@ -140,6 +140,16 @@ export async function patchGoogleEvent(token: string, calendarId: string, eventI
 export async function moveGoogleEvent(token: string, calendarId: string, eventId: string, destination: string, notify = false) {
   return requestGoogleEvent(token, `${eventPath(calendarId, eventId)}/move`,
     { method: 'POST', body: {}, notify, query: { destination } });
+}
+
+/** Whether an agenda has this event. */
+export async function googleAgendaHas(token: string, calendarId: string, eventId: string) {
+  try {
+    return (await requestGoogleEvent(token, eventPath(calendarId, eventId))).status !== 'cancelled';
+  } catch (error) {
+    if (googleRefused(error, 404, 410)) return false;
+    throw error;
+  }
 }
 
 /** Deletes an event, or one occurrence of a series, in Google, e-mailing the guests only if asked. One already gone counts as deleted. */

@@ -1,10 +1,12 @@
+import { DateTime } from 'luxon';
 import type { CalendarImportResult, ImportedCalendar } from '../model/calendarImport';
 import { calendarCanEdit } from '../googleCalendar/rights';
 import type { Calendar } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
 
 type CalendarRow = { body: string; writable: number | null; meetSupported: number | null; primaryEmail: string | null; writeEmail: string | null; readEmail: string | null; rank: number | null };
-export type Overview = { calendars: Calendar[]; revision: number };
+/** `zone`: where the phone is, as the clock alarms follow it: a trip gives them other rings without a change in the agenda. */
+export type Overview = { calendars: Calendar[]; revision: number; zone: string | null };
 let lastCalendarRows: CalendarRow[] = [];
 let lastCalendars: Calendar[] | undefined;
 
@@ -31,7 +33,7 @@ export async function loadOverview(): Promise<Overview> {
 
   lastCalendarRows = calendarRows;
   lastCalendars = calendars;
-  return { calendars, revision };
+  return { calendars, revision, zone: DateTime.local().zoneName };
 }
 
 export async function calendarUseCount(id: string) {

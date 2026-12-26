@@ -5,7 +5,7 @@ import { createContext, runInContext } from 'node:vm';
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
-  authenticate, linkBiometric, readAccount, readSession, register, unlinkBiometric, unlockBiometric, writeSession, type Account,
+  authenticate, changePassword, linkBiometric, readAccount, readSession, register, unlinkBiometric, unlockBiometric, writeSession, type Account,
 } from '../src/account/auth';
 import { passwordInvocation, passwordScript, type DerivePassword } from '../src/account/passwordCrypto';
 
@@ -99,6 +99,18 @@ it('removes the biometric key without changing the existing password', async () 
   const unlinked = await unlinkBiometric({ ...existing, biometric: true });
   expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('vida.local.biometric.v1', expect.objectContaining({ keychainService: 'vida-biometric' }));
   expect(unlinked).toEqual(existing);
+});
+
+it('changes the password to the one typed twice, keeping the fingerprint and the session', async () => {
+  const linked: Account = { ...existing, salt: 'ff'.repeat(16), biometric: true, biometricKey: 'life' };
+  await expect(changePassword(linked, 'Senha fictícia', 'Senha ficticia', derive)).rejects.toThrow('estão diferentes');
+  await expect(changePassword(linked, 'curta', 'curta', derive)).rejects.toThrow('de 8 a 256');
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+
+  const changed = await changePassword(linked, 'Senha fictícia', 'Senha fictícia', derive);
+  expect(changed).toEqual({ ...existing, biometric: true, biometricKey: 'life' });
+  expect(vi.mocked(SecureStore.setItemAsync).mock.calls).toEqual([['life.local.account.v1', JSON.stringify(changed)]]);
+  await expect(authenticate(changed, existing.email, 'Senha fictícia', derive)).resolves.toBe(true);
 });
 
 it('returns to password login when Android closes the fingerprint prompt by user request', async () => {

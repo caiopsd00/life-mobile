@@ -148,11 +148,54 @@ const migrations: Migration[] = [
     INSERT OR IGNORE INTO assistant_costs SELECT profile, account, id, at, json_extract(body, '$.cost.model'), json_extract(body, '$.cost.total')
       FROM assistant_messages WHERE json_type(body, '$.cost') IS NOT NULL;`);
   },
+  // 18
+  async db => {
+    // Every sync asks each agenda for its changes that wait for Google: almost always none, among thousands of events.
+    await db.execAsync(`CREATE INDEX IF NOT EXISTS entries_google_push ON entries (json_extract(body, '$.googleSource')) WHERE json_type(body, '$.googlePush') = 'object';`);
+  },
+  // 19
+  async db => {
+    // Since when an agenda is out of its account's list, for the Life to be sure before it drops the copy. And every event is
+    // read again: its description as text, and what the new part of a split series takes along.
+    await db.execAsync(`ALTER TABLE google_sources ADD COLUMN missing_since INTEGER;
+      UPDATE google_sources SET sync_token = NULL;`);
+  },
+  // 20
+  async db => {
+    // What the user is writing to the Assistant and the choices in its cards, for when Android closes the app.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS assistant_drafts (
+      profile TEXT NOT NULL, account TEXT NOT NULL, message TEXT, cards TEXT, PRIMARY KEY (profile, account));`);
+  },
+  // 21
+  async db => {
+    // The paid decorations deleted straight in Google Agenda, until the user says whether their money stays in the revenue.
+    await db.execAsync(`CREATE TABLE IF NOT EXISTS decoration_removals (code TEXT PRIMARY KEY NOT NULL, source_id TEXT NOT NULL, event_id TEXT NOT NULL,
+      title TEXT NOT NULL, day TEXT NOT NULL, confirmed INTEGER NOT NULL);`);
+  },
+  // 22
+  async db => {
+    // The review left halfway in each screen.
+    await db.execAsync('CREATE TABLE IF NOT EXISTS review_progress (screen TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);');
+  },
+  // 23
+  async db => {
+    // What the user has not saved in the open editor, for when Android closes the app. `saving`: the last change to any record when
+    // its save began, to tell whether it went through.
+    await db.execAsync('CREATE TABLE IF NOT EXISTS editor_drafts (profile TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, saving INTEGER);');
+  },
 ];
+
+export const databaseVersion = migrations.length;
+
+/** The database already went through a newer Life, and this one does not know what it would be writing over. */
+export class NewerDatabaseError extends Error {
+  constructor() { super('Seus dados são de uma versão mais nova do Life. Atualize o Life para abri-los. Nada foi mudado.'); }
+}
 
 /** Brings the database to the current version, one transaction per step, so an interrupted update resumes where it stopped. */
 export async function migrate(db: SQLite.SQLiteDatabase) {
   const current = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
+  if (current > migrations.length) throw new NewerDatabaseError();
   for (let version = current; version < migrations.length; version++) {
     await db.withTransactionAsync(async () => {
       await migrations[version](db);

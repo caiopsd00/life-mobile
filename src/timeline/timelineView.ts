@@ -43,16 +43,17 @@ function timelineAnchor(statuses: EventStatus[], now: DateTime) {
   const open = statuses.filter(status => status !== 'done');
   const anchorStatuses = new Set(open.length ? open : statuses);
   const today = now.startOf('day');
-  let first = today;
+  let first: DateTime | undefined;
   return {
     consider(entry: Entry) {
       const start = earliestMatching(entry, anchorStatuses, today);
-      if (start && +start < +first) first = start.setZone(today.zone);
+      if (start && (!first || +start < +first)) first = start.setZone(today.zone);
     },
     current: () => first,
   };
 }
 
+/** Where the Timeline opens: at the first commitment not finished yet, whether it is behind or ahead. Undefined when there is none. */
 export async function timelineStart(items: AgendaEntry[], statuses: EventStatus[], now: DateTime) {
   const anchor = timelineAnchor(statuses, now);
   const slice = uiSlice();
@@ -81,10 +82,11 @@ export const barScrollTarget = (left: number, contentWidth: number, viewport: nu
 
 const columnCounts: Record<TimelineScale, number> = { hours: 48, days: 31, months: 12 };
 
-export function timelineBoundaries(first: DateTime, scale: TimelineScale): DateTime[] {
+/** `grown`: columns added at the end as the user scrolls ahead, so what came before stays. */
+export function timelineBoundaries(first: DateTime, scale: TimelineScale, grown = 0): DateTime[] {
   const start = first.startOf(scale === 'hours' ? 'hour' : 'day');
   const aligned = scale === 'months' ? start.startOf('month') : start;
-  return [start, ...Array.from({ length: columnCounts[scale] }, (_, i) => aligned.plus({ [scale]: i + 1 }))];
+  return [start, ...Array.from({ length: columnCounts[scale] + grown }, (_, i) => aligned.plus({ [scale]: i + 1 }))];
 }
 
 /** The narrowest bar: a quick commitment keeps its place by the clock and still shows, at about a quarter of a day's column. */
@@ -197,6 +199,10 @@ export function timelineZoomAnchor(instant: DateTime, focus: number, zoom: numbe
   const pad = Math.max(Math.floor(columnCounts[scale] / 3), Math.ceil(viewport / column));
   return { position: +unitStart.minus({ [scale]: pad }), scroll: Math.max(0, (pad + fraction) * column - focus) };
 }
+
+/** Beyond this many columns the Timeline moves instead of growing, so it never gets too heavy to draw. */
+const grownLimit = 4;
+export const canGrow = (scale: TimelineScale, grown: number) => grown < columnCounts[scale] * grownLimit;
 
 /**
  * The columns to move the Timeline by when a scroll stops near one of its ends, so it goes on without buttons: half of

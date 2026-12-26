@@ -2,16 +2,14 @@ import { DateTime } from 'luxon';
 import { useState } from 'react';
 import { Keyboard, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { colorNames, colors, countedUntil, maxRepeatCount, monthlyWeekOptions, type Entry, type Frequency } from '../model';
+import type { RepeatValues } from '../model/icalSchedule';
 import { Button, ChoiceField, DateField, ErrorLabel, Icon, ModalCard, RadioRow, Txt, s, useTheme } from '../ui';
-import { monthlyWeekWords, repeatRuleText, repeatSummary, type RepeatValues } from './repeatSummary';
+import { customStart, monthlyWeekWords, readyRepeats, repeatLimitText, repeatRuleText, repeatSummary, type Custom, type RepeatLimit } from './repeatSummary';
 
-type RepeatEnd = 'never' | 'date' | 'count';
-type Custom = RepeatValues & { ends: RepeatEnd };
-const simpleRepeat = (frequency: Frequency, change: Partial<RepeatValues> = {}): RepeatValues =>
-  ({ frequency, interval: 1, weekdays: [], until: '', count: undefined, monthlyWeek: undefined, ...change });
 const sorted = (days: number[]) => [...new Set(days)].sort((a, b) => a - b).join();
 const sameRepeat = (a: RepeatValues, b: RepeatValues) => a.frequency === b.frequency && (a.frequency === 'none' || (a.interval || 1) === (b.interval || 1)
-  && sorted(a.weekdays) === sorted(b.weekdays) && (a.monthlyWeek ?? 0) === (b.monthlyWeek ?? 0) && (a.until || '') === (b.until || '') && (a.count ?? 0) === (b.count ?? 0));
+  && sorted(a.weekdays) === sorted(b.weekdays) && (a.monthlyWeek ?? 0) === (b.monthlyWeek ?? 0) && (a.count ?? 0) === (b.count ?? 0)
+  && (!!a.count || (a.until || '') === (b.until || '')));
 /** Google's order, from Sunday, with the Life's numbers: 1 is Monday, 7 is Sunday. */
 const weekCircles: [number, string, string][] = [[7, 'D', 'domingo'], [1, 'S', 'segunda'], [2, 'T', 'terça'], [3, 'Q', 'quarta'], [4, 'Q', 'quinta'], [5, 'S', 'sexta'], [6, 'S', 'sábado']];
 const units: { id: Exclude<Frequency, 'none'>; one: string; many: string }[] = [
@@ -25,8 +23,8 @@ const units: { id: Exclude<Frequency, 'none'>; one: string; many: string }[] = [
  */
 export function RepeatField({ entry, imported, change }: {
   entry: Entry;
-  /** The rule read from an imported series, kept while chosen, with its words when the Life can say them. */
-  imported: { selected: boolean; text: string } | false;
+  /** The rule read from an imported series, kept while chosen, with its words, its end and its values when the Life can say them. */
+  imported: { selected: boolean; text: string; limit: RepeatLimit; rule?: RepeatValues } | false;
   change: (values: RepeatValues | 'imported') => void;
 }) {
   const t = useTheme();
@@ -34,23 +32,18 @@ export function RepeatField({ entry, imported, change }: {
   const [custom, setCustom] = useState<Custom>();
   const weekday = DateTime.fromISO(entry.startDay).weekday;
   const weeks = monthlyWeekOptions(entry.startDay);
-  const presets: { id: string; values: RepeatValues }[] = [
-    { id: 'none', values: simpleRepeat('none') },
-    { id: 'daily', values: simpleRepeat('daily') },
-    { id: 'weekly', values: simpleRepeat('weekly') },
-    { id: 'workdays', values: simpleRepeat('weekly', { weekdays: [1, 2, 3, 4, 5] }) },
-    { id: 'monthly', values: simpleRepeat('monthly') },
-    ...weeks.slice(0, 1).map(week => ({ id: 'monthlyWeek', values: simpleRepeat('monthly', { monthlyWeek: week }) })),
-    { id: 'yearly', values: simpleRepeat('yearly') },
-  ];
   const current: RepeatValues = { frequency: entry.frequency, interval: entry.interval, weekdays: entry.weekdays, until: entry.until, count: entry.count, monthlyWeek: entry.monthlyWeek };
+  // A ready repetition keeps the end the commitment has, also after passing by "Não se repete".
+  const [lastLimit, setLastLimit] = useState<RepeatLimit>({ until: '', count: undefined });
+  const limit = imported && imported.selected ? imported.limit : current.frequency !== 'none' ? current : lastLimit;
+  const limitText = repeatLimitText(limit);
+  const presets = readyRepeats(entry.startDay, limit);
   const matched = !imported || !imported.selected ? presets.find(preset => sameRepeat(preset.values, current)) : undefined;
   const summary = imported && imported.selected ? imported.text : repeatSummary(current, entry.startDay);
-  const choose = (values: RepeatValues | 'imported') => { setOpen(false); change(values); };
+  const choose = (values: RepeatValues | 'imported') => { setOpen(false); setLastLimit(limit); change(values); };
   const personalize = () => {
     setOpen(false);
-    setCustom(entry.frequency === 'none' || (imported && imported.selected) ? { ...simpleRepeat('weekly', { weekdays: [weekday] }), ends: 'never' }
-      : { ...current, weekdays: entry.frequency === 'weekly' && !entry.weekdays.length ? [weekday] : entry.weekdays, ends: entry.count ? 'count' : entry.until ? 'date' : 'never' });
+    setCustom(customStart(imported && imported.selected ? imported.rule : current, weekday, limit));
   };
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={`Repetição. ${summary}`} accessibilityState={{ expanded: open }}
@@ -65,6 +58,7 @@ export function RepeatField({ entry, imported, change }: {
         {presets.map(({ id, values }) => <RadioRow key={id} label={repeatRuleText(values, entry.startDay)}
           selected={!(imported && imported.selected) && matched?.id === id} choose={() => choose(values)} />)}
         {!matched && !(imported && imported.selected) && <RadioRow label={summary} selected choose={() => setOpen(false)} />}
+        {!!limitText && <View style={{ padding: 8 }}><Txt size={13} muted>{`Continua com o mesmo fim: ${limitText}. Para mudar o fim, toque em Personalizar.`}</Txt></View>}
         <RadioRow label="Personalizar…" selected={false} choose={personalize} />
       </ScrollView>
     </ModalCard>}
@@ -111,11 +105,11 @@ function CustomRepeat({ entry, initial, weeks, close, save }: {
       </View>
       {custom.frequency === 'weekly' && <View style={{ gap: 8 }}>
         <Txt size={13} bold>Repete em</Txt>
-        <View style={[s.row, { gap: 6, justifyContent: 'space-between' }]}>{weekCircles.map(([day, letter, name]) => {
+        <View style={[s.row, { gap: 4, justifyContent: 'space-between' }]}>{weekCircles.map(([day, letter, name]) => {
           const on = custom.weekdays.includes(day);
           return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={name} accessibilityState={{ checked: on }}
             onPress={() => set({ weekdays: on ? custom.weekdays.filter(item => item !== day) : [...custom.weekdays, day] })}
-            style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
+            style={{ flex: 1, maxWidth: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1,
               borderColor: on ? t.primary : t.border, backgroundColor: on ? t.primary : 'transparent' }}>
             <Txt bold color={on ? t.onPrimary : t.text}>{letter}</Txt>
           </Pressable>;
@@ -147,7 +141,7 @@ function CustomRepeat({ entry, initial, weeks, close, save }: {
 
 function UnitChip({ text, selected, onPress }: { text: string; selected: boolean; onPress: () => void }) {
   const t = useTheme();
-  return <Pressable accessibilityRole="radio" accessibilityState={{ selected }} onPress={onPress} hitSlop={{ top: 5, bottom: 5 }}
+  return <Pressable accessibilityRole="radio" accessibilityState={{ selected }} onPress={onPress}
     style={[s.chip, { backgroundColor: selected ? t.primary : t.alt, borderColor: selected ? t.primary : t.border }]}>
     <Txt size={13} bold color={selected ? t.onPrimary : t.text}>{text}</Txt>
   </Pressable>;

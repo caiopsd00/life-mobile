@@ -2,13 +2,15 @@ import type * as SQLite from 'expo-sqlite';
 import { DateTime } from 'luxon';
 import type { GoogleEvent } from '../googleCalendar/types';
 import { afterSeriesEnd, endedBefore, googleInstanceId } from '../googleCalendar/recurring';
+import { assertOrganizes } from '../googleCalendar/rights';
 import { type RecurrencePoint, recurrencePointFor } from '../model';
 import { maxRangeOccurrences, type RecurringAction, recurringRange } from '../model/recurringEvents';
 import { database, writeTransaction } from './connection';
 import { deleteEntryRow, parseEntry, readSeries, sameRecord, updateEntryBody } from './entryRows';
 import { googleWriteAccess } from './googleAccess';
 import { changedInSync, deleteGoogleEvent, readGoogleEvent, saveGoogleEvent, storedGoogleEvent, updateGoogleEvent } from './googleEventRows';
-import { googleStartMs, pointMs, seriesStart } from './seriesPoints';
+import { withoutOccurrences } from './googleWaiting';
+import { drawnPoint, googleStartMs, pointMs, rulesAhead, startsSeries } from './seriesPoints';
 
 /**
  * What deleting a Google event takes, decided in the Life before asking Google: the whole event or series, one
@@ -39,10 +41,11 @@ export async function planGoogleDeletion(entryId: string, action?: RecurringActi
   const seriesPart = { ...base, seriesId: series.id, seriesEventId: series.googleEventId!, cut };
   if (action.scope === 'this') return { ...seriesPart, eventId: googleInstanceId(series.googleEventId!, cut), scope: 'this' };
   // From the first occurrence on, the whole series goes.
-  if (pointMs(cut) <= pointMs(seriesStart(series))) return all;
+  if (startsSeries(series, cut)) return all;
   const { remote } = await storedGoogleEvent(db, series.googleSource!, series.googleEventId);
-  if (!remote?.recurrence?.length) throw changedInSync();
-  return { ...seriesPart, eventId: series.googleEventId!, scope: 'following', recurrence: endedBefore(remote.recurrence, cut) };
+  if (!remote?.recurrence?.length || !remote.start) throw changedInSync();
+  assertOrganizes(remote, [base.email, series.googleSource]);
+  return { ...seriesPart, eventId: series.googleEventId!, scope: 'following', recurrence: endedBefore(remote.recurrence, cut, remote.start) };
 }
 
 /**
@@ -65,12 +68,16 @@ export async function planGoogleRangeDeletion(action: RecurringAction): Promise<
       seriesId: series.id, seriesEventId: series.googleEventId!, cut: item.point });
 }
 
-/** Occurrences of a series kept apart in Google that start after the series now ends. */
+/** Occurrences of a series kept apart in Google that start after the series, as Google has just returned it, now ends. */
 export async function strandedGoogleExceptions(sourceId: string, series: GoogleEvent) {
-  const rows = await (await database()).getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
+  const db = await database();
+  const rows = await db.getAllAsync<{ body: string }>(`SELECT body FROM google_events WHERE source_id = ?
     AND json_extract(body, '$.recurringEventId') = ? AND coalesce(json_extract(body, '$.status'), '') <> 'cancelled'`, sourceId, series.id);
-  return rows.map(row => JSON.parse(row.body) as GoogleEvent)
-    .filter(event => afterSeriesEnd(series.recurrence, event.originalStartTime)).map(event => event.id);
+  if (!rows.length) return [];
+  // With a new time too, Google has already started them over, and their former names can be of other days now.
+  const before = (await readGoogleEvent(db, sourceId, series.id))?.start;
+  if (before && googleStartMs(before) !== googleStartMs(series.start)) return [];
+  return rows.map(row => JSON.parse(row.body) as GoogleEvent).filter(event => afterSeriesEnd(series, event.originalStartTime)).map(event => event.id);
 }
 
 /** Records occurrences just deleted in Google as cancelled, so the series does not show them again. */
@@ -85,16 +92,26 @@ export async function cancelStoredGoogleOccurrences(sourceId: string, eventIds: 
   });
 }
 
-/** Takes out of the Life what Google has just deleted, so it does not come back before the next sync. */
-export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent) {
+/**
+ * Takes out of the Life what Google has just deleted, so it does not come back before the next sync. A series that was not
+ * `cleaned` of its later exceptions keeps them stored, with its new end waiting to be sent again.
+ */
+export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleEvent, cleaned = true) {
   await writeTransaction(async transaction => {
     const { sourceId, eventId, seriesId, seriesEventId, cut } = plan;
+    /** Google's own record of an occurrence deleted from a series, before a sync brings it. */
+    const cancel = (recurringEventId: string, point: RecurrencePoint) => saveGoogleEvent(transaction, sourceId, { id: eventId, recurringEventId, status: 'cancelled',
+      originalStartTime: typeof point === 'number' ? { dateTime: DateTime.fromMillis(point, { zone: 'utc' }).toISO()! } : { date: point } });
     if (plan.scope === 'event') {
+      const waiting = await transaction.getFirstAsync<{ series: string | null; point: RecurrencePoint | null }>(`SELECT json_extract(s.body, '$.googleEventId') AS series,
+        json_extract(e.body, '$.recurrenceId') AS point FROM entries e JOIN entries s ON s.id = json_extract(e.body, '$.icalParentId') WHERE e.id = ?`, plan.entryId);
       await deleteEntryRow(transaction, plan.entryId);
       await transaction.runAsync('DELETE FROM google_creations WHERE entry_id = ?', plan.entryId);
       const remote = await readGoogleEvent(transaction, sourceId, eventId);
       // An occurrence kept apart stays as cancelled, or the series would show it again.
       if (remote?.recurringEventId) await updateGoogleEvent(transaction, sourceId, { ...remote, status: 'cancelled' });
+      // So does one changed only in the Life so far, which Google never sent.
+      else if (!remote && waiting?.series && waiting.point !== null) await cancel(waiting.series, waiting.point);
       else await deleteGoogleEvent(transaction, sourceId, eventId);
       return;
     }
@@ -109,20 +126,26 @@ export async function finishGoogleDeletion(plan: GoogleDeletion, event?: GoogleE
     if (!row) return;
     const series = parseEntry(row.body);
     if (plan.scope === 'this') {
-      const excluded = [...new Set([...(series.recurrenceRange?.excluded ?? []), cut!])];
-      await updateEntryBody(transaction, { ...series, recurrenceRange: { ...series.recurrenceRange, excluded } });
-      const originalStartTime = typeof cut === 'number' ? { dateTime: DateTime.fromMillis(cut, { zone: 'utc' }).toISO()! } : { date: cut! };
-      await saveGoogleEvent(transaction, sourceId, { id: eventId, recurringEventId: seriesEventId, originalStartTime, status: 'cancelled' });
+      await updateEntryBody(transaction, withoutOccurrences(series, [cut!]));
+      await cancel(seriesEventId!, cut!);
       return;
     }
     // This and following: the series ends before the occurrence, with the exceptions after it.
     const from = pointMs(cut!);
+    const { problem: _problem, blocked: _blocked, ...pending } = series.googlePush ?? {};
+    const { fields } = pending;
+    const stored = await readGoogleEvent(transaction, sourceId, eventId);
+    // A new time or repetition still on its way would bring the series back whole: it takes the new end along.
+    const ahead = stored?.start && (fields?.start || fields?.recurrence) ? rulesAhead(series, stored) : undefined;
+    const recurrence = ahead ? endedBefore(ahead.recurrence, drawnPoint(series, cut!), ahead.start) : cleaned ? undefined : plan.recurrence;
     await updateEntryBody(transaction, { ...series, recurrenceRange: {
-      ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => pointMs(point) < from) } });
+      ...series.recurrenceRange, before: cut, excluded: series.recurrenceRange?.excluded?.filter(point => pointMs(point) < from) },
+    ...(recurrence ? { googlePush: { ...pending, fields: { ...fields, recurrence } } } : {}) });
     const children = await transaction.getAllAsync<{ id: string; point: RecurrencePoint | null }>(`SELECT id,
       json_extract(body, '$.recurrenceId') AS point FROM entries WHERE json_extract(body, '$.icalParentId') = ?`, seriesId!);
     for (const item of children) if (item.point !== null && pointMs(item.point) >= from) await deleteEntryRow(transaction, item.id);
     if (event) await transaction.runAsync('UPDATE google_events SET body = ? WHERE source_id = ? AND event_id = ?', JSON.stringify(event), sourceId, eventId);
+    if (!cleaned) return;
     const exceptions = await transaction.getAllAsync<{ id: string; body: string }>(`SELECT event_id AS id, body FROM google_events
       WHERE source_id = ? AND json_extract(body, '$.recurringEventId') = ?`, sourceId, seriesEventId!);
     for (const item of exceptions) {

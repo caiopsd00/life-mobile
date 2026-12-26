@@ -1,10 +1,17 @@
 import ICAL from 'ical.js';
 import { DateTime, IANAZone } from 'luxon';
 import { skipsDay } from './alarmSettings';
-import type { Entry, Occurrence } from './index';
+import { shiftWallTime } from './dates';
+import type { Entry, Frequency, Occurrence, RecurrencePoint } from './index';
 
 const localZone = () => DateTime.local().zoneName ?? 'UTC';
-export const isIcalZone = (zone: string) => zone === 'UTC' || IANAZone.isValidZone(zone);
+// Checking a zone builds a date formatter each time, and drawing a series asks for the same few zones thousands of times.
+const knownZones = new Map([['UTC', true]]);
+export function isIcalZone(zone: string) {
+  let known = knownZones.get(zone);
+  if (known === undefined) knownZones.set(zone, known = IANAZone.isValidZone(zone));
+  return known;
+}
 
 // RFC 5545 files usually embed VTIMEZONE. For ICS files that only name an IANA
 // zone, provide offsets to ICAL.js without changing its global zone registry.
@@ -119,6 +126,56 @@ function prepareSchedule(source: string, zone: string) {
   return { event, explicit, exclusions, excludedDays, start, end, last };
 }
 
+/** The occurrences a schedule leaves out, as the points of its series. */
+export function leftOut(entry: Entry): RecurrencePoint[] {
+  if (!entry.icalSchedule) return [];
+  try {
+    const { excludedDays, exclusions } = prepareSchedule(entry.icalSchedule, entry.zone);
+    return [...excludedDays, ...[...exclusions].map(seconds => seconds * 1000)];
+  } catch { return []; }
+}
+
+/** What a repetition says: as the Life keeps it in a commitment, also the one read from a Google series. */
+export type RepeatValues = Pick<Entry, 'frequency' | 'interval' | 'weekdays' | 'until' | 'count' | 'monthlyWeek'>;
+const ruleFrequencies: Record<string, Frequency> = { DAILY: 'daily', WEEKLY: 'weekly', MONTHLY: 'monthly', YEARLY: 'yearly' };
+const ruleDays = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+
+/** Where an imported or Google series ends, if its rule says so, also a rule the Life cannot say. */
+export function scheduleLimit(schedule = ''): Pick<RepeatValues, 'until' | 'count'> {
+  const value = (name: string) => new RegExp(`^RRULE:(?:.*;)?${name}=([^;\\s]+)`, 'm').exec(schedule)?.[1];
+  const [until, count] = [value('UNTIL'), value('COUNT')];
+  // A timed UNTIL is in UTC: in Brazil the last day can be the day before the one it writes.
+  return { count: count ? Number(count) : undefined, until: !until ? '' : until.endsWith('Z') ? DateTime.fromISO(until, { zone: 'utc' }).toLocal().toISODate() ?? ''
+    : `${until.slice(0, 4)}-${until.slice(4, 6)}-${until.slice(6, 8)}` };
+}
+
+/**
+ * The repetition of an imported or Google series, read from its RRULE, when the Life can say it in the same words.
+ * Anything it cannot (several rules, BYSETPOS, more than one day of the month…) gives undefined.
+ */
+export function scheduleRepeat(schedule: string | undefined): RepeatValues | undefined {
+  const rules = schedule?.match(/^RRULE:.*$/gm) ?? [];
+  if (rules.length !== 1) return;
+  const parts = new Map(rules[0].slice(6).trim().split(';').map(part => part.split('=') as [string, string]));
+  const frequency = ruleFrequencies[parts.get('FREQ') ?? ''];
+  const known = new Set(['FREQ', 'INTERVAL', 'BYDAY', 'COUNT', 'UNTIL', 'WKST', 'BYMONTHDAY', 'BYMONTH']);
+  if (!frequency || [...parts.keys()].some(key => !known.has(key))) return;
+  const interval = Number(parts.get('INTERVAL') ?? 1);
+  const byDay = parts.get('BYDAY')?.split(',') ?? [];
+  let weekdays: number[] = [];
+  let monthlyWeek: number | undefined;
+  if (frequency === 'weekly') {
+    weekdays = byDay.map(day => ruleDays.indexOf(day) + 1);
+    if (weekdays.some(day => day < 1)) return;
+  } else if (frequency === 'monthly' && byDay.length) {
+    const nth = /^(-?\d)([A-Z]{2})$/.exec(byDay[0]);
+    if (byDay.length !== 1 || !nth || parts.has('BYMONTHDAY')) return;
+    monthlyWeek = Number(nth[1]);
+  } else if (byDay.length) return;
+  if ((parts.get('BYMONTHDAY') ?? '').includes(',') || !Number.isInteger(interval) || interval < 1) return;
+  return { frequency, interval, weekdays, ...scheduleLimit(schedule), monthlyWeek };
+}
+
 type RuleCursor = { iterator: ICAL.RecurExpansion; from: number; recent: { key: number; time: ICAL.Time }[]; steps: number; done: boolean };
 type ParsedSchedule = ReturnType<typeof prepareSchedule> & { cursor?: RuleCursor; searchCursor?: RuleCursor };
 /**
@@ -129,14 +186,20 @@ const parsedSchedules = new Map<string, ParsedSchedule>();
 const keptSchedules = 400;
 
 const civilKey = (date: { year: number; month: number; day: number }) => date.year * 10_000 + date.month * 100 + date.day;
+/**
+ * The days before a search that the cursor still remembers: the alarms of a commitment ring up to a week apart, and the rings
+ * already past today are searched from its first hour. Before that, the series is read again from its first date.
+ */
+const rememberedDays = 9;
 
-function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number, filtered: boolean) {
+function* ruleStarts(schedule: ParsedSchedule, from: number, remembered: number, filtered: boolean) {
   const cursorKey = filtered ? 'searchCursor' : 'cursor';
   let cursor = schedule[cursorKey];
   if (!cursor || from < cursor.from) {
-    cursor = { iterator: schedule.event.iterator(), from, recent: [], steps: 0, done: false };
+    cursor = { iterator: schedule.event.iterator(), from: remembered, recent: [], steps: 0, done: false };
     schedule[cursorKey] = cursor;
   }
+  const earliestDay = schedule.start.isDate ? remembered : civilKey(DateTime.fromMillis(remembered - 172_800_000, { zone: 'UTC' }));
   for (const match of cursor.recent) {
     if (match.key >= from) yield match;
   }
@@ -148,15 +211,15 @@ function* ruleStarts(schedule: ParsedSchedule, from: number, earliestDay: number
     const day = civilKey(time);
     // Historical starts well before the window don't need a time-zone conversion.
     const key = time.isDate ? day : day < earliestDay ? -Infinity : time.toUnixTime() * 1000;
-    if (key < from) {
+    if (key < remembered) {
       cursor.recent.length = 0;
-      cursor.from = from;
+      cursor.from = remembered;
       continue;
     }
     const match = { key, time };
     cursor.recent.push(match);
     if (cursor.recent.length > 512) cursor.from = cursor.recent.shift()!.key + 1;
-    yield match;
+    if (key >= from) yield match;
   }
 }
 
@@ -185,10 +248,12 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
     const originalEnd = icalDate(end, dateZone);
     const duration = event.component.getFirstPropertyValue('duration') as ICAL.Duration | null;
     const allDaySpan = start.isDate ? Math.round(originalEnd.diff(originalStart, 'days').days) : 0;
-    const elapsed = +originalEnd - +originalStart;
-    // Calendar-day durations can cross a UTC offset change. Keep a margin
+    // On the clock of the event: one that goes through a clock change still ends at its own time, as in Google Agenda.
+    const onClock = (time: DateTime) => +time.setZone(originalStart.zone).setZone('UTC', { keepLocalTime: true });
+    const span = onClock(originalEnd) - onClock(originalStart);
+    // Either length can cross a UTC offset change. Keep a margin
     // when skipping historical starts, then use the exact end for overlap.
-    const lookback = duration ? Math.max(0, duration.toSeconds()) * 1000 + 172_800_000 : Math.max(60_000, elapsed);
+    const lookback = duration ? Math.max(0, duration.toSeconds()) * 1000 + 172_800_000 : Math.max(0, span) + 86_400_000;
     const firstInstant = +from - lookback;
     const firstDay = civilKey(from.minus({ days: allDaySpan }));
     const stop = before && (!to || +before < +to) ? before.setZone(dateZone) : to;
@@ -202,7 +267,7 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
       if (skipsDay(entry.skipDay, day)) return;
       let endsAt = overrideEnd ? icalDate(overrideEnd, dateZone) : time.isDate ? startsAt.plus({ days: allDaySpan }) :
         duration ? startsAt.plus({ weeks: duration.weeks, days: duration.days, hours: duration.hours, minutes: duration.minutes, seconds: duration.seconds }) :
-          startsAt.plus({ milliseconds: elapsed });
+          shiftWallTime(startsAt, span);
       // Give an instantaneous timed event a visible marker on the grid.
       if (+endsAt === +startsAt) endsAt = startsAt.plus({ minutes: 1 });
       if (endsAt.isValid && +endsAt > +from && +endsAt > +startsAt) {
@@ -216,10 +281,10 @@ export function findImportedOccurrences(entry: Entry, from: DateTime, to?: DateT
     for (const { start, end } of explicit) add(start, end);
     const ended = last && (last.isDate ? civilKey(last) < firstDay : +icalDate(last, dateZone) < firstInstant);
     if (!ended && event.isRecurring() && (!stop || +originalStart < +stop)) {
-      const earliestDay = start.isDate ? firstDay : civilKey(DateTime.fromMillis(firstInstant - 172_800_000, { zone: 'UTC' }));
+      const remembered = start.isDate ? civilKey(from.minus({ days: allDaySpan + rememberedDays })) : firstInstant - rememberedDays * 86_400_000;
       // A search from the start of a series should leave the agenda's active cursor intact.
       let remaining = limit;
-      for (const { key, time } of ruleStarts(schedule, start.isDate ? firstDay : firstInstant, earliestDay, !!accept)) {
+      for (const { key, time } of ruleStarts(schedule, start.isDate ? firstDay : firstInstant, remembered, !!accept)) {
         if (time.isDate ? key > lastDay : stop && key >= +stop) break;
         if (add(time) && --remaining === 0) break;
       }
@@ -249,6 +314,10 @@ function scheduleProperty(name: string, dateOnly: boolean, zone: string) {
   if (!dateOnly) property.setParameter('tzid', zone);
   return property;
 }
+
+/** The lines of the repetition in a schedule: its rules and the days besides or out of them. */
+export const recurrenceLines = (schedule: string) => new ICAL.Component(ICAL.parse(schedule)).getFirstSubcomponent('vevent')!
+  .getAllProperties().filter(({ name }) => ['rrule', 'rdate', 'exdate'].includes(name)).map(property => property.toICALString());
 
 // Rebuild the editable time fields without replacing the original RFC recurrence.
 export function editImportedTiming(original: Entry, edited: Entry): Entry {

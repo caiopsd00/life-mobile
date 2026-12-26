@@ -22,7 +22,7 @@ export function writeSession(account: Account, status: SessionStatus) {
 }
 const biometrics = (prefix: 'life' | 'vida') => ({
   key: `${prefix}.local.biometric.v1`,
-  options: { requireAuthentication: true, authenticationPrompt: 'Desbloquear Life', keychainService: `${prefix}-biometric` },
+  options: { requireAuthentication: true, keychainService: `${prefix}-biometric` },
 });
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
@@ -37,13 +37,18 @@ function same(a: string, b: string) {
   for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return mismatch === 0;
 }
+const rounds = 600_000;
+/** What is kept of a password: never the password itself. */
+async function protect(password: string, derive: DerivePassword) {
+  if (password.length < 8 || password.length > 256) throw Error('Escolha uma senha de 8 a 256 caracteres.');
+  const salt = bytesToHex(await getRandomBytesAsync(16));
+  return { salt, verifier: await derive(password, salt, rounds), rounds };
+}
 export async function register(name: string, email: string, password: string, derive: DerivePassword) {
   if (await readAccount()) throw Error('Já existe uma conta local. Entre para continuarmos.');
   if (!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(email))) throw Error('Informe nome e e-mail válidos.');
-  if (password.length < 8 || password.length > 256) throw Error('Escolha uma senha de 8 a 256 caracteres.');
-  const salt = bytesToHex(await getRandomBytesAsync(16));
-  const rounds = 600_000;
-  const account: Account = { id: randomUUID(), name: name.trim(), email: normalizeEmail(email), salt, verifier: await derive(password, salt, rounds), rounds, biometric: false };
+  const secret = await protect(password, derive);
+  const account: Account = { id: randomUUID(), name: name.trim(), email: normalizeEmail(email), ...secret, biometric: false };
   await writeAccount(account);
   return account;
 }
@@ -52,13 +57,13 @@ export async function authenticate(account: Account, email: string, password: st
   return same(await derive(password, account.salt, account.rounds), account.verifier);
 }
 export const biometricAvailable = () => SecureStore.canUseBiometricAuthentication();
-export async function unlockBiometric(account: Account) {
+export async function unlockBiometric(account: Account, prompt = 'Desbloquear Life') {
   if (!account.biometric) return false;
   if (!biometricAvailable()) throw new Error('Digital indisponível. Entre com a senha do Life.');
   let linkedAccount: string | null;
   try {
     const { key, options } = biometrics(account.biometricKey ?? 'vida');
-    linkedAccount = await SecureStore.getItemAsync(key, options);
+    linkedAccount = await SecureStore.getItemAsync(key, { ...options, authenticationPrompt: prompt });
   } catch (error) {
     if (error instanceof Error && error.message.includes('User canceled the authentication')) return false;
     throw new Error('Não foi possível confirmar a digital. Tente novamente ou entre com sua senha.', { cause: error });
@@ -67,6 +72,17 @@ export async function unlockBiometric(account: Account) {
     throw new Error('Entre com a senha e vincule a digital novamente em Meu perfil.');
   }
   return true;
+}
+
+/**
+ * A new password, after the fingerprint confirmed who is asking. The old one stops working at once; the fingerprint is linked to
+ * the account, not to the password, and goes on as it is.
+ */
+export async function changePassword(account: Account, password: string, repeated: string, derive: DerivePassword) {
+  if (password !== repeated) throw new Error('As duas senhas estão diferentes. Digite de novo.');
+  const next = { ...account, ...await protect(password, derive) };
+  await writeAccount(next);
+  return next;
 }
 
 export async function linkBiometric(account: Account, password: string, derive: DerivePassword) {

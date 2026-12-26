@@ -1,3 +1,4 @@
+import { technicalText } from '../shared/text';
 import type { Usage } from './history';
 
 export type ResponseDelta = { kind: 'reasoning' | 'text'; delta: string };
@@ -9,10 +10,31 @@ export type AssistantTurn = {
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
   reasoning_details?: Detail[];
 };
+/** Why there is no answer and what to do about it, as the user reads it; `detail` is what the provider or Android said, for the details. */
+export class AnswerError extends Error {
+  readonly detail?: string;
+  constructor(message: string, detail?: string) {
+    super(message);
+    this.detail = detail || undefined;
+  }
+}
+export const savedMessage = 'Sua mensagem está guardada.';
+/** An answer that began and did not finish: what it spent, when the provider said, and whether asking again could end otherwise. */
+export class InterruptedAnswer extends AnswerError {
+  readonly usage?: Usage;
+  readonly repeatable: boolean;
+  constructor(message: string, usage?: Usage, repeatable = true, detail?: string) {
+    super(message, detail);
+    this.usage = usage;
+    this.repeatable = repeatable;
+  }
+}
 export type StepResult = {
   text: string; reasoning: string; calls: ToolCall[]; message: AssistantTurn;
   usage?: Usage; model?: string; provider?: string;
 };
+
+const droppedConnection = `A conexão caiu no meio da resposta. ${savedMessage}`;
 
 type Chunk = {
   model?: string; provider?: string; error?: { message?: unknown };
@@ -52,9 +74,10 @@ const visibleReasoning = (piece: Detail) =>
 
 /**
  * Reads a streamed chat completion of any size: only the event being received is kept as text, so a long
- * batch, many tool calls or a long reasoning never need a cap. The usage with the price comes in the last event.
+ * batch, many tool calls or a long reasoning never need a cap. The usage with the price comes in the last event, also of an
+ * answer that was cut. `onData` hears of everything that arrives, even what has nothing to show yet.
  */
-export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void): Promise<StepResult> {
+export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?: (delta: ResponseDelta) => void, onData?: () => void): Promise<StepResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = '';
@@ -63,6 +86,8 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
   let detailed = false;
   let finished = false;
   let done = false;
+  /** Why the model stopped before the end; the same request would stop again. */
+  let cut: string | undefined;
   const details: Detail[] = [];
   const calls: { id: string; name: string; arguments: string }[] = [];
   const result: Partial<StepResult> = {};
@@ -73,15 +98,15 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     if (data === '[DONE]') { done = true; return; }
     let chunk: Chunk;
     try { chunk = JSON.parse(data); }
-    catch { throw new Error('A resposta do modelo veio incompleta. Nada foi salvo.'); }
+    catch { throw new InterruptedAnswer(`A resposta do modelo veio incompleta. ${savedMessage}`, result.usage); }
+    if (chunk.usage) result.usage = readUsage(chunk.usage);
     const choice = chunk.choices?.[0];
     if (chunk.error || choice?.finish_reason === 'error') {
-      const reason = typeof chunk.error?.message === 'string' && chunk.error.message ? ` (${chunk.error.message})` : '';
-      throw new Error(`O provedor do modelo falhou no meio da resposta${reason}. Nada foi salvo.`);
+      throw new InterruptedAnswer(`O provedor do modelo falhou no meio da resposta. ${savedMessage}`, result.usage, true,
+        typeof chunk.error?.message === 'string' ? chunk.error.message : undefined);
     }
     if (chunk.model) result.model = chunk.model;
     if (chunk.provider) result.provider = chunk.provider;
-    if (chunk.usage) result.usage = readUsage(chunk.usage);
     const delta = choice?.delta;
     if (delta) {
       if (Array.isArray(delta.reasoning_details) && delta.reasoning_details.length) {
@@ -110,26 +135,35 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onDelta?:
     }
     const reason = choice?.finish_reason;
     if (reason) {
-      if (reason === 'length') throw new Error('O modelo chegou ao limite de tamanho e parou no meio da resposta. Nada foi salvo. Tente um nível de raciocínio menor ou outro modelo.');
-      if (reason === 'content_filter') throw new Error('O provedor do modelo recusou o pedido pelo filtro de conteúdo. Nada foi salvo.');
+      if (reason === 'length') cut = 'O modelo chegou ao limite de tamanho e parou no meio da resposta. Tente um nível de raciocínio menor ou outro modelo.';
+      if (reason === 'content_filter') cut = 'O provedor do modelo recusou o pedido pelo filtro de conteúdo. Escreva de outro jeito ou escolha outro modelo.';
       finished = true;
     }
   }
 
+  /** After the end of the answer only its price was missing: whatever breaks then does not throw it away nor pay for it again. */
+  const receive = (frame: string) => { try { consume(frame); } catch (error) { if (!finished) throw error; } };
+
   try {
     while (!done) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch((error: unknown) => {
+        if (finished) return { done: true as const, value: undefined };
+        // The connection fell, or the user stopped: what was spent so far is still spent.
+        throw new InterruptedAnswer(droppedConnection, result.usage, true, technicalText(error));
+      });
       if (chunk.done) break;
+      onData?.();
       pending += decoder.decode(chunk.value, { stream: true });
       let match: RegExpExecArray | null;
       while (!done && (match = /\r?\n\r?\n/.exec(pending))) {
-        consume(pending.slice(0, match.index));
+        receive(pending.slice(0, match.index));
         pending = pending.slice(match.index + match[0].length);
       }
     }
-    if (!done) consume(pending + decoder.decode());
+    if (!done) receive(pending + decoder.decode());
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
-  if (!finished) throw new Error('A conexão terminou antes da resposta completa. Nada foi salvo.');
+  if (cut) throw new InterruptedAnswer(cut, result.usage, false);
+  if (!finished) throw new InterruptedAnswer(droppedConnection, result.usage);
   const toolCalls = calls.filter(Boolean);
   const message: AssistantTurn = {
     role: 'assistant', content: text || null,

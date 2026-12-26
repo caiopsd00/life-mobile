@@ -26,7 +26,11 @@ export function DraggableCard({ item, label, style, open, drag, stamp, children 
   const props = useRef({ item, open, drag, stamp });
   props.current = { item, open, drag, stamp };
   const gesture = useRef({ timer: undefined as ReturnType<typeof setTimeout> | undefined, active: false, travelled: false, days: 0, minutes: 0 });
-  useEffect(() => () => clearTimeout(gesture.current.timer), []);
+  // A card that leaves the screen while held, as when a sync deletes its commitment, lets the grid scroll again.
+  useEffect(() => () => {
+    clearTimeout(gesture.current.timer);
+    if (gesture.current.active) props.current.drag?.end();
+  }, []);
   const responder = useMemo(() => {
     const finish = (released: boolean) => {
       const current = gesture.current;

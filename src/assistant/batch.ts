@@ -1,19 +1,24 @@
 import { DateTime } from 'luxon';
 import { z } from 'zod';
+import { onItsRing, saveAlarmEdits } from '../alarms/alarmEdits';
 import { calendarDefaults } from '../settings/creationDefaults';
 import { googleCreateBody, preferredOutOfOfficeCalendar } from '../googleCalendar/create';
 import { editReachesGoogle } from '../googleCalendar/update';
-import { entryEditBlock } from '../googleCalendar/rights';
+import { entryEditBlock, withoutOrganizer } from '../googleCalendar/rights';
 import {
-  attendanceFor, canCreateIn, changeEntryAlert, preferredCreationCalendar, repeats, skippedDays, validateAlarmPause, type Calendar, type CreationDefaults,
-  type Entry, type EventAlarm,
+  attendanceFor, canCreateIn, changeEntryAlert, isDay, preferredCreationCalendar, repeats, validateAlarmPause, type Calendar, type CreationDefaults,
+  type Entry,
 } from '../model';
+import { occurrenceDraft, partStart } from '../model/recurringEvents';
 import { errorMessage, searchKey } from '../shared/text';
 import {
-  ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, validateActionEntry,
+  ActionValidation, alarmFields, eventAlarmsField, eventFields, invalidInputMessage, makeAction, patchAlarm, patchEvent, patchOpened, validateActionEntry,
   withEventAlarms, type EventAlarmInput, type Fields,
 } from './actions';
-import { day, optional, weekdayNames } from './fields';
+import { dayText, describeChanges } from './entryText';
+import { day, optional } from './fields';
+import type { RecordChange } from '../storage';
+import { googleEditableFields, sendsToGoogle, withGoogleDayNotices } from './googleRules';
 
 /**
  * Proposals for many records at once (for example every alarm in a screenshot). Each item is validated here and
@@ -50,37 +55,27 @@ export type BatchItem = {
   calendarName?: string; google?: boolean; series?: boolean;
   /** Human-readable differences for an edit. */
   changes?: string[];
+  /** Standalone alarms this edit takes into the commitment: deleting them waits for it. */
+  takes?: string[];
   /** Why the item cannot be approved. */
   problem?: string;
-  outcome?: { state: 'applied' | 'skipped' | 'failed'; message?: string };
+  /** `toGoogle`: it went there and does not come back; `kept`: "Desfazer" left it, changed after the approval. */
+  outcome?: { state: 'applied' | 'skipped' | 'failed' | 'undone'; message?: string; toGoogle?: boolean; kept?: boolean };
+  /** What the approval changed, while it can be undone. */
+  undo?: RecordChange[];
 };
 export type BatchProposal = { state: 'pending' | 'confirmed' | 'denied'; items: BatchItem[]; result?: string };
 export type BatchRecord = { entry: Entry; revision: number };
 export type BatchContext = {
   now: DateTime; calendars: Calendar[]; defaults: CreationDefaults; newId: () => string;
   records: Map<string, BatchRecord>;
+  /** The rings that wait in Android, as in a snooze: changing their alarm does not end them. */
+  held?: Parameters<typeof onItsRing>[2];
 };
 
 const has = (value: unknown) => value !== null && value !== undefined;
 const onlyFields = <T extends Record<string, unknown>>(item: T, keys: readonly string[]) =>
   Object.fromEntries(keys.map(key => [key, item[key]]).filter(([, value]) => has(value))) as Fields;
-
-/** What the Life changes in a Google event: alerts and color also change in Google; the rest only changes in Google Calendar. */
-const googleLocalFields = ['notificationOffsets', 'wake', 'alarmOffset', 'alarms', 'status', 'color', 'attendance', 'includeInTimeline'];
-const googleTextFields = ['title', 'location', 'description'];
-const googleTimingFields = ['startDay', 'endDay', 'startTime', 'endTime', 'durationMinutes', 'allDay'];
-const googleRepeatFields = ['frequency', 'interval', 'weekdays', 'until'];
-
-/**
- * What the assistant may change in a Google event. In an agenda the Life can write to, also Google's own fields,
- * as in the editor; a series takes only text changes here, since its dates follow Google's own rule.
- */
-function googleEditableFields(entry: Entry, writable: boolean, blocked: boolean) {
-  if (!writable || blocked) return googleLocalFields;
-  if (entry.icalSeries) return [...googleLocalFields, ...googleTextFields];
-  if (entry.icalParentId) return [...googleLocalFields, ...googleTextFields, ...googleTimingFields];
-  return [...googleLocalFields, ...googleTextFields, ...googleTimingFields, ...googleRepeatFields];
-}
 
 function findCalendar(calendars: Calendar[], hint: string | null | undefined) {
   if (!hint) return preferredCreationCalendar(calendars);
@@ -90,8 +85,6 @@ function findCalendar(calendars: Calendar[], hint: string | null | undefined) {
   if (!canCreateIn(calendar)) throw new Error(`A agenda “${calendar.name}” não recebe compromissos novos.`);
   return calendar;
 }
-
-const sendsToGoogle = (calendar?: Calendar) => !!calendar?.googleSource && !!calendar.googleWritable;
 
 function alarmExtras(entry: Entry, fields: Record<string, unknown>) {
   let next = { ...entry };
@@ -132,8 +125,9 @@ function createEvent(fields: Record<string, unknown>, context: BatchContext): Ba
     if (ring) entry = { ...changeEntryAlert(entry, calendar, 'alarm', true), alarmOffset: (alarmOffset as number | null | undefined) ?? defaults.event.alarmOffset };
     if (!ring && has(alarmOffset)) throw new Error('Ligue o despertador do compromisso para definir a antecedência.');
   }
-  validateActionEntry(entry);
   const google = sendsToGoogle(calendar);
+  if (google && !away) entry = withGoogleDayNotices(entry, calendar);
+  validateActionEntry(entry);
   // Catch what Google would refuse now, instead of after approval in the outbox.
   if (google) googleCreateBody(entry);
   return { operation: 'create', kind: 'event', entry, calendarName: calendar.name, google, series: repeats(entry) };
@@ -158,46 +152,6 @@ function createAlarm(fields: Record<string, unknown>, context: BatchContext): Ba
   return { operation: 'create', kind: 'alarm', entry, series: entry.frequency !== 'none' };
 }
 
-const fieldLabels: Record<string, string> = {
-  title: 'Título', startDay: 'Início', endDay: 'Término', startTime: 'Hora inicial', endTime: 'Hora final', allDay: 'Dia inteiro',
-  calendarId: 'Agenda', location: 'Local', description: 'Descrição', guests: 'E-mails', meeting: 'Link', frequency: 'Repetição',
-  interval: 'Intervalo', weekdays: 'Dias', until: 'Repetir até', attendance: 'Modalidade', includeInTimeline: 'Cronograma',
-  status: 'Status', busy: 'Ocupado', visibility: 'Visibilidade', color: 'Cor', offsets: 'Notificar antes (min)', mode: 'Alerta',
-  alarmOffset: 'Despertar antes (min)', enabled: 'Ligado', sound: 'Som', vibrate: 'Vibrar', snooze: 'Soneca (min)',
-  ringMinutes: 'Toque (min)', rampSeconds: 'Aumento gradual (s)', alarmNoticeOffset: 'Aviso antes (min)', skipDay: 'Pular o dia',
-  alarmGroup: 'Grupo', alarmPause: 'Pausa', alarms: 'Despertadores',
-};
-const alarmText = (alarm: EventAlarm) => [`${alarm.alarmOffset ?? 0} min antes`, alarm.text ? `"${alarm.text}"` : '',
-  alarm.alarmEnabled === false ? 'desligado' : ''].filter(Boolean).join(' ');
-const shown = (key: string, value: unknown, calendars: Calendar[]) => {
-  if (value === undefined || value === null || value === '') return '—';
-  if (key === 'calendarId') return calendars.find(calendar => calendar.id === value)?.name ?? '—';
-  if (key === 'skipDay') return skippedDays(String(value)).join(', ');
-  if (key === 'weekdays') return (value as number[]).length ? (value as number[]).map(item => weekdayNames[item]).join(', ') : '—';
-  if (key === 'mode') return { silent: 'Nenhum', notification: 'Notificação', alarm: 'Despertador', inherit: 'Da agenda' }[value as string] ?? String(value);
-  if (key === 'alarmPause') {
-    const pause = value as { startDay?: string; endDay?: string };
-    return [pause.startDay, pause.endDay].filter(Boolean).join(' a ') || 'Desligado';
-  }
-  if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
-  if (key === 'alarms') return (value as EventAlarm[]).length ? (value as EventAlarm[]).map(alarmText).join('; ') : '—';
-  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-  return String(value);
-};
-
-/** What an approval would change, field by field, in the words of the app. */
-function describeChanges(before: Entry, after: Entry, calendars: Calendar[]) {
-  return Object.keys(fieldLabels).flatMap(key => {
-    const old = (before as Record<string, unknown>)[key];
-    const next = (after as Record<string, unknown>)[key];
-    if (JSON.stringify(old ?? null) === JSON.stringify(next ?? null)) return [];
-    if (key === 'endDay' && before.endDay === before.startDay && after.endDay === after.startDay) return [];
-    // A repeating alarm's start day and offset are bookkeeping for its next ring, not something the user set.
-    if (after.kind === 'alarm' && (key === 'alarmOffset' || key === 'endDay' || key === 'startDay' && before.frequency !== 'none' && after.frequency !== 'none')) return [];
-    return [`${fieldLabels[key]}: ${shown(key, old, calendars)} → ${shown(key, next, calendars)}`];
-  });
-}
-
 function target(record: BatchRecord | undefined, kind: 'event' | 'alarm' | undefined, itemId: string) {
   if (!record) throw new Error(`Não encontrei o registro ${itemId}. Busque de novo.`);
   if (kind && (record.entry.kind === 'alarm') !== (kind === 'alarm')) {
@@ -206,25 +160,37 @@ function target(record: BatchRecord | undefined, kind: 'event' | 'alarm' | undef
   return record;
 }
 
+/** The standalone alarms an edit takes into the commitment. */
+const takenAlarms = (fields: Record<string, unknown>) => (fields.alarms as EventAlarmInput[] | null | undefined)?.flatMap(alarm => alarm.copyFrom ?? []);
+
 function updateEvent(fields: Record<string, unknown>, context: BatchContext): BatchItem {
   const record = target(context.records.get(String(fields.id)), 'event', String(fields.id));
-  const before = record.entry;
+  const google = !!record.entry.googleSource || !!record.entry.googlePending;
+  // A part of a divided series is seen from where it begins, as the approval takes it. One of Google keeps the dates Google knows.
+  const before = google ? record.entry : occurrenceDraft(record.entry, partStart(record.entry));
   const calendar = context.calendars.find(item => item.id === before.calendarId);
   const { id: _id, calendar: hint, alarms, ...rest } = fields;
-  const google = !!before.googleSource || !!before.googlePending;
+  const writable = !!before.googlePending || !!before.googleSource && sendsToGoogle(calendar);
+  // Marking the series marks every day of it, also those to come.
+  if (has(rest.status) && repeats(before)) throw new Error('Numa série, o status é de cada dia. Diga qual dia.');
+  if (!google && before.icalSeries && (has(rest.until) || has(rest.interval)) && !has(rest.frequency) && !has(rest.weekdays)) {
+    throw new Error('Esta série veio de um arquivo e só muda o fim ou o intervalo com uma repetição nova. Informe também a repetição.');
+  }
   if (google) {
-    const writable = !!before.googlePending || sendsToGoogle(calendar);
     const editBlock = writable && !before.googlePending ? entryEditBlock(before, calendar) : undefined;
     const allowed = googleEditableFields(before, writable, !!editBlock);
     const blocked = Object.keys(rest).filter(key => has(rest[key]) && !allowed.includes(key));
     if (blocked.length || has(hint)) {
       throw new Error(editBlock && blocked.length ? editBlock : !writable
         ? 'Esta agenda do Google não recebe alterações do Life: aqui só mudam alertas, status, cor e modalidade, que ficam no Life.'
-        : before.icalSeries && !has(hint) ? 'Em séries do Google, mude data, horário e repetição pelo editor do Life.'
+        : before.icalSeries && !has(hint) ? 'Numa série do Google, o Assistente muda a data e o horário de um dia de cada vez. Para a série toda, use a Agenda.'
           : 'Eventos do Google não mudam de agenda pelo Life, nem participantes ou videoconferência.');
     }
   }
-  let after = patchEvent(before, onlyFields(rest, Object.keys(eventFields)), calendar);
+  const asked = onlyFields(rest, Object.keys(eventFields));
+  // A series that came from a file keeps its own repetition, end and all, unless a new one is asked for.
+  let after = before.icalSeries ? patchEvent(before, asked, context.now, calendar) : patchOpened(record.entry, before, asked, context.now, calendar);
+  if (writable && (!before.allDay || has(rest.notificationOffsets))) after = withGoogleDayNotices(after, calendar);
   if (has(alarms)) {
     if (has(rest.wake) || has(rest.alarmOffset)) throw new Error('Use alarms ou wake e alarmOffset, apenas uma opção.');
     after = validateActionEntry(withEventAlarms(after, alarms as EventAlarmInput[], { calendar, defaults: calendarDefaults(context.defaults, calendar).alarm, newId: context.newId,
@@ -235,10 +201,12 @@ function updateEvent(fields: Record<string, unknown>, context: BatchContext): Ba
     if (sendsToGoogle(destination) && destination.id !== before.calendarId) throw new Error('Para levar um compromisso ao Google, crie um novo nessa agenda.');
     after = { ...after, calendarId: destination.id };
   }
-  const changes = describeChanges(before, after, context.calendars);
-  if (!changes.length) throw new Error('Nada mudaria neste compromisso.');
+  const changes = describeChanges(before, after, context);
+  // Nothing to wait for here: an alarm this commitment would take is already in it.
+  if (!changes.length) return { operation: 'edit', kind: 'event', before, targetId: before.id, problem: 'Nada mudaria neste compromisso.' };
   return { operation: 'edit', kind: 'event', before, entry: after, targetId: before.id, targetRevision: record.revision,
     calendarName: context.calendars.find(item => item.id === after.calendarId)?.name, series: repeats(before), changes,
+    takes: takenAlarms(fields),
     ...(editReachesGoogle(before, after, sendsToGoogle(calendar)) ? { google: true } : {}) };
 }
 
@@ -246,9 +214,15 @@ function updateAlarm(fields: Record<string, unknown>, context: BatchContext): Ba
   const record = target(context.records.get(String(fields.id)), 'alarm', String(fields.id));
   const before = record.entry;
   const { id: _id, group, rampSeconds, pauseFrom, pauseUntil, ...rest } = fields;
-  let after = patchAlarm(before, onlyFields(rest, Object.keys(alarmFields)), context.now);
-  after = validateActionEntry(alarmExtras(after, { group, rampSeconds, pauseFrom, pauseUntil }));
-  const changes = describeChanges(before, after, context.calendars);
+  const patched = patchAlarm(before, onlyFields(rest, Object.keys(alarmFields)), context.now);
+  let after = alarmExtras(patched, { group, rampSeconds, pauseFrom, pauseUntil });
+  if (rest.enabled !== false) {
+    const saved = saveAlarmEdits(before, { ...after, skipDay: before.skipDay }, context.now);
+    const kept = has(rest.startDay) ? saved : onItsRing(before, saved, context.held ?? []);
+    after = has(rest.skipDay) ? { ...kept, skipDay: patched.skipDay } : kept;
+  }
+  after = validateActionEntry(after);
+  const changes = describeChanges(before, after, context);
   if (!changes.length) throw new Error('Nada mudaria neste despertador.');
   return { operation: 'edit', kind: 'alarm', before, entry: after, targetId: before.id, targetRevision: record.revision,
     series: before.frequency !== 'none', changes };
@@ -258,7 +232,10 @@ function deleteRecord(itemId: string, context: BatchContext): BatchItem {
   const record = target(context.records.get(itemId), undefined, itemId);
   const before = record.entry;
   const kind = before.kind === 'alarm' ? 'alarm' : 'event';
-  if (before.googleSource || before.googlePending) throw new Error('Eventos do Google são excluídos pelo Google Agenda.');
+  if (before.googleSource || before.googlePending) {
+    throw new Error(repeats(before) ? 'Numa série do Google, o Assistente exclui um dia de cada vez. Diga o dia, ou exclua a série pela Agenda.'
+      : 'Exclua este evento na Agenda do Life ou no Google Agenda.');
+  }
   return { operation: 'delete', kind, before, targetId: before.id, targetRevision: record.revision,
     calendarName: context.calendars.find(item => item.id === before.calendarId)?.name, series: repeats(before) };
 }
@@ -292,7 +269,7 @@ export function prepareBatch(tool: BatchTool, input: unknown, context: BatchCont
   return data.items!.map(item => {
     const itemId = item.id as string | undefined;
     if (itemId) {
-      if (seen.has(itemId)) return { operation: 'edit', kind: tool === 'update_alarms' ? 'alarm' : 'event', targetId: itemId, problem: 'Item repetido neste pedido.' };
+      if (seen.has(itemId)) return { operation: 'edit', kind: tool === 'update_alarms' ? 'alarm' : 'event', targetId: itemId, takes: takenAlarms(item), problem: 'Item repetido neste pedido.' };
       seen.add(itemId);
     }
     switch (tool) {
@@ -300,16 +277,65 @@ export function prepareBatch(tool: BatchTool, input: unknown, context: BatchCont
         calendarName: (item.calendar as string | null) ?? undefined, changes: summaryOf(item) });
       case 'create_alarms': return run(() => createAlarm(item, context), { operation: 'create', kind: 'alarm', changes: summaryOf(item) });
       case 'update_events': return run(() => updateEvent(item, context), { operation: 'edit', kind: 'event', targetId: itemId,
-        before: context.records.get(itemId ?? '')?.entry });
+        takes: takenAlarms(item), before: context.records.get(itemId ?? '')?.entry });
       default: return run(() => updateAlarm(item, context), { operation: 'edit', kind: 'alarm', targetId: itemId,
         before: context.records.get(itemId ?? '')?.entry });
     }
   });
 }
 
+/** What a proposal does, apart from the ids created for it. */
+const effect = ({ operation, kind, targetId, entry }: BatchItem) =>
+  JSON.stringify([operation, kind, targetId ?? null, entry ?? null], (key, value: unknown) => key === 'id' ? undefined : value);
+export const sameProposal = (one: BatchItem, other: BatchItem) => effect(one) === effect(other);
+
+/** Deletions go last: an alarm that moves into a commitment only leaves once the commitment has it. */
+export const applyOrder = (items: BatchItem[]) =>
+  [...items.keys()].sort((a, b) => Number(items[a]!.operation === 'delete') - Number(items[b]!.operation === 'delete'));
+export const keptAlarmMessage = 'Mantido: o compromisso que ficaria com este despertador não mudou.';
+/** An alarm is left behind when an edit that would take it is not done, unless another one brings it to the same commitment. */
+export function leftBehind(alarmId: string, items: BatchItem[], done: (item: BatchItem, index: number) => boolean) {
+  const takers = items.flatMap((item, index) => item.takes?.includes(alarmId) ? [{ targetId: item.targetId, done: done(item, index) }] : []);
+  return takers.some(taker => !taker.done && !takers.some(other => other.done && other.targetId === taker.targetId));
+}
+/** An alarm that would move into a commitment stays where it is when the change to that commitment cannot be done. */
+export function keepStranded(items: BatchItem[]): BatchItem[] {
+  return items.map(item => item.operation === 'delete' && !item.problem && leftBehind(item.targetId!, items, edit => !edit.problem)
+    ? { ...item, problem: keptAlarmMessage } : item);
+}
+
+/** How a commitment wakes the user, when it does. */
+const waking = (entry?: Entry) => entry?.mode === 'alarm' ? JSON.stringify([entry.alarmOffset, entry.alarms]) : undefined;
+/**
+ * Of the edits blocked in earlier rounds, the ones whose standalone alarms still have nowhere to go after this round: without
+ * them, deleting those alarms would leave the commitment with none. An alarm stops waiting when an edit takes it, or when the
+ * commitment gets alarms of its own instead.
+ */
+export function stillWaiting(blocked: BatchItem[], round: BatchItem[]) {
+  const taken = new Set(round.flatMap(item => item.takes ?? []));
+  const wakes = new Set(round.flatMap(({ entry, before, takes, targetId }) =>
+    !takes?.length && waking(entry) && waking(entry) !== waking(before) ? [targetId] : []));
+  return blocked.flatMap(old => {
+    const takes = old.targetId && wakes.has(old.targetId) ? [] : old.takes?.filter(id => !taken.has(id)) ?? [];
+    return takes.length ? [{ ...old, takes }] : [];
+  });
+}
+
+/** Every alarm a call names in copyFrom, also in one with fields out of place or that is not even valid JSON. */
+const namedAlarms = (value: unknown) =>
+  [...(typeof value === 'string' ? value : JSON.stringify(value) ?? '').matchAll(/copyFrom\\*"\s*:\s*\\*"([^"\\]+)/g)].map(([, id]) => id.trim());
+/** A call refused as a whole still says which standalone alarms it would take: deleting them waits for the corrected call. */
+export function refusedTakes(input: unknown, problem: string): BatchItem[] {
+  const items = (input as { items?: unknown } | null)?.items;
+  return (Array.isArray(items) ? items : [input]).flatMap((item: { id?: unknown } | null) => {
+    const takes = namedAlarms(item);
+    return takes.length ? [{ operation: 'edit', kind: 'event', targetId: typeof item?.id === 'string' ? item.id.trim() : undefined, takes, problem }] : [];
+  });
+}
+
 /** What the model asked for, for an item that could not be prepared. */
 function summaryOf(item: Record<string, unknown>) {
-  return [item.title, item.startDay, item.startTime].filter(has).map(String);
+  return [item.title, typeof item.startDay === 'string' && isDay(item.startDay) ? dayText(item.startDay) : item.startDay, item.startTime].filter(has).map(String);
 }
 
 export function batchSummary(items: BatchItem[]) {
@@ -330,6 +356,6 @@ export function batchToolOutput(items: BatchItem[]) {
   const { ready, blocked } = batchSummary(items);
   return {
     ok: ready > 0, message: ready ? `${ready} item(ns) aguardando aprovação no Life.` : 'Nenhum item pode ser proposto.',
-    ...(blocked ? { problems: items.flatMap((item, index) => item.problem ? [{ index, problem: item.problem }] : []) } : {}),
+    ...(blocked ? { problems: items.flatMap((item, index) => item.problem ? [{ index, problem: withoutOrganizer(item.problem) }] : []) } : {}),
   };
 }

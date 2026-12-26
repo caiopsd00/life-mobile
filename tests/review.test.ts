@@ -5,7 +5,7 @@ import { parseCalendarFile } from '../src/model/calendarImport';
 import { agendaEntryFilter, projectAgenda } from '../src/agenda/agendaView';
 import { freshEntry, newEventAlarm, nextOccurrence, occurrences, type Calendar, type Entry } from '../src/model';
 import {
-  agendaReviewFilter, alarmReviewQueue, reviewable, reviewFromPages, timelineReviewFilter, updateReviewQueue, withSeries,
+  agendaReviewFilter, alarmReviewQueue, resumeReviewQueue, reviewable, reviewFromPages, reviewKey, timelineReviewFilter, updateReviewQueue, withSeries,
 } from '../src/review/review';
 
 const zone = 'America/Sao_Paulo';
@@ -117,8 +117,19 @@ it('mantém os já revisados e o item aberto, tira os que saíram e não traz no
     event('done', '2027-01-05'), event('current', '2027-01-06'), event('removed', '2027-01-07'), event('next', '2027-01-08'),
   ]);
   const updated = await queueOf([event('new', '2027-01-04'), event('continuation', '2027-01-06'), event('next', '2027-01-09')]);
-  const queue = updateReviewQueue(old, 1, updated, new Map([['done', 'continuation']]));
+  const queue = updateReviewQueue(old, 1, updated, { continuation: 'done' });
   expect(queue.map(item => [item.id, item.at.toISODate()])).toEqual([['continuation', '2027-01-06'], ['current', '2027-01-06'], ['next', '2027-01-09']]);
+});
+
+it('continua a revisão deixada no meio pelo primeiro ainda não revisto, com o que mudou desde então', async () => {
+  const left = await queueOf([event('a', '2027-01-05'), event('gone', '2027-01-06'), event('split', '2027-01-07'), event('open', '2027-01-08'), event('last', '2027-01-09')]);
+  const origins = { rest: 'split', later: 'split' };
+  const progress = { fields: [], seen: left.slice(0, 3).map(item => reviewKey(item, origins)), origins };
+  const resumed = (queue: typeof left) => { const { items, index } = resumeReviewQueue(queue, progress); return [items.map(item => item.id), index]; };
+  expect(resumed(left)).toEqual([['a', 'gone', 'split', 'open', 'last'], 3]);
+  // The first moved past the rest, one was deleted, the split series now goes on in new ones, and one is new.
+  const now = await queueOf([event('a', '2027-02-01'), event('rest', '2027-01-07'), event('later', '2027-01-20'), event('new', '2027-01-06'), event('last', '2027-01-09')]);
+  expect(resumed(now)).toEqual([['a', 'rest', 'new', 'last'], 2]);
 });
 
 it('no Cronograma, revisa só o que a tela mostra com os status escolhidos, inclusive o que ficou atrasado', async () => {

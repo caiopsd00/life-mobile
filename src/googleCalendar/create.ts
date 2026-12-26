@@ -3,13 +3,18 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { defaultGuestPermissions, validateEntry, type Calendar, type Entry } from '../model';
 import { guestEmails, isGuestEmail } from '../model/guests';
 import { googleMeetRequest } from './meet';
-import type { GoogleEvent, GoogleReminders } from './types';
+import type { GoogleEvent, GoogleEventFields, GooglePush, GoogleReminders } from './types';
 import { googleSchedule } from './schedule';
-import { googleColorId, googleCreateReminders, permissionFields } from './update';
+import { definedOnly, emailKey, googleColorId, googleCreateReminders, googleGuestEmails, googleWhen, optionalGuestEmails, permissionFields } from './update';
 
-export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; extendedProperties: { private: { lifeCreation: string } | { vidaCreation: string } };
+/** What can still change in the Life in an event on its way to Google. */
+export const creationFields = ['summary', 'description', 'location', 'start', 'end', 'recurrence', 'visibility', 'transparency', 'reminders', 'colorId', 'attendees'] as const;
+type CreationField = typeof creationFields[number];
+export type GoogleCreateBody = GoogleEvent & { reminders: GoogleReminders; extendedProperties: NonNullable<GoogleEvent['extendedProperties']>;
   /** Guests carried over from a series split in the Life are not notified again; this stays in the Life. */
-  quietGuests?: true };
+  quietGuests?: true;
+  /** What changed after a try whose answer may have got lost: Google can already have the event as it was. This stays in the Life. */
+  edited?: CreationField[] };
 export type GoogleCreateJob = { entryId: string; sourceId: string; remoteId: string; body: GoogleCreateBody; attempted: number; inviteEmail?: string | null };
 export type GoogleCreationLink = { remoteId: string; entryId: string; confirmed: number };
 
@@ -64,6 +69,60 @@ export function googleCreateBody(entry: Entry, addMeet = false, sendInvites = fa
     // block is sent as before, without reminders, and keeps its alerts in the Life.
     reminders: away ? { useDefault: false } : googleCreateReminders(entry), extendedProperties: { private: { lifeCreation: id } },
   };
+}
+
+/** The types of event Google also takes in a new one; a birthday, or an event Gmail made, goes on as an ordinary one. */
+const specialTypes = ['outOfOffice', 'focusTime', 'workingLocation'];
+
+/** What the new part of a split series keeps as it is in Google, though the Life does not edit it: its type, its call and what other apps wrote in it. A call removed in the same edit stays out. */
+export function carriedAsIs(event: GoogleEvent, keepsCall: boolean, allDay: boolean): Partial<GoogleCreateBody> {
+  const { status, eventType = '', outOfOfficeProperties, focusTimeProperties, workingLocationProperties, source, anyoneCanAddSelf } = event;
+  const { createRequest: _request, ...call } = event.conferenceData ?? {};
+  // The mark says which event the Life created, and the new part gets its own.
+  const { lifeCreation: _life, vidaCreation: _vida, ...others } = event.extendedProperties?.private ?? {};
+  const { shared } = event.extendedProperties ?? {};
+  // Google has no focus time for a whole day.
+  const special = specialTypes.includes(eventType) && !(allDay && eventType === 'focusTime');
+  return {
+    ...(special ? definedOnly({ eventType, focusTimeProperties, workingLocationProperties }) : {}),
+    ...(eventType === 'outOfOffice' ? { outOfOfficeProperties: { autoDeclineMode: 'declineNone', ...outOfOfficeProperties } } : {}),
+    ...(keepsCall && call.conferenceSolution?.key?.type && call.entryPoints?.length ? { conferenceData: call } : {}),
+    ...(status === 'tentative' ? { status } : {}), ...(source?.url ? { source } : {}), ...(anyoneCanAddSelf ? { anyoneCanAddSelf } : {}),
+    extendedProperties: { private: others, ...(shared ? { shared } : {}) },
+  };
+}
+
+/** The request of a new event after a change. Once it was `attempted`, it notes what changed since. */
+export function changedCreation(before: GoogleCreateBody, after: GoogleCreateBody, attempted: boolean): GoogleCreateBody {
+  const { edited: _edited, ...request } = after;
+  const edited = attempted ? creationFields.filter(key => before.edited?.includes(key) || JSON.stringify(before[key]) !== JSON.stringify(after[key])) : [];
+  return edited.length ? { ...request, edited } : request;
+}
+
+/** What Google still has to receive when it kept a new event from an earlier try: what changed since. */
+export function creationEdits(request: GoogleCreateBody): GooglePush | undefined {
+  const { start, end, reminders, colorId, attendees } = request;
+  const changed = (...keys: CreationField[]) => keys.some(key => request.edited?.includes(key));
+  const fields: GoogleEventFields = {
+    ...(changed('summary') ? { summary: request.summary ?? '' } : {}),
+    ...(changed('description') ? { description: request.description ?? '' } : {}),
+    ...(changed('location') ? { location: request.location ?? '' } : {}),
+    ...(changed('start', 'end') ? { start: googleWhen(start!), end: googleWhen(end!) } : {}),
+    ...(changed('recurrence') ? { recurrence: request.recurrence ?? [] } : {}),
+    ...(changed('visibility') ? { visibility: request.visibility as GoogleEventFields['visibility'] } : {}),
+    ...(changed('transparency') ? { transparency: request.transparency as GoogleEventFields['transparency'] } : {}),
+  };
+  // An out-of-office block goes without reminders or color and keeps its alerts in the Life.
+  const plain = request.eventType !== 'outOfOffice';
+  const add = changed('attendees') ? googleGuestEmails(attendees).map(emailKey) : [];
+  const push: GooglePush = {
+    ...(Object.keys(fields).length ? { fields } : {}),
+    ...(plain && changed('reminders') ? { reminders } : {}),
+    ...(plain && changed('colorId') ? { colorId: colorId ?? null } : {}),
+    ...(add.length ? { guests: { add, optional: Object.fromEntries(optionalGuestEmails(attendees).map(email => [emailKey(email), true])) },
+      ...(request.quietGuests ? {} : { notify: true }) } : {}),
+  };
+  return Object.keys(push).length ? push : undefined;
 }
 
 export const isLifeCreation = (event: GoogleEvent, id: string) =>

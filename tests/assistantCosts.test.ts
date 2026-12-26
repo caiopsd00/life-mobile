@@ -17,13 +17,15 @@ it('soma cada período e separa as respostas sem preço', () => {
     { at: utc('2026-12-13T23:59'), model: 'google/gemini-3.8-flash', total: 0.25 },
     { at: utc('2026-12-14T00:10'), model: 'google/gemini-3.8-flash', total: 0.1 },
     { at: utc('2026-12-14T00:20'), model: null, total: null },
+    // One call of this answer came without a price: what is known adds up, and the total is not complete.
+    { at: utc('2026-11-20T10:00'), model: 'google/gemini-3.8-flash', total: 0.4, partial: 1 },
   ];
   const totals = costTotals(record, now);
   expect(totals.day).toEqual({ total: 0.1, unknown: 1, answers: 2 });
   expect(totals.week).toEqual(totals.day);
   expect(totals.month.total).toBeCloseTo(0.85);
-  expect(totals.all).toMatchObject({ unknown: 1, answers: 5 });
-  expect(totals.all.total).toBeCloseTo(1.85);
+  expect(totals.all).toMatchObject({ unknown: 2, answers: 6 });
+  expect(totals.all.total).toBeCloseTo(2.25);
   expect(costByModel(record, now).map(({ model, answers }) => [model, answers])).toEqual([
     ['anthropic/claude-opus-5-5', 1], ['google/gemini-3.8-flash', 2], ['Modelo não informado', 1],
   ]);

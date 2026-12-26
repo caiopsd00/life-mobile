@@ -60,8 +60,10 @@ class LifeAlarmsModule : Module() {
         Function("takeOpenedAlarm") { OpenedAlarm.take(context) }
         Function("status") { AlarmSystem.status(context) }
         AsyncFunction("watchAirDomo") { address: String -> AirDomoWatch.update(context, address) }
+        Function("checkAirDomo") { AirDomoWatch.checkNow(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
+        Function("heldRings") { AlarmQueue.held(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
         Function("dismissals") { AlarmQueue.dismissals(context) }
         Function("quickAlarms") { AlarmQueue.quickRequests(context) }
@@ -71,16 +73,18 @@ class LifeAlarmsModule : Module() {
         }
         AsyncFunction("restoreEventNotices") { -> EventReminders.restore(context) }
         AsyncFunction("restoreEventNoticesOnce") { -> AlarmQueue.restoreEventsOnce(context) }
+        AsyncFunction("updateEventNotices") { events: String -> EventReminders.update(context, objects(JSONArray(events))) }
         AsyncFunction("removeEventNotices") { tags: List<String> -> EventReminders.remove(context, tags) }
         AsyncFunction("restoreDispensed") { source: String -> AlarmQueue.restoreDispensed(context, source) }
+        AsyncFunction("dispenseAgain") { source: String, at: Double -> AlarmQueue.dispenseAgain(context, source, at.toLong()) }
         AsyncFunction("moveAlarm") { source: String, at: Double, to: Double -> AlarmQueue.move(context, source, at.toLong(), to.toLong()) }
         AsyncFunction("ringAgain") { job: String, at: Double -> AlarmQueue.ringAgain(context, JSONObject(job), at.toLong()) }
         Function("reactivated") { AlarmQueue.reactivated(context) }
         AsyncFunction("dismissAlarm") { source: String, at: Double -> AlarmQueue.dismiss(context, source, at.toLong()) }
         AsyncFunction("undoDismissal") { source: String, at: Double -> AlarmQueue.undoDismissal(context, source, at.toLong()) }
         AsyncFunction("cancelSnooze") { source: String -> AlarmQueue.cancelSnooze(context, source) }
-        AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double ->
-            AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong())
+        AsyncFunction("replacePlan") { json: String, sources: String, pauses: String, generatedAt: Double, renewAt: Double, held: String ->
+            AlarmQueue.replace(context, JSONArray(json), JSONObject(sources), JSONObject(pauses), generatedAt.toLong(), renewAt.toLong(), JSONObject(held))
             AlarmSystem.status(context)
         }
         Function("completeRenewal") { request: String, success: Boolean ->

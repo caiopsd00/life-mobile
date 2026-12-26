@@ -5,6 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { agendaGridCache } from './agenda/agendaQueries';
+import { useAgendaDay } from './agenda/useAgendaDay';
 import { AlarmList, type AlarmTab } from './alarms/AlarmListView';
 import { AndroidPermissions } from './permissions/AndroidPermissions';
 import { defaultDisplaySettings, screenCalendars, screenSelection, type DisplaySettings, type FilteredScreen } from './settings/displaySettings';
@@ -13,7 +14,6 @@ import { matchesAlarmSelection } from './agenda/agendaSelection';
 import { CalendarEditor } from './calendars/CalendarEditor';
 import { EntryEditor } from './editor/Editor';
 import { EventAlarmEditor } from './alarms/EventAlarmEditor';
-import { duplicateEntry } from './editor/duplicateEntry';
 import type { MoveEvent } from './agenda/useMoveFlow';
 import { editorBack } from './editor/editorBack';
 import { Avatar, ProfilePhotoButton } from './account/ProfileAvatar';
@@ -22,36 +22,46 @@ import { Brand } from './ui/Brand';
 import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
-import { alarms, loadAlarm, restoreSavedAlarm } from './alarms/alarms';
+import { alarms, loadAlarm, samePlannedAlarm } from './alarms/alarms';
 import * as auth from './account/auth';
 import {
-  alarmSource, colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry,
+  colors, entryAlerts, eventAlarms, eventStatus, nextAlarmFiring, preferredCreationCalendar, today, type Calendar, type Entry, type EventAlarm,
 } from './model';
 import * as db from './storage';
+import { errorMessage } from './shared/text';
+import { screenWatched } from './shared/uiSlice';
 import { useLocalQuery } from './shared/useLocalQuery';
 import { alarmActions } from './alarms/alarmActions';
-import { onlyGroupChanged } from './alarms/alarmEdits';
 import { quickAlarm } from './alarms/quickAlarm';
 import { waitLabel } from './alarms/alarmLabels';
+import { useUnseenAnswer } from './assistant/liveAnswers';
 import { calendarDefaults, creationDefaults, newCommitment } from './settings/creationDefaults';
 import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme, type IconName } from './ui';
 import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
 import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
+import { ScreenBoundary } from './workspace/ScreenBoundary';
 import { recordActions } from './workspace/recordActions';
+import type { EditorDraft, EntryChanges } from './editor/editorDraft';
+import { useEditorDraft } from './editor/useEditorDraft';
+import { recordEdits } from './workspace/recordEdits';
+import { shiftEntry } from './model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
 import { useAlertPlan } from './workspace/useAlertPlan';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from './airDomo/panelApi';
-import { resumeAirDomoWatch } from './airDomo/addressStore';
+import { type PanelArea, panelAreas } from './airDomo/areas';
+import { airDomoSource, resumeAirDomoWatch } from './airDomo/addressStore';
+import { useDecorationRemovals } from './airDomo/useDecorationRemovals';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
 const Timeline = lazy(() => import('./timeline/Timeline').then(module => ({ default: module.Timeline })));
 const Assistant = lazy(() => import('./assistant/Assistant').then(module => ({ default: module.Assistant })));
 const AirDomoPanel = lazy(() => import('./airDomo/AirDomoPanel').then(module => ({ default: module.AirDomoPanel })));
+const ServerPhases = lazy(() => import('./lifeServer/ServerPhases').then(module => ({ default: module.ServerPhases })));
 
-type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'airDomo' | 'profile';
+type Page = 'agenda' | 'timeline' | 'alarms' | 'calendars' | 'assistant' | 'airDomo' | 'server' | 'profile';
 const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   agenda: { name: 'Agenda', short: 'Agenda', icon: 'calendar-outline' },
   timeline: { name: 'Cronograma', short: 'Cronograma', icon: 'git-commit-outline' },
@@ -59,22 +69,28 @@ const nav: Record<Page, { name: string; short: string; icon: IconName }> = {
   calendars: { name: 'Agendas', short: 'Agendas', icon: 'calendar-number-outline' },
   assistant: { name: 'Assistente', short: 'Assistente', icon: 'sparkles-outline' },
   airDomo: { name: 'Air Domo', short: 'Air Domo', icon: 'home-outline' },
+  server: { name: 'Life no servidor', short: 'Servidor', icon: 'cloud-outline' },
   profile: { name: 'Meu perfil', short: 'Perfil', icon: 'person-circle-outline' },
 };
 const primary = ['alarms', 'agenda', 'timeline', 'assistant'] as const;
 const initialPage = primary[0];
 /** One alarm of a commitment, open on its own. */
-type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string };
+type EventAlarmState = { type: 'alarm'; value: Entry; alarmId: string; resumed?: EventAlarm };
 type EditorState = EventAlarmState | { type: 'calendar'; value: Calendar }
-  | { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean;
-    /** The alarm whose link opened this commitment; going back returns to it. */
+  | { type: 'entry'; value: Entry; occurrence?: string; occurrenceStatus?: string; alarmId?: string; alreadySaved?: boolean; resumed?: EntryChanges;
+    /** The alarm whose link opened this commitment; going back returns to it, as it is saved by then. */
     from?: EventAlarmState };
 const alarmEditor = (value: Entry, alarmId: string): EditorState => ({ type: value.kind === 'alarm' ? 'entry' : 'alarm', value, alarmId });
 const reviewTitles: Record<FilteredScreen, string> = { agenda: 'Revisar agenda', timeline: 'Revisar cronograma', alarms: 'Revisar despertadores' };
 const displayPage = (page: Page): page is SettingsView => page === 'agenda' || page === 'timeline' || page === 'alarms';
+const unreadable = 'Não consegui ler os dados deste celular.';
 
 export default function App() {
   const scheme = useColorScheme();
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => screenWatched(state === 'active'));
+    return () => listener.remove();
+  }, []);
   return <SafeAreaProvider><StatusBar style={scheme === 'light' ? 'dark' : 'light'} /><Root /></SafeAreaProvider>;
 }
 
@@ -116,33 +132,41 @@ function Workspace({ account, accountChanged, leave }: {
   const t = useTheme();
   const { top } = useSafeAreaInsets();
   const [page, setPage] = useState<Page>(initialPage);
-  const [selected, select] = useState(today);
+  const agendaDay = useAgendaDay();
+  const { followToday } = agendaDay;
   const [agendaVisited, setAgendaVisited] = useState(false);
+  const agendaBack = useRef<() => void>(undefined);
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
   const [drawer, setDrawer] = useState(false);
+  const [airDomoArea, setAirDomoArea] = useState<PanelArea>('flow');
   const [airDomoReload, setAirDomoReload] = useState(0);
+  const [airDomoCalled, setAirDomoCalled] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
   const [airDomoAgenda, setAirDomoAgenda] = useState<AgendaSource | null>(null);
+  const airDomoBack = useRef<(() => void) | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
   const [quickAlarmOpen, setQuickAlarmOpen] = useState(false);
   const [editor, setEditor] = useState<EditorState>();
+  /** Grows with each alarm notification tapped: its editor opens from what is saved, also over the one of that same alarm. */
+  const [tapped, setTapped] = useState(0);
   /** Back one step: from a commitment opened by its alarm to the alarm, and from there to the screen underneath. */
   const closeEditor = useCallback(() => setEditor(current => current?.type === 'entry' ? current.from : undefined), []);
 
   const [display, setDisplay] = useState(defaultDisplaySettings);
   // Mount the views only with the saved settings, so the agenda does not load twice.
   const [displayLoaded, setDisplayLoaded] = useState(false);
-  const displayChanged = useRef(false);
-  useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
-  useEffect(() => {
-    let disposed = false;
-    void db.loadDisplaySettings().then(saved => {
-      if (!disposed && saved && !displayChanged.current) setDisplay(saved);
-    }).catch(() => { /* The default remains available. */ }).finally(() => { if (!disposed) setDisplayLoaded(true); });
-    return () => { disposed = true; };
+  const displayRead = useRef(false);
+  /** Puts the saved settings on screen. While they cannot be read the default stays there, so the settings screen, which saves all it shows, waits for them. */
+  const readDisplay = useCallback(async () => {
+    if (displayRead.current) return;
+    const saved = await db.loadDisplaySettings();
+    displayRead.current = true;
+    if (saved) setDisplay(saved);
   }, []);
+  useEffect(() => { void resumeAirDomoWatch().catch(() => undefined); }, []);
+  useEffect(() => { void readDisplay().catch(() => undefined).finally(() => setDisplayLoaded(true)); }, [readDisplay]);
   const defaults = useMemo(() => creationDefaults(display.defaults), [display.defaults]);
   const { agenda: agendaView, timeline: timelineFilters, screens } = display;
 
@@ -164,12 +188,12 @@ function Workspace({ account, accountChanged, leave }: {
   const [error, setError] = useState<string>();
   const readLocal = useCallback(async () => {
     const next = await db.loadOverview();
-    setData(previous => previous?.revision === next.revision && previous.calendars === next.calendars ? previous : next);
+    setData(previous => previous?.revision === next.revision && previous.zone === next.zone && previous.calendars === next.calendars ? previous : next);
     setError(undefined);
     return next;
   }, []);
   const refresh = useCallback(() => {
-    void readLocal().catch(() => setError('Não foi possível ler o banco local.'));
+    void readLocal().catch(error => setError(errorMessage(error, unreadable)));
   }, [readLocal]);
   const plan = useAlertPlan(data, refresh);
   const google = useGoogleSync(refresh);
@@ -193,7 +217,7 @@ function Workspace({ account, accountChanged, leave }: {
   const alarmSelection = useRef<() => void>(undefined);
   const [alarmSelecting, setAlarmSelecting] = useState(false);
   const alarmList = useLocalQuery(data && page === 'alarms'
-    ? JSON.stringify(data.calendars.map(c => [c.id, c.mode])) : undefined, revision, () => db.loadAlarmEntries(data!));
+    ? JSON.stringify([data.zone, data.calendars.map(c => [c.id, c.mode])]) : undefined, revision, () => db.loadAlarmEntries(data!));
   const visibleAlarms = useMemo(() => {
     if (!calendars || !alarmList.value) return [];
     const shown = new Map(screenCalendars('alarms', calendars, screens.alarms).map(calendar => [calendar.id, calendar]));
@@ -209,10 +233,21 @@ function Workspace({ account, accountChanged, leave }: {
   const openTappedAlarm = useCallback(async () => {
     const source = alarms?.takeOpenedAlarm();
     if (!source) return;
+    if (source === airDomoSource) {
+      const show = () => {
+        setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview(); setEditor(undefined);
+        setAirDomoEditing(false); setAirDomoAgenda(null); setAirDomoArea('flow'); setPage('airDomo');
+        // The panel goes to what waits for the host, also when it was already open on something else.
+        setAirDomoCalled(value => value + 1);
+      };
+      if (!editorBack.current?.(show)) show();
+      return;
+    }
     const target = await loadAlarm(source).catch(() => undefined);
     const show = () => {
       setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview();
       setPage('alarms');
+      setTapped(value => value + 1);
       setEditor(target && alarmEditor(target.entry, target.alarm.id));
       if (!target) notifyAlarm({ text: 'Este despertador não existe mais.' });
     };
@@ -222,6 +257,7 @@ function Workspace({ account, accountChanged, leave }: {
   useEffect(() => {
     const resume = () => {
       refresh();
+      followToday();
       // Alarms created on event notifications while the app was closed enter the agenda now.
       if (alarms?.quickAlarms().length) resendPlan();
       void openTappedAlarm();
@@ -230,9 +266,13 @@ function Workspace({ account, accountChanged, leave }: {
     void openTappedAlarm();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
     return () => listener.remove();
-  }, [refresh, resendPlan, openTappedAlarm]);
+  }, [refresh, followToday, resendPlan, openTappedAlarm]);
 
   const covered = !!(review.session || editor);
+  const draftLost = useCallback(() => notifyAlarm({ text: 'O que você estava editando não existe mais.' }), [notifyAlarm]);
+  // The alarm of the Air Domo opens the panel, where a guest waits: the question comes when the user leaves it.
+  const draft = useEditorDraft({ profile: account.id, covered: covered || page === 'airDomo', lost: draftLost,
+    resume: useCallback(({ existing: _existing, changes, ...open }: EditorDraft) => setEditor({ ...open, resumed: changes } as EditorState), []) });
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
   // Under an editor the page keeps its height: shrinking with the keyboard would move its scroll.
   const [pageHeight, setPageHeight] = useState<number>();
@@ -246,8 +286,10 @@ function Workspace({ account, accountChanged, leave }: {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       if (drawer) { setDrawer(false); return true; }
       if (covered) { leaveTop(); return true; }
+      if (page === 'agenda' && agendaBack.current) { agendaBack.current(); return true; }
       if (page === 'alarms' && alarmSelection.current) { alarmSelection.current(); return true; }
       if (page === 'calendars' && calendarTab !== 'list') { setCalendarTab('list'); return true; }
+      if (page === 'airDomo' && airDomoBack.current) { airDomoBack.current(); return true; }
       if (page === 'airDomo' && airDomoAgenda) { setAirDomoAgenda(null); return true; }
       if (page !== initialPage) { setPage(initialPage); return true; }
       return false;
@@ -267,51 +309,79 @@ function Workspace({ account, accountChanged, leave }: {
     const entry = alarmId ? context.value?.entry : undefined;
     const calendar = calendars?.find(item => item.id === entry?.calendarId);
     const alarm = entry && entryAlerts(entry, calendar).alarm ? eventAlarms(entry).find(item => item.id === alarmId) : undefined;
-    return entry && alarm && { entry, alarm, calendar };
+    return entry && alarm && { entry, parent: context.value?.parent, alarm, calendar };
   }, [editor, context.value, calendars]);
   // The commitment, opened from this alarm, was deleted or lost the alarm: there is nothing to go back to but the list.
   const eventAlarmGone = editor?.type === 'alarm' && !!data && !!context.value && !eventAlarm;
-  useEffect(() => { if (eventAlarmGone) setEditor(undefined); }, [eventAlarmGone]);
+  useEffect(() => {
+    if (!eventAlarmGone) return;
+    // Its editor did not open, so nothing else lets go of the draft that would be offered again.
+    if (editor.resumed) { draft.keep?.(); draftLost(); }
+    setEditor(undefined);
+  }, [eventAlarmGone]);
 
+  const queueChanged = () => setAlarmQueueRevision(value => value + 1);
   const write = async (job: () => Promise<unknown>) => {
     await job();
-    // The plan is sent in the background; a failure appears in the alarm banner.
-    void plan.send(await readLocal());
+    // The plan is sent in the background; a failure appears in the alarm banner. It may pass a snooze on to another record.
+    const sent = plan.send(await readLocal());
+    if (page === 'alarms') void sent?.then(queueChanged);
   };
   const records = recordActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued });
-  /** A commitment dragged to another time or day, with "Desfazer" when it can go back: a series moved in part does not. */
-  const moveWithUndo: MoveEvent = async (item, shift, scope, notify) => {
-    await records.moveTime(item, shift, scope, notify);
-    notifyAlarm({ text: 'Compromisso movido', undo: scope ? undefined : () => records.moveTime(item, -shift, undefined, notify) });
+  /** A commitment dragged to another time or day, with "Desfazer". */
+  const moveWithUndo: MoveEvent = async (item, shift, scope, notify, sure) => {
+    if (scope) {
+      const days = await records.moveTime(item, shift, scope, notify, sure, edits.moveSeries);
+      return typeof days === 'number' ? days : undefined;
+    }
+    let moved: Awaited<ReturnType<typeof records.moveTime>>;
+    const bringRingsBack = await alarmListActions.editingRings([{ before: item.entry, after: shiftEntry(item.entry, shift) }],
+      async () => { moved = await records.moveTime(item, shift, undefined, notify); });
+    notifyAlarm({ text: 'Compromisso movido', undo: async () => {
+      if (typeof moved === 'object') await records.undoEdit(moved.before, moved.edited);
+      await bringRingsBack();
+    } });
   };
-  const alarmListActions = alarmActions({ write, notify: notifyAlarm, queueChanged: () => setAlarmQueueRevision(value => value + 1),
-    rearm: () => void readLocal().then(plan.send).catch(refresh) });
+  const removedDecoration = useDecorationRemovals({ version: google.revision, settle: records.settleDecoration, notify: notifyAlarm });
+  /** An adjustment of the Air Domo's list, with its way back. */
+  const adjustWithUndo = async (entry: Entry, original: Entry) => {
+    const bringRingsBack = await alarmListActions.editingRings([{ before: original, after: entry }], wake => write(async () => {
+      await records.save(entry, original);
+      await wake();
+    }));
+    return async () => {
+      await records.undoEdit(original, entry);
+      await bringRingsBack();
+    };
+  };
+  const alarmListActions = alarmActions({ write, calendars: calendars ?? [], notify: notifyAlarm, queueChanged });
+  const edits = recordEdits({ write, records, alarmActions: alarmListActions, notify: notifyAlarm, leaving: draft.leaving });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
-  const changeDisplay = (change: Partial<DisplaySettings>) => {
-    displayChanged.current = true;
-    setDisplay(current => ({ ...current, ...change }));
-    void db.saveDisplaySettings({ ...display, ...change }).catch(() => undefined);
+  const changeDisplay = (change: (current: DisplaySettings) => DisplaySettings) => {
+    setDisplay(change);
+    void db.changeDisplaySettings(change).catch(() => undefined);
   };
   const applySettings = async (next: DisplaySettings) => {
     await db.saveDisplaySettings(next);
-    displayChanged.current = true;
-    // The native queue keeps the default snooze used by snoozed groups.
-    if (creationDefaults(next.defaults).alarm.snooze !== defaults.alarm.snooze) plan.resend();
+    // The plan in Android carries the default alarm.
+    if (!samePlannedAlarm(creationDefaults(next.defaults).alarm, defaults.alarm)) plan.resend();
     // Saving also clears the old shared "hidden" mark of the agendas.
     if (calendars?.some(calendar => !calendar.visible)) await readLocal();
     if (next.timeline !== timelineFilters || next.screens.timeline !== screens.timeline) setTimelinePosition(undefined);
     setDisplay(next);
   };
   const navigate = (p: Page) => {
-    if (p === 'agenda') setAgendaVisited(true);
+    if (p === 'agenda') { setAgendaVisited(true); followToday(); }
     if (p === 'timeline' && page !== 'timeline') setTimelinePosition(undefined);
     if (p === 'calendars' && page !== 'calendars') setCalendarTab('list');
     if (p === 'airDomo') { setAirDomoEditing(false); setAirDomoAgenda(null); }
     setPage(p); setDrawer(false); setEditor(undefined);
   };
-  const create = (day = page === 'timeline' ? today() : selected, time?: string) => {
+  /** Each part of the panel opens at its start, also when the panel was already open. */
+  const openPanel = (area: PanelArea) => { setAirDomoArea(area); setAirDomoReload(value => value + 1); navigate('airDomo'); };
+  const create = (day = page === 'timeline' ? today() : agendaDay.dayForNew(), time?: string) => {
     if (!calendars) return;
     if (page === 'calendars') {
       setEditor({ type: 'calendar', value: { id: randomUUID(), name: '', color: colors[calendars.length % colors.length], mode: 'silent', visible: true,
@@ -333,7 +403,10 @@ function Workspace({ account, accountChanged, leave }: {
     catch { plan.setError('O alarme foi salvo. Não foi possível atualizar os disparos no Android.'); }
     const now = DateTime.local();
     const next = nextAlarmFiring(entry, now);
-    notifyAlarm({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo' });
+    notifyAlarm({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo', undo: async () => {
+      await write(() => db.deleteEntry(entry.id));
+      setEditor(current => current?.type === 'entry' && current.value.id === entry.id ? undefined : current);
+    } });
     setQuickAlarmOpen(false);
     showCreatedAlarm(entry);
     setEditor({ type: 'entry', value: entry, alreadySaved: true });
@@ -345,9 +418,10 @@ function Workspace({ account, accountChanged, leave }: {
   };
 
   const assistantVisible = page === 'assistant' && !covered;
+  const answerUnseen = useUnseenAnswer(account.id);
   const assistantKeyboard = useKeyboardVisible(assistantVisible);
   const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
-  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
+  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? page === 'airDomo' ? panelAreas[airDomoArea].name : nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
     : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso';
   const ready = data && displayLoaded;
   const loading = <>
@@ -363,41 +437,36 @@ function Workspace({ account, accountChanged, leave }: {
     }
     if (editor.type === 'alarm') {
       if (!eventAlarm) return <LoadState error={context.error} retry={context.retry} />;
-      return <EventAlarmEditor key={`${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
-        save={e => write(async () => {
-          await records.save(e, eventAlarm.entry);
-          if (!onlyGroupChanged(eventAlarm.entry, e)) await restoreSavedAlarm(alarmSource(e, eventAlarm.alarm));
-        })} rings={alarmListActions} remove={() => alarmListActions.remove([eventAlarm])}
-        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: editor })} />;
+      return <EventAlarmEditor key={`${tapped}:${eventAlarm.entry.id}:${eventAlarm.alarm.id}`} {...eventAlarm} close={closeEditor}
+        actions={{ ...alarmListActions, edit: (...args) => draft.leaving(() => alarmListActions.edit(...args)), remove: cards => draft.leaving(() => alarmListActions.remove(cards)) }}
+        resumed={editor.resumed}
+        keep={draft.keep && (changes => draft.keep!(changes && { type: 'alarm', existing: true, value: eventAlarm.entry, alarmId: editor.alarmId, changes }))}
+        openEvent={occurrence => setEditor({ type: 'entry', value: eventAlarm.entry, occurrence, alarmId: eventAlarm.alarm.id, from: { ...editor, resumed: undefined } })} />;
     }
     if (!context.value && !editor.alreadySaved) return <LoadState error={context.error} retry={context.retry} />;
-    // A Google event follows what the sync brings while it is open.
-    const followsGoogle = editor.value.googleSource || editor.value.googlePending;
+    // The editor follows what changes in the record while it is open, as a sync does.
+    const current = context.value?.entry ?? editor.value;
     const parent = context.value?.parent;
-    return <EntryEditor key={editor.value.id} defaults={defaults} original={followsGoogle && context.value?.entry || editor.value} parent={parent}
+    return <EntryEditor key={`${tapped}:${editor.value.id}`} defaults={defaults} original={current} parent={parent}
       occurrence={editor.occurrence} occurrenceStatus={editor.occurrenceStatus} calendars={data.calendars} revision={revision}
-      duplicate={draft => setEditor({ type: 'entry', value: duplicateEntry(draft, randomUUID()) })}
+      duplicate={async (shown, saved) => {
+        const value = await records.copy(shown, saved);
+        return () => setEditor({ type: 'entry', value });
+      }}
       existing={!!context.value?.entry || !!editor.alreadySaved} timelineDefault={parent?.includeInTimeline} initialAlarmId={editor.alarmId} close={closeEditor}
-      rings={alarmListActions}
-      changeRecurring={async action => {
-        await records.changeSeries(action);
-        leftTimeline(editor.value, action.edited, editor.occurrenceStatus);
+      rings={alarmListActions} resumed={editor.resumed}
+      keep={draft.keep && (changes => draft.keep!(changes && { type: 'entry', existing: !!context.value?.entry || !!editor.alreadySaved, value: current,
+        occurrence: editor.occurrence, occurrenceStatus: editor.occurrenceStatus, alarmId: editor.alarmId, changes }))}
+      changeRecurring={async (action, inPlace, movedFrom) => {
+        await edits.changeSeries(action, current, inPlace, movedFrom);
+        leftTimeline(current, action.edited, editor.occurrenceStatus);
       }}
       save={async e => {
-        const before = context.value?.entry;
-        await write(async () => {
-          await records.save(e, editor.value);
-          if (e.kind === 'alarm' && !onlyGroupChanged(editor.value, e)) await restoreSavedAlarm(e.id);
-        });
-        leftTimeline(editor.value, e, editor.occurrenceStatus);
-        // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-        if (before) notifyAlarm({ text: e.kind === 'alarm' ? 'Despertador alterado' : 'Compromisso alterado', undo: () => write(async () => {
-          await records.save(before, e);
-          if (before.kind === 'alarm') await restoreSavedAlarm(before.id);
-        }) });
+        await edits.save(e, current, !!context.value?.entry || !!editor.alreadySaved);
+        leftTimeline(current, e, editor.occurrenceStatus);
       }}
-      remove={(_id, notify) => records.remove(editor.value, notify)}
-      publish={records.publish} createMeet={records.createMeet} moveCalendar={records.moveCalendar} cancelPublish={records.cancelPublish} />;
+      remove={(_id, notify, decoration) => edits.remove(current, notify, decoration)}
+      publish={edits.publish} createMeet={records.createMeet} moveCalendar={edits.moveCalendar} cancelPublish={edits.cancelPublish} />;
   };
 
   return <WorkspaceDrawer open={drawer} onChange={setDrawer} swipeEnabled={!covered && !settingsOpen && !quickAlarmOpen && !exitOpen}
@@ -408,7 +477,8 @@ function Workspace({ account, accountChanged, leave }: {
         <ErrorLabel message={lockError} />
         <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); setDrawer(false); }} />
-        <DrawerItem icon={nav.airDomo.icon} label={nav.airDomo.name} onPress={() => navigate('airDomo')} />
+        {(Object.keys(panelAreas) as PanelArea[]).map(area => <DrawerItem key={area} icon={panelAreas[area].icon} label={panelAreas[area].name} onPress={() => openPanel(area)} />)}
+        <DrawerItem icon={nav.server.icon} label={nav.server.name} onPress={() => navigate('server')} />
       </ScrollView>
       <Pressable accessibilityRole="button" accessibilityLabel={`Meu perfil, ${account.name}`} onPress={() => navigate('profile')}
         style={[s.row, { gap: 10, minHeight: 58, borderTopWidth: 1, borderColor: t.border, paddingTop: 8 }]}>
@@ -425,7 +495,7 @@ function Workspace({ account, accountChanged, leave }: {
         }} />
       <View style={{ flex: 1 }}><Brand title={heading} /></View>
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
-        onPress={() => { Keyboard.dismiss(); setSettingsOpen(true); }} />}
+        onPress={() => { Keyboard.dismiss(); void readDisplay().then(() => setSettingsOpen(true), error => setError(errorMessage(error, unreadable))); }} />}
       {!covered && page === 'airDomo' && !airDomoEditing && !airDomoAgenda && <>
         <IconButton icon="refresh" label="Recarregar painel" onPress={() => setAirDomoReload(value => value + 1)} />
         <IconButton icon="link-outline" label="Endereço do painel" onPress={() => setAirDomoEditing(true)} />
@@ -441,32 +511,35 @@ function Workspace({ account, accountChanged, leave }: {
         onLayout={event => { if (!covered) setPageHeight(event.nativeEvent.layout.height); }} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
       {!covered && loading}
       {ready && <View style={s.screen}>
-        <Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
+        <ScreenBoundary key={page}><Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
           {page === 'agenda' && <Agenda defaultGridCache={defaultGridCache!} revision={revision} calendars={agendaCalendars!} selection={selection}
-            day={selected} onDay={select} open={open} display={agendaView} changeDisplay={agenda => changeDisplay({ agenda })}
-            add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} />}
+            day={agendaDay.day} turn={agendaDay.turn} onDay={agendaDay.select} open={open} display={agendaView}
+            changeDisplay={({ days, step }) => changeDisplay(current => ({ ...current, agenda: { ...current.agenda, days, step } }))}
+            add={(d, time) => create(d, time)} move={moveWithUndo} covered={covered} back={agendaBack} />}
           {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars!} selection={screenSelection('timeline', screens.timeline)} open={open}
-            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo} changeZoom={zoom => changeDisplay({ timeline: { ...timelineFilters, ...zoom } })} />}
+            filters={timelineFilters} position={timelinePosition} changePosition={setTimelinePosition} move={moveWithUndo}
+            changeZoom={zoom => changeDisplay(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
-            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError} notify={text => notifyAlarm({ text })}
+            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError}
             actions={alarmListActions} queueRevision={alarmQueueRevision}
             onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
             open={c => setEditor({ type: 'calendar', value: c })} add={() => create()} write={write} refresh={refresh} googleRevision={google.revision} />}
-          {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars}
+          {page === 'assistant' && <Assistant profile={account.id} calendars={data.calendars} editingRings={alarmListActions.editingRings}
             eventSaved={async () => {
               void plan.send(await readLocal());
               // Commitments the assistant saved in a Google agenda wait in the outbox.
               google.sendOutbox();
             }}
-            viewEvent={event => { select(event.startDay); if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); }} />}
-          {page === 'airDomo' && <AirDomoPanel reload={airDomoReload} editing={airDomoEditing} edit={setAirDomoEditing}
-            agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} calendars={data.calendars} general={defaults} revision={revision}
-            publish={entry => records.publish(entry, false)} update={(entry, original) => write(() => records.save(entry, original))} />}
+            viewEvent={event => { if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); agendaDay.select(event.startDay); }} />}
+          {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
+            agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults}
+            publish={entry => records.publish(entry, false)} update={adjustWithUndo} remove={entry => records.remove(entry)} />}
+          {page === 'server' && <ServerPhases />}
           {page === 'profile' && <Profile account={account} accountChanged={accountChanged} openExit={() => { setDrawer(false); setExitOpen(true); }} photo={profilePhoto} />}
-        </Suspense>
+        </Suspense></ScreenBoundary>
         {(page === 'agenda' || page === 'timeline' || page === 'alarms' && !alarmSelecting) && <Pressable accessibilityRole="button" accessibilityLabel={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} onPress={() => create()}
           style={{ position: 'absolute', bottom: 14, right: 15, width: 52, height: 52, alignItems: 'center', justifyContent: 'center',
             backgroundColor: t.primary, borderRadius: 14, elevation: 4 }}>
@@ -476,22 +549,30 @@ function Workspace({ account, accountChanged, leave }: {
         {!assistantKeyboard && <View accessibilityRole="tablist"
           style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
           {primary.map(p => <Pressable key={p} accessibilityRole="tab" accessibilityState={{ selected: page === p }} onPress={() => navigate(p)}
+            accessibilityLabel={p === 'assistant' && answerUnseen ? `${nav[p].short}, há uma resposta nova` : nav[p].short}
             android_ripple={{ color: t.tint, borderless: true, radius: 36 }}
             style={{ flex: 1, minHeight: 57, paddingVertical: 5, gap: 3, justifyContent: 'center', alignItems: 'center' }}>
-            <View style={{ minWidth: 56, alignItems: 'center', paddingVertical: 3, borderRadius: 14, backgroundColor: page === p ? t.tint : 'transparent' }}><Icon name={nav[p].icon} size={22} color={page === p ? t.accent : t.muted} /></View>
+            <View style={{ minWidth: 56, alignItems: 'center', paddingVertical: 3, borderRadius: 14, backgroundColor: page === p ? t.tint : 'transparent' }}><Icon name={nav[p].icon} size={22} color={page === p ? t.accent : t.muted} />
+              {p === 'assistant' && answerUnseen && <View style={{ position: 'absolute', top: 1, right: 12, width: 11, height: 11, borderRadius: 6,
+                backgroundColor: t.accent, borderWidth: 2, borderColor: t.surface }} />}</View>
             <Txt size={11} bold={page === p} color={page === p ? t.accent : t.muted}>{nav[p].short}</Txt>
           </Pressable>)}
         </View>}
       </View>
       {covered && <View collapsable={false} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: t.background }}>
         {loading}
-        {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} write={write} calendars={data.calendars} revision={revision}
-          defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
+        <ScreenBoundary key={review.session ? 'review' : editor?.type}>
+          {ready && (review.session ? <ReviewScreen review={review} context={context} records={records} edits={edits} keepDraft={draft.keep} calendars={data.calendars} revision={revision}
+            defaults={defaults} alarmsError={alarmList.error} retryAlarms={alarmList.retry} /> : editorScreen())}
+        </ScreenBoundary>
       </View>}
     </View>
-    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || editor) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={editor ? 80 : 130}
+    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || covered) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={covered ? 80 : 130}
       close={() => notifyAlarm(undefined)}
       undoFailed={() => plan.setError(page === 'alarms' ? 'Não foi possível desfazer. Confira o despertador na lista.' : 'Não foi possível desfazer. Confira o compromisso na agenda.')} />}
+    {/* It waits for the notice on screen to leave: a window over it would hide its "Desfazer". */}
+    {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && removedDecoration}
+    {ready && draft.dialog}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}

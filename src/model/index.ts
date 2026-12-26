@@ -7,7 +7,7 @@ export {
   type Mode, type Kind, type Attendance, type EventStatus, type Frequency, type AlarmPause, type AlarmPauseWindow, type Calendar,
   type AlarmDefaults, type EventDefaults, type CreationDefaults, type SavedDefaults,
   type AlarmSettings, type EventAlarm, type RecurrencePoint, type RecurrenceDates, type GoogleResponse, type GuestPermissions, type GoogleEditChoices, type Entry,
-  type Occurrence, type AlertJob, type QuickAlarm,
+  type Occurrence, type ReminderDetails, type AlertJob, type QuickAlarm,
 } from './types';
 export { eventStatuses, colors, colorNames, labels, frequencies, weekdayLabels } from './labels';
 export { dayKey, today, isDay, isTime, shiftWallTime, recurrenceInstant } from './dates';
@@ -19,12 +19,12 @@ export {
 } from './alarmSettings';
 export {
   maxNotificationAdvance, defaultGuestPermissions, effectiveMode, hasAlarm, timelineTitleOptions, timelineTitle, notificationClock,
-  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, eventStatus, occurrenceStatusKey, appearsInTimeline,
+  entryAlerts, notifiesPhone, changeEntryAlert, attendanceFor, legacyEntry, atPhoneZone, eventStatus, onClock, keepUntouched, occurrenceStatusKey, isFinished, appearsInTimeline,
   freshEntry, validateEntry,
 } from './entries';
 export {
-  maxRepeatCount, monthlyWeekOptions, firstMonthlyWeekday, countedUntil, withCountedUntil, repeats, recurrencePointFor, occurrences, nextOccurrence,
+  maxRepeatCount, monthlyWeekOptions, firstRepeat, sameDays, countedUntil, withCountedUntil, repeats, recurrencePointFor, drawnPoint, partDays, lastDay, occurrences, nextOccurrence,
 } from './recurrence';
 export {
-  standaloneWeekdays, scheduleStandaloneAlarm, nextAlarmTime, nextAlarmFiring, alarmRingsAfter, passedAlarmJob, reminderCalendarLabel, planEntryAlerts,
+  standaloneWeekdays, scheduleStandaloneAlarm, alarmToSave, alertZone, nextAlarmTime, keepsRing, reminderDetails, heldRing, ringKeptApart, nextAlarmFiring, alarmRingsAfter, passedAlarmJob, reminderCalendarLabel, planEntryAlerts,
 } from './alertPlan';

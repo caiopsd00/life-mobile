@@ -35,6 +35,11 @@ function organizesEvent(details: Pick<GoogleEvent, 'organizer'> | undefined, own
 export const googleEventEditable = (details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined, owners: Owners) =>
   !details?.locked && (!!details?.guestsCanModify || organizesEvent(details, owners));
 
+/** As in Google Agenda, only who organizes a series divides it or ends it earlier. */
+export function assertOrganizes(details: Pick<GoogleEvent, 'organizer'> | undefined, owners: Owners) {
+  if (!organizesEvent(details, owners)) throw new Error('Só quem organiza esta série muda este e os eventos seguintes de uma vez. Escolha este evento ou todos os eventos.');
+}
+
 /** Why the event's own fields cannot change, in the words the Life shows; nothing when they can. */
 export function googleEditBlock(details: Pick<GoogleEvent, 'organizer' | 'guestsCanModify' | 'locked'> | undefined,
   owners: Owners) {
@@ -44,6 +49,9 @@ export function googleEditBlock(details: Pick<GoogleEvent, 'organizer' | 'guests
   return `No Google Agenda, só quem organiza este evento${organizer ? ` (${organizer})` : ''} muda título, data, horário, local, descrição, `
     + 'repetição, disponibilidade, visibilidade e videochamada. Você muda sua resposta, as notificações, a cor e as preferências do Life.';
 }
+
+/** The same reason without who organizes the event: what goes to the Assistant's model names nobody. */
+export const withoutOrganizer = (reason: string) => reason.replace(/(quem organiza este evento) \(.*\)(?= muda título)/, '$1');
 
 type AgendaAddresses = Pick<Calendar, 'googleWriteAccount' | 'googleSource'>;
 const ownersOf = (entry: Pick<Entry, 'googleSource'>, calendar?: AgendaAddresses) =>

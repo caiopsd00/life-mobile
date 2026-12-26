@@ -23,7 +23,12 @@ internal class LocalDictation(private val update: DictationUpdate) {
     // The last partial result: kept if the final one comes back empty after the user stops.
     private var heard: String? = null
     private var lastLevelAt = 0L
-    private val timeout = Runnable { fail("Não consegui concluir o ditado. Tente uma frase mais curta.") }
+    // At the limit, what was already heard is still the user's words.
+    private val timeout = Runnable {
+        val partial = heard
+        if (partial.isNullOrEmpty()) fail("Não consegui concluir o ditado. Tente uma frase mais curta.")
+        else settle()?.resolve(partial)
+    }
 
     fun supported(context: Context): Boolean =
         Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)

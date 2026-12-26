@@ -1,11 +1,32 @@
 import type { DateTime } from 'luxon';
 import { skipsDay } from './alarmSettings';
 import { findImportedOccurrences, importedOccurrences, nextImportedOccurrence } from './icalSchedule';
-import { civil, dayDiff, dayKey, isTime, recurrenceInstant, shiftWallTime, zoned } from './dates';
+import { civil, dayDiff, dayKey, isTime, laterWeekdays, recurrenceInstant, shiftWallTime, zoned } from './dates';
 import type { Entry, Occurrence, RecurrencePoint } from './types';
 
 export const recurrencePointFor = (item: Occurrence): RecurrencePoint =>
   item.recurrencePoint ?? (item.entry.allDay ? item.day : +item.start);
+
+/** Where a series now has the occurrence that started at this point: one moved in the Life keeps its original points, until Google has it moved if it is there. */
+export function drawnPoint(series: Entry, point: RecurrencePoint): RecurrencePoint {
+  const { recurrenceShift: shift } = series;
+  if (!shift) return point;
+  const start = shiftWallTime(recurrenceInstant(point, shift.dates.zone), shift.start, series.zone);
+  return series.allDay ? dayKey(start) : +start;
+}
+
+/** The first and the last day of a part of a divided series of the Life; none where it goes as far as its own repetition. */
+export function partDays(series: Entry): { first?: string; last?: string } {
+  const { from, before } = series.recurrenceRange ?? {};
+  const day = (point: RecurrencePoint) => recurrenceInstant(drawnPoint(series, point), series.zone);
+  return { first: from === undefined ? undefined : dayKey(day(from)), last: before === undefined ? undefined : dayKey(day(before).minus({ days: 1 })) };
+}
+
+/** The last day of a series of the Life, if it has one: where its repetition ends or, cut short or divided, where its part does. */
+export function lastDay(series: Entry): string {
+  const { last } = series.icalSchedule ? {} : partDays(series);
+  return last && (!series.until || last < series.until) ? last : series.until;
+}
 
 /** The most occurrences a repetition can end after. */
 export const maxRepeatCount = 730;
@@ -29,16 +50,21 @@ export function monthlyWeekOptions(startDay: string): number[] {
   return day.plus({ days: 7 }).month !== day.month ? (week < 5 ? [week, -1] : [-1]) : [week];
 }
 
-/** The first day, from a given one on, of the monthly repetition by weekday that also falls on `e.startDay`. */
-export function firstMonthlyWeekday(e: Entry, from: string): string {
-  const anchor = civil(e.startDay);
-  const start = civil(from);
-  const months = (start.year - anchor.year) * 12 + start.month - anchor.month;
-  for (let elapsed = Math.ceil(months / e.interval) * e.interval; elapsed < 0; elapsed += e.interval) {
-    const day = nthWeekday(anchor.plus({ months: elapsed }), anchor.weekday, e.monthlyWeek!);
-    if (day && +day >= +start) return dayKey(day);
-  }
-  return e.startDay;
+/** The first day, from a given one on, of the repetition that also falls on `e.startDay`. */
+export function firstRepeat(e: Entry, from: string): string {
+  // The calendar repeats every 400 years, weekdays included: from an earlier cycle, the same days are drawn as far back as asked.
+  const anchor = civil(e.startDay).minus({ years: 400 * Math.max(1, e.interval) });
+  const day = nextMatchingDay(e, anchor, civil(from), civil('9999-12-31'));
+  return day ? dayKey(day) : e.startDay;
+}
+
+/** Whether two repetitions say the same days, wherever each one ends; also with the second `moved` days ahead, weekdays and all. */
+export function sameDays(a: Entry, b: Entry, moved = 0): boolean {
+  const rule = ({ frequency, interval, monthlyWeek }: Entry) => [frequency, interval, frequency === 'monthly' ? monthlyWeek : undefined].join();
+  if (rule(a) !== rule(b)) return false;
+  if (a.frequency !== 'weekly' || a.weekdays.join() === b.weekdays.join()) return true;
+  const [own, other] = [a, b].map(({ weekdays, startDay }) => weekdays.length ? weekdays : [civil(startDay).weekday]);
+  return [0, moved].some(days => laterWeekdays(own!, days).join() === laterWeekdays(other!, 0).join());
 }
 
 /** The date of the last occurrence of a repetition that ends after a number of times. */

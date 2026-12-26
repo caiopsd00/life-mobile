@@ -526,9 +526,8 @@ internal class AlarmSlider(context: Context, private val grabAnywhere: Boolean =
         if (done || direction == 0) return
         done = true
         performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
-        animateTo(direction.toFloat(), back = false) {
-            if (direction < 0) onSnooze?.invoke() else onDismiss?.invoke()
-        }
+        // Taken now: when the handle arrives, these may already be the actions of the next alarm.
+        animateTo(direction.toFloat(), back = false, after = if (direction < 0) onSnooze else onDismiss)
     }
 
     /** The alarm keeps ringing while the user chooses, so the handle goes back to the middle. */
@@ -550,13 +549,14 @@ internal class AlarmSlider(context: Context, private val grabAnywhere: Boolean =
         done = true
         performHapticFeedback(if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS)
         position = -1f
+        val action = onSnoozeAll
         settle?.cancel()
         settle = ValueAnimator.ofFloat(lift, -1f).apply {
             duration = 140
             interpolator = DecelerateInterpolator()
             addUpdateListener { lift = it.animatedValue as Float; invalidate() }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) { onSnoozeAll?.invoke() }
+                override fun onAnimationEnd(animation: android.animation.Animator) { action?.invoke() }
             })
             start()
         }

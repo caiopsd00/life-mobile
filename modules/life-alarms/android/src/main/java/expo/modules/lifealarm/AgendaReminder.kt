@@ -14,6 +14,38 @@ internal fun alarmNoticeText(at: Long, snoozed: Boolean, postponed: Boolean, now
     return if (postponed) "Deslocado para $moment" else if (snoozed) "Até $moment" else moment
 }
 
+/** The day of [at] in a sentence: nothing for today, "ontem" or the date. */
+private fun pastDay(at: Long, now: Date, date: DateFormat): String? {
+    val day = date.format(Date(at))
+    return if (day == date.format(now)) null else if (day == date.format(Date(now.time - DAY))) "ontem" else day
+}
+private const val DAY = 24 * 60 * 60_000L
+
+/** What an alarm that could not ring in its time says: "Era para tocar às 07:00". */
+internal fun missedText(at: Long, now: Date, time: DateFormat, date: DateFormat): String {
+    val day = pastDay(at, now, date)?.let { if (it == "ontem") "$it " else "em $it " }.orEmpty()
+    return "Era para tocar ${day}às ${time.format(Date(at))}"
+}
+
+/** "desde 14:05", "desde ontem, 14:05". */
+internal fun sinceText(at: Long, now: Date, time: DateFormat, date: DateFormat) =
+    "desde ${pastDay(at, now, date)?.let { "$it, " }.orEmpty()}${time.format(Date(at))}"
+
+/** When the notification of an event leaves: at its end or, in one without a duration, an hour after it starts. */
+internal fun eventNoticeEnd(job: JSONObject): Long? {
+    val reminder = job.optJSONObject("reminder") ?: return null
+    val start = reminder.optLong("start").takeIf { it > 0L } ?: return null
+    return reminder.optLong("end").takeIf { it > start } ?: (start + 60 * 60_000L)
+}
+
+/** The event of a notification ([job]) with what the app says of it now, or null when that shows nothing new. */
+internal fun eventNow(job: JSONObject, event: JSONObject): JSONObject? {
+    fun shown(item: JSONObject) = listOf(occurrenceOf(item), item.optString("source"), item.optString("title"), item.optJSONObject("reminder")?.toString())
+    val now = JSONObject(job.toString())
+    for (key in listOf("id", "source", "title", "reminder")) now.put(key, event.get(key))
+    return now.takeIf { shown(it) != shown(job) }
+}
+
 internal fun agendaReminderText(reminder: JSONObject, now: Date, time: DateFormat, date: DateFormat): String? {
     val civilDay = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
         timeZone = date.timeZone

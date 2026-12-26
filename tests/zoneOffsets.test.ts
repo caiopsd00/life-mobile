@@ -14,16 +14,19 @@ it('mantém exatamente os deslocamentos do Luxon, inclusive nas transições', {
     const zone = IANAZone.create(name);
     const samples: number[] = [];
     for (let i = 0; i < 1500; i++) samples.push(Date.UTC(1900, 0, 1) + random() * (Date.UTC(2100, 0, 1) - Date.UTC(1900, 0, 1)));
-    // Every minute around each transition between 1970 and 2040.
+    // Every minute around each transition between 1970 and 2040: found by the day, then by the hour.
+    const [hour, day] = [3_600_000, 24 * 3_600_000];
     let previous = exact.call(zone, Date.UTC(1970, 0, 1));
-    for (let ts = Date.UTC(1970, 0, 1); ts < Date.UTC(2040, 0, 1); ts += 3 * 3_600_000) {
-      const current = exact.call(zone, ts);
-      if (current !== previous) for (let near = ts - 4 * 3_600_000; near <= ts + 60_000; near += 60_000) samples.push(near);
-      previous = current;
+    for (let ts = Date.UTC(1970, 0, 1); ts < Date.UTC(2040, 0, 1); ts += day) {
+      const next = exact.call(zone, ts + day);
+      for (let at = ts; next !== previous && at < ts + day; at += hour) {
+        if (exact.call(zone, at) !== exact.call(zone, at + hour)) for (let near = at - 2 * hour; near <= at + 2 * hour; near += 60_000) samples.push(near);
+      }
+      previous = next;
     }
-    for (const ts of samples) expect(zone.offset(ts), `${name} ${new Date(ts).toISOString()}`).toBe(exact.call(zone, ts));
-    // A second pass reads the cached hours.
-    for (const ts of samples) expect(zone.offset(ts)).toBe(exact.call(zone, ts));
+    const right = samples.map(ts => exact.call(zone, ts));
+    // The second pass reads the cached hours.
+    for (const pass of [1, 2]) expect(samples.filter((ts, index) => zone.offset(ts) !== right[index]).map(ts => new Date(ts).toISOString()), `${name}, ${pass}`).toEqual([]);
   }
 });
 

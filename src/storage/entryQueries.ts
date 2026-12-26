@@ -27,20 +27,24 @@ export const entryQueryIndexes = `
 export const ordinaryWindow = `NOT ${entrySeries} AND ${entryEnd} >= ? AND ${entryStart} <= ?`;
 // These id lists are only used inside IN (...), so UNION ALL is enough and lets
 // SQLite read each branch from its own index instead of sorting the whole set.
-// `+id` keeps the parent lookup on entries_parent, and the alert-mode term must
-// match the partial index's WHERE clause verbatim for SQLite to use it.
+// `+id` keeps the parent lookup on entries_parent.
 export const timelineIds = `SELECT id FROM entries WHERE ${timelineDirect}
   UNION ALL SELECT id FROM entries WHERE ${timelineInherited} AND ${entryParent} IN (
     SELECT +id FROM entries WHERE ${timelineDirect} AND ${field('icalSeries')} = 1
   )`;
-const alertMode = `${entryMode} IN ('alarm', 'notification', 'inherit')`;
-const calendarMode = (mode: string) => `calendar_id IN (SELECT id FROM calendars WHERE json_extract(body, '$.mode') = '${mode}')`;
-export const alarmIds = `SELECT id FROM entries WHERE ${entryKind} = 'alarm'
-  UNION ALL SELECT id FROM entries WHERE ${alertMode} AND ${entryMode} = 'alarm'
-  UNION ALL SELECT id FROM entries WHERE ${alertMode} AND ${entryMode} = 'inherit' AND ${calendarMode('alarm')}`;
-const notifies = `(${entryMode} = 'notification' OR (${entryMode} = 'inherit' AND ${calendarMode('notification')}))`;
-export const reminderIds = `SELECT id FROM entries WHERE NOT ${entrySeries} AND ${entryEnd} >= ? AND ${notifies}
-  UNION ALL SELECT id FROM entries WHERE ${entrySeries} AND ${notifies}`;
+const alerts = (modes: string) => `(${entryMode} IN (${modes})
+  OR (${entryMode} = 'inherit' AND calendar_id IN (SELECT id FROM calendars WHERE json_extract(body, '$.mode') IN (${modes}))))`;
+/**
+ * Every clock alarm, every series that alerts, and the single commitments that did not end before a day. The second value
+ * is a JSON list of those whose alarm stays though they ended.
+ */
+const alertIds = (modes: string) => `SELECT id FROM entries WHERE ${entryKind} = 'alarm'
+  UNION ALL SELECT id FROM entries WHERE NOT ${entrySeries} AND ${entryEnd} >= ? AND ${alerts(modes)}
+  UNION ALL SELECT id FROM entries WHERE ${entrySeries} AND ${alerts(modes)}
+  UNION ALL SELECT id FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND ${alerts("'alarm'")}`;
+export const alarmIds = alertIds("'alarm'");
+export const alarmAndReminderIds = alertIds("'alarm', 'notification'");
 const onEntry = (sql: string) => sql.replaceAll('json_extract(body,', 'json_extract(e.body,');
+export const entryParentOnE = onEntry(entryParent);
 export const entrySeriesOnE = onEntry(entrySeries);
 export const entryEndOnE = onEntry(entryEnd);

@@ -69,18 +69,43 @@ export function reviewable({ kind, alarmId }: ReviewItem, fields: Iterable<Revie
   });
 }
 
+/** The series that "this and following" created along a review, with the one each came from: they are one item, not to be reviewed twice. */
+export type SeriesOrigins = Readonly<Record<string, string>>;
+
+/** A review left halfway: what was already seen, by `reviewKey`, and the fields it was showing. */
+export type ReviewProgress = { fields: ReviewField[]; seen: string[]; origins: SeriesOrigins };
+
+/** The same for every series that came from one, apart from the alarm. */
+export const reviewKey = ({ entryId, alarmId }: ReviewItem, origins: SeriesOrigins) => `${origins[entryId] ?? entryId}:${alarmId ?? ''}`;
+
+function byReviewKey<T extends ReviewItem>(queue: T[], origins: SeriesOrigins) {
+  const items = new Map<string, T>();
+  for (const item of queue) {
+    const key = reviewKey(item, origins);
+    // The series itself stands for the ones that came from it, while it still has dates.
+    if (!items.has(key) || !(item.entryId in origins)) items.set(key, item);
+  }
+  return items;
+}
+
 /**
- * The queue after the data changed. What was already reviewed and the open item stay where they are; the items ahead
- * move to their new date or leave. Nothing new enters: "this and following" creates a series, which would be reviewed twice.
- * `continued` tells which new series continues each one, for the other alarms of the same commitment.
+ * The queue after the data changed. What was already reviewed and the open item, up to `index`, stay where they are; the items
+ * ahead move to their new date or leave. Nothing new enters.
  */
-export function updateReviewQueue<T extends ReviewItem>(previous: T[], index: number, queue: T[], continued: ReadonlyMap<string, string> = new Map()): T[] {
-  const updated = new Map(queue.map(item => [`${item.entryId}:${item.alarmId ?? ''}`, item]));
+export function updateReviewQueue<T extends ReviewItem>(previous: T[], index: number, queue: T[], origins: SeriesOrigins = {}): T[] {
+  const updated = byReviewKey(queue, origins);
   return previous.flatMap((item, position) => {
-    const next = continued.get(item.entryId);
-    const found = updated.get(`${item.entryId}:${item.alarmId ?? ''}`) ?? (next && updated.get(`${next}:${item.alarmId ?? ''}`));
-    return found || position <= index ? [found || item] : [];
+    const found = updated.get(reviewKey(item, origins));
+    return found || position <= index ? [found ?? item] : [];
   });
+}
+
+/** The queue of now for a review left halfway: first what was seen and still exists, in that order, then the rest. `index` is the first not seen. */
+export function resumeReviewQueue<T extends ReviewItem>(queue: T[], { seen, origins }: ReviewProgress) {
+  const items = byReviewKey(queue, origins);
+  const before = seen.flatMap(key => items.get(key) ?? []);
+  const known = new Set(seen);
+  return { items: [...before, ...[...items].flatMap(([key, item]) => known.has(key) ? [] : [item])], index: before.length };
 }
 
 /** Commitments with the series each one belongs to, when the series is also in the list. */

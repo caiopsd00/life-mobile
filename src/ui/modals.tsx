@@ -34,7 +34,7 @@ export function ModalHeading({ title, close, icon, action }: {
     <View style={{ flex: 1, minWidth: 0 }}><Txt size={19} bold header>{title}</Txt></View>
     {action}
     {close && <Pressable accessibilityRole="button" accessibilityLabel="Fechar" onPress={close} hitSlop={4}
-      style={[s.iconButton, { borderRadius: 20, backgroundColor: t.alt }]}>
+      style={[s.iconButton, { borderRadius: 22, backgroundColor: t.alt }]}>
       <Icon name="close" size={19} color={t.muted} />
     </Pressable>}
   </View>;

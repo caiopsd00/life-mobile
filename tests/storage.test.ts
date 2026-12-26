@@ -2,10 +2,11 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DateTime } from 'luxon';
+import { DateTime, Settings } from 'luxon';
 import { backup, DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { freshEntry, newEventAlarm, type Calendar } from '../src/model';
+import { withoutEventAlarm } from '../src/alarms/alarmEdits';
+import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../src/model';
 import type { GoogleEvent } from '../src/googleCalendar/types';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
@@ -17,6 +18,7 @@ vi.mock('expo-file-system', () => ({
       this.path = join(fileURLToPath(directory), name);
     }
     get exists() { return existsSync(this.path); }
+    delete() { rmSync(this.path); }
   },
 }));
 
@@ -98,13 +100,71 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   const entry = freshEntry('original', calendar.id, '2027-01-01');
   await storage.saveEntry(entry);
   const writer = opened.connections[0];
-  writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; PRAGMA user_version = 10;');
+  writer.exec('PRAGMA foreign_keys = OFF; DELETE FROM calendars; ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
   vi.resetModules();
   storage = await import('../src/storage');
   const { entries } = await snapshotForTest(storage);
   expect(entries).toHaveLength(1);
   expect(entries[0]).toMatchObject({ id: 'original', calendarId: null, startDay: '2027-01-01' });
   expect(opened.connections[1].prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+it('oferece, depois de o Android fechar o app, o que ficou no editor, só enquanto não foi salvo nem descartado', async () => {
+  await setup();
+  const reopened = async () => {
+    vi.resetModules();
+    return { storage: await import('../src/storage'), drafts: await import('../src/editor/editorDraft') };
+  };
+  const value = freshEntry('consulta', calendar.id, '2027-01-01');
+  const draft = (title: string, existing = false) => ({ existing, type: 'entry' as const, value, changes: { initial: value, edited: { ...value, title }, placed: false,
+    guestQuery: '', keepImportedRepeat: false, addMeet: false, notificationsTouched: false, switchedOff: false } });
+  let { storage, drafts } = await reopened();
+  await storage.saveCalendar(calendar);
+  // An editor that changed nothing leaves nothing.
+  await drafts.keepEditorDraft('eu');
+  expect(await drafts.openEditorDraft('eu')).toEqual({});
+  void drafts.keepEditorDraft('eu', draft('Con'));
+  void drafts.keepEditorDraft('eu', draft('Consul'));
+  await drafts.keepEditorDraft('eu', draft('Consulta'));
+
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('outra')).toEqual({});
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Consulta') });
+  expect(drafts.draftText(draft('Consulta'))).toBe('Você estava criando “Consulta” quando o Life fechou. Nada foi salvo ainda.');
+  // The app closed right after saving: it is no longer a draft.
+  await storage.saveEntry({ ...value, title: 'Consulta' });
+  expect(await drafts.openEditorDraft('eu')).toEqual({ lost: false });
+
+  await drafts.keepEditorDraft('eu', draft('Consulta médica', true));
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Consulta médica', true) });
+  await storage.deleteEntry(value.id);
+  expect(await drafts.openEditorDraft('eu')).toEqual({ lost: true });
+  expect(await storage.readEditorDraft('eu')).toBeUndefined();
+
+  // Closed between the save or the deletion and the closing of the editor.
+  const close = async (change: () => Promise<unknown>) => {
+    await storage.saveEntry(value);
+    await drafts.keepEditorDraft('eu', draft('Retorno', true));
+    const closing = drafts.leavingDraft('eu', async () => { await change(); void drafts.keepEditorDraft('eu', draft('Retorno', true)); });
+    await closing.catch(() => undefined);
+    ({ storage, drafts } = await reopened());
+    return drafts.openEditorDraft('eu');
+  };
+  expect(await close(() => storage.saveEntry({ ...value, title: 'Retorno' }))).toEqual({ lost: false });
+  expect(await close(() => storage.deleteEntry(value.id))).toEqual({ lost: false });
+  // One that did not go through, or a change that was not the editor's, leaves the draft.
+  expect(await close(async () => { throw new Error('sem espaço'); })).toEqual({ draft: draft('Retorno', true) });
+  expect(await close(() => storage.saveEntry(freshEntry('outro', calendar.id, '2027-01-01')))).toEqual({ draft: draft('Retorno', true) });
+  await storage.saveEntry({ ...value, location: 'Sala 2' });
+  await drafts.keepEditorDraft('eu', draft('Retorno', true));
+  await storage.saveEntry({ ...value, location: 'Sala 3' });
+  ({ storage, drafts } = await reopened());
+  expect(await drafts.openEditorDraft('eu')).toEqual({ draft: draft('Retorno', true) });
+
+  await drafts.keepEditorDraft('eu', draft('Dentista'));
+  await drafts.keepEditorDraft('eu');
+  expect(await storage.readEditorDraft('eu')).toBeUndefined();
 });
 
 it.each([false, true])('copies a legacy database once (directory already a URI: %s)', async (useFileUri) => {
@@ -169,7 +229,9 @@ it('manda todo o histórico desde o último resumo, soma o custo e separa o hist
   const spent = await storage.chatCost(scope);
   expect(spent.total).toBeCloseTo(0.003);
   expect(spent.unknown).toBe(1);
-  expect(await storage.chatCost(other)).toEqual({ total: 0, unknown: 0 });
+  // Interrupted before it said anything, its price is not known; still being written, it is only to come.
+  expect(await storage.chatCost(other)).toEqual({ total: 0, unknown: 1 });
+  expect(await storage.chatCost(other, (await storage.readChatPage(other)).messages[0].id)).toEqual({ total: 0, unknown: 0 });
   await storage.clearAssistantChat(scope);
   expect(await storage.chatCost(scope)).toEqual({ total: 0, unknown: 0 });
   expect((await storage.readChatPage(scope)).messages).toEqual([]);
@@ -205,6 +267,8 @@ it('consulta somente o intervalo e conserva eventos longos e séries que começa
   const { revision } = await storage.loadOverview();
   const results = await storage.loadEntriesBetween('2027-01-10', '2027-01-17', revision);
   expect(results.map(e => e.id)).toEqual(['long', 'series']);
+  // As many months as a search with nothing to show reads, and the next words of the search read none of them again.
+  for (let month = 0; month < 25; month++) await storage.loadEntriesBetween(`${2028 + Math.floor(month / 12)}-${String(month % 12 + 1).padStart(2, '0')}-01`, '2031-01-01', revision);
   expect(await storage.loadEntriesBetween('2027-01-10', '2027-01-17', revision)).toBe(results);
   await storage.deleteEntry('long');
   const next = await storage.loadOverview();
@@ -226,8 +290,12 @@ it('separa previsão de alarmes, lembretes, cronograma, revisão e dados do edit
   await storage.saveEntry({ ...base, id: 'hidden-override', icalParentId: 'master', includeInTimeline: false });
 
   const overview = await storage.loadOverview();
-  expect((await storage.loadAlarmEntries(overview)).map(e => e.id)).toEqual(['old-alarm']);
-  expect((await storage.loadAlarmEntries(overview, '2026-12-30')).map(e => e.id)).toEqual(['old-alarm', 'notification']);
+  const now = DateTime.fromISO('2027-01-01T08:00');
+  // Um compromisso único que já acabou só vem enquanto o Android fala do despertador dele; avulsos e séries sempre vêm.
+  expect(await storage.loadAlarmEntries(overview, false, now)).toEqual([]);
+  storage.keepAlarmEntries(() => ['old-alarm', 'old-reminder']);
+  expect((await storage.loadAlarmEntries(overview, false, now)).map(e => e.id)).toEqual(['old-alarm']);
+  expect((await storage.loadAlarmEntries(overview, true, now)).map(e => e.id)).toEqual(['old-alarm', 'notification']);
   expect((await storage.loadTimelineCandidates('2027-01-01')).map(e => e.id)).toEqual(['master', 'moved']);
   expect((await storage.loadEntriesBetween('2027-01-01', '2027-01-01', overview.revision, true)).map(e => e.id)).toEqual(['master', 'moved']);
   await expect(storage.loadEntryContext('moved')).resolves.toMatchObject({ entry: { id: 'moved' }, parent: { id: 'master' } });
@@ -252,6 +320,27 @@ it('lê os corpos do Google só para famílias ligadas ao delta e preserva vínc
     .toEqual(['duplicate', 'master', 'moved']);
   expect((await storage.readGoogleEventFamilies(source.id, [{ id: 'moved', recurringEventId: 'next' }])).map(e => e.id))
     .toEqual(['duplicate', 'master', 'moved', 'next', 'next-instance']);
+});
+
+it('acha no banco a família de um evento e o que espera envio sem ler a agenda inteira', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const storage = await setup();
+  const source = { id: 'remote', email: 'fixture@example.com', rank: 4, token: 'cursor' };
+  const series: GoogleEvent = { id: 'series', iCalUID: 'uid', summary: 'Aula', recurrence: ['RRULE:FREQ=DAILY'],
+    start: { date: '2035-03-01' }, end: { date: '2035-03-02' } };
+  const { calendar: agenda, entries } = projectGoogleCalendar({ id: source.id }, [series]);
+  await storage.saveGoogleSource(source, agenda, { events: [series], entries: [{ ...entries[0], googlePush: { fields: { summary: 'Aula nova' } } }] });
+  const asked = vi.spyOn(DatabaseSync.prototype, 'prepare');
+  await storage.readGoogleEventFamilies(source.id, [{ id: 'series' }]);
+  const [job] = await storage.listGooglePushJobs(source.id);
+  await storage.refusedByGoogle(source.id);
+  await storage.completeGooglePush(source.id, job, { ...series, summary: 'Aula nova' });
+  const queries = [...new Set(asked.mock.calls.map(([sql]) => sql))].filter(sql => /^\s*(SELECT|WITH)/.test(sql));
+  asked.mockRestore();
+  const steps = queries.flatMap(sql => opened.connections[0].prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => String(row.detail)));
+  // A search with only the agenda in the key goes through all of its events.
+  expect(steps.filter(step => /SCAN (e|peer|child|old|entries|google_events)\b|google_events_1 \(source_id=\?\)/.test(step))).toEqual([]);
+  expect(steps.filter(step => step.includes('entries_google_push'))).toHaveLength(3);
 });
 
 it('executa CRUD de compromisso e despertador só após confirmar, com a consulta restrita ao histórico local', async () => {
@@ -381,7 +470,7 @@ it('leva ao Google as notificações e a cor mudadas no Life, preserva a mudanç
   await expect(storage.saveEntry({ ...synced, offsets: [5, 10] })).resolves.toBe(true);
   const reminders = { useDefault: false, overrides: [{ method: 'popup', minutes: 5 }, { method: 'popup', minutes: 10 }, { method: 'email', minutes: 60 }] };
   const [job] = await storage.listGooglePushJobs(google.id);
-  expect(job).toEqual({ entryId: synced.id, eventId: 'meeting', body: { reminders } });
+  expect(job).toEqual({ entryId: synced.id, eventId: 'meeting', body: { reminders }, change: expect.any(String) });
   // A sync that still brings the old event does not undo the change before Google confirms it.
   expect(await pull(original)).toMatchObject({ offsets: [5, 10], googlePush: { reminders } });
   await storage.completeGooglePush(google.id, job, { ...original, reminders });
@@ -476,7 +565,7 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   await expect(storage.changeRecurringEvent({ series, original: series, occurrence: third, scope: 'this',
     edited: { ...occurrenceDraft(series, third), title: 'Só hoje', googleGuests: 'guest@example.com, new@example.com', googleNotify: true } })).resolves.toBe(true);
   const [single] = await storage.listGooglePushJobs(google.id);
-  expect(single).toEqual({ entryId: expect.any(String), eventId: 'daily_20350303T130000Z', notify: true,
+  expect(single).toEqual({ entryId: expect.any(String), eventId: 'daily_20350303T130000Z', notify: true, change: expect.any(String),
     body: { summary: 'Só hoje', attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }, { email: 'new@example.com' }] } });
   const afterThis = (await storage.loadEntryContext(series.id)).entry!;
   expect(recurringOccurrence(afterThis, '2035-03-03')).toBeUndefined();
@@ -505,14 +594,19 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   const fifth = recurringOccurrence(current, '2035-03-05')!;
   await expect(storage.changeRecurringEvent({ series: current, original: current, occurrence: fifth, scope: 'following', newId: 'rest',
     edited: { ...occurrenceDraft(current, fifth), title: 'Novo horário', startTime: '15:00', endTime: '16:00' } })).resolves.toBe(true);
-  expect(await storage.listGooglePushJobs(google.id)).toEqual([{ entryId: series.id, eventId: 'daily',
-    body: { recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] } }]);
   // The new part keeps the series' Google color, guests (not invited again) and video call.
-  expect((await storage.listGoogleCreateJobs(google.id))[0].body).toMatchObject({ summary: 'Novo horário', colorId: '10',
+  const [rest] = await storage.listGoogleCreateJobs(google.id);
+  expect(rest.body).toMatchObject({ summary: 'Novo horário', colorId: '10',
     attendees: [{ email: 'guest@example.com', responseStatus: 'accepted' }], quietGuests: true,
     conferenceData: { entryPoints: [{ uri: 'https://meet.google.com/abc' }] },
     start: at('2035-03-05', '15:00'), end: at('2035-03-05', '16:00'), recurrence: ['RRULE:FREQ=DAILY;COUNT=6'] });
-  // Once Google ends the series, the occurrence changed on its own after the cut must go too, or it stays as a copy.
+  // The series only ends in Google once its new part is there.
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+  const { quietGuests: _quiet, ...created } = rest.body;
+  await storage.completeGoogleCreation(rest, created, projectGoogleCalendar(google, [created], [{ remoteId: created.id, entryId: 'rest', confirmed: 0 }]).entries[0], false);
+  expect(await storage.listGooglePushJobs(google.id)).toEqual([{ entryId: series.id, eventId: 'daily', change: expect.any(String),
+    body: { recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T025959Z'] } }]);
+  // Then the occurrence changed on its own after the cut must go too, or it stays as a copy.
   const [ending] = await storage.listGooglePushJobs(google.id);
   const endedSeries = { ...weekly, recurrence: ending.body.recurrence };
   await storage.completeGooglePush(google.id, ending, endedSeries);
@@ -528,7 +622,7 @@ it('muda no Google só a ocorrência, a série a partir dela ou a série inteira
   await expect(storage.changeRecurringEvent({ series: ended, original: ended, occurrence: opening, scope: 'following', newId: 'unused',
     edited: { ...occurrenceDraft(ended, opening), title: 'Rotina nova' } })).resolves.toBe(true);
   expect((await storage.listGooglePushJobs(google.id))[0]).toMatchObject({ eventId: 'daily', body: { summary: 'Rotina nova' } });
-  expect(await storage.listGoogleCreateJobs(google.id)).toHaveLength(1);
+  expect(await storage.listGoogleCreateJobs(google.id)).toEqual([]);
   expect(ended.title).toBe('Rotina');
 });
 
@@ -795,7 +889,7 @@ it('exclui no Google o evento, só a ocorrência, a série a partir dela ou a s�
   // This and following: the series ends before the occurrence.
   const before = await series();
   const following = await storage.planGoogleDeletion(before.id, { series: before, original: before, occurrence: recurringOccurrence(before, '2035-03-05'), scope: 'following' });
-  expect(following).toMatchObject({ scope: 'following', eventId: 'daily', recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T125959Z'] });
+  expect(following).toMatchObject({ scope: 'following', eventId: 'daily', recurrence: ['RRULE:FREQ=DAILY;UNTIL=20350305T025959Z'] });
   await storage.finishGoogleDeletion(following, { ...daily, recurrence: following.recurrence });
   expect(recurringOccurrence(await series(), '2035-03-04')).toBeDefined();
   expect(recurringOccurrence(await series(), '2035-03-06')).toBeUndefined();
@@ -890,10 +984,11 @@ it('deletes and restores a standalone alarm with its saved group', async () => {
   const storage = await setup();
   const alarm = { ...freshEntry('standalone', null, '2027-01-01', 'alarm'), alarmGroup: 'Manhã', enabled: true };
   await storage.saveEntry(alarm);
-  const removed = await storage.removeAlarmCard(alarm.id, 'primary');
+  const removed = await storage.changeEntries([alarm.id], () => undefined);
   expect((await storage.loadEntryContext(alarm.id)).entry).toBeUndefined();
-  await storage.restoreAlarmCard(removed);
-  expect((await storage.loadEntryContext(alarm.id)).entry).toMatchObject(alarm);
+  await storage.undoEntries(removed);
+  expect((await storage.loadEntryContext(alarm.id)).entry).toEqual(alarm);
+  await expect(storage.undoEntries(removed)).rejects.toThrow('já existe');
 });
 
 it('deletes just the linked alarm, preserves notifications and restores without replacing event edits', async () => {
@@ -902,17 +997,74 @@ it('deletes just the linked alarm, preserves notifications and restores without 
   const second = newEventAlarm('second');
   const event = { ...freshEntry('event', null, '2027-01-01'), mode: 'alarm' as const, notifyWithAlarm: true, alarms: [first, second] };
   await storage.saveEntry(event);
-  const removedFirst = await storage.removeAlarmCard(event.id, first.id);
+  const remove = (id: string, alarmId: string) => storage.changeEntries([id], entry => ({ ...entry, ...withoutEventAlarm(entry, alarmId) }));
+  const removedFirst = await remove(event.id, first.id);
   expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({ mode: 'alarm', alarms: [second] });
-  const removedLast = await storage.removeAlarmCard(event.id, second.id);
+  const removedLast = await remove(event.id, second.id);
   const remaining = (await storage.loadEntryContext(event.id)).entry!;
   expect(remaining).toMatchObject({ mode: 'notification', offsets: event.offsets, alarms: [] });
   await storage.saveEntry({ ...remaining, title: 'Edited while the alarm was absent' });
-  await storage.restoreAlarmCard(removedLast);
-  await storage.restoreAlarmCard(removedFirst);
+  await storage.undoEntries(removedLast);
+  await storage.undoEntries(removedFirst);
   expect((await storage.loadEntryContext(event.id)).entry).toMatchObject({
     title: 'Edited while the alarm was absent', mode: 'alarm', notifyWithAlarm: true, alarms: [first, second],
   });
+});
+
+it('desfaz a mudança dos despertadores da série toda em cada registro, sem levar o que mudou depois', async () => {
+  const storage = await setup();
+  const { occurrenceDraft, recurringOccurrence } = await import('../src/model/recurringEvents');
+  const alarms = [newEventAlarm('sair')];
+  const series = { ...freshEntry('aula', null, '2035-03-01'), title: 'Aula', frequency: 'daily' as const, mode: 'alarm' as const, alarms };
+  await storage.saveEntry(series);
+  await storage.saveEntry({ ...freshEntry('apart', null, '2035-03-02'), title: 'Aula', mode: 'alarm', icalParentId: 'aula', recurrenceId: '2035-03-02',
+    alarms: [{ ...alarms[0], alarmOffset: 60, alarmSkipDay: '2035-03-02' }] });
+  const before = await storage.loadSeries('aula');
+  expect(before.map(entry => entry.id)).toEqual(['aula', 'apart']);
+  const occurrence = recurringOccurrence(before[0], '2035-03-04')!;
+  await storage.changeRecurringEvent({ series: before[0], original: before[0], occurrence, scope: 'all',
+    edited: { ...occurrenceDraft(before[0], occurrence), alarms: [{ ...alarms[0], snooze: 3 }] } });
+  const after = await storage.loadSeries('aula');
+  expect(after.map(entry => entry.alarms![0].snooze)).toEqual([3, 3]);
+  await storage.saveEntry({ ...after[1], location: 'Sala 2' });
+  await storage.undoEntries(before.map((entry, index) => ({ before: entry, after: after[index] })));
+  expect(await storage.loadSeries('aula')).toEqual([before[0], { ...before[1], location: 'Sala 2' }]);
+});
+
+it('muda e exclui um despertador no registro como ele está agora, sem levar ao Google o que a tela ainda mostrava', async () => {
+  const { projectGoogleCalendar } = await import('../src/googleCalendar/projection');
+  const storage = await setup();
+  const email = 'fixture@example.com';
+  const google = { id: 'writable@example.com', summary: 'Trabalho', accessRole: 'owner', defaultReminders: [] };
+  const pull = async (summary: string, hour: number) => {
+    const event: GoogleEvent = { id: 'meeting', iCalUID: 'meeting-uid', summary, start: { dateTime: `2035-03-01T${hour}:00:00-03:00`, timeZone: 'America/Sao_Paulo' },
+      end: { dateTime: `2035-03-01T${hour + 1}:00:00-03:00`, timeZone: 'America/Sao_Paulo' }, reminders: { useDefault: false } };
+    const projection = projectGoogleCalendar(google, [event]);
+    await storage.saveGoogleSource({ id: google.id, email, rank: 4, token: 'cursor', defaults: [] }, projection.calendar, { events: [event], entries: projection.entries });
+    return (await storage.loadEntryContext(projection.entries[0].id)).entry!;
+  };
+  await storage.connectGoogleAccount(email);
+  await storage.setGoogleWritePermission(email, true);
+  const synced = await pull('Reunião', 10);
+  await storage.setGoogleWriteDestination(google.id, email);
+  const alarms = [newEventAlarm('first'), newEventAlarm('second')];
+  await storage.saveEntry({ ...synced, mode: 'alarm', alarms });
+  const shown = await pull('Reunião movida', 14);
+  const [{ before }] = await storage.changeEntries([synced.id], entry => ({ ...entry, alarms: [{ ...entry.alarms![0], alarmEnabled: false }, entry.alarms![1]] }));
+  expect(before).toEqual(shown);
+  expect((await storage.loadEntryContext(synced.id)).entry).toMatchObject({ title: 'Reunião movida', startTime: '14:00', alarms: [{ alarmEnabled: false }, alarms[1]] });
+  await expect(storage.listGooglePushJobs(google.id)).resolves.toEqual([]);
+
+  // Um que ainda está indo para o Google também perde um despertador, e o recebe de volta.
+  await storage.queueGoogleCreation({ ...freshEntry('novo', synced.calendarId, '2035-03-02'), title: 'Novo', mode: 'alarm', alarms });
+  const removed = await storage.changeEntries(['novo'], entry => ({ ...entry, ...withoutEventAlarm(entry, 'first') }));
+  expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual([alarms[1]]);
+  await storage.undoEntries(removed);
+  expect((await storage.loadEntryContext('novo')).entry!.alarms).toEqual(alarms);
+
+  // O que já saiu da agenda não volta a existir.
+  await expect(storage.changeEntries(['excluído'], entry => entry)).resolves.toEqual([]);
+  expect((await storage.loadEntryContext('excluído')).entry).toBeUndefined();
 });
 
 it('lists saved group names from standalone and linked alarms without applying view or active filters', async () => {
@@ -926,4 +1078,53 @@ it('lists saved group names from standalone and linked alarms without applying v
   ] });
   const names = await storage.loadAlarmGroupNames();
   expect(names.map(name => name.toLocaleLowerCase('pt-BR'))).toEqual(['rotina da manhã', 'trabalho']);
+});
+
+it('gives a whole picture of the database and leaves nothing behind', async () => {
+  const storage = await setup();
+  await storage.saveCalendar({ id: 'casa', name: 'Casa', color: '#123456', mode: 'silent', visible: true });
+  let path = '';
+  await storage.withDatabaseSnapshot(async (file, counts) => {
+    path = (file as unknown as { path: string }).path;
+    expect(counts).toMatchObject({ calendars: 1, entries: 0 });
+    const copy = new DatabaseSync(path, { readOnly: true });
+    expect(copy.prepare('SELECT id FROM calendars').all()).toEqual([{ id: 'casa' }]);
+    copy.close();
+  });
+  expect(existsSync(path)).toBe(false);
+  await expect(storage.withDatabaseSnapshot(async () => { throw new Error('sem rede'); })).rejects.toThrow('sem rede');
+  expect(existsSync(path)).toBe(false);
+  expect((await storage.loadOverview()).calendars).toHaveLength(1);
+});
+
+it('em viagem, o despertador avulso toca na hora de onde o celular está, sem mudar o banco, e o compromisso segue no fuso dele', async () => {
+  const home = Settings.defaultZone;
+  try {
+    Settings.defaultZone = 'America/Sao_Paulo';
+    const storage = await setup();
+    const zone = 'America/Sao_Paulo';
+    await storage.saveEntry({ ...freshEntry('acordar', null, '2027-01-08', 'alarm'), zone, startTime: '07:00' });
+    await storage.saveEntry({ ...freshEntry('reuniao', null, '2027-01-08'), zone, startTime: '10:00', endTime: '11:00', mode: 'alarm' });
+    const now = DateTime.fromISO('2027-01-07T12:00', { zone });
+    const rings = async () => {
+      const overview = await storage.loadOverview();
+      return (await storage.loadAlarmEntries(overview, true, now)).map(entry => [entry.id, DateTime.fromMillis(nextAlarmFiring(entry, now)!.at).toUTC().toFormat('dd HH:mm')]);
+    };
+    expect(await rings()).toEqual([['acordar', '08 10:00'], ['reuniao', '08 13:00']]);
+    Settings.defaultZone = 'Europe/Lisbon';
+    expect(await rings()).toEqual([['acordar', '08 07:00'], ['reuniao', '08 13:00']]);
+  } finally { Settings.defaultZone = home; }
+});
+
+it('guarda a revisão deixada no meio de cada tela, até ela acabar, também com o app fechado', async () => {
+  let storage = await setup();
+  const progress = { fields: ['title' as const], seen: ['a:', 'b:'], origins: { c: 'b' } };
+  await storage.saveReviewProgress('agenda', { ...progress, seen: ['a:'] });
+  await storage.saveReviewProgress('agenda', progress);
+  await storage.saveReviewProgress('alarms', progress);
+  vi.resetModules();
+  storage = await import('../src/storage');
+  expect(await storage.loadReviewProgress('agenda')).toEqual(progress);
+  await storage.saveReviewProgress('agenda');
+  expect(await Promise.all((['agenda', 'timeline', 'alarms'] as const).map(storage.loadReviewProgress))).toEqual([undefined, undefined, progress]);
 });

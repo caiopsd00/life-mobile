@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import { dayKey, weekdayLabels } from '../model';
 import { Button, IconButton, Txt } from './basics';
 import { ModalCard } from './modals';
@@ -12,6 +12,8 @@ export function CalendarGrid({ month, changeMonth, select, startDay, endDay, com
   compact?: boolean; counts?: ReadonlyMap<string, number>; todayDay?: string;
 }) {
   const t = useTheme();
+  // The same height in every month, also with a larger font: the count under the day is not cut.
+  const lines = Math.max(1, useWindowDimensions().fontScale);
   const first = month.startOf('month').startOf('week');
   return <View style={{ gap: compact ? 2 : 4 }}>
     {!compact && <View style={s.between}>
@@ -34,11 +36,11 @@ export function CalendarGrid({ month, changeMonth, select, startDay, endDay, com
         const details = count === 1 ? '1 compromisso' : `${count} compromissos`;
         return <Pressable key={day} accessibilityRole="button" accessibilityLabel={compact && counts && date.month === month.month ? `${label}, ${details}` : label}
           accessibilityState={{ selected: boundary || inRange }} onPress={() => select(day)}
-          style={{ flex: 1, height: compact ? 32 : 41, alignItems: 'center', justifyContent: 'center',
+          style={{ flex: 1, height: compact ? Math.ceil(32 * lines) : 44, alignItems: 'center', justifyContent: 'center',
             borderRadius: compact ? 8 : boundary ? 22 : 0, backgroundColor: boundary ? t.primary : inRange || current ? t.tint : 'transparent' }}>
           <Txt bold={boundary || current} size={compact ? 13 : 15} muted={date.month !== month.month && !inRange}
             color={boundary ? t.onPrimary : inRange || current ? t.accent : undefined}>{date.day}</Txt>
-          {compact && <View style={{ height: 11 }}>
+          {compact && <View style={{ height: Math.ceil(11 * lines) }}>
             {count > 0 && <Txt size={9} color={boundary ? t.onPrimary : t.muted}>{count > 99 ? '99+' : count}</Txt>}
           </View>}
         </Pressable>;
@@ -50,9 +52,10 @@ export function DateField({ label, value, change, clear }: { label: string; valu
   const [month, setMonth] = useState<DateTime>();
   const t = useTheme();
   const open = () => setMonth((value ? DateTime.fromISO(value) : DateTime.local()).startOf('month'));
+  const shown = value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar';
   return <View style={{ gap: 7, flex: 1 }}><Txt size={13} bold>{label}</Txt>
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
-      <Txt bold>{value ? DateTime.fromISO(value).toFormat('dd/MM/yyyy') : 'Selecionar'}</Txt><Icon name="calendar-outline" size={17} />
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${shown}`} onPress={open} style={[s.field, s.between, { borderColor: t.border, backgroundColor: t.input }]}>
+      <Txt bold>{shown}</Txt><Icon name="calendar-outline" size={17} />
     </Pressable>
     {month && <ModalCard title={label} icon="calendar-outline" close={() => setMonth(undefined)}>
       <CalendarGrid month={month} changeMonth={setMonth} startDay={value} select={day => { change(day); setMonth(undefined); }} />

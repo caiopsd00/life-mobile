@@ -1,8 +1,8 @@
 import { DateTime } from 'luxon';
 import { type ComponentRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, type GestureResponderEvent, type NativeScrollEvent, Pressable, ScrollView, View } from 'react-native';
+import { Animated, AppState, type GestureResponderEvent, type NativeScrollEvent, Pressable, ScrollView, Text, View } from 'react-native';
 import { agendaMaxDays, type AgendaStep } from '../settings/displaySettings';
-import { dayKey, type Entry, occurrenceStatusKey } from '../model';
+import { dayKey, type Entry, isFinished, occurrenceStatusKey } from '../model';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import { Chip, ErrorLabel, ModalCard, s, Txt, useTheme } from '../ui';
 import { clockFormat, DayHours, localTime } from './AgendaDay';
@@ -376,7 +376,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
           openEvent(item);
         }} style={[s.row, { minHeight: 53, paddingVertical: 5, borderBottomWidth: 1, borderColor: t.border }]}>
           <View style={{ height: 25, width: 4, borderRadius: 2, backgroundColor: item.color }} />
-          <View style={s.screen}><Txt bold>{item.entry.title}</Txt><Txt size={12} muted>
+          <View style={s.screen}><Txt bold><Text style={{ textDecorationLine: isFinished(item) ? 'line-through' : 'none' }}>{item.entry.title}</Text>{isFinished(item) ? ' ✓' : ''}</Txt><Txt size={12} muted>
             {item.entry.allDay ? 'Dia inteiro' : spansDays(item) ? `${item.start.toLocal().toFormat('dd/MM HH:mm')} – ${item.end.toLocal().toFormat('dd/MM HH:mm')}`
               : `${localTime(item.start)}–${localTime(item.end)}`} · {item.calendar?.name ?? 'Sem agenda'}
           </Txt></View>

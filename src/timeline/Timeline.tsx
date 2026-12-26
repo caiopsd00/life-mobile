@@ -9,6 +9,7 @@ import { loadTimelineCandidates } from '../storage';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import type { AgendaSelection } from '../agenda/agendaSelection';
 import { agendaEntryFilter } from '../agenda/agendaView';
+import { washLook } from '../agenda/cardColors';
 import { draggable } from '../agenda/AgendaDay';
 import { DraggableCard, type DragControl } from '../agenda/DraggableCard';
 import { type MoveEvent, useMoveFlow } from '../agenda/useMoveFlow';
@@ -16,7 +17,7 @@ import { dayKey, eventStatus, eventStatuses, occurrenceStatusKey, timelineTitle,
 import { Chip, ErrorLabel, Field, Icon, IconButton, Txt, s, useTheme } from '../ui';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
 import {
-  barScrollTarget, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
+  barScrollTarget, canGrow, offscreenRanges, offscreenSide, projectTimeline, timelineBar, timelineBoundaries, timelineInstantAt, timelineNow, timelinePinchRow,
   timelinePinchZoom, timelineDragSnap, timelineShift, timelineStart, timelineZoom, timelineZoomAnchor, timelineZooms, type TimelineFilters, type TimelineScale,
 } from './timelineView';
 
@@ -72,13 +73,22 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   };
   const viewKey = JSON.stringify([today.zoneName, selection, filters.statuses, search, calendars]);
   const automatic = useLocalQuery(position === undefined ? JSON.stringify([+today, viewKey]) : undefined, revision,
-    async () => timelineStart(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today));
+    async () => await timelineStart(filter(await loadTimelineCandidates(dayKey(today.plus({ days: 2 })))), filters.statuses, today)
+      // Nothing open until tomorrow: the first one is further ahead.
+      ?? await timelineStart(filter(await loadTimelineCandidates('9999-12-31')), filters.statuses, today) ?? today);
   const first = position === undefined ? automatic.value ?? today : DateTime.fromMillis(position, { zone: now.zone });
-  const boundaries = useMemo(() => timelineBoundaries(first, scale), [+first, first.zoneName, scale]);
-  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, viewKey, t.accent]) : undefined,
+  // Going ahead adds columns, so the commitments already seen stay in the list, from the first open one to the last.
+  const [growth, setGrowth] = useState({ scale, columns: 0 });
+  const grown = growth.scale === scale ? growth.columns : 0;
+  const boundaries = useMemo(() => timelineBoundaries(first, scale, grown), [+first, first.zoneName, scale, grown]);
+  const range = useLocalQuery(position !== undefined || automatic.value ? JSON.stringify([+first, scale, grown, viewKey, t.accent]) : undefined,
     revision, async () => projectTimeline(filter(await entriesForRange(boundaries[0], boundaries[boundaries.length - 1], revision, true)),
       boundaries, filters.statuses, t.accent));
-  const items = range.value ?? empty;
+  // While the added columns are read, the rows already on screen stay.
+  const shown = useRef<{ from: string; items: typeof empty }>({ from: '', items: empty });
+  const from = `${+first}:${scale}:${viewKey}`;
+  if (range.value) shown.current = { from, items: range.value };
+  const items = range.value ?? (grown && shown.current.from === from ? shown.current.items : empty);
   const start = boundaries[0];
   const columns = boundaries.slice(0, -1);
   const width = col * columns.length;
@@ -103,6 +113,12 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   }), [boundaries, scale]);
   // Where the sideways scroll goes after the Timeline moves: kept by a pinch, or by going past an end.
   const pendingScroll = useRef(0);
+  // Back to the first open commitment, or to what was found, that scroll no longer means anything.
+  const placedBy = useRef(position);
+  if (placedBy.current !== position) {
+    placedBy.current = position;
+    if (position === undefined) pendingScroll.current = 0;
+  }
   const scrollKey = `${zoom}:${+start}:${scrollVersion}`;
   const appliedScroll = useRef('');
   const showPeriod = useRef<(label: string) => void>(undefined);
@@ -121,7 +137,10 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
   const goOn = (x: number) => {
     const shift = timelineShift(x, width, viewport, col, scale);
     if (!shift || !viewport) return;
+    if (shift > 0 && canGrow(scale, grown)) { setGrowth({ scale, columns: grown + shift }); return; }
     const anchor = scale === 'months' ? start.startOf('month') : start;
+    // Going back keeps the end where it was, up to the same limit.
+    if (shift < 0 && canGrow(scale, grown)) setGrowth({ scale, columns: grown - shift });
     pendingScroll.current = Math.max(0, x - shift * col);
     changePosition(+anchor.plus({ [scale]: shift }));
   };
@@ -212,7 +231,7 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
           setSearchOpen(!searchOpen);
           if (searchOpen) setQuery('');
         }} />
-        <Chip text="Hoje" onPress={() => { pendingScroll.current = 0; changePosition(+today); resetScroll(version => version + 1); }} />
+        <Chip text="Hoje" onPress={() => { pendingScroll.current = 0; setGrowth({ scale, columns: 0 }); changePosition(+today); resetScroll(version => version + 1); }} />
       </View>
       {searchOpen && <Field label="Buscar compromissos" placeholder="Título, agenda, local ou descrição" value={query} onChangeText={text => {
         setQuery(text);
@@ -256,11 +275,12 @@ export function Timeline({ revision, calendars, selection, filters, position, ch
               const externalLabel = barWidth < 108 && left + barWidth + 75 < width;
               const { leftFrom, rightUntil } = offscreenRanges(left + 1, barWidth, viewport);
               const openItem = () => open(item.entry, item.day, key);
+              const wash = washLook(item.color, 0.27, t);
               const barStyle = { marginLeft: left + 1, width: barWidth, minHeight: Math.max(26, rowHeight - 26), justifyContent: 'center' as const, paddingHorizontal: 5,
-                backgroundColor: `${item.color}45`, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 };
+                backgroundColor: wash.fill, borderRadius: 6, borderColor: item.color, borderLeftWidth: 4 };
               const barText = (moved?: string) => !externalLabel || moved ? <>
-                <Txt size={12} bold lines={1}>{title}</Txt>
-                {(moved || barWidth >= 108) && <Txt size={10} muted lines={1}>{moved ?? status}</Txt>}
+                <Txt size={12} bold lines={1} color={wash.text}>{title}</Txt>
+                {(moved || barWidth >= 108) && <Txt size={10} color={wash.soft} lines={1}>{moved ?? status}</Txt>}
               </> : null;
               const canDrag = drag && draggable(item, scale === 'days');
               return <Pressable onPress={event => tapRow(event, left + 1, barWidth, openItem)} accessibilityRole="button" accessibilityLabel={`${title}, ${status}`}

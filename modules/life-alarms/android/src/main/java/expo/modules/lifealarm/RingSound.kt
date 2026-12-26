@@ -16,6 +16,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** How long the alarm sounds over music, at the alarm volume the user chose, before it only vibrates. */
@@ -67,7 +68,7 @@ internal class RingSound(private val context: Context) {
         rampStartedAt = SystemClock.elapsedRealtime()
         rampMillis = alarm.job.optInt("rampSeconds", 0).coerceIn(0, 600) * 1000L
         if (!quiet && alarm.job.optString("sound") != "silent") {
-            if (runCatching { context.getSystemService(AudioManager::class.java).isMusicActive }.getOrDefault(false)) soundOverMusic()
+            if (runCatching { context.getSystemService(AudioManager::class.java).isMusicActive }.getOrDefault(false)) soundOverMusic(silence = !domoAlarm(alarm.job))
             runCatching { startAudio(alarm) }.onFailure {
                 AlarmDiagnostics.failure(context, "Início do áudio", it)
                 startFallbackTone()
@@ -85,10 +86,20 @@ internal class RingSound(private val context: Context) {
     }
 
     private fun startAudio(alarm: RingingAlarm) {
-        val preferred = alarm.job.optString("toneUri").takeIf { alarm.job.optString("sound") == "custom" && it.isNotBlank() }
+        val preferred = domoTone(alarm.job) ?: alarm.job.optString("toneUri").takeIf { alarm.job.optString("sound") == "custom" && it.isNotBlank() }
             ?.let(Uri::parse)
         val defaultTone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         playTone(preferred ?: defaultTone, defaultTone.takeIf { preferred != null && preferred != it })
+    }
+
+    /** The panel's alarms have sounds of their own, inside the app, so a payment is told apart without looking. */
+    private fun domoTone(job: JSONObject): Uri? {
+        val sound = when (job.optString(DOMO)) {
+            "" -> return null
+            DOMO_PAYMENT -> R.raw.domo_pagamento
+            else -> R.raw.domo_aprovar
+        }
+        return Uri.parse("android.resource://${context.packageName}/$sound")
     }
 
     private fun playTone(uri: Uri?, backup: Uri?) {
@@ -165,11 +176,12 @@ internal class RingSound(private val context: Context) {
     /**
      * Music is playing (Spotify, WhatsApp audio or any other app): nothing is paused. The alarm skips the
      * gradual rise and starts at 100% of the alarm volume the user set in Android, which stays untouched.
-     * After [OVER_MUSIC_MILLIS] it goes quiet and keeps vibrating as configured.
+     * After [OVER_MUSIC_MILLIS] it goes quiet and keeps vibrating as configured, unless it must not go unnoticed ([silence] false).
      */
-    private fun soundOverMusic() {
+    private fun soundOverMusic(silence: Boolean) {
         rampMillis = 0
         AlarmDiagnostics.mark(context, "overMusicAt")
+        if (!silence) return
         musicSilence = Runnable {
             musicSilence = null
             silenceAudio()

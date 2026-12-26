@@ -1,20 +1,39 @@
 import { DateTime } from 'luxon';
-import { beforeEach, expect, it, vi } from 'vitest';
-import { type Entry, alarmSource, eventAlarms, freshEntry, newEventAlarm } from '../src/model';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { type Entry, type EventAlarm, alarmSource, eventAlarms, freshEntry, keepUntouched, newEventAlarm } from '../src/model';
 
-const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[] }));
+type Ring = { source: string; at: number; original: number };
+// In Android: the rings that wait, in snooze, moved or in the queue, what rings now and what was dismissed in a notification. The other rings are further ahead than what it has.
+const mocks = vi.hoisted(() => ({ entries: new Map<string, Entry>(), calls: [] as string[], waits: [] as Ring[], ringing: [] as Ring[], dispensed: [] as Ring[] }));
 vi.mock('../src/alarms/alarms', () => ({ alarms: {
-  dismissAlarm: async (source: string, at: number) => { mocks.calls.push(`dispensa ${source} ${at}`); },
+  heldRings: () => [...mocks.waits, ...mocks.ringing],
+  dismissAlarm: async (source: string, at: number) => {
+    mocks.calls.push(`dispensa ${source} ${at}`);
+    return mocks.waits.some(ring => ring.source === source && ring.at === at);
+  },
   undoDismissal: async (source: string, at: number) => { mocks.calls.push(`desfaz ${source} ${at}`); },
+  dispensed: () => mocks.dispensed,
+  dispenseAgain: async (source: string, at: number) => { mocks.calls.push(`redispensa ${source} ${at}`); return true; },
   moveAlarm: async (source: string, at: number, to: number) => { mocks.calls.push(`desloca ${source} ${at} ${to}`); return source !== 'preso'; },
   cancelSnooze: async (source: string) => { mocks.calls.push(`volta ${source}`); return true; },
-}, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
+}, restoreSavedAlarm: async (source: string) => { mocks.dispensed = mocks.dispensed.filter(ring => ring.source !== source); }, configureAlerts: async () => { mocks.calls.push('plano'); }, ringAgainToday: async ({ source }: { source: string }, at: number) => { mocks.calls.push(`reativa ${source} ${at}`); return true; } }));
 vi.mock('../src/storage', () => ({
-  saveEntry: async (entry: Entry) => { mocks.entries.set(entry.id, entry); },
-  loadEntryContext: async (id: string) => ({ entry: mocks.entries.get(id) }),
+  changeEntries: async (ids: string[], change: (entry: Entry) => Entry | undefined) => [...new Set(ids)].flatMap(id => {
+    const before = mocks.entries.get(id);
+    if (!before) return [];
+    const after = change(before);
+    if (after) mocks.entries.set(id, after);
+    else mocks.entries.delete(id);
+    return [{ before, after }];
+  }),
+  loadSeries: async (id: string) => [...mocks.entries.values()].filter(entry => entry.id === id || entry.icalParentId === id),
+  undoEntries: async (edits: { before: Entry; after?: Entry }[]) => {
+    for (const { before, after } of edits) mocks.entries.set(before.id, after ? keepUntouched(mocks.entries.get(before.id)!, after, before) : before);
+  },
 }));
 
 import { alarmActions, type AlarmNotice } from '../src/alarms/alarmActions';
+import { editAlarm } from '../src/alarms/alarmEdits';
 import { alarmCards } from '../src/alarms/alarmList';
 
 const now = DateTime.local().set({ hour: 10, minute: 0, second: 0, millisecond: 0 });
@@ -24,11 +43,12 @@ const once: Entry = { ...freshEntry('once', null, day, 'alarm'), startTime: '11:
 const meeting: Entry = { ...freshEntry('meeting', 'work', day), startDay: day, endDay: day, startTime: '12:00', endTime: '13:00', mode: 'alarm',
   alarms: [{ ...newEventAlarm('first'), alarmOffset: 0 }, { ...newEventAlarm('second'), alarmOffset: 30 }] };
 let notice: AlarmNotice | undefined;
-const actions = alarmActions({ write: async job => { await job(); }, rearm: () => undefined, notify: next => { notice = next; }, queueChanged: () => undefined });
+const actions = alarmActions({ write: async job => { await job(); }, calendars: [], notify: next => { notice = next; }, queueChanged: () => undefined });
 const cards = (snoozedUntil?: number) => alarmCards([...mocks.entries.values()], now,
   snoozedUntil ? new Map([['once', { source: 'once', at: snoozedUntil, original: +now.plus({ hours: 1 }) }]]) : undefined);
 
-beforeEach(() => { mocks.entries = new Map([[once.id, once], [meeting.id, meeting]]); mocks.calls = []; notice = undefined; });
+beforeEach(() => { Object.assign(mocks, { entries: new Map([[once.id, once], [meeting.id, meeting]]), calls: [], waits: [], ringing: [], dispensed: [] }); notice = undefined; });
+afterEach(() => { vi.useRealTimers(); });
 
 it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', async () => {
   const chosen = cards();
@@ -46,17 +66,16 @@ it('desfaz o toque dispensado sem perder o que mudou no compromisso depois', asy
   expect(notice!.text).toBe('Toque das 10:00 de amanhã dispensado');
 });
 
-it('desativa e devolve também a soneca que esperava; sem pedir, não mostra aviso', async () => {
+it('desativa e devolve também a soneca que esperava', async () => {
   const until = +now.plus({ minutes: 20 });
+  mocks.waits = [{ source: 'once', at: until, original: +now }];
   const card = cards(until).find(item => item.source === 'once')!;
-  await actions.setActive([card], false, 'none');
-  expect(notice).toBeUndefined();
-  await actions.setActive([card], false, 'undo');
+  await actions.setActive([card], false);
   expect(notice!.text).toBe('Despertador das 11:00 desativado');
   mocks.calls = [];
   await notice!.undo!();
   expect(mocks.entries.get('once')!.enabled).toBe(true);
-  expect(mocks.calls).toEqual([`desfaz ${alarmSource(once, card.alarm)} ${until}`]);
+  expect(mocks.calls).toEqual(['plano', `desfaz ${alarmSource(once, card.alarm)} ${until}`]);
   // Uma soneca encerrada não muda a agenda: só o Android a devolve.
   await actions.stopSnooze(card);
   expect(notice!.text).toBe('Soneca desativada');
@@ -107,7 +126,9 @@ it('volta ao horário normal só o toque deslocado escolhido', async () => {
   const own = at - 1_800_000;
   mocks.calls = [];
   await actions.undoMove('toque', at, own);
-  expect(mocks.calls).toEqual([`desloca toque ${at} ${own}`]);
+  expect(mocks.calls.splice(0)).toEqual([`desloca toque ${at} ${own}`]);
+  await notice!.undo!();
+  expect(mocks.calls).toEqual([`desloca toque ${own} ${at}`]);
   await expect(actions.undoMove('preso', at, own)).rejects.toThrow();
 });
 
@@ -123,13 +144,187 @@ it('dispensa juntos dois toques do mesmo despertador, cada um no seu dia, e desf
   expect(mocks.entries.get('diario')!.skipDay ?? '').toBe('');
 });
 
-it('ao desativar, dispensa todos os toques que esperavam do despertador, também os deslocados, e desfaz todos', async () => {
-  const first = +now.plus({ minutes: 20 });
-  const moved = +now.plus({ days: 1, hours: 2 });
+it('ao desativar ou excluir, dispensa todos os toques que esperavam do despertador, também os deslocados, e desfaz todos', async () => {
+  const [first, moved] = [+now.plus({ minutes: 20 }), +now.plus({ days: 1, hours: 2 })];
+  mocks.waits = [['once', first], ['once', moved], ['outro', moved]].map(([source, at]) => ({ source: source as string, at: at as number, original: +now }));
   const card = cards(first).find(item => item.source === 'once')!;
-  await actions.setActive([card], false, 'undo', [{ source: 'once', at: first }, { source: 'once', at: moved }, { source: 'outro', at: moved }]);
-  expect(mocks.calls).toEqual([`dispensa once ${first}`, `dispensa once ${moved}`]);
-  mocks.calls = [];
+  const [out, back] = ['dispensa', 'desfaz'].map(call => [`${call} once ${first}`, `${call} once ${moved}`]);
+  for (const act of [() => actions.setActive([card], false), () => actions.remove([card])]) {
+    await act();
+    expect(mocks.entries.get('once')?.enabled ?? false).toBe(false);
+    await notice!.undo!();
+    expect(mocks.entries.get('once')).toEqual(once);
+    expect(mocks.calls.splice(0)).toEqual([...out, 'plano', ...back]);
+  }
+  // Sem conseguir mudar a agenda, eles continuam esperando.
+  mocks.entries.delete('once');
+  for (const act of [() => actions.setActive([card], false), () => actions.remove([card])]) {
+    await expect(act()).rejects.toThrow();
+    expect(mocks.calls.splice(0)).toEqual([...out, ...back]);
+  }
+});
+
+it('mudar o horário e desfazer devolve a soneca e o toque deslocado que a mudança tirou, e não mexe nos que ficam', async () => {
+  const daily: Entry = { ...once, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] };
+  const own = DateTime.fromISO(`${day}T11:00`, { zone: once.zone });
+  // Hoje já tocou e está em soneca; o de amanhã foi deslocado.
+  vi.useFakeTimers({ now: +own.plus({ minutes: 1 }), toFake: ['Date'] });
+  const [today, tomorrow] = [+own, +own.plus({ days: 1 })];
+  const [snooze, moved] = [today + 660_000, tomorrow + 3_600_000];
+  mocks.waits = [{ source: 'once', at: snooze, original: today }, { source: 'once', at: moved, original: tomorrow }, { source: 'outro', at: snooze, original: today }];
+  const edit = async () => { mocks.calls.push('muda'); };
+  const undo = await actions.editingRings([{ before: daily, after: { ...daily, startTime: '12:00', endTime: '12:00', alarmTime: '12:00' } }], edit);
+  expect(mocks.calls.splice(0)).toEqual([`dispensa once ${snooze}`, 'muda']);
+  await undo();
+  expect(mocks.calls.splice(0)).toEqual(['plano', `desloca once ${tomorrow} ${moved}`, `desfaz once ${snooze}`]);
+  await (await actions.editingRings([{ before: daily, after: { ...daily, title: 'Outro nome' } }], edit))();
+  expect(mocks.calls.splice(0)).toEqual(['muda']);
+  await expect(actions.editingRings([{ before: daily, after: { ...daily, startTime: '12:00' } }], async () => { throw new Error('Sem espaço.'); })).rejects.toThrow('Sem espaço.');
+  expect(mocks.calls).toEqual([`dispensa once ${snooze}`, `desfaz once ${snooze}`]);
+  // Finalizado cala também o que está tocando, e o Desfazer o devolve.
+  const first = { ...meeting, startDay: DateTime.fromMillis(today).toFormat('yyyy-MM-dd'), endDay: DateTime.fromMillis(today).toFormat('yyyy-MM-dd'), startTime: DateTime.fromMillis(today).toFormat('HH:mm') };
+  const source = alarmSource(first, first.alarms![0]);
+  Object.assign(mocks, { waits: [], ringing: [{ source, at: today, original: today }], calls: [] });
+  await (await actions.editingRings([{ before: first, after: { ...first, status: 'done' } }], edit))();
+  expect(mocks.calls).toEqual([`dispensa ${source} ${today}`, 'muda', 'plano', `desfaz ${source} ${today}`]);
+});
+
+it('muda o registro como ele está agora, e não a cópia que a lista ainda mostra', async () => {
+  const shown = cards();
+  const [second, first] = shown.filter(card => card.entry.id === 'meeting');
+  const alarmsNow = () => mocks.entries.get('meeting')!.alarms!;
+  // Os dois de uma vez, e depois um por um, antes de a lista recarregar.
+  await actions.setActive(shown, false);
+  expect(alarmsNow().map(alarm => alarm.alarmEnabled)).toEqual([false, false]);
+  await actions.setActive([first], true);
+  await actions.setActive([second], true);
+  expect(alarmsNow().map(alarm => alarm.alarmEnabled)).toEqual([true, true]);
+  // O título e o horário mudaram no Google: só o dia dispensado muda aqui, e Desfazer não leva o que já estava dispensado.
+  const moved = { title: 'Novo título', startTime: '15:00', endTime: '16:00' };
+  mocks.entries.set('meeting', { ...meeting, ...moved });
+  const tomorrow = now.plus({ days: 1 }).toFormat('yyyy-MM-dd');
+  await actions.dismiss([first]);
+  await actions.dismiss([{ ...first, nextAt: first.nextAt! + 86_400_000, nextDay: tomorrow }]);
+  expect(alarmsNow()[0].alarmSkipDay).toBe(`${day} ${tomorrow}`);
   await notice!.undo!();
-  expect(mocks.calls).toEqual([`desfaz once ${first}`, `desfaz once ${moved}`]);
+  expect(mocks.entries.get('meeting')).toEqual({ ...meeting, ...moved, alarms: [{ ...meeting.alarms![0], alarmSkipDay: day }, meeting.alarms![1]] });
+  // Um excluído não volta a existir.
+  mocks.entries.delete('once');
+  await expect(actions.dismiss(shown.filter(card => card.source === 'once'))).rejects.toThrow('não existe mais');
+  expect(mocks.entries.has('once')).toBe(false);
+});
+
+it('não diz que dispensou o que já está tocando, nem pula o dia dele, que ainda pode ir para a soneca', async () => {
+  const shown = cards();
+  const card = shown.find(item => item.source === 'once')!;
+  mocks.ringing = [{ source: 'once', at: card.nextAt!, original: card.nextAt! }];
+  await actions.dismiss([card]);
+  expect(notice).toEqual({ text: 'Já está tocando' });
+  await actions.dismiss(shown, 1);
+  expect(notice!.text).toBe('2 despertadores dispensados · 1 já está tocando · 1 já estava desligado');
+  expect(mocks.entries.get('once')).toEqual(once);
+  await actions.stopSnooze({ ...card, snoozedUntil: card.nextAt });
+  expect(notice).toEqual({ text: 'Já está tocando' });
+});
+
+it('ligar e editar um ou vários têm Desfazer, que devolve o interruptor, a pausa, o toque dispensado e a soneca de cada um', async () => {
+  vi.useFakeTimers({ now: +now, toFake: ['Date'] });
+  const pause = { startDay: day };
+  const paused: Entry = { ...once, id: 'pausado', alarmPause: pause };
+  const off: Entry = { ...once, id: 'desligado', enabled: false };
+  mocks.entries = new Map([once, paused, off, meeting].map(entry => [entry.id, entry]));
+  const before = new Map(mocks.entries);
+  const all = cards();
+  const at = all.find(card => card.source === 'once')!.nextAt!;
+  const snooze = +now.plus({ minutes: 20 });
+  // Dispensado pela notificação: só o Android sabe.
+  const dismissed = { source: 'once', at, original: at };
+  mocks.dispensed = [dismissed];
+  const quieter = (entry: Entry, alarm: EventAlarm) => editAlarm(entry, alarm, { snooze: 3 }, now);
+  await actions.edit(all, quieter);
+  expect(notice!.text).toBe('5 despertadores alterados · 2 foram ligados');
+  expect(cards().every(card => card.active && card.alarm.snooze === 3)).toBe(true);
+  expect(mocks.dispensed).toEqual([]);
+  await notice!.undo!();
+  expect(mocks.entries).toEqual(before);
+  expect(mocks.calls).toEqual(['plano', `redispensa once ${at}`]);
+
+  await actions.edit(all.filter(card => card.source === 'desligado'), quieter);
+  expect(notice!.text).toBe('Despertador alterado e ligado');
+  await actions.edit(all.filter(card => card.source === 'once'), quieter);
+  expect(notice!.text).toBe('Despertador alterado');
+  await notice!.undo!();
+
+  mocks.dispensed = [dismissed];
+  mocks.calls = [];
+  await actions.setActive(all.filter(card => ['once', 'desligado', 'pausado'].includes(card.source)), true);
+  expect(notice!.text).toBe('3 despertadores ativados');
+  await notice!.undo!();
+  expect(mocks.entries.get('pausado')).toEqual(paused);
+  expect(mocks.calls).toEqual(['plano', `redispensa once ${at}`]);
+
+  // A pausa nova cala a soneca que tocaria nela: o Desfazer a devolve.
+  mocks.waits = [{ source: 'once', at: snooze, original: +now.minus({ minutes: 5 }) }];
+  mocks.entries.set('once', { ...once, startTime: '09:55', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7], startDay: now.minus({ days: 1 }).toFormat('yyyy-MM-dd') });
+  mocks.calls = [];
+  const [card] = cards().filter(item => item.source === 'once');
+  await actions.edit([card], (entry, alarm) => editAlarm(entry, alarm, { alarmPause: pause }, now));
+  await notice!.undo!();
+  expect(mocks.calls).toEqual([`dispensa once ${snooze}`, 'plano', `desfaz once ${snooze}`]);
+});
+
+it('mudar um avulso em soneca não o leva para amanhã, e o que já tocou liga no próximo dia', async () => {
+  vi.useFakeTimers({ now: +now, toFake: ['Date'] });
+  const rang = (id: string): Entry => ({ ...once, id, startTime: '09:55', endTime: '09:55', alarmTime: '09:55' });
+  mocks.entries = new Map(['soneca', 'tocou'].map(id => [id, rang(id)]));
+  const cardOf = (id: string) => ({ entry: rang(id), alarm: eventAlarms(rang(id))[0] });
+  mocks.waits = [{ source: 'soneca', at: +now.plus({ minutes: 5 }), original: +now.minus({ minutes: 5 }) }];
+  await actions.edit([cardOf('soneca'), cardOf('tocou')], (entry, alarm) => editAlarm(entry, alarm, { snooze: 3 }, now));
+  expect([...mocks.entries.values()].map(entry => [entry.snooze, entry.startDay])).toEqual([[3, day], [3, now.plus({ days: 1 }).toFormat('yyyy-MM-dd')]]);
+  expect(notice!.text).toBe('2 despertadores alterados · 1 foi ligado');
+  expect(mocks.calls).toEqual([]);
+  // Pausar sem data de fim não é ligar.
+  const off = { ...once, enabled: false };
+  mocks.entries = new Map([[off.id, off]]);
+  await actions.edit([{ entry: off, alarm: eventAlarms(off)[0] }], (entry, alarm) => editAlarm(entry, alarm, { alarmPause: {} }, now));
+  expect(mocks.entries.get(off.id)).toMatchObject({ enabled: true, alarmPause: {} });
+  expect(notice!.text).toBe('Despertador alterado');
+});
+
+it('ligar, desligar, editar e excluir pelo quadradinho valem para a série toda, com os dias alterados à parte, e desfazem dia por dia', async () => {
+  const days = { frequency: 'daily' as const };
+  const [first, second] = meeting.alarms!;
+  const series: Entry = { ...meeting, ...days, id: 'serie' };
+  const inDays = (count: number) => now.plus({ days: count }).toFormat('yyyy-MM-dd');
+  const apart = (id: string, count: number, alarms: EventAlarm[]): Entry => ({ ...meeting, id, startDay: inDays(count), endDay: inDays(count), icalParentId: 'serie', alarms });
+  // Amanhã o despertador ganhou outra antecedência; depois de amanhã, está desligado; o último só tem o de meia hora, com outra identidade.
+  const own = [apart('amanha', 1, [{ ...first, alarmOffset: 45 }, second]), apart('depois', 2, [{ ...first, alarmEnabled: false, alarmSkipDay: inDays(2) }, second]),
+    apart('outro', 3, [{ ...second, id: 'novo' }]), apart('passou', -9, [first, second])];
+  mocks.entries = new Map([series, ...own, meeting].map(entry => [entry.id, entry]));
+  const before = new Map(mocks.entries);
+  const alarmsOf = (read: (alarm: EventAlarm) => unknown) => ['serie', 'amanha', 'depois', 'outro', 'passou', 'meeting'].map(id => mocks.entries.get(id)!.alarms!.map(read));
+  const card = cards().find(item => item.source === 'serie:alarm:first')!;
+  mocks.waits = [{ source: 'amanha:alarm:first', at: +now.plus({ days: 1 }), original: +now.plus({ days: 1, hours: 1, minutes: 15 }) }];
+
+  await actions.setActive([card], false);
+  expect(notice!.text).toBe('Despertador das 12:00 desativado');
+  expect(alarmsOf(alarm => alarm.alarmEnabled !== false)).toEqual([[false, true], [false, true], [false, true], [true], [true, true], [true, true]]);
+  expect(mocks.calls).toEqual([`dispensa amanha:alarm:first ${mocks.waits[0].at}`]);
+  await notice!.undo!();
+  expect(mocks.entries).toEqual(before);
+
+  // O mesmo despertador escolhido em dois dias conta uma vez.
+  const other = cards().find(item => item.source === 'amanha:alarm:first')!;
+  await actions.edit([card, other], (entry, alarm) => editAlarm(entry, alarm, { snooze: 3 }, now));
+  expect(notice!.text).toBe('Despertador alterado');
+  expect(alarmsOf(alarm => [alarm.alarmOffset, alarm.snooze, alarm.alarmEnabled !== false].join())).toEqual([['0,3,true', '30,10,true'], ['45,3,true', '30,10,true'],
+    ['0,3,true', '30,10,true'], ['30,10,true'], ['0,10,true', '30,10,true'], ['0,10,true', '30,10,true']]);
+  await notice!.undo!();
+  expect(mocks.entries).toEqual(before);
+
+  await actions.remove([{ entry: series, alarm: second }]);
+  expect(notice!.text).toBe('Despertador excluído');
+  expect(alarmsOf(alarm => alarm.id)).toEqual([['first'], ['first'], ['first'], [], ['first', 'second'], ['first', 'second']]);
+  await notice!.undo!();
+  expect(mocks.entries).toEqual(before);
 });

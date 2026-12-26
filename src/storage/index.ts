@@ -3,35 +3,48 @@
  * `connection` opens the database and lines up the writes, `migrations` evolves its tables, and each other file keeps one subject.
  */
 export { prepareDatabase } from './connection';
+export { NewerDatabaseError } from './migrations';
+export { withDatabaseSnapshot } from './snapshot';
+export { canRestore, countUnsent, dropRestored, prepareRestored, restoredFile, takeRestoredDatabase } from './restored';
 export { type Overview, loadOverview, calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars } from './calendars';
 export {
-  loadEntriesBetween, loadTimelineCandidates, loadAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, hasUnassignedEntries,
+  loadEntriesBetween, loadEntriesDescribed, loadTimelineCandidates, loadAlarmEntries, keepAlarmEntries, loadAlarmGroupNames, type EntryContext, loadEntryContext, loadSeries, findOccurrence, hasUnassignedEntries,
   loadGuestSuggestions, reviewEntryPages, loadStandaloneAlarms,
 } from './entries';
 export { readAgendaGridBlock, saveAgendaGridBlock } from './agendaBlocks';
-export { loadDisplaySettings, saveDisplaySettings } from './displaySettings';
-export { saveEntry, deleteEntry } from './entryWrites';
-export { removeAlarmCard, restoreAlarmCard } from './alarmCards';
-export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem } from './googleEntries';
+export { loadDisplaySettings, changeDisplaySettings, saveDisplaySettings } from './displaySettings';
+export { loadReviewProgress, saveReviewProgress } from './reviewProgress';
+export { markDraftSaving, readEditorDraft, saveEditorDraft } from './editorDraft';
+export { saveEntry, changeEntries, undoEntries, deleteEntry, type EntryEdit } from './entryWrites';
+export { listGooglePushJobs, completeGooglePush, noteGooglePushProblem, refusedByGoogle } from './googleEntries';
 export {
   planGoogleDeletion, planGoogleRangeDeletion, strandedGoogleExceptions, cancelStoredGoogleOccurrences, finishGoogleDeletion,
   type GoogleDeletion,
 } from './googleDeletion';
-export { planGoogleMove, finishGoogleMove, type GoogleMove } from './googleMove';
-export { googleMeetTarget } from './googleAccess';
-export { changeRecurringEvent } from './recurringWrites';
 export {
-  listGoogleAccounts, connectGoogleAccount, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
+  listDecorationRemovals, settleDecorationRemoval, loadDecorationRemovals, forgetDecorationRemoval, restoreDecorationRemoval, type DecorationRemoval,
+} from './decorationRemovals';
+export { seriesGoesFirst } from './seriesPoints';
+export { daysStartingOver, releaseLostOccurrences } from './googleSeries';
+export { planGoogleMove, finishGoogleMove, noteGoogleMove, listGoogleMoves, forgetGoogleMove, type GoogleMove } from './googleMove';
+export { googleMeetTarget } from './googleAccess';
+export { changeRecurringEvent, trackRecurringChange } from './recurringWrites';
+export { undoChanges, type RecordChange, type Undone } from './changeUndo';
+export { queueGoogleCreation, queueGoogleSeries } from './localSeries';
+export {
+  listGoogleAccounts, connectGoogleAccount, noteGoogleSourceMissing, noteGoogleSync, disconnectGoogleAccount, listGoogleSources, setGooglePeoplePermission,
   readGoogleEventFamilies, readGoogleEvents, saveGoogleSource, retireGoogleSource, advanceGoogleSource, setGoogleWritePermission,
   setGoogleWriteDestination, type GoogleConnection, type GoogleSource,
 } from './googleSources';
 export {
-  queueGoogleCreation, saveGoogleConference, listGoogleCreationLinks, listGoogleCreateJobs, startGoogleCreation, noteGoogleCreationProblem,
-  completeGoogleCreation, cancelGoogleCreation,
+  saveGoogleConference, listGoogleCreationLinks, listGoogleCreateJobs, startGoogleCreation, noteGoogleCreationProblem,
+  completeGoogleCreation,
 } from './googleCreations';
+export { cancelGoogleCreation } from './googleUndo';
 export {
-  readChatPage, startChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, clearAssistantChat,
+  readChatPage, startChatTurn, restartChatTurn, updateChatReply, chatContext, chatCost, assistantCostRecord, saveChatMemory, readChatDraft, saveChatDraft, attachmentsInUse, clearAssistantChat,
 } from './assistantChat';
-export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction } from './assistantActions';
+export { loadAssistantTargets, loadAssistantParent, resolveAssistantAction, googleDeletionToConfirm, confirmGoogleDeletion } from './assistantActions';
+export { undoApproval } from './assistantUndo';
 export { resolveAssistantBatch } from './assistantBatch';
 export { loadAssistantRecords } from './assistantRows';

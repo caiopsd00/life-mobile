@@ -23,5 +23,7 @@ export function reduceToolOutput(output: Record<string, unknown>, guidance: Page
   }
   if (returned >= items.length) return full;
   const page = items.slice(0, returned);
-  return JSON.stringify({ ...output, [key]: page, page: { returned, total: items.length, complete: false, guidance: guidance(returned, items.length, page) } });
+  // The page says how to go on from what fits; how to go on from the whole result would skip the rest.
+  const { nextOffset: _next, note: _note, ...rest } = output;
+  return JSON.stringify({ ...rest, [key]: page, page: { returned, total: items.length, complete: false, guidance: guidance(returned, items.length, page) } });
 }

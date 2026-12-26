@@ -121,7 +121,7 @@ export function CalendarList({ calendars, open, add, connectGoogle, reorder, cho
     </SettingsGroup>}
     <ErrorLabel message={error} />
     {!!list.length && <View style={{ gap: 6 }}>
-      <View style={s.between}>
+      <View style={[s.between, { flexWrap: 'wrap' }]}>
         <Txt bold size={13} color={t.muted}>MINHAS AGENDAS</Txt>
         {list.length > 1 && <View style={[s.row, { gap: 4 }]}><Txt size={12} muted>Segure</Txt>
           <Icon name="reorder-three-outline" size={16} color={t.muted} /><Txt size={12} muted>e arraste para ordenar</Txt></View>}

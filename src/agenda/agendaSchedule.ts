@@ -7,6 +7,70 @@ export const agendaListPage = 60;
 /** How far one scroll keeps reading through empty days before the list says nothing else comes. */
 export const agendaListEmptyReach = 730;
 
+type Side = 'past' | 'future';
+/** The days [from, to) the list has read and what is in them; `ends` tells that nothing else comes on that side. */
+export type AgendaListDays = { from: DateTime; to: DateTime; items: ShownOccurrence[]; ends: Record<Side, boolean>; loading?: Side; error?: string };
+type ReadDays = (from: DateTime, to: DateTime) => Promise<ShownOccurrence[]>;
+
+/**
+ * Reads the list a page at a time toward the side asked for, always one reading at a time. When what it reads changes (something
+ * was saved, a filter), the days already listed are read again after the page on its way, so none is lost or stays as it was.
+ */
+export function agendaListReader(first: DateTime) {
+  let days: AgendaListDays = { from: first, to: first, items: [], ends: { past: false, future: false } };
+  let source: { read: ReadDays; show: (days: AgendaListDays) => void } | undefined;
+  /** How the listed days were read. */
+  let listed: ReadDays | undefined;
+  let running = false;
+  const asked = new Set<Side>(['future']);
+  const change = (next: Partial<AgendaListDays>) => { days = { ...days, ...next }; source?.show(days); };
+
+  // Page after page until something shows up, or a long stretch is empty.
+  async function extend(side: Side, read: ReadDays) {
+    let { from, to } = days;
+    const found: ShownOccurrence[] = [];
+    for (let reach = 0; reach < agendaListEmptyReach && !found.length; reach += agendaListPage) {
+      const page = side === 'past' ? { from: from.minus({ days: agendaListPage }), to: from } : { from: to, to: to.plus({ days: agendaListPage }) };
+      found.push(...await read(page.from, page.to));
+      if (!source) return;
+      if (side === 'past') from = page.from; else to = page.to;
+    }
+    asked.delete(side);
+    change({ from, to, items: [...days.items, ...found], ends: found.length ? days.ends : { ...days.ends, [side]: true } });
+  }
+
+  async function run() {
+    if (running) return;
+    running = true;
+    while (source) {
+      const { read } = source;
+      const again = listed !== read && +days.from !== +days.to;
+      const side = again ? undefined : [...asked][0];
+      if (!again && !side) break;
+      change({ loading: side, error: undefined });
+      try {
+        if (side) await extend(side, read);
+        else change({ items: await read(days.from, days.to) });
+        listed = read;
+      } catch {
+        change({ error: side ? 'Não consegui carregar estes dias.' : 'Não consegui atualizar a lista.' });
+        // What changed meanwhile is read at once; otherwise the user tries again.
+        if (source?.read === read) break;
+      }
+    }
+    running = false;
+    if (days.loading) change({ loading: undefined });
+  }
+
+  return {
+    days,
+    /** From here on the list is read this way; without one, the screen is gone and the reading stops. */
+    follow(read?: ReadDays, show: (days: AgendaListDays) => void = () => undefined) { source = read && { read, show }; void run(); },
+    more(side: Side) { if (!days.ends[side]) { asked.add(side); void run(); } },
+    retry() { void run(); },
+  };
+}
+
 export type AgendaListRow = { key: string; day: string; item: ShownOccurrence };
 export type AgendaListSection = { day: string; data: AgendaListRow[] };
 
@@ -29,4 +93,12 @@ export function agendaListSections(items: Iterable<ShownOccurrence>, from: DateT
   const order = (row: AgendaListRow) => row.item.entry.allDay ? -Infinity : +row.item.start;
   return [...byDay].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([day, rows]) => ({ day, data: [...rows.values()].sort((a, b) => order(a) - order(b) || a.item.entry.title.localeCompare(b.item.entry.title)) }));
+}
+
+/** The days to draw around the one at the top of the screen, `reach` to each side, and how much list there is above it and below it. */
+export function agendaListWindow(heights: number[], top: number, reach: number) {
+  let first = top; let last = top; let above = 0; let below = 0;
+  for (let index = top - 1; index >= 0; index--) { if (above < reach) first = index; above += heights[index]!; }
+  for (let index = top + 1; index < heights.length; index++) { if (below < reach) last = index; below += heights[index]!; }
+  return { first, last, above, below };
 }

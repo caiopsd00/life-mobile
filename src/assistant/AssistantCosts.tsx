@@ -125,7 +125,7 @@ export function CostControl({ scope, close }: { scope: ChatScope; close: () => v
         {periods.map(({ key, label, openRouter }) => {
           const life = totals?.[key];
           return <View key={key} accessible style={[s.row, { minHeight: 44, borderBottomWidth: 1, borderColor: t.border }]}
-            accessibilityLabel={`${label}: no Life ${life ? formatCost(life.total) : 'carregando'}${life?.unknown ? `, ${life.unknown} sem preço` : ''}; no OpenRouter ${remote(info?.[openRouter])}`}>
+            accessibilityLabel={`${label}: no Life ${life ? formatCost(life.total) : 'carregando'}${life?.unknown ? `, ${life.unknown} sem o preço completo` : ''}; no OpenRouter ${remote(info?.[openRouter])}`}>
             <View style={{ flex: 1 }}><Txt bold={key === 'all'}>{label}</Txt>
               {!!life?.answers && <Txt muted size={11}>{life.answers} {life.answers === 1 ? 'resposta' : 'respostas'}</Txt>}</View>
             <View style={cell}><Txt bold>{life ? `${formatCost(life.total)}${life.unknown ? '*' : ''}` : '…'}</Txt></View>
@@ -133,7 +133,7 @@ export function CostControl({ scope, close }: { scope: ChatScope; close: () => v
           </View>;
         })}
         <View style={{ marginTop: 6 }}><Txt muted size={12}>No Life: a soma do custo de cada resposta do Assistente neste aparelho, também das conversas já apagadas com Nova. OpenRouter: tudo o que a chave gastou, em qualquer app. Dia, semana (de segunda a domingo) e mês contam em UTC, como no OpenRouter, então o dia vira às 21:00 de Brasília.</Txt></View>
-        {unknown > 0 && <Txt muted size={12}>* {unknown} {unknown === 1 ? 'resposta veio' : 'respostas vieram'} sem preço do provedor e não {unknown === 1 ? 'entra' : 'entram'} na soma.</Txt>}
+        {unknown > 0 && <Txt muted size={12}>* {unknown} {unknown === 1 ? 'resposta veio' : 'respostas vieram'} sem o preço completo do provedor; só a parte conhecida entra na soma.</Txt>}
       </View>
 
       {models.length > 0 && <View style={{ gap: 6 }}>

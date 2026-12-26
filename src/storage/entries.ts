@@ -1,34 +1,48 @@
 import type * as SQLite from 'expo-sqlite';
+import { DateTime } from 'luxon';
 import { alarmGroupNames } from '../alarms/alarmGroups';
 import { type ContactSuggestion, guestEmails, isGuestEmail, mergeSuggestions } from '../model/guests';
-import { type Entry, legacyEntry } from '../model';
+import { atPhoneZone, dayKey, type Entry, type RecurrencePoint } from '../model';
 import { uiSlice } from '../shared/uiSlice';
 import {
-  alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entrySeries, entrySeriesOnE, ordinaryWindow, reminderIds, timelineIds,
+  alarmAndReminderIds, alarmIds, entryEndOnE, entryKind, entryMode, entryParent, entryParentOnE, entrySeries, entrySeriesOnE, ordinaryWindow, timelineIds,
 } from './entryQueries';
 import type { Overview } from './calendars';
 import { database } from './connection';
+import { parseEntry } from './entryRows';
 
-export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; revision: number };
+export type EntryRow = { id: string; rowid: number; body: string; attempted: number | null; problem: string | null; blocked: number | null; continues: number | null; revision: number };
+
+/** What a row says of a new event still on its way to Google (`o`, its outbox row): `continues` when it is the new part of a split series. */
+export const pendingColumns = `o.attempted, o.problem, o.blocked, CASE WHEN o.entry_id IS NOT NULL THEN EXISTS (SELECT 1 FROM entries s, json_each(s.body, '$.googlePush.after') part
+  WHERE json_type(s.body, '$.googlePush') = 'object' AND part.value = e.id) END AS continues`;
 
 // Every write to an entry or its Google outbox row gets a new change revision
 // (see the agenda_change_* triggers), so the revision identifies a decoded body.
 // Reusing the same Entry object also keeps the per-entry occurrence and alert caches.
-const entrySelect = `SELECT e.id, e.rowid, e.body, o.attempted, o.problem, coalesce(ch.revision, 0) AS revision FROM entries e
+const entrySelect = `SELECT e.id, e.rowid, e.body, ${pendingColumns}, coalesce(ch.revision, 0) AS revision FROM entries e
   LEFT JOIN google_outbox o ON o.entry_id = e.id LEFT JOIN agenda_entry_changes ch ON ch.id = e.id`;
-const decoded = new Map<string, { revision: number; attempted: number | null; problem: string | null; entry: Entry }>();
+const decoded = new Map<string, Pick<EntryRow, 'revision' | 'attempted' | 'problem' | 'blocked' | 'continues'> & { entry: Entry }>();
 const decodedLimit = 4096;
 export function decodeEntry(row: EntryRow) {
   let cached = decoded.get(row.id);
-  if (cached?.revision !== row.revision || cached.attempted !== row.attempted || cached.problem !== row.problem) {
-    const entry = legacyEntry(JSON.parse(row.body) as Entry);
-    if (row.attempted !== null) entry.googlePending = { attempted: !!row.attempted, problem: row.problem };
-    cached = { revision: row.revision, attempted: row.attempted, problem: row.problem, entry };
+  const { revision, attempted, problem, blocked, continues } = row;
+  if (cached?.revision !== revision || cached.attempted !== attempted || cached.problem !== problem || cached.blocked !== blocked || cached.continues !== continues
+    || atPhoneZone(cached.entry) !== cached.entry) {
+    const entry = parseEntry(row.body);
+    if (attempted !== null) entry.googlePending = { attempted: !!attempted, problem, ...(blocked ? { blocked: true } : {}), ...(continues ? { continues: true } : {}) };
+    cached = { revision, attempted, problem, blocked, continues, entry };
   }
   decoded.delete(row.id);
   decoded.set(row.id, cached);
   if (decoded.size > decodedLimit) decoded.delete(decoded.keys().next().value!);
   return cached.entry;
+}
+
+/** A record as it is now, read through the connection that is about to change it. */
+export async function readEntry(db: SQLite.SQLiteDatabase, id: string) {
+  const row = await db.getFirstAsync<EntryRow>(`${entrySelect} WHERE e.id = ?`, id);
+  return row ? decodeEntry(row) : undefined;
 }
 
 async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
@@ -43,6 +57,8 @@ async function queryEntries(sql: string, ...params: SQLite.SQLiteBindValue[]) {
 }
 
 const windows = new Map<string, Promise<Entry[]>>();
+/** A search that finds nothing reads 26 windows, which serve its next words. */
+const windowLimit = 32;
 export function loadEntriesBetween(earliest: string, latest: string, revision: number, timeline = false) {
   const key = JSON.stringify([earliest, latest, revision, timeline]);
   let result = windows.get(key);
@@ -54,10 +70,15 @@ export function loadEntriesBetween(earliest: string, latest: string, revision: n
   }
   windows.delete(key);
   windows.set(key, result);
-  if (windows.size > 16) windows.delete(windows.keys().next().value!);
+  if (windows.size > windowLimit) windows.delete(windows.keys().next().value!);
   const request = result;
   void request.catch(() => { if (windows.get(key) === request) windows.delete(key); });
   return request;
+}
+
+/** The commitments of an agenda with these words in the description, whatever their day. */
+export function loadEntriesDescribed(calendarId: string, words: string) {
+  return queryEntries(`${entrySelect} WHERE e.calendar_id = ? AND instr(json_extract(e.body, '$.description'), ?) > 0 ORDER BY e.rowid`, calendarId, words);
 }
 
 export function loadTimelineCandidates(latest: string) {
@@ -65,19 +86,22 @@ export function loadTimelineCandidates(latest: string) {
     AND (${entrySeriesOnE} OR json_extract(e.body, '$.startDay') <= ?) ORDER BY e.rowid`, latest);
 }
 
+/** Which commitments Android still holds a ring of, told by `alarms.ts`: their alarm can wait for a day after the commitment itself. */
+let heldIds: () => string[] = () => [];
+export const keepAlarmEntries = (ids: () => string[]) => { heldIds = ids; };
+
 const alarmLists = new Map<boolean, { key: string; request: Promise<Entry[]> }>();
-export function loadAlarmEntries(overview: Overview, earliestReminder?: string) {
-  const listOnly = earliestReminder === undefined;
-  const key = JSON.stringify([overview.revision, earliestReminder, overview.calendars.map(c => [c.id, c.mode])]);
-  const cached = alarmLists.get(listOnly);
+/** What can still ring, for the list of alarms. The plan asks for the `reminders` too. */
+export function loadAlarmEntries(overview: Overview, reminders = false, now: DateTime = DateTime.local()) {
+  // Nothing alerts after the day a single commitment ends, and that day is over everywhere two days later.
+  const earliest = dayKey(now.minus({ days: 2 }));
+  const kept = JSON.stringify(heldIds());
+  const key = JSON.stringify([overview.revision, overview.zone, earliest, kept, overview.calendars.map(c => [c.id, c.mode])]);
+  const cached = alarmLists.get(reminders);
   if (cached?.key === key) return cached.request;
-  // Keep old alarm sources available for snoozes. One-off reminders more than
-  // two days in the past have no valid future dispatch.
-  const request = listOnly
-    ? queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds}) ORDER BY e.rowid`)
-    : queryEntries(`${entrySelect} WHERE e.id IN (${alarmIds} UNION ALL ${reminderIds}) ORDER BY e.rowid`, earliestReminder);
-  alarmLists.set(listOnly, { key, request });
-  void request.catch(() => { if (alarmLists.get(listOnly)?.request === request) alarmLists.delete(listOnly); });
+  const request = queryEntries(`${entrySelect} WHERE e.id IN (${reminders ? alarmAndReminderIds : alarmIds}) ORDER BY e.rowid`, earliest, kept);
+  alarmLists.set(reminders, { key, request });
+  void request.catch(() => { if (alarmLists.get(reminders)?.request === request) alarmLists.delete(reminders); });
   return request;
 }
 
@@ -101,6 +125,16 @@ export async function loadEntryContext(id: string): Promise<EntryContext> {
   )`, id, id);
   const entry = items.find(item => item.id === id);
   return { entry, parent: items.find(item => item.id === entry?.icalParentId) };
+}
+
+/** A series and the occurrences kept apart from it, the finished ones too; or the record alone, when it is no series. */
+export const loadSeries = (seriesId: string) =>
+  queryEntries(`${entrySelect} WHERE e.id = ? OR ${entryParentOnE} = ? ORDER BY e.rowid`, seriesId, seriesId);
+
+/** The occurrence kept apart from a series that started at this original point. */
+export async function findOccurrence(seriesId: string, point: RecurrencePoint | undefined): Promise<Entry | undefined> {
+  if (point === undefined) return;
+  return (await queryEntries(`${entrySelect} WHERE ${entryParentOnE} = ?`, seriesId)).find(item => item.recurrenceId === point);
 }
 
 export async function hasUnassignedEntries(alarmsOnly: boolean) {

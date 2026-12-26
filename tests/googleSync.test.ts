@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   advanceGoogleSource: vi.fn(), noteGoogleSync: vi.fn(), listGoogleCreationLinks: vi.fn(),
   setGoogleWriteDestination: vi.fn(), listGoogleCreateJobs: vi.fn(),
   authorizeCreate: vi.fn(), createGoogleEvent: vi.fn(), startGoogleCreation: vi.fn(), completeGoogleCreation: vi.fn(), noteGoogleCreationProblem: vi.fn(),
-  listGooglePushJobs: vi.fn(), patchGoogleEvent: vi.fn(), completeGooglePush: vi.fn(), noteGooglePushProblem: vi.fn(),
+  listGooglePushJobs: vi.fn(), patchGoogleEvent: vi.fn(), completeGooglePush: vi.fn(), noteGooglePushProblem: vi.fn(), refusedByGoogle: vi.fn(),
+  listGoogleMoves: vi.fn(), noteGoogleSourceMissing: vi.fn(),
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => ({ authorize: mocks.authorize, authorizeCreate: mocks.authorizeCreate }) }));
@@ -22,7 +23,9 @@ vi.mock('../src/storage', () => ({
   listGoogleCreationLinks: mocks.listGoogleCreationLinks, setGoogleWriteDestination: mocks.setGoogleWriteDestination,
   listGoogleCreateJobs: mocks.listGoogleCreateJobs,
   startGoogleCreation: mocks.startGoogleCreation, completeGoogleCreation: mocks.completeGoogleCreation, noteGoogleCreationProblem: mocks.noteGoogleCreationProblem,
-  listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
+  releaseLostOccurrences: async () => undefined, listDecorationRemovals: async () => [], listGooglePushJobs: mocks.listGooglePushJobs, completeGooglePush: mocks.completeGooglePush, noteGooglePushProblem: mocks.noteGooglePushProblem,
+  refusedByGoogle: mocks.refusedByGoogle, listGoogleMoves: mocks.listGoogleMoves,
+  noteGoogleSourceMissing: mocks.noteGoogleSourceMissing,
 }));
 vi.mock('../src/googleCalendar/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/googleCalendar/api')>(),
@@ -44,6 +47,7 @@ beforeEach(() => {
   mocks.listGoogleCreationLinks.mockResolvedValue([]);
   mocks.listGoogleCreateJobs.mockResolvedValue([]);
   mocks.listGooglePushJobs.mockResolvedValue([]);
+  mocks.listGoogleMoves.mockResolvedValue([]);
   mocks.listGoogleChanges.mockResolvedValue({ items: [], full: true, nextSyncToken: 'second-cursor' });
 });
 
@@ -98,14 +102,14 @@ it('identifica a agenda principal mesmo sem eventos novos e grava usando a conta
   mocks.listGoogleChanges.mockResolvedValue({ items: [], full: false, nextSyncToken: 'next' });
   mocks.listGoogleCreateJobs.mockResolvedValue([job]);
   mocks.authorizeCreate.mockResolvedValue({ email: workAccount, accessToken: 'workAccount-token' });
-  mocks.startGoogleCreation.mockResolvedValue(true);
-  mocks.createGoogleEvent.mockResolvedValue(away);
+  mocks.startGoogleCreation.mockResolvedValue(away);
+  mocks.createGoogleEvent.mockResolvedValue({ event: away, earlier: false });
 
   await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 2, changed: true, problems: 0 });
   expect(mocks.advanceGoogleSource).toHaveBeenCalledWith({ id: workAccount, email: first, rank: 4, token: 'next', primaryEmail: workAccount, defaults: [] });
   expect(mocks.setGoogleWriteDestination).toHaveBeenCalledWith(workAccount, workAccount, false);
   expect(mocks.createGoogleEvent).toHaveBeenCalledWith('workAccount-token', workAccount, away);
-  expect(mocks.completeGoogleCreation).toHaveBeenCalledWith(job, away, expect.objectContaining({ kind: 'away' }));
+  expect(mocks.completeGoogleCreation).toHaveBeenCalledWith(job, away, expect.objectContaining({ kind: 'away' }), false);
 });
 
 it('mantém o bloqueio pendente se a única credencial for de alguém com acesso delegado', async () => {
@@ -137,7 +141,7 @@ it('envia ao Google as notificações e a cor mudadas no Life e só bloqueia o q
   ]);
   expect(mocks.completeGooglePush).toHaveBeenCalledWith(source.id, changed, { id: 'event-a', colorId: '11' });
   expect(mocks.noteGooglePushProblem.mock.calls).toEqual([
-    ['refused', expect.stringContaining('recusou'), true], ['later', 'Sem internet', false],
+    ['refused', expect.stringContaining('recusou'), true, false], ['later', 'Sem internet', false, false],
   ]);
 });
 
@@ -148,7 +152,7 @@ it('keeps an offline calendar if the account list cannot be fetched', async () =
   await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 1, changed: false, problems: 1 });
   expect(mocks.retireGoogleSource).not.toHaveBeenCalled();
   expect(mocks.saveGoogleSource).not.toHaveBeenCalled();
-  expect(mocks.noteGoogleSync).toHaveBeenCalledWith(first, 'Sem internet');
+  expect(mocks.noteGoogleSync).toHaveBeenCalledWith(first, { read: false, problem: 'Sem internet' });
 });
 
 it('reprojeta os avisos quando mudam os padrões da agenda sem eventos novos', async () => {
@@ -180,6 +184,6 @@ it('explica quando o Google não retorna agendas e preserva a cópia offline', a
   mocks.listGoogleAccounts.mockResolvedValue([{ email: first }]);
   mocks.listGoogleCalendars.mockResolvedValue({ items: [] });
   await expect(syncGoogleCalendars()).resolves.toEqual({ accounts: 1, changed: false, problems: 1 });
-  expect(mocks.noteGoogleSync).toHaveBeenCalledWith(first, expect.stringContaining('não retornou agendas acessíveis'));
+  expect(mocks.noteGoogleSync).toHaveBeenCalledWith(first, { read: false, problem: expect.stringContaining('não retornou agendas acessíveis') });
   expect(mocks.retireGoogleSource).not.toHaveBeenCalled();
 });

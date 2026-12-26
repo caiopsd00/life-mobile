@@ -33,8 +33,6 @@ class RingService : Service() {
     // After the user snoozes or dismisses one alarm, the rest of the queue only vibrates until it empties.
     private var quietQueue = false
     private var ringNotificationId = 0
-    /** How many alarms the notification on screen counts in the queue, the ringing one included. */
-    private var notifiedQueue = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,8 +45,8 @@ class RingService : Service() {
     private fun queued() = runCatching { AlarmQueue.queued(this) }.getOrDefault(1).coerceAtLeast(1)
 
     private fun notification(alarm: RingingAlarm): Notification {
-        notifiedQueue = queued()
-        return ringNotification(this, alarm, notifiedQueue)
+        RingScreen.counted = queued()
+        return ringNotification(this, alarm, RingScreen.counted)
     }
 
     private fun promote(id: Int, notification: Notification) {
@@ -82,8 +80,10 @@ class RingService : Service() {
 
     private fun startNext(closing: Pair<String, String>? = null) {
         var next = AlarmQueue.next(this)
-        while (next != null && next.job.getLong(RING_UNTIL) <= System.currentTimeMillis()) {
-            AlarmQueue.finish(this, next.job, snooze = true)?.let { record(next) }
+        // Without the panel there is nowhere to solve its case: it waits another turn in silence.
+        fun passes(alarm: RingingAlarm) = alarm.job.getLong(RING_UNTIL) <= System.currentTimeMillis() || domoAlarm(alarm.job) && AirDomoWatch.unreachable(this)
+        while (next != null && passes(next)) {
+            AlarmQueue.finish(this, next.job, snooze = true, byUser = false)?.let { record(next) }
             next = AlarmQueue.next(this)
         }
         if (next == null) {
@@ -103,6 +103,8 @@ class RingService : Service() {
         RingScreen.outcomes.removeAll { it.at < System.currentTimeMillis() - DISMISSAL_KEEP }
         if (RingScreen.outcomes.isEmpty()) RingScreen.mustConfirm = false
         RingScreen.alarm = alarm
+        // Solved a moment ago on another screen, it stops at once.
+        if (domoAlarm(alarm.job)) AirDomoWatch.checkNow(this)
         val remaining = (alarm.job.getLong(RING_UNTIL) - System.currentTimeMillis()).coerceAtLeast(1)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Life:RingTimeout")
@@ -113,8 +115,8 @@ class RingService : Service() {
         // Foreground promotion already happened before opening the queue. A
         // presentation or persistence error must not kill a ringing turn.
         val id = notificationId++
-        // An alarm with its own tone always rings with it, even after an action on another alarm.
-        val quiet = quietQueue && !customTone(alarm.job)
+        // An alarm with its own tone, or one of the panel, always rings with it, even after an action on another alarm.
+        val quiet = onlyVibrates(alarm.job, quietQueue)
         if (quiet) AlarmDiagnostics.note(this, "Fila em silêncio após uma ação: só vibração")
         sound.start(alarm, quiet)
         runCatching {
@@ -153,7 +155,15 @@ class RingService : Service() {
             .onFailure { AlarmDiagnostics.failure(this, "Registro do toque na fila", it) }
     }
 
+    /** The notification and the screen of the [alarm] that rings, with the queue as it is now. A failure here never stops the ring. */
+    private fun refresh(alarm: RingingAlarm) = runCatching {
+        AlarmSystem.notify(this).notify(ringNotificationId, notification(alarm))
+        RingScreen.refresh()
+    }.onFailure { AlarmDiagnostics.failure(this, "Notificação do toque", it) }
+
     private fun record(alarm: RingingAlarm, snoozed: Boolean = true) {
+        // What the panel asked for is seen in the panel, not in the list of the alarms.
+        if (domoAlarm(alarm.job)) return
         RingScreen.outcomes += TurnOutcome(alarm.job.getString("source"), alarm.title, snoozed, System.currentTimeMillis())
     }
 
@@ -162,7 +172,7 @@ class RingService : Service() {
      * and the notification ([everyTone]) snooze it too. [chosen]: a longer snooze for all of them.
      */
     private fun snoozeQueue(alarm: RingingAlarm, everyTone: Boolean, chosen: Int? = null) {
-        if (!everyTone && customTone(alarm.job)) return
+        if (!everyTone && needsAction(alarm.job)) return
         stopSignals()
         // Without the alarm screen, the notification stays with longer snoozes for the whole queue.
         val fromNotification = !RingScreen.visible
@@ -175,14 +185,15 @@ class RingService : Service() {
         current = null
         quietQueue = true
         for (turn in finished) turn.job?.let { record(RingingAlarm(it)) }
+        AirDomoWatch.askBeforeReturn(this, finished)
         // Snoozed from the notification there is no alarm screen to confirm on: the notice of each snooze shows its time.
         if (finished.size > 1 && RingScreen.visible) RingScreen.mustConfirm = true
         startNext(closing(alarm, snoozed = true, finished.firstOrNull()))
-        val back = finished.mapNotNull { it.snoozed }
-        val at = back.minOfOrNull { it.getLong("at") }
-        if (fromNotification && current == null && at != null) {
-            AlarmNotices.showQueueNotice(this, at, finished.filter { it.snoozed?.getLong("at") == at }.mapNotNull { it.job })
-        }
+        // The panel's alarm takes no longer snooze: its own notice speaks for it.
+        val back = finished.filter { turn -> turn.snoozed?.let { !domoAlarm(it) } == true }
+        val at = back.minOfOrNull { it.snoozed!!.getLong("at") }
+        if (fromNotification && current == null && at != null) runCatching { AlarmQueue.announceQueue(this, at) }
+            .onFailure { Log.w(LOG_TAG, "Não foi possível mostrar o aviso da fila em soneca.", it) }
     }
 
     /** [byUser]: the user snoozed or dismissed it, as opposed to the ring time running out. */
@@ -190,14 +201,19 @@ class RingService : Service() {
         // Silence first, so the sound stops the moment the user acts.
         stopSignals()
         val finished = try {
-            AlarmQueue.finish(this, alarm.job, snooze = snoozed, chosen = chosen)
+            AlarmQueue.finish(this, alarm.job, snooze = snoozed, chosen = chosen, byUser = byUser)
         } catch (error: RuntimeException) {
             Log.e(LOG_TAG, "Não foi possível concluir o disparo. A fila será recuperada.", error)
             return leave()
         }
         current = null
-        if (finished != null) record(alarm, snoozed)
+        if (finished != null) {
+            record(alarm, snoozed)
+            AirDomoWatch.askBeforeReturn(this, listOf(finished))
+        }
         if (byUser) quietQueue = true
+        // Two or more alarms handled one after the other end in the same list, to confirm what happened to each.
+        if (byUser && RingScreen.visible && RingScreen.outcomes.distinctBy { it.source }.size > 1) RingScreen.mustConfirm = true
         startNext(if (byUser) closing(alarm, snoozed, finished) else null)
     }
 
@@ -245,16 +261,25 @@ class RingService : Service() {
                             chosen = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it in 1..MAX_LONG_SNOOZE })
                     } else if (current == null) startNext()
                 }
-                else -> if (current == null) startNext()
+                SOLVED -> {
+                    val alarm = current
+                    if (alarm == null) startNext()
+                    else if (alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
+                        stopSignals()
+                        current = null
+                        startNext((if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
+                    }
+                }
+                else -> {
+                    val alarm = current
+                    if (alarm == null) startNext()
+                    else if (intent?.action == REFRESH) refresh(alarm)
                     else if (intent?.action == RESUME_RINGING) {
                         AlarmQueue.collect(this, ALARM)
                         // Another alarm joined the one that rings: its notification counts it and offers to snooze them all.
-                        val alarm = current
-                        if (alarm != null && queued() != notifiedQueue) {
-                            AlarmSystem.notify(this).notify(ringNotificationId, notification(alarm))
-                            RingScreen.refresh()
-                        }
+                        if (queued() != RingScreen.counted) refresh(alarm)
                     }
+                }
             }
             return START_STICKY
         } catch (error: RuntimeException) {

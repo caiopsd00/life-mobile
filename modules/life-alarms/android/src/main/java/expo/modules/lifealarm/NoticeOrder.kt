@@ -12,8 +12,15 @@ internal const val NEAR_WINDOW = 30 * 60_000L
 internal enum class NoticeGroup(val key: String, val title: String) {
     NEAR("life.group.near", "Próximos 30 minutos"),
     LATER("life.group.later", "De 30 minutos a 2 horas"),
-    EVENTS("life.group.events", "Eventos"),
+    EVENTS("life.group.events", "Eventos");
+
+    /**
+     * The newest time a notification of this group may have. Android puts on top the group with the newest one, its summary
+     * included, so each group stays behind all of the one above it.
+     */
+    fun newest(now: Long) = now - ordinal * GROUP_GAP
 }
+private const val GROUP_GAP = 1_000L
 
 internal fun alarmGroup(at: Long, now: Long) = if (at - now <= NEAR_WINDOW) NoticeGroup.NEAR else NoticeGroup.LATER
 
@@ -46,6 +53,9 @@ internal fun noticeRankTimes(whens: List<Long>, now: Long): Map<Int, Long> {
     }
     return if (changed.values.all { it >= now - NOTICE_RECENT }) changed else whens.indices.associateWith { now - it }
 }
+
+/** How long a notification that leaves at [until] has on screen, also when it is posted again. */
+internal fun noticeLeft(until: Long, now: Long): Long = (until - now).coerceAtLeast(1)
 
 /** The time of a new notification that goes below the ones of its group with a nearer ring or event, whose times are [nearer]. */
 internal fun noticeTime(nearer: List<Long>, now: Long): Long =

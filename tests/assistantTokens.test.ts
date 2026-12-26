@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import {
   answerChat, compactConversation, contextTokens, splitForCompaction, systemPrompt, type AgendaTools, type Respond,
 } from '../src/assistant/chat';
-import { contextText, type AssistantMessage, type Message, type UserMessage } from '../src/assistant/history';
+import { compactionTriggerTokens, contextText, type AssistantMessage, type Message, type UserMessage } from '../src/assistant/history';
 import { reduceToolOutput } from '../src/assistant/toolOutput';
 import { prepareBatch } from '../src/assistant/batch';
 import { creationDefaults } from '../src/settings/creationDefaults';
@@ -38,7 +38,7 @@ it('aceita texto do usuário e lotes de qualquer tamanho', async () => {
   const respond = vi.fn<Respond>().mockResolvedValueOnce(calling(call));
   const text = 'Crie estes despertadores. '.repeat(1_000);
   const result = await answerChat({ respond, encode, summary: '', recent: [user(text)], now, eventId: 'fixture', agenda });
-  expect(respond.mock.calls[0][0].messages.slice(1)).toEqual([{ role: 'user', content: text }]);
+  expect(respond.mock.calls[0][0].messages.slice(1)).toEqual([{ role: 'user', content: `[2027-01-04T16:20, segunda-feira] ${text}`.trim() }]);
   expect(result.batch?.items.filter(item => !item.problem)).toHaveLength(150);
   // The batch status in the history lists every item, not only the first ones.
   expect(contextText({ ...result, text: 'ok' }).match(/^- criar/gm)).toHaveLength(150);
@@ -46,7 +46,7 @@ it('aceita texto do usuário e lotes de qualquer tamanho', async () => {
 
 it('devolve resultado grande em página de itens inteiros, com como pedir o resto', () => {
   const results = Array.from({ length: 900 }, (_, index) => ({ id: `id${index}`, title: `Compromisso ${index} `.padEnd(160, '.') }));
-  const reduced = JSON.parse(reduceToolOutput({ ok: true, total: 900, offset: 0, shown: 900, results },
+  const reduced = JSON.parse(reduceToolOutput({ ok: true, total: 2_000, offset: 0, shown: 900, nextOffset: 900, note: 'Continue com offset 900.', results },
     (returned, total) => `Vieram ${returned} de ${total}; repita com offset ${returned}.`, 50_000));
   expect(reduced.results.length).toBeLessThan(900);
   expect(reduced.results.length).toBeGreaterThan(200);
@@ -54,6 +54,9 @@ it('devolve resultado grande em página de itens inteiros, com como pedir o rest
   reduced.results.forEach((item: { id: string; title: string }, index: number) => expect(item).toEqual(results[index]));
   expect(reduced.page).toMatchObject({ returned: reduced.results.length, total: 900, complete: false,
     guidance: `Vieram ${reduced.results.length} de 900; repita com offset ${reduced.results.length}.` });
+  // The way on from the whole page would skip what did not fit.
+  expect(JSON.stringify(reduced)).not.toContain('offset 900');
+  expect(reduced).not.toHaveProperty('nextOffset');
   const small = { ok: true, results: results.slice(0, 3) };
   expect(reduceToolOutput(small, () => '')).toBe(JSON.stringify(small));
 });
@@ -76,6 +79,10 @@ it('compacta só as mensagens antigas e mantém a mais nova inteira', () => {
   const { older, recent } = splitForCompaction(messages, 6_000);
   expect(older).toEqual(messages.slice(0, 2));
   expect(recent).toEqual(messages.slice(2));
+  // A document counts too: a long one goes to the summary instead of going again with every message.
+  const contract: Message = { ...user('Leia'), attachments: [{ kind: 'file', key: 'contrato.txt', name: 'contrato.txt', mime: 'text/plain', size: 1_600_000 }] };
+  expect(contextTokens('', [contract, reply('Li.'), user('E amanhã?')])).toBeGreaterThan(compactionTriggerTokens);
+  expect(splitForCompaction([contract, reply('Li.'), user('E amanhã?')]).older).toEqual([contract]);
   // Even a huge newest message stays whole.
   expect(splitForCompaction([user('x'), user('y'.repeat(100_000))], 6_000).recent).toHaveLength(1);
 });
@@ -83,9 +90,11 @@ it('compacta só as mensagens antigas e mantém a mais nova inteira', () => {
 it('não corta o resumo e pede economia de tokens no prompt', async () => {
   const summary = 's'.repeat(9_000);
   const respond = vi.fn<Respond>().mockResolvedValueOnce(answer(summary));
-  await expect(compactConversation(respond, '', [user('Oi')], encode)).resolves.toEqual({ summary });
+  await expect(compactConversation(respond, '', [user('Oi')], encode)).resolves.toBe(summary);
   expect(respond.mock.calls[0][0]).not.toHaveProperty('max_tokens');
   const prompt = systemPrompt(now);
+  // The start of every request is the same, so the provider reuses it; the time goes with each message.
+  expect(systemPrompt(now.plus({ minutes: 7 }))).toBe(prompt);
   expect(prompt).toContain('Economize tokens sem perder dados');
   expect(prompt).not.toMatch(/até 60|até 3500/);
 });

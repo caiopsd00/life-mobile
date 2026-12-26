@@ -2,13 +2,20 @@ import * as SecureStore from 'expo-secure-store';
 import { alarms } from '../alarms/alarms';
 
 const key = 'life.air-domo.address.v1';
+/** What the alarm module gives, in place of an alarm, when the user opened the app from a call of the panel. */
+export const airDomoSource = 'air-domo';
 
 export async function readPanelAddress() {
   return await SecureStore.getItemAsync(key).catch(() => null) ?? '';
 }
 
-/** With an address, the phone asks the panel in the background which guest messages need the host, and notifies them. */
+/** With an address, the phone asks the panel in the background what waits for the host, and rings or notifies. */
 const watch = (address: string) => alarms?.watchAirDomo(address).catch(() => undefined);
+
+/** The panel's page said that what waits for the host changed: a solved case does not ring again. */
+export function checkAirDomo() {
+  try { alarms?.checkAirDomo(); } catch { /* The next turn of the watch sees it. */ }
+}
 
 export async function savePanelAddress(address: string) {
   await SecureStore.setItemAsync(key, address);
