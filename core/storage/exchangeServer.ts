@@ -1,5 +1,5 @@
 import type { Database } from './database';
-import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
+import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, restPart, type ServerAccount } from '../protocol/exchangeFormat';
 import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { tellHanded } from '../shared/takenOver';
 import { makeAsked } from './askedChanges';
@@ -29,11 +29,13 @@ const meet = (line: string) => writeReceived(async db => {
 });
 
 /**
- * Whether the phone does not have what this server keeps: it is a new one, or one of the two databases went back to an older copy.
- * One that took everything back says so, and is right.
+ * Whether one of the two does not have what the server keeps: the phone is a new one, or one of the two databases went back to an
+ * older copy. A phone that took everything back says so, and is right.
  */
 const isApart = async (db: Database, { seen, sides }: ExchangeRequest) => {
   if (seen?.line === await lineOf(db) && seen.cursor <= await lastChange(db)) return false;
+  // It counts on this server for what this database may never have had: compared, it would leave the phone too.
+  if (sides.some(({ side }) => side === 'server')) return true;
   const told = new Map(sides.map(item => [item.part, item]));
   return (await listSides(db)).some(({ part, side, epoch, known }) => {
     const there = told.get(part);
@@ -214,5 +216,9 @@ export async function beServer(told = 0) {
  */
 export const returnToPhone = (parts: string[]) => writeTransaction(async db => {
   const own = await listSides(db);
-  for (const { part, side, epoch } of own) if (side === 'server' && (parts.includes(part) || parts.includes(lifePart))) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
+  const here = own.filter(({ side }) => side === 'server');
+  const named = here.filter(({ part }) => parts.includes(part) || parts.includes(lifePart));
+  // An agenda that appeared after all the others were passed is here without being named.
+  const unnamed = here.some(({ part }) => part === restPart) ? parts.filter(part => !own.some(item => item.part === part)).map(part => ({ part, epoch: 0 })) : [];
+  for (const { part, epoch } of [...named, ...unnamed]) await setSide(db, { part, side: 'phone', epoch: epoch + 1 }, false);
 });

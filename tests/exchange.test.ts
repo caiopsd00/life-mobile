@@ -211,4 +211,31 @@ it('com um celular novo, ou com o servidor de volta a uma cópia antiga, nada va
   await add(life.server, 'De novo');
   await life.talk();
   life.expectSame();
+
+  // With nothing left of its database, the server has no word on what it kept: taken as it is, it would empty the phone.
+  for (const ending of ['', '-wal', '-shm']) rmSync(`${path}${ending}`, { force: true });
+  await life.reopen('server');
+  expect(await life.talk()).toMatchObject({ apart: true, sides: [] });
+  expect(await titles(life.phone)).toContain('De novo');
+  await life.phone.phone.takeBack([]);
+  await life.talk();
+  life.expectSame();
+  expect(await titles(life.server)).toContain('De novo');
+});
+
+it('a recusa só aparece no celular quando ele já voltou ao que era, mesmo com muita coisa por chegar', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Dentista');
+  await life.pass(['life']);
+  await life.server.storage.saveEntry({ ...await entry(life.server, 'Dentista'), title: 'Dentista às nove' });
+  await life.phone.storage.saveEntry({ ...await entry(life.phone, 'Dentista'), title: 'Dentista às dez' });
+  for (let number = 0; number < 420; number++) await add(life.server, `Compromisso ${number}`);
+  const ask = async () => life.server.server.answerExchange(await life.phone.phone.readExchange(life.cursor, 60, false));
+  const first = await ask();
+  expect(first).toMatchObject({ more: true, answered: [{ refused: expect.stringContaining('também mudou') as string }] });
+  await life.phone.phone.takeAnswer(first);
+  expect(await refused(life.phone)).toEqual([]);
+  expect(await life.phone.phone.takeAnswer(await ask())).toEqual({ left: false, changed: true });
+  expect(await refused(life.phone)).toHaveLength(1);
+  expect(await titles(life.phone)).toContain('Dentista às nove');
 });

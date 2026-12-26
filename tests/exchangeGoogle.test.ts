@@ -121,6 +121,27 @@ it('uma agenda que aparece ou some no Google com o celular não esbarra na parte
   expect((await life.server.storage.loadOverview()).calendars.map(({ name }) => name)).not.toContain('Nova');
 });
 
+it('uma agenda que apareceu depois de todas passarem para o servidor também volta sozinha', async () => {
+  const google = new FakeGoogle({ id: me, summary: 'Eu', primary: true });
+  const life = await twoSides(google);
+  await life.pass([me, '*']);
+  const made = await (await google.fetch('https://www.googleapis.com/calendar/v3/calendars', { method: 'POST', body: JSON.stringify({ summary: 'Família' }), headers: { Authorization: `teste:${me}:servidor` } })).json() as { id: string };
+  google.put(made.id, event('Almoço'));
+  await life.server.sync.syncGoogleCalendars();
+  await life.talk();
+  await life.server.server.returnToPhone([made.id]);
+  await life.talk();
+  google.requests.length = 0;
+
+  await change(life.phone, 'Almoço', { title: 'Almoço na sogra' });
+  await life.phone.sync.syncGoogleCalendars();
+  await life.server.sync.syncGoogleCalendars();
+  expect(asked(google)).toEqual(['celular PATCH família']);
+  await life.talk();
+  life.expectSame();
+  expect(await entry(life.server, 'Almoço na sogra')).toBeTruthy();
+});
+
 it('sem o servidor, o celular retoma tudo e só manda ao Google o que foi mudado nele', async () => {
   const google = both();
   for (const name of ['Almoço', 'Festa', 'Treino']) google.put(family, event(name));

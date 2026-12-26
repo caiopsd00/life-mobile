@@ -1,5 +1,5 @@
 import type { Database } from './database';
-import { type Asked, type AskedRow, type ExchangeAnswer, type ExchangeRequest, type Handed, lifePart, type PartSide, type ServerAccount } from '../protocol/exchangeFormat';
+import { type Asked, type AskedRow, type ExchangeAnswer, type ExchangeRequest, type Handed, lifePart, type PartSide, restPart, type ServerAccount } from '../protocol/exchangeFormat';
 import type { Entry } from '../model';
 import { database, readBetweenWrites, writeReceived, writeTransaction } from './connection';
 import { forgetGoogleQueue, readAgain, waitingRecords } from './googleQueue';
@@ -43,7 +43,7 @@ function handedBack(rows: AskedRow[]): Handed[] {
 export type Exchanged = {
   /** There are still changes here for the server, and what it has only comes in after them. */
   left: boolean;
-  /** Something of the server came in, even if only that it refused a change. */
+  /** Something of the server came in, even if only that a change it refused is now back to how it was. */
   changed: boolean;
 };
 
@@ -65,13 +65,13 @@ export async function takeAnswer(answer: ExchangeAnswer): Promise<Exchanged> {
     }
     const handed = [...answer.handed];
     if (!answer.more) {
-      for (const { rows } of await db.getAllAsync<{ rows: string }>('SELECT rows FROM refused WHERE undone = 0')) handed.push(...handedBack(JSON.parse(rows) as AskedRow[]));
+      for (const { rows } of await db.getAllAsync<{ rows: string }>('SELECT rows FROM refused WHERE undone = 0')) { handed.push(...handedBack(JSON.parse(rows) as AskedRow[])); changed++; }
       await db.runAsync('UPDATE refused SET undone = 1');
     }
     for (const { id, former } of handed) await db.runAsync('INSERT INTO handed VALUES (0, ?, ?)', id, former);
     await db.runAsync('DELETE FROM other_side');
     await db.runAsync('INSERT INTO other_side VALUES (?, ?, 0, 1, ?)', answer.line, answer.upto, JSON.stringify(answer.accounts ?? []));
-    return { left: false, changed: changed > 0 || refused.size > 0 };
+    return { left: false, changed: changed > 0 };
   }, async (db, { left }) => {
     if (!left && !answer.more) await takeSides(db, answer.sides);
   });
@@ -82,7 +82,7 @@ async function takeSides(db: Database, told: PartSide[]) {
   const own = new Map((await listSides(db)).map(item => [item.part, item]));
   const news = told.filter(({ part, epoch }) => { const known = own.get(part); return !known || epoch > known.epoch || epoch === known.epoch && !known.known; });
   if (!news.length) return;
-  const back = news.some(({ part, side }) => side === 'phone' && own.get(part)?.side === 'server');
+  const back = news.some(({ part, side }) => side === 'phone' && (own.get(part) ?? own.get(restPart))?.side === 'server');
   for (const item of news) await setSide(db, item, true);
   await forgetServerRows(db);
   if (back) await tellAgain(db, 'phone');
@@ -121,13 +121,13 @@ export const takeBack = (told: PartSide[] = []) => writeReceived(async db => {
   await tellAgain(db, 'phone');
 });
 
-/** What the screens tell about the changes on their way, and about the ones the server did not make. */
+/** What the screens tell about the changes on their way, and about the ones the server did not make, once they are back to how they were. */
 export async function readWaiting() {
   const db = await database();
   const other = await db.getFirstAsync<{ told: string | null }>('SELECT told FROM other_side');
   return {
     asked: (await db.getFirstAsync<{ total: number }>('SELECT count(*) AS total FROM asked'))!.total,
-    refused: await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused ORDER BY id'),
+    refused: await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused WHERE undone = 1 ORDER BY id'),
     sides: await listSides(db), accounts: JSON.parse(other?.told ?? '[]') as ServerAccount[],
   };
 }
