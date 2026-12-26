@@ -51,7 +51,7 @@ import { recordEdits } from '../core/records/recordEdits';
 import { shiftEntry } from '../core/model/recurringEvents';
 import { ReviewScreen } from './review/ReviewScreen';
 import { followWithServer } from './lifeServer/follow';
-import { RefusedNotice } from './lifeServer/RefusedNotice';
+import { ServerNotices } from './lifeServer/ServerNotices';
 import { useAlertPlan } from './workspace/useAlertPlan';
 import { useServerNews } from './workspace/useServerNews';
 import { useGoogleSync } from './workspace/useGoogleSync';
@@ -589,7 +589,7 @@ function Workspace({ account, accountChanged, leave }: {
     {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && removedDecoration}
     {ready && draft.dialog}
     {/* “Life no servidor” shows the same on its own, and nothing goes over an editor, a "Desfazer", a question or a talk with a guest. */}
-    {ready && page !== 'server' && page !== 'airDomo' && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && !removedDecoration && <RefusedNotice />}
+    {ready && page !== 'server' && page !== 'airDomo' && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && !removedDecoration && <ServerNotices choose={() => navigate('server')} />}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}

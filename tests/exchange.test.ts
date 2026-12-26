@@ -236,6 +236,45 @@ it('com um celular novo, ou com o servidor de volta a uma cópia antiga, nada va
   expect(await titles(life.server)).toContain('De novo');
 });
 
+it('outro Life do mesmo celular que toma o lugar deste no servidor não tira nada daqui: os dois ficam parados até o usuário escolher', async () => {
+  const life = await twoSides();
+  await add(life.phone, 'Só daqui');
+  await life.talk();
+  const [own, cursor] = [life.phone, life.cursor];
+  const other = await openSide();
+  await add(other, 'Do outro');
+  Object.assign(life, { phone: other, cursor: -1 });
+  await life.pass(['life']);
+  const kept = life.server.rows();
+
+  Object.assign(life, { phone: own, cursor });
+  const answer = await life.talk();
+  expect(answer).toMatchObject({ apart: true, sides: [{ part: 'life', side: 'server' }] });
+  expect(life.server.rows()).toEqual(kept);
+  expect(await titles(own)).toEqual(['Só daqui']);
+  await own.phone.takeBack(answer!.sides);
+  await life.talk();
+  life.expectSame();
+  expect(await titles(life.server)).toEqual(['Só daqui']);
+
+  // Given back to this one, which still does not know: what it has not taken does not go to another, and a new phone can go on alone.
+  await life.pass(['life']);
+  await add(life.server, 'Do computador');
+  await life.server.server.returnToPhone(['life']);
+  for (const phone of [other, await openSide()]) {
+    Object.assign(life, { phone, cursor: -1 });
+    const apart = await life.talk();
+    expect(apart).toMatchObject({ apart: true, sides: [{ part: 'life', side: 'phone' }] });
+    expect(await titles(life.server)).toEqual(['Do computador', 'Só daqui']);
+    if (phone === other) continue;
+    await add(phone, 'Do novo');
+    await phone.phone.takeBack(apart!.sides);
+    await life.talk();
+    life.expectSame();
+    expect(await titles(life.server)).toEqual(['Do novo']);
+  }
+});
+
 it('a recusa só aparece no celular quando ele já voltou ao que era, mesmo com muita coisa por chegar', async () => {
   const life = await twoSides();
   await add(life.phone, 'Dentista');

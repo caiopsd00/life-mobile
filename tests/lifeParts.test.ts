@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { Calendar } from '../core/model';
 import type { PartSide } from '../core/protocol/exchangeFormat';
 import { describePhases } from '../server/phases';
-import { apartChoices, backQuestion, bringQuestion, describeParts, passQuestion, stayedText } from '../src/lifeServer/parts';
+import { apartChoices, backQuestion, bringQuestion, describeParts, onTheWay, passQuestion, standstillText, stayedText } from '../src/lifeServer/parts';
 
 const [mine, work] = ['eu@exemplo.com', 'trabalho@exemplo.com'];
 const agenda = (name: string, more: Partial<Calendar> = {}): Calendar => ({ id: `c-${name}`, name, color: '', mode: 'silent', visible: true, googleSource: name, googleReadAccount: mine, googleWriteAccount: mine, ...more });
@@ -46,9 +46,21 @@ it('diz antes o que muda: a primeira agenda leva junto o que é só do Life', ()
 });
 
 it('com os dois diferentes, só oferece o Life do servidor quando ele tem um, e só aconselha quando dá para saber', () => {
-  expect(apartChoices({ apart: there('life'), sides: [] })).toEqual({ bring: true, advised: 'bring' });
-  expect(apartChoices({ apart: there('life'), sides: there('life') })).toEqual({ bring: true, advised: undefined });
-  expect(apartChoices({ apart: [], sides: there('life') })).toEqual({ bring: false, advised: 'stay' });
+  expect(apartChoices({ apart: there('life'), sides: [], met: false })).toEqual({ bring: true, advised: 'bring' });
+  // Another Life of the same phone took its place there: this one may be the right one.
+  expect(apartChoices({ apart: there('life'), sides: [], met: true })).toEqual({ bring: true, advised: undefined });
+  expect(apartChoices({ apart: there('life'), sides: there('life'), met: true })).toEqual({ bring: true, advised: undefined });
+  expect(apartChoices({ apart: [], sides: there('life'), met: true })).toEqual({ bring: false, advised: 'stay' });
+});
+
+it('com a conversa parada, avisa sobre as outras telas só quando isso muda algo, e não promete que vai sozinho', () => {
+  const why = 'Atualize o servidor.';
+  expect(standstillText(why, { sides: [] })).toBeUndefined();
+  expect(standstillText(why, { sides: there('life') })).toMatch(/^Atualize o servidor\.\n\n.*não vai ao Google/s);
+  // A new phone still sends to Google everything it has.
+  expect(standstillText(why, { sides: [], apart: there('life') })).toBe(why);
+  expect(onTheWay(1, false)).toContain('vai sozinha');
+  expect(onTheWay(2, true)).toBe('2 mudanças deste celular ainda não chegaram ao servidor nem ao Google. Elas estão guardadas aqui.');
 });
 
 it('a quinta fase conta quem já deu permissão, e segura a primeira agenda até a conferência dar tudo igual', () => {

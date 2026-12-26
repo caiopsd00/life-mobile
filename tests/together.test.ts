@@ -13,7 +13,7 @@ import type { AlarmsMark } from '../core/protocol/exchangeFormat';
 import type { ViewState } from '../core/protocol/viewFormat';
 import { fromWire, toWire } from '../core/protocol/wire';
 import { createLifeServer } from '../server/app';
-import { copiesStore } from '../server/copies';
+import { CopyError, copiesStore } from '../server/copies';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
 import { most } from '../server/life/brake';
@@ -688,6 +688,8 @@ it('num celular novo, ficar com o que está nele deixa o servidor com o mesmo, e
   app = await open();
   await app.add('Só do novo');
   await app.follow.sendToServer();
+  const compared = () => (JSON.parse(readFileSync(join(central(), 'estado.json'), 'utf8')) as { check: { at: number } }).check.at;
+  const before = compared();
   const here = await app.passing.readParts();
   expect(app.parts.apartChoices(here)).toEqual({ bring: true, advised: 'bring' });
   // Nothing passes while the choice is open.
@@ -696,5 +698,72 @@ it('num celular novo, ficar com o que está nele deixa o servidor com o mesmo, e
   expect((await app.passing.readParts()).apart).toBeUndefined();
   expect(await app.titles()).toEqual(['Só do novo']);
   expectSame();
+  // The comparison of the other phone says nothing of this one: the first agenda waits for another.
+  expect(compared()).toBeGreaterThan(before);
   expect(await call<ViewState>('GET', 'vida')).toMatchObject({ editable: false });
+}, 60_000);
+
+it('o Life Dev, no mesmo celular, não conversa com o servidor; e se outro banco tomou o lugar deste, nada daqui se perde', async () => {
+  const app = await connected();
+  await app.add('Só daqui');
+  await app.follow.sendToServer();
+  const own = { folder: phone.folder, store: phone.store };
+  const talks: string[] = [];
+  const hear = ({ method, url }: IncomingMessage) => { if (method !== 'GET') talks.push(url!); };
+  server.on('request', hear);
+
+  takePhone('dev', 'dev');
+  const dev = await open();
+  await dev.storage.connectGoogleAccount(me);
+  await dev.storage.setGoogleWritePermission(me, true);
+  await dev.sync.syncGoogleCalendars();
+  vi.stubGlobal('__DEV__', true);
+  await expect(dev.passing.passPart('https://life.teste:10443/', family, () => undefined)).rejects.toThrow('O Life Dev não divide nada');
+  await expect(dev.passing.bringAllBack(() => undefined)).rejects.toThrow('O Life Dev não divide nada');
+  await expect(dev.restore.bringFromServer('https://life.teste:10443/', () => undefined)).rejects.toThrow('O Life Dev não divide nada');
+  await dev.passing.keepThisPhone(true, () => undefined);
+  await dev.follow.sendToServer(true);
+  expect(talks).toEqual([]);
+
+  // Without the lock, as from a copy of the Life on another phone, what this one has still stays.
+  vi.stubGlobal('__DEV__', false);
+  await dev.passing.passPart('https://life.teste:10443/', family, () => undefined);
+  Object.assign(phone, own);
+  const back = await open();
+  await call('POST', 'fases/5', { action: 'Conferir agora' });
+  await back.follow.sendToServer(true);
+  expect(await back.titles()).toEqual(['Almoço', 'Dentista', 'Só daqui']);
+  expect(back.exchange.standstill()).toContain('escolha com qual continuar');
+  expect(back.parts.apartChoices(await back.passing.readParts())).toEqual({ bring: true, advised: undefined });
+}, 60_000);
+
+it('servidor que responde mas recusa a conversa: a tela diz por quê e deixa trazer tudo de volta, e o servidor larga o que tinha', async () => {
+  const app = await connected();
+  await app.exchange.passParts([family]);
+  const changed = vi.fn();
+  app.exchange.watchTalks(changed);
+  const refusal = 'O Life do celular é mais novo que o do servidor. Atualize o servidor e tente de novo.';
+  const refusing = vi.spyOn(life, 'exchange').mockRejectedValue(new CopyError(refusal));
+  const lunch = await app.find('Almoço');
+  await app.storage.saveEntry({ ...lunch, title: 'Ceia' }, lunch);
+  await app.follow.sendToServer();
+  expect(await app.passing.readParts()).toMatchObject({ asked: 1, problem: refusal });
+  expect(changed).toHaveBeenCalled();
+  // One can be of a server that is just starting.
+  expect(app.exchange.standstill()).toBeUndefined();
+  for (let times = 0; times < 2; times++) await app.follow.sendToServer();
+  expect(app.exchange.standstill()).toBe(refusal);
+  await expect(app.passing.bringAllBack(() => undefined)).rejects.toThrow(refusal);
+
+  who();
+  await app.passing.keepThisPhone(true, () => undefined);
+  await until(() => drawn(family)[0] === 'Ceia');
+  expect(who()).toEqual([`celular PATCH ${family}`]);
+  expect(await call<ViewState>('GET', 'vida')).toMatchObject({ editable: false });
+
+  refusing.mockRestore();
+  await app.follow.sendToServer();
+  expect(app.exchange.talkProblem()).toBeUndefined();
+  expectSame();
+  expect(await app.titles()).toEqual(['Ceia', 'Dentista']);
 }, 60_000);

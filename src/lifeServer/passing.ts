@@ -3,10 +3,10 @@ import { lifePart } from '../../core/protocol/exchangeFormat';
 import { listGoogleAccounts, loadOverview } from '../../core/storage';
 import { readWaiting } from '../../core/storage/exchangePhone';
 import { sendBackup } from './backup';
-import { lifeApart, passParts, stayWithPhone, takePartsBack } from './exchange';
+import { freeServer, lifeApart, passParts, stayWithPhone, takePartsBack, talkProblem } from './exchange';
 import { sendToServer } from './follow';
 import { describeParts, type LifeParts } from './parts';
-import { readPhases } from './serverApi';
+import { checkLife, readPhases } from './serverApi';
 import { percent } from './texts';
 
 /** What the screen “Life no servidor” does with the agendas, each thing one action of `runPhaseAction`. */
@@ -15,12 +15,15 @@ export async function readParts(): Promise<LifeParts> {
   const { calendars } = await loadOverview();
   const connected = (await listGoogleAccounts()).map(({ email }) => email);
   const { accounts: servers, ...waiting } = await readWaiting();
-  return { calendars, connected, servers, ...waiting, apart: lifeApart() };
+  return { calendars, connected, servers, ...waiting, apart: lifeApart(), problem: talkProblem() };
 }
 
 /** Leaves a part with the server, after a copy of everything. What the screen showed may have changed: whether it can go is seen again. */
 export async function passPart(address: string, part: string, say: (label: string) => void) {
+  checkLife();
   say('Conferindo com o servidor…');
+  // What it says of the comparison has to be about this phone, as it is now.
+  await sendToServer(true);
   const passing = (await readPhases(address)).find(phase => phase.passing)?.passing;
   if (!passing) throw new Error('O servidor não pode receber agendas agora. Veja o que ele diz em “Editar pelo computador”.');
   const row = describeParts(await readParts(), passing).find(item => item.part === part);
@@ -46,6 +49,10 @@ export async function keepThisPhone(tell: boolean, say: (label: string) => void)
   const lost = await stayWithPhone();
   // The agendas of the server are read whole again, which can take a while.
   void syncGoogleCalendars().catch(() => undefined);
-  if (tell) { say('Avisando o servidor…'); await sendToServer(true); }
+  if (tell) {
+    say('Avisando o servidor…');
+    await sendToServer(true);
+    if (talkProblem()) await freeServer().catch(() => undefined);
+  }
   return lost;
 }

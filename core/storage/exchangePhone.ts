@@ -150,7 +150,7 @@ export async function readWaiting() {
   return {
     asked: (await db.getFirstAsync<{ total: number }>('SELECT count(*) AS total FROM asked'))!.total,
     refused: await db.getAllAsync<{ id: number; text: string }>('SELECT id, text FROM refused WHERE undone = 1 ORDER BY id'),
-    sides: await listSides(db), accounts: JSON.parse(other?.told ?? '[]') as ServerAccount[],
+    sides: await listSides(db), met: !!other, accounts: JSON.parse(other?.told ?? '[]') as ServerAccount[],
   };
 }
 export const dismissRefused = (ids: number[]) => readBetweenWrites(db => db.runAsync('DELETE FROM refused WHERE undone = 1 AND id IN (SELECT value FROM json_each(?))', JSON.stringify(ids)));

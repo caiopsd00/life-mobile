@@ -16,6 +16,10 @@ export type LifeParts = {
   servers: ServerAccount[];
   /** Who keeps each part for the server, when the two do not have the same Life. */
   apart?: PartSide[];
+  /** This phone already went on with a server. */
+  met: boolean;
+  /** Why the last talk with the server did not go through. */
+  problem?: string;
 };
 export type PartRow = { part: string; name: string; hint: string; there: boolean; can?: 'pass' | 'back' };
 
@@ -86,8 +90,9 @@ export function backQuestion({ part, name }: PartRow, { calendars, sides }: Pick
 export const allBackQuestion: Question = { title: 'Trazer tudo de volta para o celular?', confirm: 'Trazer tudo',
   text: 'O celular volta a cuidar de tudo, com o que você já mudou pelo computador. No computador, o Life fica só para ver.' };
 
-export const withoutServer: Question = { title: 'Trazer tudo de volta sem o servidor?', confirm: 'Trazer assim mesmo',
-  text: 'Faça isto só se o servidor não for voltar logo.\n\nO que você mudou no computador e ainda não chegou a este celular fica só lá. O celular volta a cuidar de tudo e lê de novo o Google Agenda.' };
+/** `answers`: the server is there, and does not take what this phone tells. */
+export const withoutServer = (answers: boolean): Question => ({ title: 'Trazer tudo de volta sem o servidor?', confirm: 'Trazer assim mesmo',
+  text: `Faça isto só se ${answers ? 'não der para resolver' : 'o servidor não for voltar'} logo.\n\nO que você mudou no computador e ainda não chegou a este celular fica só lá. O celular volta a cuidar de tudo e lê de novo o Google Agenda.` });
 
 /** `asked`: the changes of this phone the server did not get, which another Life does not have. */
 export const bringQuestion = (asked: number, unsent: string | undefined): Question => ({ title: 'Trazer o Life do servidor?', confirm: 'Trazer',
@@ -98,16 +103,21 @@ export const stayQuestion: Question = { title: 'Ficar com o que está neste celu
   text: 'O servidor passa a ter o mesmo que este celular. O que só existe no servidor sai do Life, como as mudanças feitas no computador que não chegaram aqui.\n\nTodas as agendas voltam para o celular. Depois, passe de novo as que quiser.' };
 
 /** The two ways out when the phone and the server do not have the same Life. */
-export function apartChoices({ apart = [], sides }: Pick<LifeParts, 'apart' | 'sides'>) {
+export function apartChoices({ apart = [], sides, met }: Pick<LifeParts, 'apart' | 'sides' | 'met'>) {
   // A server that keeps nothing has no more than this phone.
   const bring = someThere(apart);
-  // One that never divided the Life with the server did not go back to an older copy: it is a new one, or one that starts over.
-  return { bring, advised: !bring ? 'stay' as const : sides.length ? undefined : 'bring' as const };
+  // One that never went on with a server is a new one, or one that starts over. Of any other, the Life here may be the right one.
+  return { bring, advised: !bring ? 'stay' as const : met || sides.length ? undefined : 'bring' as const };
 }
 
 /** What is said once this phone goes on alone; `lost`: how many changes the server kept that may not have reached Google. */
 export const stayedText = (lost: number) => ['O celular cuida de tudo de novo.',
   ...(lost ? [`${lost === 1 ? 'Uma mudança que estava com o servidor pode não ter chegado' : `${lost} mudanças que estavam com o servidor podem não ter chegado`} ao Google. Confira na Agenda.`] : [])].join('\n\n');
 
-export const onTheWay = (asked: number) => asked === 1 ? 'Uma mudança deste celular ainda não chegou ao servidor. Ela vai sozinha.' : `${asked} mudanças deste celular ainda não chegaram ao servidor. Elas vão sozinhas.`;
+/** `stopped`: the server does not take them, and they do not go by themselves. */
+export const onTheWay = (asked: number, stopped: boolean) => asked === 1 ? `Uma mudança deste celular ainda não chegou ao servidor${stopped ? ' nem ao Google' : ''}. ${stopped ? 'Ela está guardada aqui.' : 'Ela vai sozinha.'}`
+  : `${asked} mudanças deste celular ainda não chegaram ao servidor${stopped ? ' nem ao Google' : ''}. ${stopped ? 'Elas estão guardadas aqui.' : 'Elas vão sozinhas.'}`;
+/** What is said over any screen when nothing goes between the two (`why`); nothing while that makes no difference to the user. */
+export const standstillText = (why: string, { apart, sides }: Pick<LifeParts, 'apart' | 'sides'>) => !apart && !someThere(sides) ? undefined
+  : [why, ...(someThere(sides) ? ['Até lá, o que você muda no celular nas agendas do servidor fica guardado aqui e não vai ao Google.'] : [])].join('\n\n');
 export const accountText = ({ syncedAt, problem }: ServerAccount) => [syncedAt ? `Google lido pelo servidor em ${moment(syncedAt)}.` : 'O servidor ainda não leu o Google desta conta.', ...(problem ? [problem] : [])].join('\n');

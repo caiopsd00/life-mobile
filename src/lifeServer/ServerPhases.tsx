@@ -7,14 +7,14 @@ import { dismissRefused } from '../../core/storage/exchangePhone';
 import { sendBackup } from './backup';
 import { BetweenTwo, WithoutServer } from './BetweenTwo';
 import { ChooseAgendas } from './ChooseAgendas';
-import { onServerNews } from './exchange';
+import { onServerNews, talkProblem, watchTalks } from './exchange';
 import { RestoreCopy } from './RestoreCopy';
 import { sendToServer } from './follow';
 import { type LifeParts, someThere } from './parts';
 import { readParts } from './passing';
 import { compareNow, type Phase, type PhaseAction, type PhaseState } from '../../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
-import { readPhases, runPhase, serverAddress } from './serverApi';
+import { isDev, onlyLife, readPhases, runPhase, serverAddress } from './serverApi';
 import { percent } from './texts';
 
 const looks: Record<PhaseState, { icon: IconName; label: string }> = {
@@ -41,11 +41,20 @@ export function ServerPhases() {
   const idle = !busy;
   useEffect(() => { void readPanelAddress().then(panel => setAddress(serverAddress(panel))); }, []);
   const readHere = useCallback(() => readParts().then(setParts, () => undefined), []);
-  useEffect(() => onServerNews(() => void readHere()), [readHere]);
+  useEffect(() => {
+    const read = () => void readHere();
+    const stops = [onServerNews(read), watchTalks(read)];
+    return () => { for (const stop of stops) stop(); };
+  }, [readHere]);
   const refresh = useCallback(async () => {
     void readHere();
     if (!address) return;
-    try { setPhases(await readPhases(address)); setError(undefined); } catch (reason) { setError(errorMessage(reason, 'Não consegui ler as fases.')); }
+    try {
+      setPhases(await readPhases(address));
+      setError(undefined);
+      // It answers now: whether it also takes what this phone tells is seen again.
+      if (talkProblem()) void sendToServer();
+    } catch (reason) { setError(errorMessage(reason, 'Não consegui ler as fases.')); }
   }, [address, readHere]);
   useEffect(() => {
     // Also once an action ends: it may be from before this screen was opened.
@@ -83,6 +92,7 @@ export function ServerPhases() {
   const choosable = phases?.find(phase => phase.actions.some(({ kind }) => kind === 'agendas'));
   return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
     <Txt muted>Uma fase por vez: a próxima só libera depois que os dados da anterior forem conferidos.</Txt>
+    {isDev() && <Txt muted>{onlyLife}</Txt>}
     <ErrorLabel message={problem ?? error} />
     {address && parts && <BetweenTwo address={address} parts={parts} answers={!error} dismiss={id => void dismissRefused([id]).then(readHere, () => undefined)} />}
     {!phases && (error ? <Button title="Tentar de novo" icon="refresh" onPress={() => void refresh()} /> : <ActivityIndicator color={t.accent} />)}
@@ -98,7 +108,7 @@ export function ServerPhases() {
         {!!phase.note && <Txt muted size={13}>{phase.note}</Txt>}
         {busy?.phase === phase.id && <Txt bold size={13}>{busy.label}</Txt>}
         {/* Without the same Life on both, there is nothing to choose yet. */}
-        {phase.actions.filter(({ kind }) => kind !== 'agendas' || !parts?.apart).map(action => <Button key={action.label} title={action.label} busy={busy?.phase === phase.id}
+        {phase.actions.filter(({ kind, label }) => (kind !== 'agendas' || !parts?.apart) && !(isDev() && (kind === 'agendas' || label === compareNow))).map(action => <Button key={action.label} title={action.label} busy={busy?.phase === phase.id}
           variant={phase.state === 'ready' ? undefined : 'secondary'} onPress={() => press(phase, action)} />)}
       </View>;
     })}

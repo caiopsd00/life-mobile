@@ -20,16 +20,16 @@ const keep = (tell: boolean) => void runPhaseAction(phase, async say => {
 /** How the phone and the server are with each other: nothing while the server keeps no part of the Life. */
 export function BetweenTwo({ address, parts, answers, dismiss }: { address: string; parts: LifeParts; /** The server answered the last time. */ answers: boolean; dismiss: (id: number) => void }) {
   if (parts.apart) return <Apart address={address} parts={parts} answers={answers} />;
-  const { sides, asked, refused, servers } = parts;
+  const { sides, asked, refused, servers, problem } = parts;
   const there = someThere(sides);
   return <>
-    {there && !answers && <WithoutServer />}
+    {there && (!answers || problem) && <WithoutServer why={answers ? problem : undefined} />}
     {(there || refused.length > 0) && <Section title="Entre o celular e o servidor">
       {refused.map(({ id, text }) => <View key={id} style={{ gap: 8 }}>
         <Txt bold size={14}>Não foi feito no servidor</Txt><Txt size={14}>{text}</Txt>
         <Button title="Entendi" variant="secondary" onPress={() => dismiss(id)} />
       </View>)}
-      {there && asked > 0 && <Txt size={14}>{onTheWay(asked)}</Txt>}
+      {there && asked > 0 && <Txt size={14}>{onTheWay(asked, !!problem)}</Txt>}
       {there && servers.map(account => <View key={account.email} style={{ gap: 2 }}><Txt bold size={14}>{account.email}</Txt><Txt muted size={13}>{accountText(account)}</Txt></View>)}
     </Section>}
   </>;
@@ -55,12 +55,13 @@ function Apart({ address, parts, answers }: { address: string; parts: LifeParts;
   </Section>;
 }
 
-/** The way out when the server is not coming back. */
-export function WithoutServer() {
+/** The way out when the server is not coming back, or when it answers and does not take what this phone tells (`why`). */
+export function WithoutServer({ why }: { why?: string }) {
   const { busy } = useSyncExternalStore(watchPhaseRun, currentPhaseRun);
-  return <Section title="O servidor não está respondendo">
-    <Txt size={14}>O celular continua funcionando, e o que você mudar espera por ele. Se ele não for voltar logo, dá para trazer tudo de volta agora.</Txt>
+  return <Section title={why ? 'O servidor não está recebendo as mudanças' : 'O servidor não está respondendo'}>
+    {!!why && <Txt size={14}>{why}</Txt>}
+    <Txt size={14}>O celular continua funcionando, e o que você mudar espera por ele. {why ? 'Se não der para resolver logo' : 'Se ele não for voltar logo'}, dá para trazer tudo de volta agora.</Txt>
     {busy && <Txt bold size={13}>{busy.label}</Txt>}
-    <Button title="Trazer tudo de volta sem o servidor" variant="danger" busy={!!busy} onPress={() => ask(withoutServer, () => keep(false))} />
+    <Button title="Trazer tudo de volta sem o servidor" variant="danger" busy={!!busy} onPress={() => ask(withoutServer(!!why), () => keep(!!why))} />
   </Section>;
 }

@@ -97,8 +97,13 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     const mine = ++turn;
     wake?.();
     if (request.wait) used = now();
-    const answer = await answerExchange(request, () => copies.save(`${DateTime.local().toFormat("yyyy-MM-dd'T'HHmmss")}-antes-de-receber-tudo`));
+    const answer = await answerExchange(request, () => {
+      save({ check: undefined });
+      return copies.save(`${DateTime.local().toFormat("yyyy-MM-dd'T'HHmmss")}-antes-de-receber-tudo`);
+    });
     if (answer.apart) return answer;
+    // What was compared is no longer what is here: it is compared again before anything counts on it.
+    if (request.line !== kept.line && kept.check) save({ check: undefined });
     const whole = request.last && answer.cursor === request.to;
     // With nothing new to say of itself, the phone is as it was: also after an order that changed nothing there.
     const carried = request.last ? { carried: (await db.loadAlarmOrders()).flatMap(({ id, done }) => done === undefined ? [] : id) } : {};

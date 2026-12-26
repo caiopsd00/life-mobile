@@ -34,6 +34,13 @@ async function send<T>(address: string, path: string, { signal, limit = 60_000, 
 }
 const ask = <T>(address: string, path: string, init: Ask = {}) => send<T>(address, path, init, response => response.json());
 
+/** The Life Dev has a database of its own, which must not take the place of the user's on the server. */
+export const isDev = () => typeof __DEV__ !== 'undefined' && __DEV__;
+export const onlyLife = 'O Life Dev não divide nada com o servidor, para não tomar o lugar do seu Life. Faça isto pelo Life.';
+export function checkLife() { if (isDev()) throw new Error(onlyLife); }
+/** Asks what is about the one Life the phone and the server go on with. */
+const askLife = async <T>(address: string, path: string, init?: Ask) => { checkLife(); return ask<T>(address, path, init); };
+
 export const readPhases = async (address: string) => (await ask<{ phases: Phase[] }>(address, 'fases')).phases;
 export const runPhase = (address: string, phase: number, action: string) =>
   ask<{ ok: true }>(address, `fases/${phase}`, { method: 'POST', body: JSON.stringify({ action }) });
@@ -43,21 +50,21 @@ export const sendPiece = (address: string, id: string, file: number, offset: num
   ask<{ ok: true }>(address, `copia/${id}?arquivo=${file}&de=${offset}`, { method: 'PUT', body: piece });
 export const finishCopy = (address: string, id: string) => ask<{ name: string }>(address, `copia/${id}/fim`, { method: 'POST' });
 
-export const sendChanges = (address: string, batch: MirrorBatch) => ask<MirrorAnswer>(address, 'espelho', { method: 'POST', body: JSON.stringify(batch) });
-export const compareRows = (address: string, range: MirrorRange) => ask<MirrorRangeAnswer>(address, 'espelho/conferir', { method: 'POST', body: JSON.stringify(range) });
+export const sendChanges = (address: string, batch: MirrorBatch) => askLife<MirrorAnswer>(address, 'espelho', { method: 'POST', body: JSON.stringify(batch) });
+export const compareRows = (address: string, range: MirrorRange) => askLife<MirrorRangeAnswer>(address, 'espelho/conferir', { method: 'POST', body: JSON.stringify(range) });
 /** The whole database was compared, `rows` rows of it. */
-export const finishComparing = (address: string, line: string, rows: number) => ask<{ ok: true }>(address, 'espelho/conferido', { method: 'POST', body: JSON.stringify({ line, rows }) });
+export const finishComparing = (address: string, line: string, rows: number) => askLife<{ ok: true }>(address, 'espelho/conferido', { method: 'POST', body: JSON.stringify({ line, rows }) });
 
-export const sendExchange = (address: string, request: ExchangeRequest, signal: AbortSignal) => ask<ExchangeAnswer>(address, 'troca', { method: 'POST', body: JSON.stringify(request), signal });
-export const compareParts = (address: string, range: ExchangeRange) => ask<MirrorRangeAnswer>(address, 'troca/conferir', { method: 'POST', body: JSON.stringify(range) });
-export const finishComparingParts = (address: string, line: string, rows: number) => ask<{ ok: true }>(address, 'troca/conferido', { method: 'POST', body: JSON.stringify({ line, rows }) });
-export const giveBack = (address: string, parts: string[]) => ask<{ ok: true }>(address, 'troca/devolver', { method: 'POST', body: JSON.stringify({ parts }), limit: 180_000 });
+export const sendExchange = (address: string, request: ExchangeRequest, signal: AbortSignal) => askLife<ExchangeAnswer>(address, 'troca', { method: 'POST', body: JSON.stringify(request), signal });
+export const compareParts = (address: string, range: ExchangeRange) => askLife<MirrorRangeAnswer>(address, 'troca/conferir', { method: 'POST', body: JSON.stringify(range) });
+export const finishComparingParts = (address: string, line: string, rows: number) => askLife<{ ok: true }>(address, 'troca/conferido', { method: 'POST', body: JSON.stringify({ line, rows }) });
+export const giveBack = (address: string, parts: string[]) => askLife<{ ok: true }>(address, 'troca/devolver', { method: 'POST', body: JSON.stringify({ parts }), limit: 180_000 });
 /** Google can take longer to answer the server than the server takes to answer. */
 export const runAction = async (address: string, action: ServerAction, request: ActionRequest) =>
-  (await ask<{ result: unknown }>(address, `vida/${action}`, { method: 'POST', body: JSON.stringify(request), limit: 180_000 })).result;
+  (await askLife<{ result: unknown }>(address, `vida/${action}`, { method: 'POST', body: JSON.stringify(request), limit: 180_000 })).result;
 
 /** The server makes a copy of the Life it keeps, for this phone to begin from; gives its name. */
-export const copyOfServer = async (address: string) => (await ask<{ name: string }>(address, 'troca/copia', { method: 'POST' })).name;
+export const copyOfServer = async (address: string) => (await askLife<{ name: string }>(address, 'troca/copia', { method: 'POST' })).name;
 export const listCopies = async (address: string) => (await ask<{ copies: KeptCopy[] }>(address, 'copias')).copies;
 export const readCopy = (address: string, name: string) => ask<CopyManifest>(address, `copia/${name}`);
 /** What a file of a copy has from `offset` on, up to the size of a piece. */

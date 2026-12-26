@@ -8,6 +8,7 @@ import { askAgainFor } from '../../core/protocol/pageActions';
 import type { LifeServer } from '../../core/protocol/serverActions';
 import { fromWire, toWire } from '../../core/protocol/wire';
 import { serialQueue } from '../../core/shared/serialQueue';
+import { errorMessage } from '../../core/shared/text';
 import { lifePart, type PartSide } from '../../core/protocol/exchangeFormat';
 import { passToServer, readExchange, readSeen, takeAnswer, takeBack } from '../../core/storage/exchangePhone';
 import { agendasKeptHere } from '../../core/storage';
@@ -41,13 +42,33 @@ type Talked = {
   /** A change here can still be undone, and with it on hold what the server has waits too. */
   holding?: boolean;
 };
-let apart: PartSide[] | undefined;
+type State = {
+  apart?: PartSide[];
+  /** Why the last talk did not go through; `refused`: the last time the server answered and did not take it, and how many in a row. */
+  problem?: string; refused?: { text: string; times: number };
+};
+let state: State = {};
+const watchers = new Set<() => void>();
+function setState(next: State) {
+  if (JSON.stringify(next) === JSON.stringify(state)) return;
+  state = next;
+  for (const watcher of watchers) watcher();
+}
+/** Calls back each time how the two are with each other changes; returns how to stop. */
+export function watchTalks(watcher: () => void) {
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
+}
 /** Who keeps each part, for the server, when this phone does not have what it keeps: until the user chooses which of the two goes on, nothing goes or comes. */
-export const lifeApart = () => apart;
+export const lifeApart = () => state.apart;
+/** Why what changes here does not reach the server, until a talk goes through. */
+export const talkProblem = () => state.problem;
+/** What does not pass by itself, and only the user can solve; one refusal alone can be of a server that is just starting. */
+export const standstill = () => state.apart ? apartError : (state.refused?.times ?? 0) >= 3 ? state.refused!.text : undefined;
 /** The one that goes on is this phone, also without the server: gives how many changes of the server may not have reached Google. */
 export function stayWithPhone() {
   waiting?.abort();
-  return queue(() => inTurn(async () => { const lost = await takeBack(apart); apart = undefined; forgetServer(); return lost; }));
+  return queue(() => inTurn(async () => { const lost = await takeBack(state.apart); setState({}); forgetServer(); return lost; }));
 }
 
 const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em “Life no servidor”, escolha com qual continuar.';
@@ -68,8 +89,8 @@ async function goThrough(address: string, wait: number | undefined, signal: Abor
       // With a part of the server's news here, the rest is not something to wait for.
       const quiet = request.last && !request.seen?.got && !request.changes.length && !request.asked.length && !request.phone;
       const answer = await sendExchange(address, { ...request, ...(quiet && wait ? { wait } : {}) }, signal);
-      apart = answer.apart ? answer.sides : undefined;
-      if (apart) { forgetServer(); throw new Error(apartError); }
+      setState({ ...state, apart: answer.apart ? answer.sides : undefined });
+      if (answer.apart) { forgetServer(); throw new Error(apartError); }
       const { left, changed } = await takeAnswer(answer);
       if (changed) { news = true; cameIn(); }
       if (answer.cursor !== request.to && ++refused > 3) throw new Error('O servidor não acompanhou o celular.');
@@ -96,9 +117,17 @@ export function talk(address: string, wait?: number, limit?: number): Promise<Ta
     queued--;
     if (stop.signal.aborted) return {};
     if (wait) waiting = stop;
-    try { return await goThrough(address, queued ? undefined : wait, stop.signal); }
-    // Another one took its place, and says the same.
-    catch (error) { if (stop.signal.aborted) return {}; throw error; }
+    try {
+      const talked = await goThrough(address, queued ? undefined : wait, stop.signal);
+      setState({});
+      return talked;
+    } catch (error) {
+      // Another one took its place, and says the same.
+      if (stop.signal.aborted) return {};
+      const text = errorMessage(error, 'O celular não conseguiu falar com o servidor.');
+      setState({ ...state, problem: text, ...(error instanceof Unreachable ? {} : { refused: { text, times: (state.refused?.times ?? 0) + 1 } }) });
+      throw error;
+    }
     finally { clearTimeout(late); if (waiting === stop) waiting = undefined; }
   });
 }
@@ -165,3 +194,5 @@ export async function takePartsBack(parts: string[]) {
   await giveBack(address, parts);
   await talk(address);
 }
+/** Tells the server to let go of everything, when it does not take what this phone says: until it does, it would go on as if it kept it. */
+export const freeServer = async () => giveBack(await addressNow(), [lifePart]);

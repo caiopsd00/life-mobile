@@ -38,11 +38,15 @@ async function meet(line: string, keep: () => Promise<unknown>) {
 /** Whether this database is the one the phone was hearing from, with all it was told. */
 const isKnown = (seen: ExchangeRequest['seen'], own: string, last: number): seen is NonNullable<ExchangeRequest['seen']> => seen?.line === own && (seen.got ?? seen.cursor) <= last;
 /**
- * Whether one of the two does not have what the server keeps: the phone is a new one, or one of the two databases went back to an
- * older copy. A phone that took everything back says so, and is right.
+ * Whether one of the two does not have what the server keeps: the phone is a new one, one of the two databases went back to an older
+ * copy, or another Life of the phone took the place of this one here. A phone that took everything back says so, and is right.
  */
-const isApart = async (db: Database, { seen, sides }: ExchangeRequest) => {
-  if (isKnown(seen, await lineOf(db), await lastChange(db))) return false;
+const isApart = async (db: Database, { line, seen, sides }: ExchangeRequest) => {
+  if (isKnown(seen, await lineOf(db), await lastChange(db))) {
+    // It heard from this server, and still may not know of a part that another one passed: with the rows of that one, it would lose its own.
+    const last = !!await heard(db, line);
+    return (await listSides(db)).some(({ part, side, epoch, known }) => (side === 'server' || !known && !last) && !sides.some(told => told.part === part && told.epoch >= epoch));
+  }
   // It counts on this server for what this database may never have had: compared, it would leave the phone too.
   if (sides.some(({ side }) => side === 'server')) return true;
   const told = new Map(sides.map(item => [item.part, item]));
