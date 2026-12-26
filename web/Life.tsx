@@ -19,7 +19,7 @@ import { useScreenFilters } from '../src/workspace/useScreenFilters';
 import { Button, Chip, ErrorLabel, Icon, IconButton, type IconName, LoadState, s, Txt, useTheme } from '../src/ui';
 import { type Choices, choose, readChoices, saveChoices, withChoices } from './choices';
 import { Details, type Opened } from './Details';
-import { EditingLayer } from './EditorPanel';
+import { EditingLayer, writing } from './EditorPanel';
 import { Panel } from './Panel';
 import { Area } from './phone/area';
 import { hasUnassignedEntries, loadAlarmEntries, saveDefaults } from './storage';
@@ -114,7 +114,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const [createdAlarm, setCreatedAlarm] = useState<string>();
   const editing = useEditing({ data, settings, page, day: place.day, days: step, leftTimeline: () => setTimelineAt(undefined),
     showAlarm: entry => { setAlarmTab('all'); setCreatedAlarm(entry.id); } });
-  const { calendars, onlyShown, openEntry, openAlarm } = editing;
+  const { calendars, create, onlyShown, openEntry, openAlarm } = editing;
   const open = useCallback((entry: Entry, day?: string, statusKey?: string) => {
     if (!editable || onlyShown(entry)) setOpened({ entry, day, statusKey }); else openEntry(entry, day, statusKey);
   }, [editable, onlyShown, openEntry]);
@@ -124,10 +124,12 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const grid = useMemo(() => agendaGridCache(agendaCalendars, selection, '', t.accent), [agendaCalendars, selection, t.accent]);
   const covered = !!opened || settingsOpen || editing.open.covered || !!editing.quickAlarm;
   useEffect(() => {
-    if (page !== 'agenda' || covered) return;
+    if (!page || covered) return;
     const press = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      if (event.key === 'ArrowLeft') go(day => day.minus({ days: step }));
+      if (event.ctrlKey || event.metaKey || event.altKey || writing(event) || document.querySelector('[aria-modal="true"]')) return;
+      if (editable && event.key.toLowerCase() === 'n') create();
+      else if (page !== 'agenda') return;
+      else if (event.key === 'ArrowLeft') go(day => day.minus({ days: step }));
       else if (event.key === 'ArrowRight') go(day => day.plus({ days: step }));
       else if (event.key.toLowerCase() === 't') go(() => DateTime.local());
       else return;
@@ -135,7 +137,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     };
     addEventListener('keydown', press);
     return () => removeEventListener('keydown', press);
-  }, [page, covered, step, go]);
+  }, [page, covered, step, go, editable, create]);
 
   /** What new commitments start with is of every device; the rest of what is chosen here, of this browser. */
   const apply = async (next: DisplaySettings) => {
@@ -153,7 +155,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
       <View style={[s.row, { gap: 10, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 14 }]}>
         <img src={icon} width={32} height={32} alt="" style={{ borderRadius: 8 }} /><Txt size={20} bold>Life</Txt>
       </View>
-      {editable && !!page && <View style={{ paddingBottom: 10 }}><Button title={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} icon="add" onPress={() => editing.create()} /></View>}
+      {editable && !!page && <div title="Atalho: N" style={{ paddingBottom: 10 }}><Button title={page === 'alarms' ? 'Novo despertador' : 'Novo compromisso'} icon="add" onPress={() => create()} /></div>}
       {pages.map(item => <MenuItem key={item.id} {...item} shown={shownPage === item.id}>
         <IconButton icon="options-outline" label="Configurações desta tela" onPress={() => setSettingsOpen(true)} />
       </MenuItem>)}
@@ -169,7 +171,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     {!!page && <Room key={page}>
         {page === 'agenda' && <Agenda defaultGridCache={grid} revision={revision} calendars={agendaCalendars} selection={selection} day={place.day} turn={place.turn} onDay={onDay} open={open}
           display={settings.agenda} changeDisplay={({ days, step }) => change(current => ({ ...current, agenda: { ...current.agenda, days, step } }))} covered={covered} back={back} tools={tools}
-          {...(editable ? { add: editing.create, move: editing.actions.move } : {})} />}
+          {...(editable ? { add: create, move: editing.actions.move } : {})} />}
         {page === 'timeline' && <Timeline revision={revision} calendars={timelineCalendars} selection={screenSelection('timeline', screens.timeline)} open={open} filters={settings.timeline}
           position={timelineAt} changePosition={setTimelineAt} move={editable ? editing.actions.move : undefined} changeZoom={zoom => change(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
         {page === 'alarms' && (alarmList.value ? <View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>

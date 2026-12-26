@@ -9,13 +9,26 @@ export function pressedAt({ nativeEvent, currentTarget }: GestureResponderEvent)
   return { x: clientX - left, y: clientY - top };
 }
 
+/** On the computer there are a keyboard and a mouse, and no Android: what is only for them asks this. */
+export const onComputer = Platform.OS === 'web';
+
+type Escape = { key: string; stopPropagation: () => void; preventDefault: () => void };
+type Listening = (kind: 'keydown', listener: (event: Escape) => void, first: boolean) => void;
+/** Calls back when Esc is pressed, before anything else hears of it; returns how to stop. */
+export function onEscape(then: () => void) {
+  const { addEventListener, removeEventListener } = globalThis as unknown as { addEventListener: Listening; removeEventListener: Listening };
+  const press = (event: Escape) => { if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); then(); } };
+  addEventListener('keydown', press, true);
+  return () => removeEventListener('keydown', press, true);
+}
+
 type Browser = { matchMedia?: (query: string) => { matches: boolean } };
 /** With a mouse, holding and pulling is never a scroll. */
-export const withMouse = Platform.OS === 'web' && !!(globalThis as Browser).matchMedia?.('(pointer: fine)').matches;
+export const withMouse = onComputer && !!(globalThis as Browser).matchMedia?.('(pointer: fine)').matches;
 
 type Pressed = { key?: string; stopPropagation: () => void; preventDefault: () => void };
 /** What a view that answers to touches on its own needs in a browser: the click that ends them is not also of what is under it, and Enter opens it. */
-export const asButton = (open: () => void) => (Platform.OS === 'web' ? {
+export const asButton = (open: () => void) => (onComputer ? {
   onClick: (event: Pressed) => event.stopPropagation(),
   onKeyDown: (event: Pressed) => {
     if (event.key !== 'Enter') return;

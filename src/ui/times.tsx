@@ -4,11 +4,13 @@ import {
 } from 'react-native';
 import { type AlarmPickerMode, cachedAlarmPickerMode, readAlarmPickerMode, saveAlarmPickerMode } from './alarmPickerPreference';
 import { dialValue, dragThreshold } from './clockDial';
-import { Button, Chip, ErrorLabel, IconButton, Txt } from './basics';
+import { onComputer } from '../shared/pointer';
+import { Button, Chip, ErrorLabel, IconButton, Txt, TypedField } from './basics';
 import { ModalCard } from './modals';
 import { SettingRow } from './settings';
 import { s } from './styles';
 import { Icon, type IconName, useTheme } from './theme';
+import { typedTime } from './typed';
 
 const wheelRow = 48;
 function Wheel({ max, value, onChange, label, jump = 0, step }: {
@@ -147,6 +149,8 @@ export function TimePickerDialog({ title, value, close, confirm, busy, error }: 
   return <ModalCard title={title} close={close} dismissible={!busy}
     action={mode && !busy ? <IconButton icon={dial ? 'list-outline' : 'time-outline'}
       label={dial ? 'Usar rolagem' : 'Usar relógio circular'} onPress={toggle} /> : undefined}>
+    {onComputer && <TypedField label="Digite a hora" value={parts.map(twoDigits).join(':')} read={typedTime} confirm={confirm}
+      change={time => { setParts(time.split(':').map(Number)); setJump(n => n + 1); }} />}
     {!mode ? <ActivityIndicator /> : dial ? <View style={{ gap: 10 }}>
       <ClockDial value={parts[active]} hours={active === 0} pick={n => change(active, n)}
         finish={() => { if (active === 0) setActive(1); }} />

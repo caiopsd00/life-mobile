@@ -6,7 +6,7 @@ import { loadAlarmGroupNames } from '../../core/storage';
 import { Button, CalendarGrid, ErrorLabel, Field, Icon, ModalCard, RadioRow, s, SettingRow, Txt, useTheme } from '../ui';
 import { useLocalQuery } from '../shared/useLocalQuery';
 import { alarmGroupName } from '../../core/alarms/alarmGroups';
-import { device } from '../../core/device';
+import { onComputer } from '../shared/pointer';
 import { alarms } from '../phone/alarms';
 import type { AlarmTone } from '../../core/alarms/phoneAlarms';
 import { alarmPauseSummary, weekdayNames } from '../../core/alarms/alarmLabels';
@@ -164,7 +164,6 @@ export function AlarmSoundField({ value, tone, change, row }: {
     void (sound === 'silent' ? alarms?.stopAlarmSound() : alarms?.playAlarmSound(tone?.uri ?? null))?.catch(() => undefined);
   };
   // The sounds are of the phone: from the computer, besides the usual ones, there is only the one chosen there.
-  const onComputer = device.place === 'computer';
   const options: (SoundChoice & { title: string })[] = [
     ...sounds, ...(onComputer && value === 'custom' && tone ? [tone] : deviceTones).map(option => ({ sound: 'custom' as const, title: option.title, tone: option })),
   ];
