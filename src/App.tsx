@@ -588,8 +588,8 @@ function Workspace({ account, accountChanged, leave }: {
     {/* It waits for the notice on screen to leave: a window over it would hide its "Desfazer". */}
     {ready && displayPage(page) && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && removedDecoration}
     {ready && draft.dialog}
-    {/* “Life no servidor” shows the same on its own, and nothing goes over an editor, a question or a talk with a guest. */}
-    {ready && page !== 'server' && page !== 'airDomo' && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !draft.dialog && !removedDecoration && <RefusedNotice />}
+    {/* “Life no servidor” shows the same on its own, and nothing goes over an editor, a "Desfazer", a question or a talk with a guest. */}
+    {ready && page !== 'server' && page !== 'airDomo' && !covered && !drawer && !settingsOpen && !quickAlarmOpen && !exitOpen && !alarmNotice && !draft.dialog && !removedDecoration && <RefusedNotice />}
     {quickAlarmOpen && <QuickAlarmDialog save={saveQuickAlarm} close={() => setQuickAlarmOpen(false)} />}
     {settingsOpen && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}
