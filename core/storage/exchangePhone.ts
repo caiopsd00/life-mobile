@@ -134,8 +134,10 @@ export const takeBack = (told: PartSide[] = []) => writeReceived(async db => {
     SELECT json_extract(r.value, '$[1][0]') FROM asked, json_each(asked.rows) r WHERE asked.sent AND json_extract(r.value, '$[0]') = 'entries')`);
   return others.length;
 }, async db => {
-  const parts = new Map([...await listSides(db), ...told].filter(({ side }) => side === 'server').map(({ part }) => [part, 0]));
-  for (const { part, epoch } of [...await listSides(db), ...told]) if (parts.has(part)) parts.set(part, Math.max(parts.get(part)!, epoch));
+  // Also what the server gave back to another phone, and still waits for a word on.
+  const own = await listSides(db);
+  const parts = new Map([...own.filter(({ side }) => side === 'server'), ...told].map(({ part }) => [part, 0]));
+  for (const { part, epoch } of [...own, ...told]) if (parts.has(part)) parts.set(part, Math.max(parts.get(part)!, epoch));
   for (const [part, epoch] of parts) await setSide(db, { part, side: 'phone', epoch: epoch + 2 }, false);
   await db.runAsync('DELETE FROM asked');
   // What was refused and not put back yet stays as it is here.

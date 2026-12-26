@@ -69,7 +69,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
   /** Without its database, the server still shows the other steps, with the copies to go back to. */
   const lifeNow = (): Promise<LifePhase> => life.phase().catch((error: unknown) => {
     console.error(error);
-    return { stopped: false, problems: [], broken: error instanceof Unanswered ? 'O servidor ainda está abrindo o Life dele. Tente de novo em um instante.' : 'O servidor não conseguiu abrir o Life dele. O Claude confere.' };
+    return { keeps: false, stopped: false, problems: [], broken: error instanceof Unanswered ? 'O servidor ainda está abrindo o Life dele. Tente de novo em um instante.' : 'O servidor não conseguiu abrir o Life dele. O Claude confere.' };
   });
   async function describeLife() {
     const phase = await lifeNow();
