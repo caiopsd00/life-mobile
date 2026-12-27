@@ -1,0 +1,51 @@
+import { DateTime } from 'luxon';
+import { dayKey, eventAlarms, freshEntry } from '../model';
+import { type AlarmCardState, clockOrder } from './alarmList';
+import { relativeDay } from './alarmLabels';
+import { ringLabel } from './move';
+
+/**
+ * An alarm of the Air Domo panel still to ring, as the phone knows it: one in snooze or, before it comes out, the list of prices of
+ * the week. The panel sets when it rings and only the panel ends it.
+ */
+export type PanelAlarm = {
+  source: string; title: string; at: number;
+  /** Its own time: when it first rang or, for the list to come, will. */
+  original: number;
+  /** It already rang and waits in snooze. */
+  waiting: boolean;
+  /** Only the list of prices: what it is about, and the latest it can be put off to. */
+  text?: string; limit?: number;
+};
+
+/** What the alarm module gives when the user opens the app from an alarm of the panel. */
+export const airDomoSource = 'air-domo';
+export const airDomoPrices = 'air-domo:precos';
+export type PanelPlace = typeof airDomoSource | typeof airDomoPrices;
+const listSource = 'domo:lista';
+
+/** The alarms of the panel among the others. They are of no agenda: nothing here is saved, and the screen filters do not hide them. */
+export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], now: DateTime): AlarmCardState[] {
+  if (!panel.length) return cards;
+  return [...cards, ...panel.map(({ source, title, at, original, waiting, text, limit }): AlarmCardState => {
+    const own = DateTime.fromMillis(original).setZone(now.zone);
+    const [day, time] = [dayKey(own), own.toFormat('HH:mm')];
+    const entry = { ...freshEntry(source, null, day, 'alarm'), title, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, alarmGroup: 'Air Domo' };
+    const held = waiting || at !== original;
+    const list = source === listSource;
+    return {
+      key: source, entry, alarm: eventAlarms(entry)[0], source, title, time, minuteOfDay: own.hour * 60 + own.minute, active: true, canRing: true,
+      ...held ? { snoozedUntil: at, original, postponedFrom: waiting ? undefined : original } : { nextAt: at, nextDay: day },
+      dayLabel: relativeDay(own, now),
+      panel: { place: list ? airDomoPrices : airDomoSource, limit,
+        note: [text, list ? 'Toca até você responder todas as noites.' : 'Toca até você resolver no painel.'].filter(Boolean).join(' ') },
+    };
+  })].sort(clockOrder);
+}
+
+/** Why an alarm of the panel cannot go to `to`, or nothing when it can. */
+export function whyNotMove({ panel, original, nextAt }: AlarmCardState, to: number, now: DateTime) {
+  if (!panel) return;
+  if (to < (original ?? nextAt!)) return 'Para tocar antes, mude o dia ou a hora da lista na aba Preços do painel.';
+  if (panel.limit !== undefined && to > panel.limit) return `Dá para adiar no máximo para ${ringLabel(panel.limit, now)}.`;
+}

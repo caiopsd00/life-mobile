@@ -67,6 +67,7 @@ class LifeAlarmsModule : Module() {
         Function("heldMark") { AlarmQueue.heldMark(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
+        Function("panelAlarms") { AirDomoWatch.ahead(context) }
         Function("heldRings") { AlarmQueue.held(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
         Function("dismissals") { AlarmQueue.dismissals(context) }

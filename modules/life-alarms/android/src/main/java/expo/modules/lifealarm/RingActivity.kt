@@ -33,8 +33,10 @@ class RingActivity : Activity() {
     private lateinit var queueBadge: TextView
     private lateinit var slider: AlarmSlider
     private lateinit var pull: PullSlider
-    /** The user snoozed a panel's alarm, which opens its case: the app goes there once the queue is empty. */
-    private var openPanel = false
+    /** Only on the alarm of the list of prices, which can wait longer than the pull gives. */
+    private lateinit var later: View
+    /** The user snoozed a panel's alarm, which opens its case: where the app goes once the queue is empty. */
+    private var openPanel: String? = null
     private lateinit var content: View
     private lateinit var lengths: LongSnoozePanel
     private lateinit var closingPanel: ClosingPanel
@@ -52,7 +54,7 @@ class RingActivity : Activity() {
                 closingShown -> Unit
                 // Waits for the OK even if the screen was opened again meanwhile.
                 RingScreen.summary -> showSummary()
-                openPanel -> showPanel()
+                openPanel != null -> showPanel()
                 message != null && wasShowing -> showClosing(message)
                 else -> finish()
             }
@@ -70,10 +72,12 @@ class RingActivity : Activity() {
             val domo = domoAlarm(alarm.job)
             pull.visibility = if (domo) View.VISIBLE else View.GONE
             slider.visibility = if (domo) View.GONE else View.VISIBLE
+            later.visibility = if (domoList(alarm.job)) View.VISIBLE else View.GONE
             pull.onPull = {
-                openPanel = true
+                val place = OpenedAlarm.placeOf(alarm.job)
+                openPanel = place
                 // Kept even if the phone stays locked: the next opening of the app goes there.
-                OpenedAlarm.tapped(this, OpenedAlarm.AIR_DOMO)
+                OpenedAlarm.tapped(this, place)
                 startService(ringAction(this, SNOOZE, alarm))
             }
             val snooze = snoozeMinutes(alarm.job)
@@ -82,9 +86,11 @@ class RingActivity : Activity() {
                 if (customTone(alarm.job)) " Os botões de volume não agem neste despertador." else ""
             slider.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
             slider.onSnoozeAll = { startService(ringAction(this, SNOOZE_QUEUE, alarm)) }
-            slider.onChooseLength = {
+            val chooseLength = {
                 lengths.show("Soneca longa", plural = false) { minutes -> startService(ringAction(this, SNOOZE, alarm, minutes)) }
             }
+            slider.onChooseLength = chooseLength
+            later.setOnClickListener { chooseLength() }
             slider.onChooseAllLength = {
                 val count = runCatching { AlarmQueue.queued(this) }.getOrDefault(1)
                 lengths.show("Soneca longa · todos os $count", plural = true) { minutes -> startService(ringAction(this, SNOOZE_QUEUE, alarm, minutes)) }
@@ -180,6 +186,7 @@ class RingActivity : Activity() {
         }
         slider = AlarmSlider(this)
         pull = PullSlider(this).apply { visibility = View.GONE }
+        later = pill("Soneca longa", RingColors.LIME, Color.rgb(36, 40, 45), Color.rgb(54, 59, 66)) {}.apply { visibility = View.GONE }
 
         // Time and name sit a little higher and the slider a little lower, so the screen breathes.
         val main = LinearLayout(this).apply {
@@ -201,13 +208,14 @@ class RingActivity : Activity() {
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.6f).apply { topMargin = dp(48) })
             addView(slider, LinearLayout.LayoutParams(-1, -2))
             addView(pull, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            addView(later, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(18) })
             addView(View(this@RingActivity), LinearLayout.LayoutParams(-1, 0, 0.25f).apply { topMargin = dp(AlarmSlider.WAY.roundToInt()) })
         }
         content = root
         lengths = LongSnoozePanel(this)
         closingPanel = ClosingPanel(this, lengths) {
             RingScreen.confirmed()
-            if (openPanel) showPanel() else finish()
+            if (openPanel != null) showPanel() else finish()
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -319,10 +327,11 @@ class RingActivity : Activity() {
 
     /** Opens the app on what waits for the host, asking for the phone's own lock first. */
     private fun showPanel() {
-        openPanel = false
+        val place = openPanel ?: return finish()
+        openPanel = null
         fun open() {
             // Pulled before the first unlock, it was not kept.
-            OpenedAlarm.tapped(this, OpenedAlarm.AIR_DOMO)
+            OpenedAlarm.tapped(this, place)
             packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
             finish()
         }

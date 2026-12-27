@@ -1,6 +1,7 @@
 import type { AskedOrder } from '../protocol/alarmOrders';
 import type { Dismissal } from './dismissals';
 import type { Snooze } from './alarmList';
+import type { PanelAlarm } from './panelAlarms';
 import type { QuickAlarmRequest } from './quickAlarm';
 
 export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
@@ -26,6 +27,8 @@ export type PhoneAlarms = {
   watchAirDomo: (address: string) => Promise<void>;
   /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
   checkAirDomo: () => void;
+  /** The alarms of that panel still to ring. Absent where the alarms are of another device. */
+  panelAlarms?: () => PanelAlarm[];
   /** Asks the Life's server, along with the panel, if it has more for the alarms than `line` and `cursor`, and then for a renewal; an empty address stops it. `held`: the `heldMark` the server knows. */
   followServer: (address: string, line: string, cursor: number, held: string) => Promise<void>;
   /** Changes with what `heldRings`, `dispensed`, `dismissals` and `reactivated` tell, and not with time alone. */

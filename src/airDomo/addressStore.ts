@@ -2,9 +2,6 @@ import { panelAddressKey, readPanelAddress } from '../../core/airDomo/address';
 import { device } from '../../core/device';
 import { alarms } from '../phone/alarms';
 
-/** What the alarm module gives, in place of an alarm, when the user opened the app from a call of the panel. */
-export const airDomoSource = 'air-domo';
-
 /** With an address, the phone asks the panel in the background what waits for the host, and rings or notifies. */
 const watch = (address: string) => alarms?.watchAirDomo(address).catch(() => undefined);
 

@@ -186,6 +186,7 @@ class RingService : Service() {
         quietQueue = true
         for (turn in finished) turn.job?.let { record(RingingAlarm(it)) }
         AirDomoWatch.askBeforeReturn(this, finished)
+        if (chosen != null) AirDomoWatch.putOff(this, finished)
         // Snoozed from the notification there is no alarm screen to confirm on: the notice of each snooze shows its time.
         if (finished.size > 1 && RingScreen.visible) RingScreen.mustConfirm = true
         startNext(closing(alarm, snoozed = true, finished.firstOrNull()))
@@ -210,6 +211,7 @@ class RingService : Service() {
         if (finished != null) {
             record(alarm, snoozed)
             AirDomoWatch.askBeforeReturn(this, listOf(finished))
+            if (chosen != null) AirDomoWatch.putOff(this, listOf(finished))
         }
         if (byUser) quietQueue = true
         // Two or more alarms handled one after the other end in the same list, to confirm what happened to each.
@@ -267,7 +269,9 @@ class RingService : Service() {
                     else if (alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
                         stopSignals()
                         current = null
-                        startNext((if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
+                        // The list of prices put off on the panel only stops for now.
+                        val back = if (domoList(alarm.job)) AlarmQueue.domo(this, DOMO_LIST) else null
+                        startNext(if (back != null) closing(alarm, snoozed = true, AlarmFinish(back)) else (if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
                     }
                 }
                 else -> {

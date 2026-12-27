@@ -53,12 +53,14 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
     val standard = snoozeMinutes(alarm.job)
     // With a single alarm, "all" would repeat "Soneca": the middle button is a longer snooze instead.
     val waiting = queued - 1
-    // The panel's alarm has a single way out: its case opens, the alarm snoozes, and only the panel ends it.
-    val case = if (domoAlarm(alarm.job)) OpenedAlarm.launch(context, OpenedAlarm.AIR_DOMO, alarm.commandKey, ringing = alarm) else null
-    val actions = if (case != null) listOf("Abrir caso" to case) else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
+    // The panel's alarm has a single way out: its case opens, the alarm snoozes, and only the panel ends it. The list of prices can also wait longer.
+    val case = if (domoAlarm(alarm.job)) OpenedAlarm.launch(context, OpenedAlarm.placeOf(alarm.job), alarm.commandKey, ringing = alarm) else null
+    val list = domoList(alarm.job)
+    val actions = if (case != null && list) listOf("+30 min" to service(SNOOZE, 30), "+60 min" to service(SNOOZE, 60), "Abrir preços" to case)
+        else if (case != null) listOf("Abrir caso" to case) else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
         "Desativar" to service(DISMISS))
     // Three buttons leave no room for the length, so the text carries it.
-    val text = if (case != null) "Toca até você resolver no painel"
+    val text = if (case != null) "Toca até você ${if (list) "responder todas as noites" else "resolver no painel"}"
         else listOfNotNull(missedText(context, alarm), "Soneca de ${snoozeLength(standard)}").joinToString(" · ")
     @Suppress("DEPRECATION")
     fun base(): Notification.Builder {

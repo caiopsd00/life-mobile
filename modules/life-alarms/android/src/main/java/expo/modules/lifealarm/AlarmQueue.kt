@@ -320,11 +320,17 @@ internal object AlarmQueue {
     @Synchronized fun returns(c: Context): Map<String, Long> =
         state(c).snoozes(System.currentTimeMillis()).filter { !it.has(POSTPONED) }.associate { it.getString("source") to it.getLong("at") }
 
-    /** Takes an upcoming alarm to another time, from its notification or from the app. */
+    /** Takes an upcoming alarm to another time, from its notification or from the app. Only the panel holds its list of prices before it comes out. */
     @Synchronized fun move(c: Context, source: String, at: Long, to: Long): Boolean {
         val state = state(c)
-        if (!state.move(source, at, to, System.currentTimeMillis())) return false
-        settle(c, state)
+        val now = System.currentTimeMillis()
+        val list = source == domoSource(DOMO_LIST)
+        if (list && !AirDomoWatch.canPutOff(c, to)) return false
+        if (!list || state.domo(DOMO_LIST, now) != null) {
+            if (!state.move(source, at, to, now)) return false
+            settle(c, state)
+        }
+        if (list) AirDomoWatch.putOff(c, to)
         return true
     }
 
@@ -339,18 +345,20 @@ internal object AlarmQueue {
 
     /**
      * The panel has something of this [kind] waiting, and [title] says what. Its alarm rings [now], as when something new
-     * arrived, or if it was lost, as only the panel ends it; otherwise it goes on as it is, with the title of now.
+     * arrived, or if it was lost, as only the panel ends it; otherwise it goes on as it is, with the title of now. Put off
+     * [until] a time, it waits for it instead.
      */
-    @Synchronized fun callDomo(c: Context, kind: String, title: String, now: Boolean) {
+    @Synchronized fun callDomo(c: Context, kind: String, title: String, now: Boolean, until: Long? = null) {
         val state = state(c)
-        val kept = state.domo(kind, System.currentTimeMillis())
-        if (!now && kept != null) {
-            if (!AlarmSystem.unlocked(c) || titled(c, listOf(kept)).single().optString("title") == title) return
+        val time = System.currentTimeMillis()
+        val kept = state.domo(kind, time)
+        val job = if (until != null) state.holdDomo(kind, until, time) else if (now || kept == null) state.ringDomo(kind, time) else null
+        if (job == null) {
+            if (kept == null || !AlarmSystem.unlocked(c) || titled(c, listOf(kept)).single().optString("title") == title) return
             AlarmPresentation.add(c, kept, title, "")
             AlarmNotices.show(c, titled(c, listOf(kept)))
             return
         }
-        val job = state.ringDomo(kind, System.currentTimeMillis())
         if (AlarmSystem.unlocked(c)) AlarmPresentation.add(c, job, title, "")
         settle(c, state, strict = false)
     }
@@ -360,6 +368,12 @@ internal object AlarmQueue {
         val state = state(c)
         if (state.endDomo(kind)) settle(c, state, strict = false)
     }
+
+    /** The panel's alarm of this [kind], waiting or ringing. */
+    @Synchronized fun domo(c: Context, kind: String): JSONObject? = state(c).domo(kind, System.currentTimeMillis())
+
+    /** The panel's alarms that wait to ring again, with their titles. */
+    @Synchronized fun domoSnoozes(c: Context): List<JSONObject> = titled(c, state(c).snoozes(System.currentTimeMillis()).filter(::domoAlarm))
 
     @Synchronized fun reactivated(c: Context): List<String> = state(c).reactivated()
 

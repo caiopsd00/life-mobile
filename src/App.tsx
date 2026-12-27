@@ -46,8 +46,9 @@ import { useScreenFilters } from './workspace/useScreenFilters';
 import { saveQuickAlarm, workspaceActions } from './workspace/workspaceActions';
 import { useReview } from './review/useReview';
 import type { AgendaSource } from '../core/airDomo/panelApi';
-import { type PanelArea, panelAreas } from './airDomo/areas';
-import { airDomoSource, resumeAirDomoWatch } from './airDomo/addressStore';
+import { calledSpots, isPanelPlace, type PanelArea, panelAreas, type PanelSpot } from './airDomo/areas';
+import type { PanelPlace } from '../core/alarms/panelAlarms';
+import { resumeAirDomoWatch } from './airDomo/addressStore';
 import { useDecorationRemovals } from './airDomo/useDecorationRemovals';
 
 const Agenda = lazy(() => import('./agenda/Agenda').then(module => ({ default: module.Agenda })));
@@ -126,7 +127,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [timelinePosition, setTimelinePosition] = useState<number>();
   const [calendarTab, setCalendarTab] = useState<CalendarTab>('list');
   const [drawer, setDrawer] = useState(false);
-  const [airDomoArea, setAirDomoArea] = useState<PanelArea>('flow');
+  const [airDomoSpot, setAirDomoSpot] = useState<PanelSpot>({ area: 'flow' });
   const [airDomoReload, setAirDomoReload] = useState(0);
   const [airDomoCalled, setAirDomoCalled] = useState(0);
   const [airDomoEditing, setAirDomoEditing] = useState(false);
@@ -218,16 +219,19 @@ function Workspace({ account, accountChanged, leave }: {
     reviewed: review.session && { step: review.session.index, id: review.item?.occurrenceEntryId } });
   const { editor, setEditor, openAgain, close: closeEditor, covered, draft, context } = openEditor;
 
+  /** Opens the panel on what an alarm of it is about, also when it was already open on something else. */
+  const openCalled = useCallback((place: PanelPlace) => {
+    setAirDomoEditing(false); setAirDomoAgenda(null); setAirDomoSpot(calledSpots[place]); setPage('airDomo');
+    setAirDomoCalled(value => value + 1);
+  }, []);
   // Runs when the app opens, returns or is unlocked: a tap on an alarm notification opens that alarm.
   const openTappedAlarm = useCallback(async () => {
     const source = alarms?.takeOpenedAlarm();
     if (!source) return;
-    if (source === airDomoSource) {
+    if (isPanelPlace(source)) {
       const show = () => {
         setDrawer(false); setSettingsOpen(false); setQuickAlarmOpen(false); setExitOpen(false); closeReview(); setEditor(undefined);
-        setAirDomoEditing(false); setAirDomoAgenda(null); setAirDomoArea('flow'); setPage('airDomo');
-        // The panel goes to what waits for the host, also when it was already open on something else.
-        setAirDomoCalled(value => value + 1);
+        openCalled(source);
       };
       if (!editorBack.current?.(show)) show();
       return;
@@ -240,7 +244,7 @@ function Workspace({ account, accountChanged, leave }: {
       if (!target) notifyAlarm({ text: 'Este despertador não existe mais.' });
     };
     if (!editorBack.current?.(show)) show();
-  }, [closeReview, notifyAlarm, setEditor, openAgain]);
+  }, [closeReview, notifyAlarm, setEditor, openAgain, openCalled]);
   const { resend: resendPlan } = plan;
   useEffect(() => {
     const resume = () => {
@@ -315,7 +319,7 @@ function Workspace({ account, accountChanged, leave }: {
     setPage(p); setDrawer(false); setEditor(undefined);
   };
   /** Each part of the panel opens at its start, also when the panel was already open. */
-  const openPanel = (area: PanelArea) => { setAirDomoArea(area); setAirDomoReload(value => value + 1); navigate('airDomo'); };
+  const openPanel = (area: PanelArea) => { setAirDomoSpot({ area }); setAirDomoReload(value => value + 1); navigate('airDomo'); };
   const create = (day = page === 'timeline' ? today() : agendaDay.dayForNew(), time?: string) => {
     if (!calendars) return;
     if (page === 'calendars') {
@@ -351,7 +355,7 @@ function Workspace({ account, accountChanged, leave }: {
   const answerUnseen = useUnseenAnswer(account.id);
   const assistantKeyboard = useKeyboardVisible(assistantVisible);
   const reviewScreen: FilteredScreen = displayPage(page) ? page : 'agenda';
-  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? page === 'airDomo' ? panelAreas[airDomoArea].name : nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
+  const heading = review.session ? reviewTitles[review.session.screen] : !editor ? page === 'airDomo' ? panelAreas[airDomoSpot.area].name : nav[page].name : editor.type === 'calendar' ? 'Configurar agenda'
     : editor.type === 'alarm' || editor.value.kind === 'alarm' ? 'Despertador' : 'Compromisso';
   const ready = data && displayLoaded;
   const loading = <>
@@ -411,7 +415,7 @@ function Workspace({ account, accountChanged, leave }: {
             changeZoom={zoom => changeDisplay(current => ({ ...current, timeline: { ...current.timeline, ...zoom } }))} />}
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
-            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} report={plan.setError}
+            open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} openPanel={openCalled} report={plan.setError}
             actions={actions.alarms} queueRevision={alarmQueueRevision}
             onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
@@ -424,7 +428,7 @@ function Workspace({ account, accountChanged, leave }: {
               google.sendOutbox();
             }}
             viewEvent={event => { if (event.kind === 'alarm') showCreatedAlarm(event); navigate(event.kind === 'alarm' ? 'alarms' : 'agenda'); agendaDay.select(event.startDay); }} />}
-          {page === 'airDomo' && <AirDomoPanel area={airDomoArea} showArea={setAirDomoArea} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
+          {page === 'airDomo' && <AirDomoPanel spot={airDomoSpot} showArea={area => setAirDomoSpot(spot => spot.area === area ? spot : { area })} reload={airDomoReload} called={airDomoCalled} editing={airDomoEditing} edit={setAirDomoEditing}
             agenda={airDomoAgenda} openAgenda={setAirDomoAgenda} back={airDomoBack} calendars={data.calendars} general={defaults}
             publish={entry => records.publish(entry, false)} update={actions.adjust} remove={entry => records.remove(entry)} />}
           {page === 'server' && <ServerPhases />}

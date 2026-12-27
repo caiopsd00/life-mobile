@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isPanelArea, panelPage } from '../src/airDomo/areas';
+import { calledSpots, isPanelArea, isPanelPlace, panelPage } from '../src/airDomo/areas';
 import { panelAddress, samePanel } from '../core/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
 import { askDecorationMoves, bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations, planLeft, withAnswers } from '../core/airDomo/reservations';
@@ -24,9 +24,11 @@ const domo: Calendar = { id: 'domo', name: 'Domo Recanto X', color: '#000', mode
 const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026-12-21'), startTime: '10:00', endTime: '11:00', ...change });
 
 it('cada item do menu abre a sua parte do painel, e só partes conhecidas trocam o título', () => {
-  expect(panelPage('https://servidor.exemplo.ts.net/', 'finance')).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
-  expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', 'linkedin'))).toBe(true);
+  expect(panelPage('https://servidor.exemplo.ts.net/', { area: 'finance' })).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
+  expect(panelPage('https://servidor.exemplo.ts.net/', calledSpots['air-domo:precos'])).toBe('https://servidor.exemplo.ts.net/?menu=app#prices');
+  expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', { area: 'linkedin' }))).toBe(true);
   expect(['flow', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false]);
+  expect(['air-domo', 'air-domo:precos', 'reuniao'].map(isPanelPlace)).toEqual([true, true, false]);
 });
 
 it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da entrada às 11:00 da saída, no Cronograma', () => {

@@ -19,7 +19,7 @@ export function Panel({ area, show }: { area?: PanelArea; show: (area: PanelArea
     if (!area || area === at.current) return;
     at.current = area;
     // Only the end of the address changes: the panel goes there without loading again.
-    frame.current?.contentWindow?.location.replace(panelPage(`${origin}/`, area));
+    frame.current?.contentWindow?.location.replace(panelPage(`${origin}/`, { area }));
   }, [area]);
   useEffect(() => {
     const told = ({ source, origin: from, data }: MessageEvent<{ type?: string; area?: unknown } | null>) => {
@@ -30,6 +30,6 @@ export function Panel({ area, show }: { area?: PanelArea; show: (area: PanelArea
     addEventListener('message', told);
     return () => removeEventListener('message', told);
   }, [show]);
-  return first && <iframe ref={frame} title="Painel do Air Domo" src={panelPage(`${origin}/`, first)} allow="clipboard-write"
+  return first && <iframe ref={frame} title="Painel do Air Domo" src={panelPage(`${origin}/`, { area: first })} allow="clipboard-write"
     style={{ flex: 1, minWidth: 0, border: 0, display: area ? 'block' : 'none' }} />;
 }

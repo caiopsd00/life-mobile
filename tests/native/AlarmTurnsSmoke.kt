@@ -741,6 +741,39 @@ fun main() {
     // One failure, or a phone that just started, is no loss of contact.
     check(!AirDomoWatch.outOfTouch(day - 5 * minute, 1, hour, day) && AirDomoWatch.outOfTouch(day - 5 * minute, 2, hour, day))
     check(!AirDomoWatch.outOfTouch(day - 4 * minute, 3, hour, day) && !AirDomoWatch.outOfTouch(day - 8 * hour, 3, minute, day))
+    // The list of prices is an alarm apart: it takes a longer snooze and another time, and a guest's never goes along.
+    val priced = AlarmTurns().apply { ringDomo(DOMO_LIST, 0L); ringDomo(DOMO_APPROVE, 0L); collect(ALARM, 0L) }
+    val snoozedBoth = priced.snoozeAll(checkNotNull(priced.selectAlarm(0L)), 0L, everyTone = true, chosen = 180).mapNotNull { it.snoozed }
+    check(snoozedBoth.single(::domoList).getLong("at") == 3 * hour && snoozedBoth.single { !domoList(it) }.getLong("at") == 5 * minute)
+    check(priced.move(domoSource(DOMO_LIST), 3 * hour, 26 * hour, minute) && priced.snoozes(minute).map { it.getLong("at") } == listOf(5 * minute, 26 * hour))
+    // Put off on the panel: it waits in silence, before it ever rang or from the middle of a ring, and once for each time.
+    val held = AlarmTurns()
+    check(held.holdDomo(DOMO_LIST, 5 * hour, 0L) != null && held.holdDomo(DOMO_LIST, 5 * hour, minute) == null && !held.collect(ALARM, hour) && held.nextDue(ALARM, hour) == 5 * hour)
+    held.collect(ALARM, 5 * hour)
+    check(held.selectAlarm(5 * hour) != null && held.holdDomo(DOMO_LIST, 7 * hour, 5 * hour) != null && held.waiting(ALARM).isEmpty() && held.snoozes(5 * hour).single().getLong("at") == 7 * hour)
+    // What was put off on this phone counts until the panel knows; taken back there before its time, it rings; with its time over, it goes on as it is.
+    fun turn(wish: Long, told: Long?, until: Long) = AirDomoWatch.listTurn(wish, told, until, hour)
+    check(turn(0L, 3 * hour, 0L) == (3 * hour to false) && turn(2 * hour, 3 * hour, 3 * hour) == (2 * hour to false) && turn(minute, 3 * hour, 3 * hour) == (null to false))
+    check(turn(0L, null, 3 * hour) == (null to true) && turn(0L, null, minute) == (null to false) && turn(0L, null, 0L) == (null to false))
+    val prices = checkNotNull(AirDomoWatch.parse("{\"items\":[{\"id\":\"p\",\"name\":\"Preços do domo\",\"title\":\"Preço\",\"sound\":\"lista\",\"until\":9}],\"list\":{\"title\":\"Preços do domo\",\"text\":\"4 noites\",\"own\":5,\"until\":null,\"limit\":20}}"))
+    check(prices.items.single().run { sound == DOMO_LIST && until == 9L } && domoTitle(prices.items) == "Preços do domo")
+    check(prices.list == PriceList("Preços do domo", "4 noites", 5L, null, 20L) && PriceList.of(JSONObject(checkNotNull(prices.list).copy(until = 9L).encode()))?.until == 9L)
+    ServerSocket(0, 2, InetAddress.getLoopbackAddress()).use { panel ->
+        val told = mutableListOf<String>()
+        val listening = thread(isDaemon = true) { runCatching {
+            for (answer in listOf("200 OK", "409 Conflict", "502 Bad Gateway")) panel.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader()
+                val head = generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }.toList()
+                val body = CharArray(head.first { it.startsWith("Content-Length", ignoreCase = true) }.substringAfter(": ").toInt())
+                reader.read(body)
+                told += head.first() + " " + head.any { it == "x-painel: 1" } + " " + String(body)
+                socket.getOutputStream().write("HTTP/1.1 $answer\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}".toByteArray())
+            }
+        } }
+        val answers = List(3) { tellPrivately("http://127.0.0.1:${panel.localPort}/api/prices/later", "{\"until\":7}", ANSWER_LIMIT, "x-painel" to "1") }
+        listening.join()
+        check(answers == listOf(true, false, null) && told.toSet() == setOf("POST /api/prices/later HTTP/1.1 true {\"until\":7}"))
+    }
     println("Despertador do Air Domo OK")
 
     // The Life's server: only its own whole answer counts, and it is asked as the app asks it.

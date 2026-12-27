@@ -4,6 +4,7 @@ import { ringIfOn } from './alarmEdits';
 import { alarmGroupName, groupKey } from './alarmGroups';
 import { seriesAlarms } from './alarmSeries';
 import { repeatLabel, relativeDay, weekdayNames } from './alarmLabels';
+import type { PanelPlace } from './panelAlarms';
 
 /**
  * An alarm waiting to ring again. `original`: its own time; `postponedFrom`: the same, of one moved to another time; `again`:
@@ -32,7 +33,13 @@ export type AlarmCardState = {
   dayLabel: string;
   /** "Retomar sábado" while a longer pause holds the alarm. */
   pauseLabel?: string;
+  /** An alarm of the Air Domo panel: where it opens, what it is about and, for one that can be put off here, the latest it can go to. */
+  panel?: { place: PanelPlace; note: string; limit?: number };
 };
+
+/** By the clock, whether on or off. */
+export const clockOrder = (a: AlarmCardState, b: AlarmCardState) =>
+  a.minuteOfDay - b.minuteOfDay || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source);
 
 type Ring = NonNullable<ReturnType<typeof nextAlarmFiring>>;
 const rings = new WeakMap<Entry, Map<string, { from: number; day: number; ring?: Ring }>>();
@@ -100,7 +107,7 @@ export function alarmCards(entries: Entry[], now: DateTime, snoozes: ReadonlyMap
       pauseLabel: saved ? pauseLabel(alarmPauseFor(standalone ? { ...alarm, kind: 'alarm', skipDay: entry.skipDay, alarmPause: entry.alarmPause } : alarm), now) : undefined,
     }];
   }));
-  return cards.sort((a, b) => a.minuteOfDay - b.minuteOfDay || a.title.localeCompare(b.title, 'pt-BR') || a.source.localeCompare(b.source));
+  return cards.sort(clockOrder);
 }
 
 /** When the card's alarm rings first: a ring postponed for days can wait behind the following ones of a repeated alarm. */

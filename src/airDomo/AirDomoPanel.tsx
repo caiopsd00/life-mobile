@@ -5,7 +5,7 @@ import type { Calendar, CreationDefaults, Entry } from '../../core/model';
 import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel, readPanelAddress } from '../../core/airDomo/address';
 import { checkAirDomo, savePanelAddress } from './addressStore';
-import { isPanelArea, type PanelArea, panelPage, showWaiting } from './areas';
+import { isPanelArea, type PanelArea, panelPage, type PanelSpot, showSpot } from './areas';
 import { type AgendaSource, agendaStages } from '../../core/airDomo/panelApi';
 import { panelFileRequest } from './panelFileRequest';
 import { handlePanelFile, panelFileReply } from './panelFiles';
@@ -14,9 +14,9 @@ import { ReservationSync } from './ReservationSync';
 const unreachable = 'Não consegui abrir o painel. Confira se o Tailscale está ligado neste celular. O painel fica no servidor.';
 
 /** The Air Domo panel, running on the server and reached through the private network. */
-export function AirDomoPanel({ area, showArea, reload, called, editing, edit, agenda, openAgenda, back, calendars, general, publish, update, remove }: {
-  /** The part of the panel the menu asked for. The panel tells when a button of its own goes to another part. */
-  area: PanelArea; showArea: (area: PanelArea) => void;
+export function AirDomoPanel({ spot, showArea, reload, called, editing, edit, agenda, openAgenda, back, calendars, general, publish, update, remove }: {
+  /** What the menu or an alarm asked for. The panel tells when a button of its own goes to another part. */
+  spot: PanelSpot; showArea: (area: PanelArea) => void;
   reload: number;
   /** How many times an alarm or a notification of the panel opened it. */
   called: number;
@@ -37,9 +37,9 @@ export function AirDomoPanel({ area, showArea, reload, called, editing, edit, ag
   useEffect(() => { void readPanelAddress().then(setAddress); }, []);
   // A reload from the header is also a new try after a failure.
   useEffect(() => { setFailed(false); }, [reload, called]);
-  useEffect(() => { page.current?.injectJavaScript(showWaiting); }, [called]);
+  useEffect(() => { page.current?.injectJavaScript(showSpot(spot)); }, [called]);
   // Only opening asks for a page: a part shown by the panel itself does not load it again.
-  const source = useMemo(() => ({ uri: address ? panelPage(address, area) : '' }), [address, reload, attempt, editing, agenda, failed]);
+  const source = useMemo(() => ({ uri: address ? panelPage(address, spot) : '' }), [address, reload, attempt, editing, agenda, failed]);
   // A page that left the screen has nothing to go back to.
   useEffect(() => () => { back.current = null; }, [back, reload, attempt, editing, agenda, failed]);
 

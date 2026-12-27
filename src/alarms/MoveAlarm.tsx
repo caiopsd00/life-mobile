@@ -21,8 +21,10 @@ export function useDialogJob(close: () => void) {
 }
 
 /** The choice of the day and time, earlier or later than the current ring, which is where it starts. */
-function MoveDialog({ title, text, from, movesTo, several, apply, undo, close }: {
+function MoveDialog({ title, text, from, movesTo, several, whyNot, apply, undo, close }: {
   title: string; text: string; from: number; movesTo: (to: number) => RingMove[]; several?: boolean;
+  /** Why it cannot go to this time, if it cannot. */
+  whyNot?: (to: number, now: DateTime) => string | undefined;
   apply: AlarmActions['move'];
   /** Cancels the move, offered while the alarm's own time, `at`, is still ahead. */
   undo?: { at: number; run: () => Promise<void> };
@@ -33,14 +35,15 @@ function MoveDialog({ title, text, from, movesTo, several, apply, undo, close }:
   const [when, setWhen] = useState(() => DateTime.fromMillis(from).startOf('minute'));
   const moves = movesTo(+when);
   const past = +when <= +now;
+  const refused = past ? 'Escolha um horário que ainda não passou.' : whyNot?.(+when, now);
   return <ModalCard title={title} icon="alarm-outline" close={close}>
     <Txt muted>{text}</Txt>
     <View style={s.row}>
       <DateField label="Dia" value={when.toFormat('yyyy-MM-dd')} change={day => setWhen(DateTime.fromISO(`${day}T${when.toFormat('HH:mm')}`))} />
       <TimeField label="Novo horário" value={when.toFormat('HH:mm')} change={time => setWhen(moveTarget(when.toFormat('yyyy-MM-dd'), time, now))} />
     </View>
-    {past && <Txt muted size={12}>Escolha um horário que ainda não passou.</Txt>}
-    <Button title={`Deslocar ${several ? 'todos ' : ''}para ${ringLabel(+when, now)}`} icon="time-outline" busy={busy} disabled={past || !moves.length}
+    {refused && <Txt muted size={12}>{refused}</Txt>}
+    <Button title={`Deslocar ${several ? 'todos ' : ''}para ${ringLabel(+when, now)}`} icon="time-outline" busy={busy} disabled={!!refused || !moves.length}
       onPress={() => void run(() => apply(moves), `Não foi possível deslocar. ${several ? 'Os despertadores podem já ter tocado' : 'O despertador pode já ter tocado'}, o novo horário cai em uma pausa, ou o toque está a mais de um mês.`)} />
     {undo && undo.at > +now && <Button title={`Voltar para ${ringLabel(undo.at, now)}`} variant="secondary" icon="arrow-undo-outline" disabled={busy}
       onPress={() => void run(undo.run, 'Não foi possível voltar ao horário normal.')} />}
@@ -52,11 +55,11 @@ function MoveDialog({ title, text, from, movesTo, several, apply, undo, close }:
 type MovableAlarm = { title: string; source: string; at: number; waiting: boolean; postponedFrom?: number };
 
 /** Moves the next ring of one alarm to another time. No other one moves and the repetition stays as it is. */
-export function MoveAlarmDialog({ title, source, at, waiting, postponedFrom, apply, undo, close }: MovableAlarm & {
-  apply: AlarmActions['move']; undo?: () => Promise<void>; close: () => void;
+export function MoveAlarmDialog({ title, source, at, waiting, postponedFrom, whyNot, apply, undo, close }: MovableAlarm & {
+  whyNot?: (to: number, now: DateTime) => string | undefined; apply: AlarmActions['move']; undo?: () => Promise<void>; close: () => void;
 }) {
   const now = DateTime.local();
-  return <MoveDialog title="Deslocar despertador" from={at} apply={apply} close={close}
+  return <MoveDialog title="Deslocar despertador" from={at} whyNot={whyNot} apply={apply} close={close}
     text={postponedFrom === undefined ? `${title} · só o próximo toque muda.`
       : `${title} · deslocado de ${ringLabel(postponedFrom, now)} para ${ringLabel(at, now)}.`}
     movesTo={to => to === at ? [] : [{ source, at, to, waiting }]}
