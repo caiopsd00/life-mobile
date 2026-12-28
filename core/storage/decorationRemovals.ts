@@ -3,6 +3,7 @@ import { decorationCode, decorationMark } from '../airDomo/reservations';
 import type { Entry } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
 import { deleteEntryRow } from './entryRows';
+import { sideOf } from './sides';
 
 /** A paid decoration that a sync took out of its agenda. Whether its money stays in the domo's revenue is for the user to say. */
 export type DecorationRemoval = { code: string; sourceId: string; eventId: string; title: string; day: string };
@@ -44,10 +45,14 @@ async function decorationsThere(db: Database) {
   return new Set(rows.map(decorationCode));
 }
 
-/** The deleted ones that wait for the user's answer. Moved to another agenda, or made again, a decoration is still there. */
+/**
+ * The deleted ones that wait for the user's answer. Moved to another agenda, or made again, a decoration is still there. The computer
+ * only asks about the agendas of the server: it could take the money out of the panel, but not keep the answer for the phone.
+ */
 export async function loadDecorationRemovals() {
   const db = await database();
-  const removals = await db.getAllAsync<DecorationRemoval>(`SELECT ${removalColumns} FROM decoration_removals WHERE confirmed = 1 ORDER BY day`);
+  const removals = await db.getAllAsync<DecorationRemoval>(`SELECT ${removalColumns} FROM decoration_removals WHERE confirmed = 1
+    AND ((SELECT side FROM this_side) = 'phone' OR ${sideOf('source_id')} = 'server') ORDER BY day`);
   if (!removals.length) return removals;
   const there = await decorationsThere(db);
   for (const { code } of removals) if (there.has(code)) await forgetDecorationRemoval(code);

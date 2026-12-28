@@ -251,6 +251,6 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
           apply={apply} close={() => setSettingsOpen(false)} />}
     </Room>}
     </Behind>
-    {editable && <EditingLayer editing={editing} revision={revision} busy={!!opened || settingsOpen} alarmsError={alarmList.error} retryAlarms={alarmList.retry} />}
+    {editable && <EditingLayer editing={editing} revision={revision} busy={!!opened || settingsOpen} inLife={!!page} alarmsError={alarmList.error} retryAlarms={alarmList.retry} />}
   </View></Room>;
 }

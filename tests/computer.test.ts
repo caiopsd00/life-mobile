@@ -115,7 +115,7 @@ async function openPhone(parts = [me, work]) {
   if (parts.length) await exchange.passParts(parts); else await exchange.talk('https://life.teste/');
   google.requests.length = 0;
   const talk = () => exchange.talk('https://life.teste/');
-  return { storage, talk, /** What came from the computer gets to the alarms, and the server hears how they are. */ async deliver() { await talk(); await alarms.configureAlerts(); await talk(); } };
+  return { storage, talk, sync: sync.syncGoogleCalendars, /** What came from the computer gets to the alarms, and the server hears how they are. */ async deliver() { await talk(); await alarms.configureAlerts(); await talk(); } };
 }
 
 /** The page, as the build puts it together. */
@@ -372,6 +372,38 @@ it('o toque adiado segue a parte nova da série, some com a série que mudou de 
   expect(held()).toContainEqual(['Treino', later]);
   expect((await both())[1]).toContainEqual(['Treino', later]);
   expect(arrived).not.toContain('dismissAlarm');
+}, 60_000);
+
+it('decoração excluída no Google é perguntada no computador e no celular, some dos dois com a resposta, e a de agenda do celular só ele pergunta', async () => {
+  const decoration = (code: string) => event(code, { description: `Decoração de R$100\nDecoração do Código Airbnb: ${code}` });
+  google.put(me, decoration('HMPC'));
+  google.put(family, decoration('HMCELULAR'));
+  const cell = await openPhone();
+  const pc = await openPage();
+  google.put(me, { id: 'hmpc', status: 'cancelled' });
+  google.put(family, { id: 'hmcelular', status: 'cancelled' });
+  await (await import('../web/google')).syncGoogleCalendars();
+  await cell.sync();
+  await cell.talk();
+  const asks = async () => { await cell.talk(); return [pc.storage, cell.storage].map(async side => (await side.loadDecorationRemovals()).map(({ code }) => code).sort()); };
+  const both = async () => Promise.all(await asks());
+  expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
+
+  // What the page tells the panel goes by this same server.
+  const told: string[] = [];
+  const outside = globalThis.fetch;
+  vi.stubGlobal('location', { origin: 'https://life.teste' });
+  vi.stubGlobal('fetch', async (url: unknown, init: RequestInit = {}) => {
+    if (!String(url).startsWith('https://life.teste/api/painel/')) return outside(url as string, init);
+    told.push(String(init.body));
+    return Response.json({ ok: true });
+  });
+  const [removal] = await pc.storage.loadDecorationRemovals();
+  const undo = await pc.rules().records.settleDecoration(removal, false);
+  expect(await both()).toEqual([[], ['HMCELULAR']]);
+  await undo();
+  expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
+  expect(told).toEqual([{ counted: false }, { counted: true }].map(({ counted }) => JSON.stringify({ code: 'HMPC', counted, cancelled: true })));
 }, 60_000);
 
 const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
