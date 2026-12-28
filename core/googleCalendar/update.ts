@@ -478,8 +478,9 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
   const merged = mergedGoogleEdit(current, edited, named);
-  // Notifications that changed since are not the ones from before: the ones Google had then do not go over them.
-  const notified = before.googleAlertOverride === true && notificationState(merged) === notificationState(before)
+  // Notifications that changed since are not the ones from before: the ones Google had then do not go over them. Both are read as only
+  // of the Life, since the time they count back from on an all-day event can depend on whose they are.
+  const notified = before.googleAlertOverride === true && notificationState({ ...merged, googleAlertOverride: true }) === notificationState(before)
     && (edited.googleAlertOverride !== true || notificationState(before) !== notificationState(edited) || edited.emailReminders !== undefined);
   return { ...merged, googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
     ...(details?.description ? { googleDescription: details.description } : {}),

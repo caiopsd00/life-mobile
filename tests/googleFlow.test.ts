@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
 import { sendingLabel } from '../src/agenda/agendaView';
+import { withoutEdit } from '../core/googleCalendar/update';
 import type { Entry } from '../core/model';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 import { endsWith, guests, life, me, phone, sent, series, single, written } from './support/googleLife';
@@ -321,6 +322,10 @@ it('desfazer não passa por cima do aviso que mudou no Google, e cancelado antes
     const { offsets, googleAlertOverride, googlePush } = await app.find(title);
     expect([offsets, googleAlertOverride, googlePush, google.event(me, title.toLowerCase())!.reminders?.overrides], title).toEqual([[minutes], false, undefined, [popup(minutes)]]);
   }
+  // On its way to Google, an all-day event still has the notifications from before, counted from another time of day.
+  const allDay = { ...await app.find('Aviso'), allDay: true, offsets: [1440], notificationTime: undefined, googleAlertOverride: true };
+  const edited = { ...allDay, emailReminders: [60] };
+  expect(withoutEdit({ ...edited, googleAlertOverride: false }, allDay, edited).googleReminders).toBeDefined();
 });
 
 it('desfazer antes do envio mantém os avisos e a cor que são só do Life; os mudados voltam a ser os do Google', async () => {
