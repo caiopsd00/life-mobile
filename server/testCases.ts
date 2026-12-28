@@ -113,8 +113,9 @@ export const testCases: { name: string; run: (trial: Trial) => Promise<void> }[]
   } },
   { name: 'Desfazer uma mudança', async run(trial) {
     await inGoogle(trial, daily('Almoço', '13'), { ...event('Almoço', '13'), location: 'Restaurante', colorId: '9', reminders: popup(15) });
-    const undo = await trial.life.edit('Almoço', { title: 'Jantar', startTime: '20:00', endTime: '21:00', location: '' });
+    const undo = await trial.life.edit('Almoço', { title: 'Jantar', startTime: '20:00', endTime: '21:00', location: '', offsets: [45] });
     await agree(trial, ['Almoço', 'Jantar'], march('13 20:00–21:00 Jantar'));
+    await keeps(trial, 'Jantar', { reminders: popup(45) });
     await undo();
     await agree(trial, ['Almoço', 'Jantar'], daily('Almoço', '13'));
     await keeps(trial, 'Almoço', { location: 'Restaurante', colorId: '9', reminders: popup(15) });

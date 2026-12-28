@@ -351,10 +351,18 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
     else delete pending.fields;
   }
 
+  const back = next.googleReminders;
   const overrideCleared = prior.googleAlertOverride === true && entry.googleAlertOverride === false;
   const shownEmails = emailMinutes(pending.reminders && prior.googleDetails ? prior.googleDetails.reminders : confirmed.reminders);
   const emailsChanged = next.emailReminders !== undefined && !sameMinutes(next.emailReminders, shownEmails);
-  if (overrideCleared || emailsChanged || notificationState(prior) !== notificationState(entry)) {
+  if (back) {
+    // Taken back, the notifications only of the Life do not go to Google along with its own.
+    edited = true;
+    const reminders = effectiveReminders(back, target.defaults);
+    if (pending.reminders || !sameReminders(reminders, confirmed.reminders)) pending.reminders = back;
+    entry = { ...entry, googleAlertOverride: true,
+      ...(entry.googleDetails ? { googleDetails: { ...entry.googleDetails, reminders, usesDefaultReminders: back.useDefault } } : {}) };
+  } else if (overrideCleared || emailsChanged || notificationState(prior) !== notificationState(entry)) {
     edited = true;
     const emails = emailsChanged ? [...new Set(next.emailReminders)] : shownEmails;
     const overrides = checkedOverrides(entry, emails);
@@ -469,8 +477,11 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
     ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
+  const notified = before.googleAlertOverride === true
+    && (edited.googleAlertOverride !== true || notificationState(before) !== notificationState(edited) || edited.emailReminders !== undefined);
   return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
-    ...(details?.description ? { googleDescription: details.description } : {}) };
+    ...(details?.description ? { googleDescription: details.description } : {}),
+    ...(details && notified ? { googleReminders: details.usesDefaultReminders ? { useDefault: true } : { useDefault: false, overrides: details.reminders } } : {}) };
 }
 
 /**

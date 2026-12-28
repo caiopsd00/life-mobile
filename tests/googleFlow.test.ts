@@ -252,6 +252,44 @@ it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem inter
   }
 });
 
+it('desfazer uma mudança de aviso devolve ao Google só os dele, e ao Life também os que são só do Life', async () => {
+  const changes: Record<string, Partial<Entry>> = { Aviso: { offsets: [45] }, Email: { emailReminders: [60] }, Enviado: { googleAlertOverride: false }, Título: { title: 'Outro' } };
+  const [listed, followed] = [{ useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] }, { useDefault: true }];
+  for (const [undone, own] of [['sent', listed], ['flying', listed], ['offline', listed], ['taken back', listed], ['sent', followed]] as const) {
+    const google = new FakeGoogle({ id: me, defaultReminders: [{ method: 'popup', minutes: 15 }] });
+    const app = await life(google);
+    // Only the ones that arrive after the first reading take the defaults of the Life.
+    for (const title of Object.keys(changes)) google.put(me, { ...single('2035-03-06', title), reminders: own });
+    await app.sync.syncGoogleCalendars();
+    for (const [title, change] of Object.entries(changes)) {
+      const what = `${title}, ${undone}, ${own.useDefault}`;
+      const [before, there] = [await app.find(title), google.event(me, title.toLowerCase())!];
+      expect(before).toMatchObject({ offsets: [0, 15], googleAlertOverride: true });
+      const edited = { ...before, ...change };
+      const undo = () => app.screen.undoEdit(before, edited);
+      const online = undone === 'flying' ? google.fail(undo, sent('PATCH'), 1) : undone === 'sent' ? () => undefined : google.fail('offline');
+      await app.screen.save(edited, before);
+      await app.settled();
+      if (undone === 'sent') expect(google.event(me, before.googleEventId!), what).not.toEqual(there);
+      const tried = google.writes().length;
+      if (undone !== 'flying') await undo();
+      if (undone === 'taken back' && (await app.find(title)).googlePush) await app.screen.cancelPublish(before.id);
+      await app.settled();
+      online();
+      await app.sync.syncGoogleCalendars();
+      const { etag: _etag, ...back } = google.event(me, before.googleEventId!)!;
+      const { etag: _was, ...was } = there;
+      expect(back, what).toEqual(was);
+      const { googleDetails, googlePush, ...record }: Entry = await app.find(title);
+      // The time of day of the notifications only counts in an event of the whole day.
+      expect([record, googlePush], what).toEqual([{ ...before, googleDetails: undefined, notificationTime: record.notificationTime }, undefined]);
+      expect([googleDetails!.reminders, googleDetails!.usesDefaultReminders], what).toEqual([before.googleDetails!.reminders, own.useDefault]);
+      // Only what changed goes back.
+      if (undone === 'sent') expect(google.writes().slice(tried).map(item => Object.keys(item.body!)), what).toEqual([[title === 'Título' ? 'summary' : 'reminders']]);
+    }
+  }
+});
+
 it('desfazer antes do envio mantém os avisos e a cor que são só do Life; os mudados voltam a ser os do Google', async () => {
   const fromGoogle = { offsets: [15], googleAlertOverride: false };
   const mine = { offsets: [0, 15], googleAlertOverride: true, color: '#123456' };
