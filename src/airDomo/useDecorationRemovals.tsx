@@ -8,7 +8,7 @@ import { shortDay } from '../../core/airDomo/reservations';
 
 /** Asks, one at a time, whether the money of each decoration deleted straight in Google Agenda leaves the revenue. `version` grows with each sync. */
 export function useDecorationRemovals({ version, settle, notify }: {
-  version: number; settle: (removal: db.DecorationRemoval, counted: boolean) => Promise<() => Promise<void>>; notify: (notice?: AlarmNotice) => void;
+  version: number; settle: (removal: db.DecorationRemoval, counted: boolean) => Promise<(() => Promise<void>) | undefined>; notify: (notice?: AlarmNotice) => void;
 }) {
   const [changes, setChanges] = useState(0);
   /** Answered, or left for the next time the Life opens. */
@@ -20,6 +20,8 @@ export function useDecorationRemovals({ version, settle, notify }: {
   const close = () => setClosed(ids => [...ids, removal.eventId]);
   const answer = async (counted: boolean) => {
     const undo = await settle(removal, counted);
+    // Not closed: undone where it was answered, it is asked here again.
+    if (!undo) { readAgain(); notify({ text: 'Você já respondeu no outro aparelho. Nada mudou agora.' }); return; }
     close();
     readAgain();
     const askAgain = () => { setClosed(ids => ids.filter(id => id !== removal.eventId)); readAgain(); };

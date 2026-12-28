@@ -107,7 +107,7 @@ async function openPhone(parts = [me, work]) {
   vi.doMock('expo', async () => (await import('./support/phoneHere')).expo);
   for (const path of ['../core/storage', ...googleParts]) vi.doUnmock(path);
   await import('../src/phone/device');
-  const [storage, sync, exchange, alarms] = [await import('../core/storage'), await import('../core/googleCalendar/sync'), await import('../src/lifeServer/exchange'), await import('../core/alarms/alarms')];
+  const [storage, sync, exchange, alarms, { recordActions }] = [await import('../core/storage'), await import('../core/googleCalendar/sync'), await import('../src/lifeServer/exchange'), await import('../core/alarms/alarms'), await import('../core/records/recordActions')];
   await storage.connectGoogleAccount(me);
   await storage.setGoogleWritePermission(me, true);
   await sync.syncGoogleCalendars();
@@ -115,7 +115,8 @@ async function openPhone(parts = [me, work]) {
   if (parts.length) await exchange.passParts(parts); else await exchange.talk('https://life.teste/');
   google.requests.length = 0;
   const talk = () => exchange.talk('https://life.teste/');
-  return { storage, talk, sync: sync.syncGoogleCalendars, /** What came from the computer gets to the alarms, and the server hears how they are. */ async deliver() { await talk(); await alarms.configureAlerts(); await talk(); } };
+  const records = recordActions({ write: async job => { await job(); }, refresh: () => undefined, reload: async () => undefined, calendars: [], sendOutbox: () => undefined, syncNow: () => undefined, seriesContinued: () => undefined });
+  return { storage, records, talk, sync: sync.syncGoogleCalendars, /** What came from the computer gets to the alarms, and the server hears how they are. */ async deliver() { await talk(); await alarms.configureAlerts(); await talk(); } };
 }
 
 /** The page, as the build puts it together. */
@@ -393,21 +394,30 @@ it('decoração excluída no Google é perguntada no computador e no celular, so
   const both = async () => Promise.all(await asks());
   expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
 
-  // What the page tells the panel goes by this same server.
+  // What each one tells the panel.
   const told: string[] = [];
   const outside = globalThis.fetch;
   vi.stubGlobal('location', { origin: 'https://life.teste' });
   vi.stubGlobal('fetch', async (url: unknown, init: RequestInit = {}) => {
-    if (!String(url).startsWith('https://life.teste/api/painel/')) return outside(url as string, init);
+    if (!String(url).endsWith('/api/money/decoration')) return outside(url as string, init);
     told.push(String(init.body));
     return Response.json({ ok: true });
   });
   const [removal] = await pc.storage.loadDecorationRemovals();
   const undo = await pc.rules().records.settleDecoration(removal, false);
   expect(await both()).toEqual([[], ['HMCELULAR']]);
-  await undo();
+  await undo!();
   expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
-  expect(told).toEqual([{ counted: false }, { counted: true }].map(({ counted }) => JSON.stringify({ code: 'HMPC', counted, cancelled: true })));
+  // Answered on one, the question still open on the other tells the panel nothing, and what he said first can be undone.
+  const again = await pc.rules().records.settleDecoration(removal, false);
+  expect(await cell.records.settleDecoration(removal, true)).toBeUndefined();
+  await again!();
+  expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
+  await cell.records.settleDecoration(removal, false);
+  await cell.talk();
+  expect(await pc.rules().records.settleDecoration(removal, true)).toBeUndefined();
+  expect(await both()).toEqual([[], ['HMCELULAR']]);
+  expect(told).toEqual([{ counted: false }, { counted: true }, { counted: false }, { counted: true }, { counted: false }].map(({ counted }) => JSON.stringify({ code: 'HMPC', counted, cancelled: true })));
 }, 60_000);
 
 it('puxar só o fim muda a duração no Google, com Desfazer, num compromisso e num dia da série, e a agenda do celular recusa', async () => {

@@ -15,6 +15,8 @@ import type { AskedOrder } from '../protocol/alarmOrders';
 import { ownMessage } from '../shared/text';
 import * as db from '../storage';
 
+/** How long an answer waits to hear whether the other device gave one first. */
+const hearsFirst = 8000;
 export type MovedEvent = { event: Entry; apart?: Entry };
 /**
  * The way back from a change to a series. `leave`: it is no longer offered, and what waited for that goes to Google. `along`, here and in
@@ -156,9 +158,14 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) tellStays(decoration);
     }),
-    /** What he said of the money of a decoration deleted in Google Agenda: without the panel, it does not leave the revenue. Gives the way back. */
+    /**
+     * What he said of the money of a decoration deleted in Google Agenda: without the panel, it does not leave the revenue. Gives the
+     * way back, or nothing when there is no question any more: answered on the other device, the panel already has what he said there.
+     */
     async settleDecoration(removal: db.DecorationRemoval, counted: boolean) {
       const { code } = removal;
+      await device.server?.catchUp(hearsFirst);
+      if (!(await db.loadDecorationRemovals()).some(asked => asked.code === code)) return;
       if (counted) tellStays({ code, counted });
       else await cancelDecoration(await readPanelAddress(), { code, counted });
       await db.forgetDecorationRemoval(code);
