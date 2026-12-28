@@ -10,7 +10,7 @@ import { CopyError } from './copies.ts';
 import { overDatabase } from './database.ts';
 import { replaceFile } from './files.ts';
 
-const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
+const [{ databaseVersion, migrate }, { differentRows, mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
 /** A whole comparison of the two databases; `different`: rows the server had otherwise, or that only one of them had. */
 export type MirrorCheck = { at: number; rows: number; different: number; samples: string[] };
@@ -34,8 +34,8 @@ function columnsOf(db: DatabaseSync, table: MirrorTable, names: string[]) {
   return names;
 }
 /**
- * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` does the same where the server keeps the
- * Life: what changes here may have to change there.
+ * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` leaves the same where the server keeps the
+ * Life, but for a column that is not known: here it is refused, and there it says nothing.
  */
 export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: MirrorRow | null) {
   db.prepare(`DELETE FROM ${table} WHERE ${same(table)}`).run(...key);
@@ -128,16 +128,14 @@ export function phoneMirror(folder: string, now = Date.now) {
         .all(...after ?? [], ...upto ?? []) as MirrorRow[];
       if (createHash('sha256').update(rowsText(names, mine)).digest('hex') === hash) return { same: true };
       if (!rows) return { same: false };
-      const keyOf = (row: MirrorRow) => mirrored[table].map(column => row[column]) as MirrorKey;
-      const [here, there] = [mine, rows].map(side => new Map(side.map(row => [JSON.stringify(keyOf(row)), row])));
-      const wrong = [...new Set([...here.keys(), ...there.keys()])].filter(at => !here.has(at) || !there.has(at) || rowsText(names, [here.get(at)!]) !== rowsText(names, [there.get(at)!]));
+      const wrong = differentRows(table, names, mine, rows);
       transaction(db, () => {
-        for (const at of wrong) put(db, table, JSON.parse(at) as MirrorKey, there.get(at) ?? null);
+        for (const { key, theirs } of wrong) put(db, table, key, theirs ?? null);
         db.exec('UPDATE mirror_cursor SET mended = mended + 1');
       });
       if (found?.line !== line) found = { line, different: 0, samples: [] };
       found.different += wrong.length;
-      found.samples.push(...wrong.slice(0, 50 - found.samples.length).map(at => `${table} ${at}: ${!here.has(at) ? 'faltava no servidor' : !there.has(at) ? 'sobrava no servidor' : 'diferente'}`));
+      found.samples.push(...wrong.slice(0, 50 - found.samples.length).map(row => `${table} ${JSON.stringify(row.key)}: ${!row.mine ? 'faltava no servidor' : !row.theirs ? 'sobrava no servidor' : 'diferente'}`));
       return { same: false };
     },
     /** The phone went through everything. */

@@ -1,6 +1,6 @@
 import type { Database } from './database';
 import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, restPart, type ServerAccount } from '../protocol/exchangeFormat';
-import { type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { differentRows, type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { tellHanded } from '../shared/takenOver';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
@@ -206,18 +206,16 @@ export async function compareWithPhone({ line, cursor, seen, table, after, upto,
   if (!mine) return { same: false, stale: true };
   if (digest(rowsText(columns, mine)) === hash) return { same: true };
   if (!rows) return { same: false };
-  const [here, there] = [mine, rows].map(side => new Map(side.map(row => [JSON.stringify(mirrored[table].map(column => row[column])), row])));
-  const wrong = [...new Set([...here.keys(), ...there.keys()])].filter(at => !here.has(at) || !there.has(at) || rowsText(columns, [here.get(at)!]) !== rowsText(columns, [there.get(at)!]));
+  const wrong = differentRows(table, columns, mine, rows);
   const ours: [SharedTable, MirrorKey][] = [];
   await writeReceived(async db => {
-    for (const at of wrong) {
-      const [own, theirs] = [here.get(at), there.get(at)];
+    for (const { key: at, mine: own, theirs } of wrong) {
       const kept = table === 'google_accounts' || table === 'display_settings' ? [] : await Promise.all([own, theirs].map(row => row && keeperOf(db, table, row)));
-      if (kept.includes('server')) ours.push([table as SharedTable, JSON.parse(at) as MirrorKey]);
-      else await putRow(db, table, JSON.parse(at) as MirrorKey, theirs ?? null);
+      if (kept.includes('server')) ours.push([table as SharedTable, at]);
+      else await putRow(db, table, at, theirs ?? null);
     }
   }, db => tellRows(db, ours));
-  return { same: false, different: wrong.map(at => `${table} ${at}: ${!here.has(at) ? 'só no celular' : !there.has(at) ? 'só no servidor' : 'diferente'}`) };
+  return { same: false, different: wrong.map(row => `${table} ${JSON.stringify(row.key)}: ${!row.mine ? 'só no celular' : !row.theirs ? 'só no servidor' : 'diferente'}`) };
 }
 
 /**

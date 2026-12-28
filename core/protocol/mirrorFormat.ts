@@ -52,3 +52,9 @@ export type MirrorRange = { line: string; cursor: number; table: MirrorTable; af
 export type MirrorRangeAnswer = { same: boolean; stale?: boolean };
 /** The text whose hash tells whether two groups of rows are the same. */
 export const rowsText = (columns: string[], rows: MirrorRow[]) => JSON.stringify(rows.map(row => columns.map(column => row[column] ?? null)));
+/** The rows two groups do not have the same, by their keys, as each one has them. */
+export function differentRows(table: MirrorTable, columns: string[], mine: MirrorRow[], theirs: MirrorRow[]) {
+  const [here, there] = [mine, theirs].map(side => new Map(side.map(row => [JSON.stringify(mirrored[table].map(column => row[column])), row])));
+  return [...new Set([...here.keys(), ...there.keys()])].map(key => ({ key: JSON.parse(key) as MirrorKey, mine: here.get(key), theirs: there.get(key) }))
+    .filter(row => !row.mine || !row.theirs || rowsText(columns, [row.mine]) !== rowsText(columns, [row.theirs]));
+}
