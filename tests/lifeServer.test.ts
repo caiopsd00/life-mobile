@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
 import { compareDatabases } from '../server/compare';
 import { copiesStore, type Mac } from '../server/copies';
+import { entries } from '../server/entries';
 import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
@@ -296,6 +297,23 @@ it('keeps the later steps locked, with nothing to press', () => {
   expect(() => releases.save(6)).toThrow();
   releases.save(2);
   expect(releases.read()).toBe(2);
+});
+
+it('answers each request only from its step on, and nothing that has no step', async () => {
+  // Before any step is released, only the copy goes in, and only what there is comes out.
+  expect(Object.keys(entries).filter(entry => entries[entry] === 1)).toEqual(['GET fases', 'GET copias', 'POST copia', 'GET copia/*', 'PUT copia/*', 'POST copia/*/fim', 'GET vida', 'POST vida']);
+  const releases = releaseStore(join(folder, 'fase.json'));
+  for (const [entry, phase] of Object.entries(entries).filter(([, phase]) => phase > 1)) {
+    const [method, path] = entry.replace(/\*+/, 'algo').split(' ');
+    expect((await call(method, path, undefined, { 'x-life': '' })).status, entry).toBe(403);
+    releases.save(phase - 1);
+    expect(await call(method, path, undefined, { 'x-painel': '1' }), entry).toMatchObject({ status: 400, body: { error: 'Esta fase ainda não foi liberada.' } });
+  }
+  releases.save(5);
+  for (const entry of ['GET outra', 'POST fases/6', 'POST troca/outra', 'GET copia/a/b', 'POST espelho/outra']) {
+    const [method, path] = entry.split(' ');
+    expect(await call(method, path), entry).toMatchObject({ status: 404, body: { error: 'Endereço desconhecido.' } });
+  }
 });
 
 const run = promisify(execFile);
