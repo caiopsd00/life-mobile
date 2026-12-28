@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../core/protocol/mirrorFormat.ts';
+import { checksLog } from './checks.ts';
 import { CopyError } from './copies.ts';
 import { overDatabase } from './database.ts';
 
@@ -50,6 +51,7 @@ export function phoneMirror(folder: string, now = Date.now) {
     writeFileSync(`${statePath}.novo`, JSON.stringify(kept), { mode: 0o600 });
     renameSync(`${statePath}.novo`, statePath);
   };
+  const noteCheck = checksLog(folder, () => read().check);
   let open: { line: string; db: Promise<DatabaseSync> } | undefined;
   /** What was found in the comparison that is going on, and whether one was asked for. */
   let found: { line: string; different: number; samples: string[] } | undefined;
@@ -148,8 +150,10 @@ export function phoneMirror(folder: string, now = Date.now) {
       const { different, samples } = found;
       found = undefined;
       if (different) console.error(`Espelho: ${different} diferenças${kept.behind ? ' do tempo em que o servidor cuidava do Life' : ''}.`, samples);
+      const at = now();
       // Those were expected, and are already put right.
-      save({ ...kept, behind: undefined, check: { at: now(), rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
+      noteCheck({ at, rows, different }, kept.behind ? 'esperadas: do tempo em que o servidor cuidava do Life' : undefined);
+      save({ ...kept, behind: undefined, check: { at, rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
     },
     /** The next time the phone speaks, the two are compared. */
     askToCompare() { asked = true; },

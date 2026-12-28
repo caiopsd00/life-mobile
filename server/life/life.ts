@@ -15,6 +15,7 @@ import { answerExchange, beServer, compareWithPhone, returnToPhone } from '../..
 import * as db from '../../core/storage/index.ts';
 import { lastChangeIn, readAlarmsMark } from '../../core/storage/mirrorChanges.ts';
 import { onHanded, Refused } from '../../core/storage/sides.ts';
+import { checksLog } from '../checks.ts';
 import type { MirrorCheck } from '../mirror.ts';
 import { answerRead } from '../reads.ts';
 import { actionNamed } from './actions.ts';
@@ -58,6 +59,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
     follow();
   }
   follow();
+  const noteCheck = checksLog(folder, () => kept.check);
   await db.prepareDatabase();
   await beServer(kept.told);
   await db.holdEarlierChanges();
@@ -193,7 +195,9 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
         found = undefined;
         compareNow = false;
         if (different.length) console.error(`Conferência com o celular: ${different.length} diferenças.`, different.slice(0, 50));
-        save({ check: { at: now(), rows, different: different.length, samples: different.slice(0, 50) } });
+        const check = { at: now(), rows, different: different.length, samples: different.slice(0, 50) };
+        noteCheck(check);
+        save({ check });
         return;
       }
       // Not while something of it is halfway between here and Google.

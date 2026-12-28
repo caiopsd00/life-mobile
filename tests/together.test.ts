@@ -131,6 +131,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 let asked = 0;
 /** What the page on the computer asks to be done. */
 const run = async (name: string, args: unknown[], id = `pedido-${++asked}`) => fromWire((await call<{ result: unknown }>('POST', `vida/${name}`, { id, args: toWire(args) })).result);
+/** What is kept of each comparison, without when it was nor over how many rows. */
+const checksOf = (place: string) => readFileSync(join(folder, place, 'conferencias.log'), 'utf8').trim().split('\n').map(line => /^\d{4}-\d\d-\d\d \d\d:\d\d registros=[1-9]\d* (.*)$/.exec(line)?.[1]);
 const step = async () => (await call<{ phases: Phase[] }>('GET', 'fases')).phases[4];
 
 const central = () => join(folder, 'central');
@@ -181,11 +183,19 @@ it('a quinta fase só aparece liberada, e até passar uma agenda o servidor tem 
   await app.storage.deleteEntry((await app.find('Passageiro')).id);
   await app.follow.sendToServer();
   released = 4;
+  const left = new DatabaseSync((await mirror.state())!.path);
+  left.exec("INSERT INTO entries VALUES ('sobra', NULL, '{}')");
+  left.close();
   await app.add('Só no Life');
   await app.follow.sendToServer();
   await app.follow.sendToServer(true);
   expect(rowsOf((await mirror.state())!.path)).toEqual(rowsOf(join(phone.folder, 'life.db')));
   expect((await mirror.state())!.check).toMatchObject({ different: 0 });
+  // Of each comparison there is a line, and the one kept from before this file opens it.
+  expect(checksOf('espelho')).toEqual(['diferenças=0', expect.stringMatching(/^diferenças=1 \(esperadas: /)]);
+  rmSync(join(folder, 'espelho', 'conferencias.log'));
+  for (let times = 0; times < 2; times++) await phoneMirror(join(folder, 'espelho')).close();
+  expect(checksOf('espelho')).toEqual(['diferenças=0']);
 }, 60_000);
 
 it('com uma agenda no servidor, o que muda de um lado chega ao outro e ao Google uma vez só, e volta inteira para o celular', async () => {
@@ -399,6 +409,8 @@ it('a conferência acha o que ficou diferente, deixa como o dono tem e diz o que
   await until(async () => { await app.follow.sendToServer(); return JSON.stringify(rowsOf(join(central(), 'life.db'))) === JSON.stringify(rowsOf(join(phone.folder, 'life.db'))); });
   expect(await (await open()).titles()).toEqual(['Almoço', 'Dentista']);
   expect(await step()).toMatchObject({ state: 'failed', note: expect.stringContaining('2 diferenças') });
+  expect(checksOf('central')).toEqual(['diferenças=0', 'diferenças=2']);
+  expect(readFileSync(join(central(), 'conferencias.log'), 'utf8')).not.toMatch(/Errado|Almoço|Dentista/);
 }, 60_000);
 
 it('um celular novo começa do Life que está no servidor, com as conversas, e os dois seguem dali', async () => {
