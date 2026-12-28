@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { NotSent } from '../../core/googleCalendar/http.ts';
+import { replaceFile } from '../files.ts';
 
 /** More than this in a few minutes is not someone using the Life, who can delete a whole range of days at once. */
 const window = 10 * 60_000;
@@ -24,7 +25,7 @@ export function brakedNetwork(folder: string, fetcher: typeof fetch, now: () => 
       if (!braked()) {
         recent = [...recent.filter(({ at }) => at > now() - window), { at: now(), removes: method === 'DELETE' }];
         const removals = recent.filter(({ removes }) => removes).length;
-        if (recent.length > most.changes || removals > most.removals) writeFileSync(stopped, JSON.stringify({ at: now(), changes: recent.length, removals }), { mode: 0o600 });
+        if (recent.length > most.changes || removals > most.removals) replaceFile(stopped, JSON.stringify({ at: now(), changes: recent.length, removals }));
       }
       if (braked()) throw new NotSent('O servidor parou de mandar mudanças ao Google, porque eram muitas de uma vez. Confira a sua agenda.');
       const note = (end: string) => appendFileSync(join(folder, `google-${new Date(now()).toISOString().slice(0, 7)}.log`), `${new Date(now()).toISOString()} ${method} ${url.pathname} ${end}\n`, { mode: 0o600 });

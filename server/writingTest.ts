@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownMessage } from '../core/shared/text.ts';
 import type { Copies } from './copies.ts';
+import { replaceFile } from './files.ts';
 import type { GoogleAccess } from './google.ts';
 import { testAgenda } from './testAgenda.ts';
 
@@ -25,8 +26,7 @@ export function testAgendas(folder: string) {
     /** `id` is in use from now on; none, when the last one was deleted. */
     use(id?: string) {
       const { all } = read();
-      writeFileSync(`${path}.novo`, JSON.stringify({ current: id, all: id && !all.includes(id) ? [...all, id] : all }), { mode: 0o600 });
-      renameSync(`${path}.novo`, path);
+      replaceFile(path, JSON.stringify({ current: id, all: id && !all.includes(id) ? [...all, id] : all }));
     },
   };
 }

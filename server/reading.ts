@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import type { MirrorBatch, MirrorTable } from '../core/protocol/mirrorFormat.ts'
 import { ownMessage } from '../core/shared/text.ts';
 import type { Comparison } from './compare.ts';
 import type { Copies } from './copies.ts';
+import { replaceFile } from './files.ts';
 import type { GoogleAccess } from './google.ts';
 import { type PhoneMirror, put } from './mirror.ts';
 import type { Shown } from './viewing.ts';
@@ -40,10 +41,7 @@ export function googleReading(folder: string, copies: Copies, google: GoogleAcce
   const livePath = join(folder, liveFile);
   const live = (): Live | undefined => existsSync(livePath) ? JSON.parse(readFileSync(livePath, 'utf8')) as Live : undefined;
   const databaseOf = (name: string) => join(folder, name, copyDatabase);
-  function show(next: Live) {
-    writeFileSync(`${livePath}.novo`, JSON.stringify(next), { mode: 0o600 });
-    renameSync(`${livePath}.novo`, livePath);
-  }
+  const show = (next: Live) => replaceFile(livePath, JSON.stringify(next));
 
   const accounts = () => {
     const copy = copies.list().at(-1);

@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { compareNow, type Phase } from '../core/protocol/phaseFormat.ts';
 import type { SavedCopy } from './copies.ts';
+import { replaceFile } from './files.ts';
 import type { LifePhase } from './life/life.ts';
 import type { MirrorState } from './mirror.ts';
 import type { Reading } from './reading.ts';
@@ -18,8 +19,7 @@ export function releaseStore(path: string) {
     read,
     save(released: number) {
       if (!Number.isInteger(released) || released < 1 || released > steps.length) throw new Error(`A fase vai de 1 a ${steps.length}.`);
-      writeFileSync(`${path}.novo`, JSON.stringify({ released }), { mode: 0o600 });
-      renameSync(`${path}.novo`, path);
+      replaceFile(path, JSON.stringify({ released }));
     },
   };
 }

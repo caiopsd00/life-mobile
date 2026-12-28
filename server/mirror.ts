@@ -1,6 +1,6 @@
 import './loader.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
@@ -8,6 +8,7 @@ import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, Mi
 import { checksLog } from './checks.ts';
 import { CopyError } from './copies.ts';
 import { overDatabase } from './database.ts';
+import { replaceFile } from './files.ts';
 
 const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
@@ -47,10 +48,7 @@ export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: M
 export function phoneMirror(folder: string, now = Date.now) {
   const statePath = join(folder, 'estado.json');
   const read = (): Kept => existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) as Kept : { past: [] };
-  const save = (kept: Kept) => {
-    writeFileSync(`${statePath}.novo`, JSON.stringify(kept), { mode: 0o600 });
-    renameSync(`${statePath}.novo`, statePath);
-  };
+  const save = (kept: Kept) => replaceFile(statePath, JSON.stringify(kept));
   const noteCheck = checksLog(folder, () => read().check);
   let open: { line: string; db: Promise<DatabaseSync> } | undefined;
   /** What was found in the comparison that is going on, and whether one was asked for. */

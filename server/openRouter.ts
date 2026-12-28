@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { type KeyKind, keyMarks, openRouterUrl, passedOn } from '../core/protocol/openRouterPassage.ts';
 import { readBytes } from './bytes.ts';
 import { CopyError } from './copies.ts';
+import { replaceFile } from './files.ts';
 
 /** What the Life asks of OpenRouter, and nothing else: how, with which query and with which of the keys. */
 const ways: Record<string, { method: string; query?: string; key?: KeyKind; /** A key still being checked, before it is kept, comes with the request. */ checks?: boolean }> = {
@@ -23,7 +24,7 @@ type Saved = Partial<Record<KeyKind, string>>;
  */
 export function openRouterPassage(path: string, base = openRouterUrl) {
   const read = (): Saved => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Saved : {};
-  const save = (next: Saved) => { writeFileSync(`${path}.novo`, JSON.stringify(next), { mode: 0o600 }); renameSync(`${path}.novo`, path); };
+  const save = (next: Saved) => replaceFile(path, JSON.stringify(next));
 
   /** The key a request goes with: the one kept here, or the one the user has just typed. */
   function keyFor({ key: kind, checks }: typeof ways[string], given = '') {

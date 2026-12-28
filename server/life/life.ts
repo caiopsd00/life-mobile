@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DateTime, Settings } from 'luxon';
 import { device } from '../../core/device.ts';
@@ -16,6 +16,7 @@ import * as db from '../../core/storage/index.ts';
 import { lastChangeIn, readAlarmsMark } from '../../core/storage/mirrorChanges.ts';
 import { onHanded, Refused } from '../../core/storage/sides.ts';
 import { checksLog } from '../checks.ts';
+import { replaceFile } from '../files.ts';
 import type { MirrorCheck } from '../mirror.ts';
 import { answerRead } from '../reads.ts';
 import { actionNamed } from './actions.ts';
@@ -54,8 +55,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
   const follow = () => { if (kept.phone) { Settings.defaultZone = kept.phone.zone; device.workspace = kept.phone.workspace; } };
   function save(next: Partial<Kept>) {
     kept = { ...kept, ...next };
-    writeFileSync(`${statePath}.novo`, JSON.stringify(kept), { mode: 0o600 });
-    renameSync(`${statePath}.novo`, statePath);
+    replaceFile(statePath, JSON.stringify(kept));
     follow();
   }
   follow();

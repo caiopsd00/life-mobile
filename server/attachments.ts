@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { attachmentType } from '../core/assistant/attachmentFormat.ts';
 import { CopyError } from './copies.ts';
+import { replaceFile } from './files.ts';
 
 /** For how long a file no message had yet is kept: it may be in a message still being written. */
 const keptUnused = 30 * 24 * 60 * 60_000;
@@ -24,8 +25,7 @@ export function attachmentStore(folder: string, now: () => number = Date.now) {
       if (!bytes.length) throw new CopyError('O anexo chegou vazio.');
       if (existsSync(path)) return;
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(`${path}.novo`, bytes, { mode: 0o600 });
-      renameSync(`${path}.novo`, path);
+      replaceFile(path, bytes);
     },
     drop(key: string) { rmSync(pathOf(key), { force: true }); },
     /** Deletes what is of no message any more, and what never was of one for too long. */

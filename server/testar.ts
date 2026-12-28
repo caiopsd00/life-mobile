@@ -1,9 +1,10 @@
 import './loader.ts';
-import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { DateTime } from 'luxon';
 import { runHere } from './device.ts';
+import { replaceFile } from './files.ts';
 import { onlyInAgenda, testAgenda } from './testAgenda.ts';
 import { type Cut, testCases } from './testCases.ts';
 import { openTestLife, zone } from './testLife.ts';
@@ -67,9 +68,7 @@ for (const { name, run } of testCases) {
   cases.push({ name, ...(problem ? { problem } : {}) });
   console.log(`${cases.length} de ${testCases.length}`);
 }
-const path = join(folder, resultFile);
-writeFileSync(`${path}.novo`, JSON.stringify({ at: Date.now(), cases } satisfies TestResult, null, 1), { mode: 0o600 });
-renameSync(`${path}.novo`, path);
+replaceFile(join(folder, resultFile), JSON.stringify({ at: Date.now(), cases } satisfies TestResult, null, 1));
 // Something for him to see today, written by the server.
 const right = cases.filter(item => !item.problem).length;
 await life.publish(life.draft({ title: `Teste do servidor: ${right} de ${cases.length} certos`, startDay: DateTime.now().setZone(zone).toISODate()!, allDay: true }));
