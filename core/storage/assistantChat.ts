@@ -1,7 +1,7 @@
 import type { Database } from './database';
 import type { CostRecord } from '../assistant/costs';
 import { device } from '../device';
-import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, type Message, type UserMessage } from '../assistant/history';
+import { type AssistantMessage, type Attachment, canAskAgain, type CardDraft, type ChatDraft, type ChatMemory, type ChatMessage, type ChatScope, emptyDraft, emptyUsage, joinCosts, type Message, type MessageCost, type UserMessage } from '../assistant/history';
 import { database, readBetweenWrites, runWrite, writeTransaction } from './connection';
 
 const chatWhere = 'profile = ? AND account = ?';
@@ -51,13 +51,19 @@ export async function startChatTurn(scope: ChatScope, user: UserMessage) {
   });
 }
 
+/** The call that was under way when the app closed: its price only comes at the end of it. */
+const callLost = (cost?: MessageCost): MessageCost =>
+  joinCosts(cost, { model: cost?.model ?? '', effort: cost?.effort ?? null, steps: 1, usage: { ...emptyUsage, cost: null }, total: null });
+
 /** Asks the last message again, in the place of the answer that did not come: the message is the same one, and what was already paid stays. */
 export async function restartChatTurn(scope: ChatScope, replyId: number) {
   return writeTransaction(async db => {
     const rows = await db.getAllAsync<ChatRow>(`SELECT id, at, body FROM assistant_messages WHERE ${chatWhere} ORDER BY id DESC LIMIT 2`, scope.profile, scope.account);
     const [reply, sent] = rows.map(chatMessage);
     if (reply?.id !== replyId || reply.role !== 'assistant' || !canAskAgain(reply, scope.tab) || sent?.role !== 'user') throw new Error('Esta mensagem já foi respondida.');
-    const body: AssistantMessage = { role: 'assistant', text: '', status: 'pending', answering: answeringHere(scope), ...(reply.cost ? { cost: reply.cost } : {}) };
+    // One that ended in an error had already saved what it spent.
+    const cost = reply.status === 'pending' ? callLost(reply.cost) : reply.cost;
+    const body: AssistantMessage = { role: 'assistant', text: '', status: 'pending', answering: answeringHere(scope), ...(cost ? { cost } : {}) };
     const at = Date.now();
     await db.runAsync('UPDATE assistant_messages SET at = ?, body = ? WHERE id = ?', at, JSON.stringify(body), replyId);
     return { sent, pending: { ...body, id: replyId, at } };

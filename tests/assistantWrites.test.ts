@@ -220,6 +220,17 @@ it('pergunta de novo a mesma mensagem, sem duplicar nada, e guarda o que já foi
   const again = await storage.restartChatTurn(scope, pending.id);
   expect(again).toMatchObject({ sent, pending: { id: pending.id, status: 'pending', text: '', cost } });
   expect((await storage.readChatPage(scope)).messages).toEqual([again.pending, sent]);
+  // Closed in the middle of a call, even of the first one, what that call cost is never known.
+  const { joinCosts } = await import('../core/assistant/history');
+  for (const before of [undefined, cost]) {
+    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'pending', text: '', cost: before });
+    const cut = (await storage.restartChatTurn(scope, pending.id)).pending;
+    expect(cut.cost).toMatchObject({ total: null, usage: { cost: null } });
+    await storage.updateChatReply(scope, { ...cut, status: 'complete', text: 'Pronto.', cost: joinCosts(cut.cost, cost) });
+    const known = before ? 0.4 : 0.2;
+    expect(await storage.chatCost(scope)).toEqual({ total: known, unknown: 1 });
+    expect(await storage.assistantCostRecord(scope)).toMatchObject([{ model: 'm', total: known, partial: 1 }]);
+  }
   // A proposal already decided is never made again.
   await storage.updateChatReply(scope, { ...again.pending, status: 'error', batch: { state: 'pending', items: [] } });
   await storage.resolveAssistantBatch(scope, pending.id, null);
