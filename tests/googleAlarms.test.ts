@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
-import type { Entry } from '../core/model';
+import { dismissNextRing } from '../core/alarms/alarmEdits';
+import { type Entry, eventAlarms } from '../core/model';
 import type { RecurringScope } from '../core/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 import { androidAt, life, me, phone, series, single } from './support/googleLife';
@@ -257,6 +258,38 @@ it('desfazer antes do envio uma mudança de dia não cala o toque de outro dia, 
     expect(android().next, scope).toBe('2035-03-09 09:30');
     await app.settled();
     vi.useRealTimers();
+  }
+});
+
+it('desfazer antes do envio devolve a cada dia o toque como a lista o deixou: dispensado só no mesmo dia e hora', async () => {
+  const cases: [RecurringScope, Partial<Entry>, string[]][] = [
+    // The whole series two days ahead: the ring dismissed on the 9th was of another occurrence.
+    ['all', { startDay: '2035-03-09', endDay: '2035-03-09' }, []],
+    ['all', { title: 'Natação' }, ['09']],
+  ];
+  for (const [scope, edit, dismissed] of cases) {
+    const what = `${scope} ${JSON.stringify(edit)}`;
+    const google = new FakeGoogle({ id: me });
+    google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
+    const app = await life(google);
+    await app.screen.save({ ...await app.find('Treino'), mode: 'alarm', alarmOffset: 30 }, await app.find('Treino'));
+    const dismiss = (id: string, day: string) => app.storage.changeEntries([id], entry => dismissNextRing(entry, eventAlarms(entry)[0], day));
+    const { id } = await app.find('Treino');
+    await dismiss(id, '2035-03-11');
+    const [there, online] = [google.event(me, 'treino'), google.fail('offline')];
+    await app.change(await app.find('Treino'), '2035-03-07', scope, edit);
+    const changed = scope === 'all' ? id : (await app.entries()).find(entry => entry.id !== id)!.id;
+    await dismiss(changed, scope === 'this' ? edit.startDay ?? '2035-03-07' : '2035-03-09');
+    await app.settled();
+    await app.screen.cancelPublish(changed);
+    // Moving the whole series had already brought back the one dismissed before.
+    const quiet = [...dismissed, ...(scope === 'all' && edit.startDay ? [] : ['11'])];
+    expect(await app.alarms('2035-03-06'), what).toEqual(Array.from({ length: 19 }, (_, index) => String(index + 6).padStart(2, '0'))
+      .filter(day => !quiet.includes(day)).map(day => `2035-03-${day} 09:30`));
+    online();
+    const tried = google.writes().length;
+    await app.sync.syncGoogleCalendars();
+    expect([google.writes().length, google.event(me, 'treino'), (await app.entries()).map(entry => entry.id)], what).toEqual([tried, there, [id]]);
   }
 });
 

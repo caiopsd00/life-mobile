@@ -2,6 +2,7 @@ import type { Database } from './database';
 import { applyGoogleReminders, googleEventDetails, keepLocalGooglePreferences } from '../googleCalendar/projection';
 import { googleColorPalette } from '../googleCalendar/update';
 import { dayKey, type Entry, recurrenceInstant } from '../model';
+import { startsElsewhere, withRingsBack } from '../model/edits';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, updateEntryBody } from './entryRows';
@@ -49,9 +50,10 @@ async function discardGooglePush(db: Database, entryId: string) {
   for (const id of googlePush?.after ?? []) if (await dropNewPart(db, id) === cutDay) sameDays.push(id);
   takeOver(entryId, sameDays);
   if (shift && shift.dates.startDay !== saved.startDay) moveDays(entryId);
-  const entry = { ...saved, color: '', googleAlertOverride: false };
   const defaults = parseReminders(row.defaults);
-  const { own, others } = await projectStoredGoogleFamily(db, entry, defaults);
+  const { own, others } = await projectStoredGoogleFamily(db, saved, defaults);
+  // Back at another day or time, a ring dismissed where the change had it is of another occurrence.
+  const entry = { ...(own && startsElsewhere(saved, own) ? withRingsBack(saved) : saved), color: '', googleAlertOverride: false };
   const restored = own ? keepLocalGooglePreferences(own, entry) : remote ? (() => {
     const details = googleEventDetails(remote, { defaultReminders: defaults }, master, googleColorPalette);
     return applyGoogleReminders({ ...entry, googleDetails: { ...entry.googleDetails, ...details } }, details);
