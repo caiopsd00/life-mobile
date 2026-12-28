@@ -4,11 +4,11 @@ import { Pressable, StyleSheet, View, type ViewProps } from 'react-native';
 import { dayKey } from '../../core/model';
 import { followMouse, pressedAt, withMouse } from '../shared/pointer';
 import { Txt, useTheme } from '../ui';
-import { pulledHours } from './agendaLayout';
+import { leastPull, pulledHours } from './agendaLayout';
 
 export const clockFormat = (i: number) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`;
 
-type Down = { button: number; clientX: number; clientY: number; currentTarget: { getBoundingClientRect: () => { top: number } } };
+type Down = { button: number; clientY: number; currentTarget: { getBoundingClientRect: () => { top: number } } };
 
 /**
  * The hours of a day under its cards: a press on them creates a commitment at that time, and a mouse pulled over them one that also
@@ -24,14 +24,14 @@ export function EmptyHours({ day, label, ticks, slotHeight, hourHeight, add, ins
   const [pulled, setPulled] = useState<ReturnType<typeof pulledHours>>();
   const stop = useRef<() => void>(undefined);
   useEffect(() => () => stop.current?.(), []);
-  const follow = ({ button, clientX, clientY, currentTarget }: Down) => {
+  const follow = ({ button, clientY, currentTarget }: Down) => {
     if (button !== 0) return;
     // Read each time: the wheel still scrolls the hours meanwhile.
     const within = (y: number) => y - currentTarget.getBoundingClientRect().top;
     const first = within(clientY);
     const range = (at: { x: number; y: number }) => inside(at) ? pulledHours(first, within(at.y), hourHeight) : undefined;
     stop.current?.();
-    stop.current = followMouse({ clientX, clientY }, at => setPulled(range(at)), at => {
+    stop.current = followMouse({ clientY }, leastPull(hourHeight), at => setPulled(range(at)), at => {
       setPulled(undefined);
       const hours = at && range(at);
       if (hours) add(dayKey(day), clockFormat(hours.start), hours.minutes);

@@ -1,17 +1,21 @@
 import { DateTime } from 'luxon';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
 } from '../src/agenda/agendaScroll';
-import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, endsOnItsDay, minuteInDay, presentCalendarGrid, pulledEnd, pulledHours, spansDays } from '../src/agenda/agendaLayout';
+import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, endsOnItsDay, leastPull, minuteInDay, presentCalendarGrid, pulledEnd, pulledHours, spansDays } from '../src/agenda/agendaLayout';
 import { agendaSteps, agendaViewSettings } from '../core/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
 import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
 import { agendaMonthCounts, createAgendaDayCache, dayOnReturn, projectAgenda } from '../src/agenda/agendaView';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
 import { dayKey, freshEntry, type Calendar } from '../core/model';
+import { followMouse } from '../src/shared/pointer';
 import { alertJobs } from './support/alerts';
+
+vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+afterEach(() => vi.unstubAllGlobals());
 
 it('puts appointments that start together side by side', () => {
   const items = [{ id: 'a', start: 0, end: 60 }, { id: 'b', start: 10, end: 40 }];
@@ -336,4 +340,20 @@ it('arrastar no vazio, para baixo ou para cima, dá começo e fim, com pelo meno
   const pull = (from: number, to: number) => { const { start, minutes } = pulledHours(from * 48, to * 48, 48); return [start / 60, minutes]; };
   expect([pull(10.1, 11.45), pull(10.1, 10.2), pull(11.1, 9.55)]).toEqual([[10, 90], [10, 15], [9.5, 105]]);
   expect([pull(23.9, 30), pull(1, -4)]).toEqual([[23.75, 15], [0, 75]]);
+});
+
+it('o mouse que escorrega num clique no vazio, mesmo só de lado, ainda é um clique', () => {
+  const listeners = new Map<string, (event: object) => void>();
+  vi.stubGlobal('addEventListener', (kind: string, listener: (event: object) => void) => listeners.set(kind, listener));
+  vi.stubGlobal('removeEventListener', () => undefined);
+  const chosen = (x: number, y: number, hourHeight = 66) => {
+    const seen: string[] = [];
+    followMouse({ clientY: 300 }, leastPull(hourHeight), () => seen.push('arrasta'), at => seen.push(`solta ${at?.y}`));
+    const event = { button: 0, buttons: 1, clientX: 100 + x, clientY: 300 + y };
+    listeners.get('mousemove')!(event);
+    listeners.get('mouseup')!(event);
+    return seen;
+  };
+  expect([chosen(40, 0), chosen(5, 6), chosen(0, -7), chosen(0, 7, 24)]).toEqual([[], [], [], []]);
+  expect([chosen(0, 9), chosen(30, -9)]).toEqual([['arrasta', 'solta 309'], ['arrasta', 'solta 291']]);
 });

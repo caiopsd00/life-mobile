@@ -32,6 +32,8 @@ export function pulledEnd({ start, end }: { start: DateTime; end: DateTime }, di
   return Math.min(longer, Math.max(0 - shorter, pulledMinutes(distance, hourHeight)));
 }
 
+/** How far up or down a mouse goes over the free hours before it chooses an end: a hand that slips in a click never gets there. */
+export const leastPull = (hourHeight: number) => Math.max(8, hourHeight * pullStep / 60 / 2);
 /** The minutes of the day a pull over the free hours goes through, up or down, from where it began to where it is. */
 export function pulledHours(from: number, to: number, hourHeight: number) {
   const first = Math.max(0, Math.min(1440 - pullStep, Math.floor(from / hourHeight * 60 / pullStep) * pullStep));

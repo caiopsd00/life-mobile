@@ -41,9 +41,10 @@ type Mouse = { clientX: number; clientY: number; button: number; buttons: number
 type Mice = (kind: 'mousemove' | 'mouseup', listener: (event: Mouse) => void) => void;
 /**
  * Follows a mouse from where its button went down: `pull`, each time it moves, and `over`, where it was let go, or nowhere when Esc
- * gave it up. A finger never gets here, as a browser only makes a mouse of it once it is a tap. Returns how to stop.
+ * gave it up. It begins `least` up or down from there: less, or only to the side, is still a click. A finger never gets here, as a
+ * browser only makes a mouse of it once it is a tap. Returns how to stop.
  */
-export function followMouse(down: Pick<Mouse, 'clientX' | 'clientY'>, pull: (at: { x: number; y: number }) => void, over: (at?: { x: number; y: number }) => void) {
+export function followMouse(down: Pick<Mouse, 'clientY'>, least: number, pull: (at: { x: number; y: number }) => void, over: (at?: { x: number; y: number }) => void) {
   const { addEventListener, removeEventListener } = globalThis as unknown as { addEventListener: Mice; removeEventListener: Mice };
   const at = ({ clientX, clientY }: Mouse) => ({ x: clientX, y: clientY });
   let deaf: (() => void) | undefined;
@@ -53,7 +54,7 @@ export function followMouse(down: Pick<Mouse, 'clientX' | 'clientY'>, pull: (at:
     // Let go where the page could not see it.
     if (!(event.buttons & 1)) { stop(); if (!gaveUp) over(); return; }
     if (!deaf) {
-      if (Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < pullToDrag) return;
+      if (Math.abs(event.clientY - down.clientY) < least) return;
       deaf = onEscape(() => { if (!gaveUp) { gaveUp = true; over(); } });
     }
     if (!gaveUp) pull(at(event));
