@@ -314,6 +314,10 @@ it('answers each request only from its step on, and nothing that has no step', a
     const [method, path] = entry.split(' ');
     expect(await call(method, path), entry).toMatchObject({ status: 404, body: { error: 'Endereço desconhecido.' } });
   }
+  for (const kept of ['{}', '[]', 'null', '{"fase":4}', '{"released":"x"}', '{"released":9}']) {
+    writeFileSync(join(folder, 'fase.json'), kept);
+    expect(await call('GET', 'troca/marca'), kept).toMatchObject({ status: 400, body: { error: 'Esta fase ainda não foi liberada.' } });
+  }
 });
 
 const run = promisify(execFile);

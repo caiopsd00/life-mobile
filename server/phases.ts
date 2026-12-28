@@ -10,15 +10,17 @@ import type { WritingTest } from './writingTest.ts';
 
 /** The highest step the user may run. It only goes up by `liberar.ts`, after the data of the step before was checked. */
 export function releaseStore(path: string) {
+  const isStep = (value: unknown): value is number => Number.isInteger(value) && value as number >= 1 && value as number <= steps.length;
   const read = () => {
     if (!existsSync(path)) return 1;
-    const { released } = JSON.parse(readFileSync(path, 'utf8')) as { released: number };
-    return released;
+    const kept = JSON.parse(readFileSync(path, 'utf8')) as { released?: unknown } | null;
+    // Anything that is not a step releases nothing: compared with one, it would open them all.
+    return isStep(kept?.released) ? kept.released : 1;
   };
   return {
     read,
     save(released: number) {
-      if (!Number.isInteger(released) || released < 1 || released > steps.length) throw new Error(`A fase vai de 1 a ${steps.length}.`);
+      if (!isStep(released)) throw new Error(`A fase vai de 1 a ${steps.length}.`);
       replaceFile(path, JSON.stringify({ released }));
     },
   };
