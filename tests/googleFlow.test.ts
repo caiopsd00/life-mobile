@@ -290,6 +290,39 @@ it('desfazer uma mudança de aviso devolve ao Google só os dele, e ao Life tamb
   }
 });
 
+it('desfazer não passa por cima do aviso que mudou no Google, e cancelado antes de sair mostra o que o Google tem', async () => {
+  const popup = (minutes: number) => ({ method: 'popup', minutes });
+  const google = new FakeGoogle({ id: me });
+  const app = await life(google);
+  const own = (title: string, ...overrides: { method: string; minutes: number }[]) => ({ ...single('2035-03-06', title), reminders: { useDefault: false, overrides } });
+  // Only the ones that arrive after the first reading take the defaults of the Life.
+  for (const title of ['Email', 'Aviso']) google.put(me, own(title, popup(15)));
+  await app.sync.syncGoogleCalendars();
+  const change = async (title: string, edit: Partial<Entry>) => {
+    const before = await app.find(title);
+    expect(before).toMatchObject({ offsets: [0, 15], googleAlertOverride: true });
+    const edited = { ...before, ...edit };
+    await app.screen.save(edited, before);
+    await app.settled();
+    return () => app.screen.undoEdit(before, edited);
+  };
+  const undoEmail = await change('Email', { emailReminders: [60] });
+  google.put(me, own('Email', popup(30), { method: 'email', minutes: 60 }));
+  await app.sync.syncGoogleCalendars();
+  await undoEmail();
+  const undoNotice = await change('Aviso', { offsets: [45] });
+  const online = google.fail('offline');
+  await undoNotice();
+  await app.settled();
+  await app.screen.cancelPublish((await app.find('Aviso')).id);
+  online();
+  await app.sync.syncGoogleCalendars();
+  for (const [title, minutes] of [['Email', 30], ['Aviso', 45]] as const) {
+    const { offsets, googleAlertOverride, googlePush } = await app.find(title);
+    expect([offsets, googleAlertOverride, googlePush, google.event(me, title.toLowerCase())!.reminders?.overrides], title).toEqual([[minutes], false, undefined, [popup(minutes)]]);
+  }
+});
+
 it('desfazer antes do envio mantém os avisos e a cor que são só do Life; os mudados voltam a ser os do Google', async () => {
   const fromGoogle = { offsets: [15], googleAlertOverride: false };
   const mine = { offsets: [0, 15], googleAlertOverride: true, color: '#123456' };

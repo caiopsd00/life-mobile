@@ -241,7 +241,7 @@ const emailMinutes = (reminders: GoogleReminder[] = []) =>
 
 const reminderKey = (reminders: GoogleReminder[]) =>
   [...new Set(reminders.map(item => `${item.method}:${item.minutes}`))].sort().join(',');
-const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
+export const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
 
 function checkedOverrides(entry: Entry, emails: number[]) {
   const popups = googlePopupMinutes(entry);
@@ -269,7 +269,7 @@ export function effectiveReminders(reminders: { useDefault?: boolean; overrides?
 }
 
 /** Google's confirmed reminders, color and guests of the event behind a Life entry. */
-function confirmedState(prior: Entry, { remote, master, defaults }: GoogleEditTarget) {
+export function confirmedState(prior: Entry, { remote, master, defaults }: Pick<GoogleEditTarget, 'remote' | 'master' | 'defaults'>) {
   if (remote || master) {
     return {
       reminders: effectiveReminders(remote?.reminders ?? master?.reminders, defaults),
@@ -477,9 +477,11 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
     ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
-  const notified = before.googleAlertOverride === true
+  const merged = mergedGoogleEdit(current, edited, named);
+  // Notifications that changed since are not the ones from before: the ones Google had then do not go over them.
+  const notified = before.googleAlertOverride === true && notificationState(merged) === notificationState(before)
     && (edited.googleAlertOverride !== true || notificationState(before) !== notificationState(edited) || edited.emailReminders !== undefined);
-  return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
+  return { ...merged, googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
     ...(details?.description ? { googleDescription: details.description } : {}),
     ...(details && notified ? { googleReminders: details.usesDefaultReminders ? { useDefault: true } : { useDefault: false, overrides: details.reminders } } : {}) };
 }

@@ -1,6 +1,6 @@
 import type { Database } from './database';
 import { applyGoogleReminders, googleEventDetails, keepLocalGooglePreferences } from '../googleCalendar/projection';
-import { googleColorPalette } from '../googleCalendar/update';
+import { confirmedState, googleColorPalette, sameReminders } from '../googleCalendar/update';
 import { dayKey, type Entry, recurrenceInstant, recurrencePointFor } from '../model';
 import { startsElsewhere, withRingsBack, withRingsOf } from '../model/edits';
 import { occurrenceDraft, recurringOccurrence } from '../model/recurringEvents';
@@ -60,7 +60,9 @@ async function discardGooglePush(db: Database, entryId: string) {
   const rings = !own ? saved : sameDays.filter(part => !startsElsewhere(part, { ...own, startDay: part.startDay }))
     .reduce((entry, part) => withRingsOf(entry, part, day => day >= part.startDay), startsElsewhere(saved, own) ? withRingsBack(saved) : saved);
   // The color and the alerts only of the Life stay; the ones chosen for Google had already taken their place.
-  const entry = { ...rings, googleAlertOverride: saved.googleAlertOverride === true };
+  // Those of an undo that never left stay too, unless Google already had the notifications it would take back.
+  const alertsKept = !googlePush?.reminders || sameReminders(confirmedState(saved, { remote, master, defaults }).reminders, saved.googleDetails?.reminders ?? []);
+  const entry = { ...rings, googleAlertOverride: saved.googleAlertOverride === true && alertsKept };
   const restored = own ? keepLocalGooglePreferences(own, entry) : remote ? (() => {
     const details = googleEventDetails(remote, { defaultReminders: defaults }, master, googleColorPalette);
     const shown = { ...entry, googleDetails: { ...entry.googleDetails, ...details } };
