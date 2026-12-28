@@ -13,8 +13,10 @@ import type { RecurringScope } from '../core/model/recurringEvents';
 import { createLifeServer } from '../server/app';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
+import { type PanelPassage, panelPassage } from '../server/panel';
 import { fakeAndroid } from './support/fakeAndroid';
 import { at, FakeGoogle } from './support/fakeGoogle';
+import { fakePanel } from './support/fakePanel';
 import { expoFetch, newPhone, phone } from './support/phoneHere';
 
 vi.mock('expo', async () => (await import('./support/phoneHere')).expo);
@@ -34,6 +36,8 @@ const family = 'familia@group.calendar.google.com';
 const day = '2035-03-05';
 /** Where the phone is: far enough from midnight for what rings in a while to be still today, and not where the computer thinks it is. */
 const noon = () => { const ahead = 12 - DateTime.utc().hour; return `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`; };
+/** The server, in this same process, asks the panel by it. */
+const overNetwork = globalThis.fetch;
 let folder: string;
 let google: FakeGoogle;
 let overHttp: Server;
@@ -46,6 +50,9 @@ type Fate = 'lost' | 'offline' | undefined;
 let network: (action: string) => Fate | Promise<Fate>;
 /** Everything the page asked to be done, in the order it got to the server. */
 let arrived: string[];
+/** The step the server is at, and where the Air Domo panel is for it. */
+let phase: number;
+let panel: PanelPassage | undefined;
 const listen = async (target: Server) => { await new Promise<void>(resolve => { target.listen(0, '127.0.0.1', resolve); }); return (target.address() as AddressInfo).port; };
 
 /** The way of the page to the server. */
@@ -79,16 +86,20 @@ beforeEach(async () => {
   const access = { connected: () => [me], current: async (email: string) => ({ email, accessToken: `teste:${email}:servidor` }), forget: () => undefined } as unknown as GoogleAccess;
   mkdirSync(join(folder, 'central'));
   life = keptLife(join(folder, 'central'), access, 50);
-  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, released: () => 5, hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: { fallBehind: () => undefined } as never,
+  server = createLifeServer({ openRouter: {} as never, attachments: {} as never, released: () => phase, panel: (path, request) => (panel ?? panelPassage())(path, request), hosts: ['life.teste'], devices: ['100.64.0.7'], google: access, life, web: () => undefined, copies: {} as never, reading: {} as never, writing: {} as never, mirror: { fallBehind: () => undefined } as never,
     view: { state: async () => undefined } as never });
   phone.port = await listen(server);
   Settings.defaultZone = noon();
   network = () => undefined;
+  [phase, panel] = [5, undefined];
+  vi.stubGlobal('location', { origin: 'https://life.teste' });
   arrived = [];
   kept = new Map();
   vi.stubGlobal('addEventListener', () => undefined);
   vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } });
-  vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init) : google.fetch(url, init));
+  vi.stubGlobal('fetch', (url: unknown, init: RequestInit = {}) => String(url).startsWith('/') ? fromPage(String(url), init)
+    : String(url).startsWith('https://life.teste/') ? expoFetch.fetch(String(url), init as Parameters<typeof expoFetch.fetch>[1])
+      : String(url).startsWith('http://127.0.0.1:') ? overNetwork(url as URL, init) : google.fetch(url, init));
 });
 afterEach(async () => {
   Settings.defaultZone = 'system';
@@ -279,6 +290,44 @@ it('cria, adia, dispensa e desliga despertadores pela página, com Desfazer, e q
   await pc.device.alarms!.askForPlan!();
   const again = await openPage();
   expect(held(again.device.alarms!)).toEqual([[later, own]]);
+}, 60_000);
+
+it('a lista de preços do painel aparece entre os despertadores do computador, é adiada no próprio painel, com Desfazer, e o painel fora do ar não tira o resto', async () => {
+  const own = DateTime.local().plus({ hours: 3 }).startOf('minute').toMillis();
+  const [later, limit] = [own + 3_600_000, own + 48 * 3_600_000];
+  let until: number | null = null;
+  const domo = await fakePanel({
+    'GET /api/prices/alarm': () => ({ body: { list: { title: 'Preços do domo', text: '2 noites para mudar no Airbnb.', own, until, limit } } }),
+    'POST /api/prices/later': (body: { until: number | null }) => { ({ until } = body); return { body: { ok: true } }; },
+  });
+  panel = panelPassage(domo.address);
+  await openPhone();
+  const pc = await openPage();
+  // It shows also before the page can change anything, when putting it off is refused.
+  phase = 4;
+  const { askPriceList, priceListText } = await import('../web/phone/priceList');
+  const shown = () => pc.device.alarms!.panelAlarms!().map(({ at, original, waiting }) => [at, original, waiting]);
+  expect([shown(), await askPriceList(), shown()]).toEqual([[], true, [[own, own, false]]]);
+  const move = (at: number, to: number) => pc.rules().alarms.move([{ source: 'domo:lista', at, to, waiting: false }]);
+  await expect(move(own, later)).rejects.toThrow();
+  phase = 5;
+  await move(own, later);
+  expect([until, shown(), priceListText()]).toEqual([later, [[later, own, false]], undefined]);
+  await pc.undo();
+  expect([until, shown()]).toEqual([null, [[own, own, false]]]);
+  // Put off on the phone meanwhile: what he did there stays.
+  until = later;
+  await expect(move(own, later + 60_000)).rejects.toThrow('Nenhum despertador deslocado');
+  expect([until, shown(), pc.data().state.orders]).toEqual([later, [[later, own, false]], undefined]);
+  // About to ring, the phone may not hear of it in time.
+  until = Date.now() + 10 * 60_000;
+  await askPriceList();
+  await move(until, later);
+  expect(priceListText()).toContain('O celular pode levar 5 minutos');
+  domo.leave();
+  await expect(askPriceList()).rejects.toThrow('não respondeu');
+  expect([shown(), await pc.cards()]).toEqual([[[later, own, false]], []]);
+  await domo.close();
 }, 60_000);
 
 it('com a rede caindo no meio, o toque e o despertador mudam juntos ou ficam os dois como estavam', async () => {

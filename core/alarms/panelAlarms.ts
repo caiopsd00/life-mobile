@@ -22,7 +22,7 @@ export type PanelAlarm = {
 export const airDomoSource = 'air-domo';
 export const airDomoPrices = 'air-domo:precos';
 export type PanelPlace = typeof airDomoSource | typeof airDomoPrices;
-const listSource = 'domo:lista';
+export const listSource = 'domo:lista';
 
 /** The alarms of the panel among the others. They are of no agenda: nothing here is saved, and the screen filters do not hide them. */
 export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], now: DateTime): AlarmCardState[] {
