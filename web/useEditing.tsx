@@ -57,7 +57,7 @@ export function useEditing({ data: { overview, revision, state }, calendars, rev
     seriesContinued: review.seriesContinued });
 
   const [quickAlarm, setQuickAlarm] = useState(false);
-  const create = useCallback((onDay?: string, time?: string) => {
+  const create = useCallback((onDay?: string, time?: string, minutes?: number) => {
     if (page === 'alarms') { setQuickAlarm(true); return; }
     if (page === 'calendars') {
       const { length } = overview.calendars;
@@ -70,7 +70,7 @@ export function useEditing({ data: { overview, revision, state }, calendars, rev
     const first = day();
     // With today in sight, a new commitment is for today.
     const shown = page === 'agenda' && (now < first || now >= dayKey(DateTime.fromISO(first).plus({ days }))) ? first : now;
-    setEditor({ type: 'entry', value: newCommitment(device.newId(), calendar, onDay ?? shown, calendarDefaults(defaults, calendar), { time, inTimeline: page === 'timeline' }) });
+    setEditor({ type: 'entry', value: newCommitment(device.newId(), calendar, onDay ?? shown, calendarDefaults(defaults, calendar), { time, minutes, inTimeline: page === 'timeline' }) });
   }, [page, overview.calendars, calendars, day, days, defaults, setEditor, tell]);
   const createAlarm = async (time: string) => {
     const entry = await saveQuickAlarm(time, defaults.alarm, { write, notify, saveAndArm: entry => write(() => saveEntry(entry)),

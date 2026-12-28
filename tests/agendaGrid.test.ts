@@ -4,7 +4,7 @@ import {
   agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
 } from '../src/agenda/agendaScroll';
-import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
+import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, endsOnItsDay, minuteInDay, presentCalendarGrid, pulledEnd, pulledHours, spansDays } from '../src/agenda/agendaLayout';
 import { agendaSteps, agendaViewSettings } from '../core/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
 import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
@@ -321,4 +321,19 @@ it('desenha o compromisso de vários dias como uma barra só, na mesma linha, e 
   expect([...hidden]).toEqual([[25, 2]]);
   // Como no Google Agenda, só o que dura 24 horas ou mais sai da grade de horas.
   expect([spansDays(event('foco', at(24, 16), at(25, 8))), spansDays(event('férias', at(24, 16), at(25, 16)))]).toEqual([false, true]);
+});
+
+it('a borda de baixo leva só o fim, de 15 em 15 minutos, com pelo menos 15 de duração e até a meia-noite', () => {
+  const at = (time: string, day = '2035-03-05') => DateTime.fromISO(`${day}T${time}`);
+  const pull = (start: string, end: string, hours: number) => pulledEnd({ start: at(start), end: at(end) }, hours * 48, 48);
+  expect([pull('10:00', '11:00', 0.8), pull('10:00', '11:00', -0.3), pull('10:00', '11:00', 0.1)]).toEqual([45, -15, 0]);
+  expect([pull('10:00', '11:00', -5), pull('10:00', '10:50', -5), pull('10:00', '10:05', -5)]).toEqual([-45, -30, 0]);
+  expect([pull('22:00', '23:00', 5), pull('22:00', '23:50', 5)]).toEqual([60, 0]);
+  expect([at('00:00', '2035-03-06'), at('00:30', '2035-03-06')].map(end => endsOnItsDay({ start: at('22:00'), end }))).toEqual([true, false]);
+});
+
+it('arrastar no vazio, para baixo ou para cima, dá começo e fim, com pelo menos 15 minutos e dentro do dia', () => {
+  const pull = (from: number, to: number) => { const { start, minutes } = pulledHours(from * 48, to * 48, 48); return [start / 60, minutes]; };
+  expect([pull(10.1, 11.45), pull(10.1, 10.2), pull(11.1, 9.55)]).toEqual([[10, 90], [10, 15], [9.5, 105]]);
+  expect([pull(23.9, 30), pull(1, -4)]).toEqual([[23.75, 15], [0, 75]]);
 });

@@ -10,7 +10,7 @@ import { withoutEdit } from '../googleCalendar/update';
 import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import { type Calendar, type Entry, type RecurrencePoint, recurrencePointFor } from '../model';
-import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
+import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, type Shift, shiftEntry } from '../model/recurringEvents';
 import type { AskedOrder } from '../protocol/alarmOrders';
 import { ownMessage } from '../shared/text';
 import * as db from '../storage';
@@ -168,11 +168,11 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       };
     },
     /**
-     * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope, by `move`. Gives
+     * Moves a commitment dragged in the Agenda, or only its end, as saving it in the editor would; a series changes in the chosen scope, by `move`. Gives
      * what changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only
      * moves if the user is `sure`: before that it gives how many they are.
      */
-    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure = false,
+    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: Shift, scope?: RecurringScope, notify?: boolean, sure = false,
       move: (action: RecurringAction) => Promise<unknown> = changeSeries, along?: AskedOrder[]) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
       if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');

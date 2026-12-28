@@ -104,7 +104,7 @@ O servidor do Life abre as telas do celular no navegador, pela rede privada (Tai
 
 O que muda no computador chega ao celular na hora, com o Life aberto nele, ou em alguns minutos, com o Life fechado. Quem toca os despertadores é sempre o celular; sem internet, eles tocam como estavam. Quando os dois mudam a mesma coisa sem saber um do outro, o Life junta o que dá e avisa o que não entrou. Restaurar uma cópia, importar arquivos do Google Agenda, conectar contas e buscar nos Contatos continuam só no celular.
 
-Com o teclado: **N** cria, as setas andam pelo período, **T** volta a Agenda para hoje, **Ctrl+Enter** ou **Ctrl+S** salva, **Esc** fecha e **Ctrl+Z** desfaz a última mudança enquanto o aviso está na tela. Com o mouse, arraste um compromisso para mudar o dia ou o horário; **Esc** no meio do arrasto o deixa onde estava. O que você está escrevendo fica guardado no navegador até salvar ou descartar.
+Com o teclado: **N** cria, as setas andam pelo período, **T** volta a Agenda para hoje, **Ctrl+Enter** ou **Ctrl+S** salva, **Esc** fecha e **Ctrl+Z** desfaz a última mudança enquanto o aviso está na tela. Com o mouse, arraste um compromisso para mudar o dia ou o horário; na **Agenda**, puxe a borda de baixo para mudar só o fim, até a meia-noite daquele dia, e arraste no espaço vazio para criar um já com começo e fim, de 15 em 15 minutos. **Esc** no meio do arrasto, ou soltar fora das horas, deixa tudo como estava. O que você está escrevendo fica guardado no navegador até salvar ou descartar.
 
 ## Painel do Air Domo
 

@@ -139,9 +139,13 @@ async function openPage() {
     const records = recordActions({ write: page.write, refresh: page.refresh, reload: page.reload, calendars, sendOutbox: () => undefined, syncNow: () => void engine.syncGoogleCalendars(), seriesContinued: () => undefined });
     return { alarms, records, edits: recordEdits({ write: page.write, records, alarmActions: alarms, notify, leaving: change => drafts.leavingDraft('perfil', change) }) };
   };
+  /** What the Agenda does with a card let go somewhere else. */
+  const { workspaceActions } = await import('../src/workspace/workspaceActions');
+  const move = () => workspaceActions({ write: page.write, refresh: page.refresh, reload: page.reload, calendars: data().overview.calendars, notify, queueChanged: page.queueChanged,
+    leaving: change => drafts.leavingDraft('perfil', change), sendOutbox: () => undefined, syncNow: () => undefined, seriesContinued: () => undefined }).move;
   const entries = () => storage.loadEntriesBetween('0001-01-01', '9999-12-31', 0);
   const find = async (title: string) => { const entry = (await entries()).find(item => item.title === title); if (!entry) throw new Error(`Falta ${title}`); return entry; };
-  return { page, storage, data, entries, find, rules, model, drafts, device, notice: () => notice, undo: async () => { const undo = notice!.undo!; notice = undefined; await undo(); },
+  return { page, storage, data, entries, find, rules, move, model, drafts, device, notice: () => notice, undo: async () => { const undo = notice!.undo!; notice = undefined; await undo(); },
     agenda: (name: string) => data().overview.calendars.find(calendar => calendar.name === name)!,
     titles: async () => (await entries()).map(({ title }) => title).sort(),
     /** Changes one day of a series, with the days after it or all of them, as the editor does. */
@@ -404,6 +408,34 @@ it('decoração excluída no Google é perguntada no computador e no celular, so
   await undo();
   expect(await both()).toEqual([['HMPC'], ['HMCELULAR', 'HMPC']]);
   expect(told).toEqual([{ counted: false }, { counted: true }].map(({ counted }) => JSON.stringify({ code: 'HMPC', counted, cancelled: true })));
+}, 60_000);
+
+it('puxar só o fim muda a duração no Google, com Desfazer, num compromisso e num dia da série, e a agenda do celular recusa', async () => {
+  google.put(me, event('Dentista'));
+  google.put(me, event('Aula', { recurrence: ['RRULE:FREQ=DAILY;COUNT=3'], start: at(day, '14:00'), end: at(day, '15:00') }));
+  google.put(family, event('Almoço'));
+  await openPhone();
+  const pc = await openPage();
+  const half = { end: 30 * 60_000 };
+  const ends = async (title: string) => (await pc.entries()).filter(entry => entry.title === title).map(({ startDay, startTime, endTime }) => `${startDay.slice(8)} ${startTime}–${endTime}`).sort();
+  const inGoogle = (id: string) => { const { start, end } = google.event(me, id)!; return (Date.parse(end!.dateTime!) - Date.parse(start!.dateTime!)) / 60_000; };
+  await pc.move()({ entry: await pc.find('Dentista'), day }, half);
+  expect([await ends('Dentista'), pc.notice()!.text]).toEqual([['05 10:00–11:30'], 'Duração alterada']);
+  await until(() => inGoogle('dentista') === 90);
+  await pc.undo();
+  await until(() => inGoogle('dentista') === 60);
+
+  await pc.move()({ entry: await pc.find('Aula'), day: '2035-03-06' }, half, 'this');
+  expect([await ends('Aula'), pc.notice()!.text]).toEqual([['05 14:00–15:00', '06 14:00–15:30'], 'Duração alterada']);
+  await pc.undo();
+  expect(await ends('Aula')).toEqual(['05 14:00–15:00']);
+  await pc.move()({ entry: await pc.find('Aula'), day: '2035-03-06' }, half, 'all');
+  expect(await ends('Aula')).toEqual(['05 14:00–15:30']);
+  pc.notice()!.leave!();
+  await until(() => inGoogle('aula') === 90);
+
+  await expect(pc.move()({ entry: await pc.find('Almoço'), day }, half)).rejects.toThrow('não recebe alterações');
+  expect(await ends('Almoço')).toEqual(['05 10:00–11:00']);
 }, 60_000);
 
 const central = () => Number(readFileSync(join(folder, 'central', 'processo'), 'utf8'));
