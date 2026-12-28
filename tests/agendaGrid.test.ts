@@ -291,6 +291,37 @@ it('relê a lista toda quando algo muda no meio de uma página, sem perder dias,
   expect(await settled()).toEqual(['busca 2027-04-23 2027-06-22']);
 });
 
+it('com muitos dias listados, relê primeiro os que estão à vista, e o excluído some deles antes de o resto chegar', async () => {
+  const first = DateTime.fromISO('2026-12-24', { zone: 'America/Sao_Paulo' });
+  const asked: string[] = [];
+  const seen: string[][] = [];
+  // One commitment every 30 days; what each version of the agenda no longer has was deleted.
+  const reading = (version: string, deleted: number[] = [], meanwhile = () => {}) => async (from: DateTime, to: DateTime) => {
+    asked.push(`${version} ${dayKey(from)} ${dayKey(to)}`);
+    meanwhile();
+    return Array.from({ length: 8 }, (_, index) => ({ key: `${index} ${version}`, index, start: first.plus({ days: index * 30 }), end: first.plus({ days: index * 30, hours: 1 }) }))
+      .filter(({ index, start, end }) => !deleted.includes(index) && start < to && end > from) as never;
+  };
+  const settled = async () => { await new Promise(resolve => setTimeout(resolve)); return asked.splice(0); };
+  const show = (days: AgendaListDays) => { const keys = days.items.map(item => item.key).sort(); if (keys.join() !== seen.at(-1)?.join()) seen.push(keys); };
+  const reader = agendaListReader(first);
+  reader.follow(reading('antes'), show);
+  for (let page = 0; page < 3; page++) { await settled(); reader.more('future'); }
+  await settled();
+  const listed = seen.length;
+  reader.near('2027-04-23');
+  reader.follow(reading('depois', [4]), show);
+  expect(await settled()).toEqual(['depois 2027-03-24 2027-05-23', 'depois 2026-12-24 2027-08-21']);
+  expect(seen.slice(listed)).toEqual([['0 antes', '1 antes', '2 antes', '3 depois', '5 antes', '6 antes', '7 antes'], ['0', '1', '2', '3', '5', '6', '7'].map(index => `${index} depois`)]);
+
+  // Changed again between the two, it starts over with what is there now.
+  reader.near('2026-12-24');
+  let changed = false;
+  reader.follow(reading('outra', [4], () => { if (!changed) { changed = true; reader.follow(reading('última', [0, 4]), show); } }), show);
+  expect(await settled()).toEqual(['outra 2026-12-24 2027-01-23', 'última 2026-12-24 2027-01-23', 'última 2026-12-24 2027-08-21']);
+  expect(seen.at(-1)).toEqual(['1', '2', '3', '5', '6', '7'].map(index => `${index} última`));
+});
+
 it('a Agenda deixada em hoje segue para o dia novo, e outro dia escolhido fica', () => {
   expect(dayOnReturn('2026-12-23', '2026-12-23', '2026-12-24')).toBe('2026-12-24');
   expect(dayOnReturn('2026-12-20', '2026-12-23', '2026-12-24')).toBe('2026-12-20');

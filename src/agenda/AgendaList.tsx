@@ -95,7 +95,7 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   // A page that failed is asked for again by the button or by another scroll, not by its own error.
   }, [reader, opened, sections, top]);
   const shownDay = sections[top]?.day;
-  useEffect(() => { if (shownDay) onTopDay?.(shownDay); }, [shownDay, onTopDay]);
+  useEffect(() => { if (shownDay) { reader.near(shownDay); onTopDay?.(shownDay); } }, [reader, shownDay, onTopDay]);
 
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const touched = useRef(false);
