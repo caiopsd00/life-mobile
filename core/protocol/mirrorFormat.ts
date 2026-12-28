@@ -19,6 +19,8 @@ export const mirrorTables = Object.keys(mirrored) as MirrorTable[];
 export type OwnTable = 'google_accounts' | 'display_settings';
 export type SharedTable = Exclude<MirrorTable, OwnTable>;
 export const sharedTables = mirrorTables.filter((table): table is SharedTable => table !== 'google_accounts' && table !== 'display_settings');
+/** What the server says to a phone that tells it of a table, or of a column, that only a newer version has. */
+export const unknownPart = 'O celular mandou uma parte que o servidor não conhece.';
 /** The values of the columns that tell a row, in the order of `mirrored`. */
 export type MirrorKey = (string | number)[];
 export type MirrorRow = Record<string, string | number | null>;

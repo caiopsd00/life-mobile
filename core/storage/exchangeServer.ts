@@ -1,6 +1,6 @@
 import type { Database } from './database';
 import { type Asked, type ExchangeAnswer, type ExchangeRange, type ExchangeRequest, lifePart, type PartSide, restPart, type ServerAccount } from '../protocol/exchangeFormat';
-import { differentRows, type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { differentRows, type MirrorKey, type MirrorRangeAnswer, type MirrorRow, mirrored, rowsText, type SharedTable, sharedTables, unknownPart } from '../protocol/mirrorFormat';
 import { tellHanded } from '../shared/takenOver';
 import { makeAsked } from './askedChanges';
 import { readBetweenWrites, writeReceived, writeTransaction } from './connection';
@@ -86,6 +86,7 @@ async function takeSides(given: PartSide[], side: PartSide['side'], keep?: () =>
 const takeRows = ({ line, to, changes }: ExchangeRequest) => writeReceived(async db => {
   const keeps = (await listSides(db)).some(({ side, known }) => side === 'server' || !known);
   for (const [table, key, row] of changes) {
+    if (!Object.hasOwn(mirrored, table)) throw new Refused(unknownPart);
     // The server has its own accounts.
     if (table === 'google_accounts') continue;
     if (keeps && table !== 'display_settings') {
@@ -199,7 +200,7 @@ export async function compareWithPhone({ line, cursor, seen, table, after, upto,
   const mine = await readBetweenWrites(async db => {
     if ((await heard(db, line))?.cursor !== cursor || seen.line !== await lineOf(db) || seen.cursor !== await lastChange(db)) return;
     const known = await columnsOf(db, table);
-    if (!columns.length || columns.some(column => !known.includes(column))) throw new Refused('O celular mandou uma parte que o servidor não conhece.');
+    if (!columns.length || columns.some(column => !known.includes(column))) throw new Refused(unknownPart);
     return db.getAllAsync<MirrorRow>(`SELECT ${columns.join(', ')} FROM ${table} WHERE 1 ${after ? `AND (${key}) > ${mark}` : ''} ${upto ? `AND (${key}) <= ${mark}` : ''} ORDER BY ${key}`,
       ...after ?? [], ...upto ?? []);
   });

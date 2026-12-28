@@ -59,6 +59,18 @@ it('sem nada passado, o servidor só acompanha o celular; depois de passar, cada
   expect(await titles(life.server)).toEqual(['Antes de saber', 'Depois de saber', 'Do computador', 'Mudou lá']);
 });
 
+it('de uma parte que o servidor não conhece, nada do que o celular mandou junto fica pela metade', async () => {
+  const life = await twoSides();
+  await life.talk();
+  await add(life.phone, 'Dentista');
+  const request = await life.phone.phone.readExchange(life.cursor, 60, false);
+  const later = { ...request, changes: [...request.changes, ['tabela_nova', ['x'], { id: 'x' }]] as typeof request.changes };
+  await expect(life.server.server.answerExchange(later)).rejects.toThrow('uma parte que o servidor não conhece');
+  expect(await titles(life.server)).toEqual([]);
+  await life.talk();
+  life.expectSame();
+});
+
 it('junta o que cada lado mudou no mesmo compromisso e recusa, com aviso, só o que os dois mudaram', async () => {
   const life = await twoSides();
   await add(life.phone, 'Reunião');

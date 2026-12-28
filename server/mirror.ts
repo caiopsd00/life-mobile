@@ -10,7 +10,7 @@ import { CopyError } from './copies.ts';
 import { overDatabase } from './database.ts';
 import { replaceFile } from './files.ts';
 
-const [{ databaseVersion, migrate }, { differentRows, mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
+const [{ databaseVersion, migrate }, { differentRows, mirrored, mirrorTables, rowsText, unknownPart }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
 /** A whole comparison of the two databases; `different`: rows the server had otherwise, or that only one of them had. */
 export type MirrorCheck = { at: number; rows: number; different: number; samples: string[] };
@@ -30,7 +30,7 @@ const same = (table: MirrorTable) => mirrored[table].map(column => `${column} = 
 
 function columnsOf(db: DatabaseSync, table: MirrorTable, names: string[]) {
   const known = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(({ name }) => name));
-  if (!names.length || names.some(name => !known.has(name))) throw new CopyError('O celular mandou uma parte que o servidor não conhece.');
+  if (!names.length || names.some(name => !known.has(name))) throw new CopyError(unknownPart);
   return names;
 }
 /**
@@ -88,7 +88,7 @@ export function phoneMirror(folder: string, now = Date.now) {
     if (typeof line !== 'string' || !/^[0-9a-f]{32}$/.test(line)) throw new CopyError('Pedido inválido.');
     if (past.includes(line)) throw new CopyError('Outro Life tomou o lugar deste no servidor.');
   };
-  const checkTable = (table: MirrorTable) => { if (!mirrorTables.includes(table)) throw new CopyError('O celular mandou uma parte que o servidor não conhece.'); };
+  const checkTable = (table: MirrorTable) => { if (!mirrorTables.includes(table)) throw new CopyError(unknownPart); };
 
   return {
     /** Takes what changed on the phone, if it goes on from what is here (`taken`); answers up to where the server has it. */
