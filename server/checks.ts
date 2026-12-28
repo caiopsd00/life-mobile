@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DateTime } from 'luxon';
+import { settle } from './files.ts';
 
 type Check = { at: number; rows: number; different: number };
 
@@ -13,7 +14,11 @@ export function checksLog(folder: string, last: () => Check | undefined) {
   /** `why`: what makes the differences no fault to look into. Without a line, the comparison is as good. */
   function note({ at, rows, different }: Check, why?: string) {
     try {
-      appendFileSync(path, `${DateTime.fromMillis(at, { zone: 'America/Sao_Paulo' }).toFormat('yyyy-MM-dd HH:mm')} registros=${rows} diferenças=${different}${different && why ? ` (${why})` : ''}\n`, { mode: 0o600 });
+      const kept = existsSync(path) ? readFileSync(path, 'utf8') : '';
+      // A line a power cut left halfway stays apart from this one.
+      const apart = kept && !kept.endsWith('\n') ? '\n' : '';
+      appendFileSync(path, `${apart}${DateTime.fromMillis(at, { zone: 'America/Sao_Paulo' }).toFormat('yyyy-MM-dd HH:mm')} registros=${rows} diferenças=${different}${different && why ? ` (${why})` : ''}\n`, { mode: 0o600 });
+      settle(path);
     } catch (error) { console.error(error); }
   }
   try {
