@@ -165,6 +165,18 @@ it('não salva um despertador que já passou nem apaga o avulso que ia para um c
   expect((await records('consulta')).get('consulta')!.entry.alarms).toHaveLength(1);
 });
 
+it('mantém o despertador antigo quando o novo da mesma aprovação falha, e não quando ele foi desmarcado', async () => {
+  const { storage, prepare, records } = await life();
+  await storage.saveEntry(alarm('sair', '2027-03-03', '14:00'));
+  const swap = () => prepare(['delete_records', { ids: ['sair'] }], ['create_alarms', { items: [{ title: 'Partida', startTime: '14:00', weekdays: [] }] }]);
+  const [late, chosen] = [await swap(), await swap()];
+  vi.setSystemTime(new Date('2027-03-01T14:05:00-03:00'));
+  expect(await late.approve()).toEqual([{ state: 'skipped', message: 'Mantido: o despertador novo desta proposta não foi criado.' }, { state: 'failed', message: expect.stringMatching(/já passou/) }]);
+  expect((await records('sair')).has('sair')).toBe(true);
+  expect(await chosen.approve([0])).toMatchObject([{ state: 'applied' }, { state: 'skipped' }]);
+  expect((await records('sair')).has('sair')).toBe(false);
+});
+
 it('mantém o avulso quando o compromisso que ficaria com ele foi bloqueado na proposta', async () => {
   const { storage, prepare, records } = await life();
   for (const entry of [event('consulta', '2027-03-03', '15:00', '16:00'), alarm('sair', '2027-03-03', '14:00')]) await storage.saveEntry(entry);

@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { errorMessage } from '../shared/text';
 import { ActionValidation, categoryLabel, operationLabel, type AssistantAction } from './actions';
-import { batchSummary, batchToolOutput, keepStranded, refusedTakes, sameProposal, stillWaiting, type BatchItem, type BatchTool } from './batch';
+import { batchSummary, batchToolOutput, keepStranded, refusedAlarms, refusedTakes, sameProposal, stillWaiting, type BatchItem, type BatchTool } from './batch';
 import { chatTools, previewTool, toolKind, type ReadTool } from './eventTool';
 import {
   addUsage, contextText, documentTokens, emptyUsage, estimateTokens, keepRecentTokens, photoCount, photoTokens, type AssistantMessage, type Attachment,
@@ -178,7 +178,7 @@ async function addToBatch(draft: Draft, agenda: AgendaTools | undefined, tool: B
   } catch (error) {
     const outcome = error instanceof ActionValidation ? refused(error.code, error.message)
       : refused('TOOL_RUNTIME', 'O Life falhou ao preparar a proposta. Nada foi alterado.');
-    draft.blocked.push(...refusedTakes(args, String(outcome.message)));
+    draft.blocked.push(...(tool === 'create_alarms' ? [refusedAlarms(args, String(outcome.message))] : refusedTakes(args, String(outcome.message))));
     return outcome;
   }
 }
