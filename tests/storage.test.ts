@@ -8,6 +8,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { withoutEventAlarm } from '../core/alarms/alarmEdits';
 import { freshEntry, newEventAlarm, nextAlarmFiring, type Calendar } from '../core/model';
 import type { GoogleEvent } from '../core/googleCalendar/types';
+import { mirrored, type MirrorTable, mirrorTables, sharedTables } from '../core/protocol/mirrorFormat';
+import { migrate, migrations } from '../core/storage/migrations';
+import { putRow } from '../core/storage/rows';
+import { noteChanges } from '../core/storage/sides';
+import { overDatabase } from '../server/database';
 import { beforeSides } from './support/olderLife';
 
 const opened = vi.hoisted(() => ({ folder: '', useFileUri: false, connections: [] as DatabaseSync[] }));
@@ -118,6 +123,49 @@ it('conserva o compromisso sem agenda ao recuperar um vínculo órfão legado', 
   expect((await storage.loadDisplaySettings())!.defaults).toEqual(defaults);
   expect(opened.connections[1].prepare('SELECT count(*) AS total FROM life_settings').get()).toEqual({ total: 1 });
   expect(opened.connections[1].prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+/** The tables with nothing the other side needs. A new table goes in `mirrorFormat.ts` or, if it is one of these, here. */
+const onlyHere = ['agenda_entry_changes', 'agenda_grid_cache', 'asked', 'assistant_drafts', 'editor_drafts', 'handed', 'mirror_changes', 'mirror_line', 'other_side',
+  'refused', 'sides', 'this_side', 'touched'];
+
+it('toda coluna das tabelas que celular e servidor dividem é anotada quando muda, num banco novo e num que veio de uma versão antiga', async () => {
+  const fresh = new DatabaseSync(':memory:');
+  const older = new DatabaseSync(':memory:');
+  for (const db of [fresh, older]) await migrate(overDatabase(db));
+  older.exec(beforeSides + 'ALTER TABLE google_sources DROP COLUMN missing_since; PRAGMA user_version = 10;');
+  await migrate(overDatabase(older));
+  for (const db of [fresh, older]) {
+    const names = (type: string) => db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name").all(type).map(({ name }) => String(name));
+    expect(names('table')).toEqual([...mirrorTables, ...onlyHere].sort());
+    const trigger = (name: string) => String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name)?.sql);
+    for (const table of mirrorTables) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(({ name }) => String(name));
+      for (const kind of ['insert', 'delete']) expect(trigger(`mirror_${table}_${kind}`)).toContain('INSERT INTO mirror_changes');
+      // One that only notes some changes has to look at every column.
+      const [when] = trigger(`mirror_${table}_update`).split('BEGIN');
+      expect(when).toContain('AFTER UPDATE');
+      if (when.includes('WHEN')) for (const column of columns) if (!(mirrored[table] as readonly string[]).includes(column)) expect(when).toMatch(new RegExp(`OLD\\.${column}\\b`));
+      if (!(sharedTables as MirrorTable[]).includes(table)) continue;
+      expect(trigger(`touched_${table}_insert`)).toContain('INSERT INTO touched');
+      for (const kind of ['update', 'delete']) for (const column of columns) expect(trigger(`touched_${table}_${kind}`)).toContain(`'${column}', OLD.${column}`);
+    }
+  }
+});
+
+it('uma coluna nova, criada por um passo do banco, chega ao outro lado e é anotada também quando só ela muda', async () => {
+  const file = new DatabaseSync(':memory:');
+  const db = overDatabase(file);
+  await migrate(db, [...migrations, async () => { file.exec('ALTER TABLE entries ADD COLUMN extra TEXT;'); await noteChanges(db, 'entries'); }]);
+  await putRow(db, 'entries', ['a'], { id: 'a', calendar_id: null, body: '{}', extra: 'antes' });
+  expect(file.prepare('SELECT extra FROM entries').get()).toEqual({ extra: 'antes' });
+  const last = () => file.prepare("SELECT max(seq) AS seq FROM mirror_changes WHERE tbl = 'entries' AND key = '[\"a\"]'").get()!.seq as number;
+  const seen = last();
+  file.exec("UPDATE this_side SET noting = 1; UPDATE entries SET extra = 'antes';");
+  expect(last()).toBe(seen);
+  file.exec("UPDATE entries SET extra = 'depois';");
+  expect(last()).toBeGreaterThan(seen);
+  expect(JSON.parse(String(file.prepare("SELECT before FROM touched WHERE tbl = 'entries'").get()!.before))).toEqual({ id: 'a', calendar_id: null, body: '{}', extra: 'antes' });
 });
 
 it('oferece, depois de o Android fechar o app, o que ficou no editor, só enquanto não foi salvo nem descartado', async () => {
