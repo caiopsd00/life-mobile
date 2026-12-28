@@ -1,5 +1,39 @@
 package expo.modules.lifealarm
 
+import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** The day of [at] by the calendar of [zone], as a count. */
+private fun civilDay(at: Long, zone: TimeZone) = Math.floorDiv(at + zone.getOffset(at), DAY)
+
+/** "sexta-feira" within the week, before or after [now]; from there on that name would be of another day: "sex., 18/12". */
+private fun dayName(at: Long, now: Long, zone: TimeZone): String {
+    val near = Math.abs(civilDay(at, zone) - civilDay(now, zone)) < 7
+    return SimpleDateFormat(if (near) "EEEE" else "EEE, dd/MM", Locale("pt", "BR")).apply { timeZone = zone }.format(Date(at))
+}
+
+/** On a screen, read right then: "18:30", "amanhã às 07:00" or "sexta-feira às 07:00", as `ringLabel` in the app. */
+internal fun screenMoment(at: Long, now: Long, time: DateFormat): String {
+    val hour = time.format(Date(at))
+    return when (civilDay(at, time.timeZone) - civilDay(now, time.timeZone)) {
+        0L -> hour
+        1L -> "amanhã às $hour"
+        else -> "${dayName(at, now, time.timeZone)} às $hour"
+    }
+}
+
+/**
+ * In a notification, which may still be there after midnight: another day always goes by its name, never "amanhã" or "ontem".
+ * [always]: today does too, in one that stays past the time it speaks of.
+ */
+internal fun noticeMoment(at: Long, now: Long, time: DateFormat, always: Boolean = false): String {
+    val hour = time.format(Date(at))
+    return if (!always && civilDay(at, time.timeZone) == civilDay(now, time.timeZone)) hour else "${dayName(at, now, time.timeZone)} às $hour"
+}
+
 /** "10 min", "1 h", "1 h 30 min". */
 internal fun snoozeLength(minutes: Int): String = when {
     minutes < 60 -> "$minutes min"

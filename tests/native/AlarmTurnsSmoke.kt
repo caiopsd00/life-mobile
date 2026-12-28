@@ -669,6 +669,19 @@ fun main() {
     check(listOf(due("2026-12-10 07:00"), due("2026-12-09 23:10"), due("2026-12-08 07:00")) ==
         listOf("Era para tocar às 07:00", "Era para tocar ontem às 23:10", "Era para tocar em 08/12 às 07:00"))
     check(sinceText(checkNotNull(full.parse("2026-12-09 23:10")).time, stamp, format("HH:mm"), format("dd/MM")) == "desde ontem, 23:10")
+    // The time with its day (2026-12-10 is a Thursday), by the phone's zone: at 23:30 the day of UTC is already the next one.
+    val lateNight = checkNotNull(full.parse("2026-12-10 23:30")).time
+    fun moments(at: String, now: Long = stamp.time) = checkNotNull(full.parse(at)).time.let {
+        listOf(screenMoment(it, now, format("HH:mm")), noticeMoment(it, now, format("HH:mm")), noticeMoment(it, now, format("HH:mm"), always = true))
+    }
+    check(moments("2026-12-10 18:30") == listOf("18:30", "18:30", "quinta-feira às 18:30"))
+    check(moments("2026-12-10 23:45", lateNight) == listOf("23:45", "23:45", "quinta-feira às 23:45"))
+    check(moments("2026-12-11 00:10", lateNight) == listOf("amanhã às 00:10", "sexta-feira às 00:10", "sexta-feira às 00:10"))
+    check(moments("2026-12-12 07:00").distinct() == listOf("sábado às 07:00"))
+    check(moments("2026-12-16 07:00").distinct() == listOf("quarta-feira às 07:00"))
+    // A week away, the name of the day would be today's.
+    check(moments("2026-12-17 07:00").distinct() == listOf("qui., 17/12 às 07:00"))
+    check(moments("2026-12-09 14:00").drop(1) == listOf("quarta-feira às 14:00", "quarta-feira às 14:00"))
     // The notification of an event takes its new name, or the occurrence that left the series; without anything new it stays as it is.
     val shown = JSONObject().put("id", "aula:1:notification:30").put("source", "aula").put("title", "Aula").put("snooze", 5).put("reminder", timed("2026-12-10 16:00", "2026-12-10 17:00"))
     fun told(id: String, source: String, title: String) = JSONObject().put("id", "$id:0").put("source", source).put("title", title).put("reminder", timed("2026-12-10 16:00", "2026-12-10 17:00"))

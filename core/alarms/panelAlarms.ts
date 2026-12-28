@@ -22,7 +22,8 @@ export type PanelAlarm = {
 export const airDomoSource = 'air-domo';
 export const airDomoPrices = 'air-domo:precos';
 export type PanelPlace = typeof airDomoSource | typeof airDomoPrices;
-const listSource = 'domo:lista';
+/** The alarm of the list of prices, among those of the panel. */
+export const priceListSource = 'domo:lista';
 
 /** The alarms of the panel among the others. They are of no agenda: nothing here is saved, and the screen filters do not hide them. */
 export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], now: DateTime): AlarmCardState[] {
@@ -32,7 +33,7 @@ export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], no
     const [day, time] = [dayKey(own), own.toFormat('HH:mm')];
     const entry = { ...freshEntry(source, null, day, 'alarm'), title, startDay: day, endDay: day, startTime: time, endTime: time, alarmTime: time, alarmGroup: 'Air Domo' };
     const held = waiting || at !== original;
-    const list = source === listSource;
+    const list = source === priceListSource;
     return {
       key: source, entry, alarm: eventAlarms(entry)[0], source, title, time, minuteOfDay: own.hour * 60 + own.minute, active: true, canRing: true,
       ...held ? { snoozedUntil: at, original, postponedFrom: waiting ? undefined : original } : { nextAt: at, nextDay: day },

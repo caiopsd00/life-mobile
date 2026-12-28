@@ -2,6 +2,7 @@ import type { AlarmPauseWindow, AlertJob } from '../../core/model';
 import type { Snooze } from '../../core/alarms/alarmList';
 import type { Dismissal } from '../../core/alarms/dismissals';
 import type { AlarmSpot, AlarmStatus, PhoneAlarms } from '../../core/alarms/phoneAlarms';
+import { latestRing } from '../../core/protocol/alarmOrders';
 
 /** The rules of `AlarmTurns.kt` that the alarms of a test need: what waits, what was moved, what was turned off and what rings when. */
 type Job = AlertJob & { snoozed?: boolean; postponedFrom?: number; originalAt?: number; signature?: string; again?: boolean; zone?: string };
@@ -99,7 +100,7 @@ export function fakeAndroid() {
       const record = off.findLast(item => item.ring && spot(source, at)(item.ring));
       if (!record) return false;
       off = off.filter(item => item !== record);
-      if (at < now() - 30 * minute || jobs.some(job => job.id === record.ring!.id && job.at === record.ring!.at)) return false;
+      if (at < now() - latestRing || jobs.some(job => job.id === record.ring!.id && job.at === record.ring!.at)) return false;
       jobs.push(record.ring!);
       return true;
     },

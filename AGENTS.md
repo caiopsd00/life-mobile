@@ -14,7 +14,7 @@ Para iniciar um build local em segundo plano, use `~/.config/life-mobile/start-a
 
 1. Antes de editar, traga a `dev` mais recente do GitHub. Só um aparelho edita por vez.
 2. A cada ajuste pronto, com o typecheck e os testes do fluxo mexido passando, faça commit (`tipo: mensagem`) e push na `dev`, sem perguntar.
-3. No "review e deploy", envie as correções também para a `dev`, entregue o APK e espere.
+3. No "review e deploy", envie as correções também para a `dev`, entregue o APK e espere. Se a rodada mexeu em `modules/life-alarms`, `core/alarms` ou `tests/support/fakeAndroid.ts`, rode antes `tests/native/run.sh`: as regras do despertador estão no Kotlin e repetidas no app. Regra nova entra também nas histórias sorteadas dele (`tests/native/fakeAndroid.test.ts` e `Replay.kt`).
 4. Abra o pull request e faça o merge na `main` somente depois que o usuário testar o APK e responder "pode subir" no chat. A aprovação vale só para aquela rodada. Se a `dev` mudar depois dela, peça de novo.
 5. Depois do merge, recrie a `dev` a partir da `main`. Nos outros aparelhos, confira se não há trabalho sem enviar antes de alinhar a cópia local.
 

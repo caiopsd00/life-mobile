@@ -19,7 +19,7 @@ private fun pastDay(at: Long, now: Date, date: DateFormat): String? {
     val day = date.format(Date(at))
     return if (day == date.format(now)) null else if (day == date.format(Date(now.time - DAY))) "ontem" else day
 }
-private const val DAY = 24 * 60 * 60_000L
+internal const val DAY = 24 * 60 * 60_000L
 
 /** What an alarm that could not ring in its time says: "Era para tocar às 07:00". */
 internal fun missedText(at: Long, now: Date, time: DateFormat, date: DateFormat): String {
