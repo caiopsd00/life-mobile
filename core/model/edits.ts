@@ -1,4 +1,4 @@
-import { eventAlarms } from './alarmSettings';
+import { eventAlarms, skippedDays } from './alarmSettings';
 import { zoned } from './dates';
 import { repeats } from './recurrence';
 import type { Entry } from './types';
@@ -25,6 +25,16 @@ export const startsElsewhere = (before: Entry, after: Entry) => before.startDay 
 /** The commitment at another time: a ring dismissed at the old one counts again. An alarm switched off or paused stays as it is. */
 export const withRingsBack = (entry: Entry): Entry => !eventAlarms(entry).some(alarm => alarm.alarmSkipDay) ? entry
   : { ...entry, alarms: eventAlarms(entry).map(alarm => alarm.alarmSkipDay ? { ...alarm, alarmSkipDay: '' } : alarm) };
+
+/** A series that takes back the days of a part of it, dismissed or not as they were there. An alarm that rings at another time there is another ring. */
+export function withRingsOf(series: Entry, part: Entry, isOf: (day: string) => boolean): Entry {
+  const there = eventAlarms(part);
+  if (![...eventAlarms(series), ...there].some(alarm => alarm.alarmSkipDay)) return series;
+  return { ...series, alarms: eventAlarms(series).map(alarm => {
+    const same = there.find(({ id, alarmOffset, alarmTime }) => id === alarm.id && alarmOffset === alarm.alarmOffset && (!series.allDay || alarmTime === alarm.alarmTime));
+    return same ? { ...alarm, alarmSkipDay: [...skippedDays(alarm.alarmSkipDay).filter(day => !isOf(day)), ...skippedDays(same.alarmSkipDay).filter(isOf)].sort().join(' ') } : alarm;
+  }) };
+}
 
 /** What a change made to one record brings along, wherever it was made: the editor, the Agenda or the Assistant. */
 export function settleEdit(before: Entry, next: Entry): Entry {

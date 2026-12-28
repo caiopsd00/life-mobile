@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon';
 import { expect, it, vi } from 'vitest';
-import { dismissNextRing } from '../core/alarms/alarmEdits';
-import { type Entry, eventAlarms } from '../core/model';
+import { dismissNextRing, setAlarmActive } from '../core/alarms/alarmEdits';
+import { type Entry, eventAlarms, newEventAlarm } from '../core/model';
 import type { RecurringScope } from '../core/model/recurringEvents';
 import { at, FakeGoogle, zone } from './support/fakeGoogle';
 import { androidAt, life, me, phone, series, single } from './support/googleLife';
@@ -262,13 +262,22 @@ it('desfazer antes do envio uma mudança de dia não cala o toque de outro dia, 
 });
 
 it('desfazer antes do envio devolve a cada dia o toque como a lista o deixou: dispensado só no mesmo dia e hora', async () => {
-  const cases: [RecurringScope, Partial<Entry>, string[]][] = [
+  const cases: [RecurringScope, Partial<Entry>, string[], on?: boolean][] = [
     // The whole series two days ahead: the ring dismissed on the 9th was of another occurrence.
     ['all', { startDay: '2035-03-09', endDay: '2035-03-09' }, []],
     ['all', { title: 'Natação' }, ['09']],
+    ['this', { title: 'Natação' }, ['07']],
+    ['following', { title: 'Natação' }, ['09']],
+    // Dismissed in the series and on again in the day apart.
+    ['this', { title: 'Natação' }, [], true],
+    // Another day, time or advance is another ring.
+    ['this', { startDay: '2035-03-08', endDay: '2035-03-08' }, []],
+    ['this', { startTime: '10:10', endTime: '11:10' }, []],
+    ['following', { startTime: '10:10', endTime: '11:10' }, []],
+    ['following', { title: 'Natação', alarms: [{ ...newEventAlarm('primary'), alarmOffset: 10 }] }, []],
   ];
-  for (const [scope, edit, dismissed] of cases) {
-    const what = `${scope} ${JSON.stringify(edit)}`;
+  for (const [scope, edit, dismissed, on] of cases) {
+    const what = `${scope} ${JSON.stringify(edit)} ${on ?? ''}`;
     const google = new FakeGoogle({ id: me });
     google.put(me, series('2035-03-05', 'FREQ=DAILY;COUNT=20'));
     const app = await life(google);
@@ -276,10 +285,12 @@ it('desfazer antes do envio devolve a cada dia o toque como a lista o deixou: di
     const dismiss = (id: string, day: string) => app.storage.changeEntries([id], entry => dismissNextRing(entry, eventAlarms(entry)[0], day));
     const { id } = await app.find('Treino');
     await dismiss(id, '2035-03-11');
+    if (on) await dismiss(id, '2035-03-07');
     const [there, online] = [google.event(me, 'treino'), google.fail('offline')];
     await app.change(await app.find('Treino'), '2035-03-07', scope, edit);
     const changed = scope === 'all' ? id : (await app.entries()).find(entry => entry.id !== id)!.id;
-    await dismiss(changed, scope === 'this' ? edit.startDay ?? '2035-03-07' : '2035-03-09');
+    if (on) await app.storage.changeEntries([changed], entry => setAlarmActive(entry, eventAlarms(entry)[0], true));
+    else await dismiss(changed, scope === 'this' ? edit.startDay ?? '2035-03-07' : '2035-03-09');
     await app.settled();
     await app.screen.cancelPublish(changed);
     // Moving the whole series had already brought back the one dismissed before.
