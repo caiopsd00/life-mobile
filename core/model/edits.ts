@@ -1,5 +1,6 @@
 import { eventAlarms, skippedDays } from './alarmSettings';
 import { zoned } from './dates';
+import { entryAlerts } from './entries';
 import { repeats } from './recurrence';
 import type { Entry } from './types';
 
@@ -28,6 +29,8 @@ export const withRingsBack = (entry: Entry): Entry => !eventAlarms(entry).some(a
 
 /** A series that takes back the days of a part of it, dismissed or not as they were there. An alarm that rings at another time there is another ring. */
 export function withRingsOf(series: Entry, part: Entry, isOf: (day: string) => boolean): Entry {
+  // Without alarms, the part has no ring to say whether it is dismissed.
+  if (!entryAlerts(part).alarm) return series;
   const there = eventAlarms(part);
   if (![...eventAlarms(series), ...there].some(alarm => alarm.alarmSkipDay)) return series;
   return { ...series, alarms: eventAlarms(series).map(alarm => {
