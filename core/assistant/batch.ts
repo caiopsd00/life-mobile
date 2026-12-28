@@ -57,6 +57,8 @@ export type BatchItem = {
   changes?: string[];
   /** Standalone alarms this edit takes into the commitment: deleting them waits for it. */
   takes?: string[];
+  /** A refused commitment that would wake the user, as the new alarm of a proposal does. */
+  wakes?: boolean;
   /** Why the item cannot be approved. */
   problem?: string;
   /** `toGoogle`: it went there and does not come back; `kept`: "Desfazer" left it, changed after the approval. */
@@ -276,7 +278,7 @@ export function prepareBatch(tool: BatchTool, input: unknown, context: BatchCont
     }
     switch (tool) {
       case 'create_events': return run(() => createEvent(item, context), { operation: 'create', kind: 'event', entry: undefined,
-        calendarName: (item.calendar as string | null) ?? undefined, changes: summaryOf(item) });
+        calendarName: (item.calendar as string | null) ?? undefined, changes: summaryOf(item), ...(item.wake ? { wakes: true } : {}) });
       case 'create_alarms': return run(() => createAlarm(item, context), { operation: 'create', kind: 'alarm', changes: summaryOf(item) });
       case 'update_events': return run(() => updateEvent(item, context), { operation: 'edit', kind: 'event', targetId: itemId,
         takes: takenAlarms(item), before: context.records.get(itemId ?? '')?.entry });
@@ -296,12 +298,15 @@ export const applyOrder = (items: BatchItem[]) =>
   [...items.keys()].sort((a, b) => Number(items[a]!.operation === 'delete') - Number(items[b]!.operation === 'delete'));
 const keptAlarmMessage = 'Mantido: o compromisso que ficaria com este despertador não mudou.';
 const keptForNewAlarm = 'Mantido: o despertador novo desta proposta não foi criado.';
+const keptForNewEvent = 'Mantido: o compromisso com despertador desta proposta não foi criado.';
 /** An alarm is left behind when an edit that would take it is not done, unless another one brings it to the same commitment. */
 function leftBehind(alarmId: string, items: BatchItem[], done: (item: BatchItem, index: number) => boolean) {
   const takers = items.flatMap((item, index) => item.takes?.includes(alarmId) ? [{ targetId: item.targetId, done: done(item, index) }] : []);
   return takers.some(taker => !taker.done && !takers.some(other => other.done && other.targetId === taker.targetId));
 }
-const createsAlarm = ({ operation, kind }: BatchItem) => operation === 'create' && kind === 'alarm';
+/** Whether the item brings something new that rings: an alarm, or a commitment that wakes the user. */
+const createsAlarm = ({ operation, kind, entry, wakes }: BatchItem) => operation === 'create' && (kind === 'alarm' || !!wakes || entry?.mode === 'alarm');
+const createdName = ({ entry, changes }: BatchItem) => searchKey(entry?.title ?? changes?.[0] ?? '');
 /**
  * Why a deletion has to wait, if it does: the alarm would go without what takes its place. Nothing says which new alarm replaces
  * which, so one that is not made holds them all. `missing`: whether a new alarm could not be made, and not that the user left it out.
@@ -309,7 +314,8 @@ const createsAlarm = ({ operation, kind }: BatchItem) => operation === 'create' 
 export function keptBecause(item: BatchItem, items: BatchItem[], done: (item: BatchItem, index: number) => boolean, missing: (item: BatchItem, index: number) => boolean) {
   if (item.operation !== 'delete') return;
   if (leftBehind(item.targetId!, items, done)) return keptAlarmMessage;
-  if (item.kind === 'alarm' && items.some((other, index) => createsAlarm(other) && missing(other, index))) return keptForNewAlarm;
+  const absent = item.kind === 'alarm' && items.find((other, index) => createsAlarm(other) && missing(other, index));
+  if (absent) return absent.kind === 'alarm' ? keptForNewAlarm : keptForNewEvent;
 }
 /** An alarm stays where it is when what would take its place cannot be done. */
 export const keepStranded = (items: BatchItem[]): BatchItem[] => items.map(item =>
@@ -320,37 +326,52 @@ const waking = (entry?: Entry) => entry?.mode === 'alarm' ? JSON.stringify([entr
 /**
  * Of the edits blocked in earlier rounds, the ones whose standalone alarms still have nowhere to go after this round: without
  * them, deleting those alarms would leave the commitment with none. An alarm stops waiting when an edit takes it, or when the
- * commitment gets alarms of its own instead. A new alarm that was refused waits until the model tries one again.
+ * commitment gets alarms of its own instead. Each new alarm that was refused waits until the model tries it again: by its name, or
+ * as one more of those the round brings, since the name can be what it corrected.
  */
 export function stillWaiting(blocked: BatchItem[], round: BatchItem[]) {
   const taken = new Set(round.flatMap(item => item.takes ?? []));
   const wakes = new Set(round.flatMap(({ entry, before, takes, targetId }) =>
     !takes?.length && waking(entry) && waking(entry) !== waking(before) ? [targetId] : []));
-  const retried = round.some(createsAlarm);
+  const untried = new Set((['alarm', 'event'] as const).flatMap(kind => {
+    const tries = round.filter(item => item.kind === kind && createsAlarm(item)).map(createdName);
+    const others = blocked.filter(item => item.kind === kind && createsAlarm(item)).filter(old => {
+      const at = tries.indexOf(createdName(old));
+      if (at >= 0) tries.splice(at, 1);
+      return at < 0;
+    });
+    return others.slice(tries.length);
+  }));
   return blocked.flatMap(old => {
-    if (createsAlarm(old)) return retried ? [] : [old];
+    if (createsAlarm(old)) return untried.has(old) ? [old] : [];
     const takes = old.targetId && wakes.has(old.targetId) ? [] : old.takes?.filter(id => !taken.has(id)) ?? [];
     return takes.length ? [{ ...old, takes }] : [];
   });
 }
 
-/** Every alarm a call names in copyFrom, also in one with fields out of place or that is not even valid JSON. */
-const namedAlarms = (value: unknown) =>
-  [...(typeof value === 'string' ? value : JSON.stringify(value) ?? '').matchAll(/copyFrom\\*"\s*:\s*\\*"([^"\\]+)/g)].map(([, id]) => id.trim());
+/** Every text a call gives for a field, also in one with fields out of place or that is not even valid JSON. */
+const namedIn = (field: 'copyFrom' | 'title', value: unknown) =>
+  [...(typeof value === 'string' ? value : JSON.stringify(value) ?? '').matchAll(new RegExp(`${field}\\\\*"\\s*:\\s*\\\\*"([^"\\\\]+)`, 'g'))].map(([, text]) => text.trim());
 /** A call refused as a whole still says which standalone alarms it would take: deleting them waits for the corrected call. */
 export function refusedTakes(input: unknown, problem: string): BatchItem[] {
   const items = (input as { items?: unknown } | null)?.items;
   return (Array.isArray(items) ? items : [input]).flatMap((item: { id?: unknown } | null) => {
-    const takes = namedAlarms(item);
+    const takes = namedIn('copyFrom', item);
     return takes.length ? [{ operation: 'edit', kind: 'event', targetId: typeof item?.id === 'string' ? item.id.trim() : undefined, takes, problem }] : [];
   });
 }
 
-/** New alarms refused as a whole are still one item of the proposal, with the names that can be read. */
-export function refusedAlarms(input: unknown, problem: string): BatchItem {
+/** A call of new alarms, or of commitments that wake the user, refused as a whole: each one is still an item of the proposal, with the name that can be read. */
+export function refusedCreations(kind: BatchItem['kind'], input: unknown, problem: string): BatchItem[] {
   const items = (input as { items?: unknown } | null)?.items;
-  const names = (Array.isArray(items) ? items : []).flatMap((item: { title?: unknown } | null) => typeof item?.title === 'string' && item.title.trim() ? [item.title.trim()] : []);
-  return { operation: 'create', kind: 'alarm', changes: [names.join(', ') || defaultAlarmTitle], problem };
+  const listed = Array.isArray(items) ? items as ({ title?: unknown; wake?: unknown } | null)[] : undefined;
+  const refused = (title: unknown): BatchItem => ({ operation: 'create', kind, problem,
+    changes: [typeof title === 'string' && title.trim() || (kind === 'alarm' ? defaultAlarmTitle : 'Compromisso')], ...(kind === 'event' ? { wakes: true } : {}) });
+  // One that takes a standalone alarm along already waits for it.
+  if (kind === 'event') return (listed ?? []).filter(item => item?.wake === true && !namedIn('copyFrom', item).length).map(item => refused(item?.title));
+  if (listed?.length) return listed.map(item => refused(item?.title));
+  const titles = namedIn('title', input);
+  return titles.length ? titles.map(refused) : [refused(undefined)];
 }
 
 /** What the model asked for, for an item that could not be prepared. */
