@@ -15,7 +15,7 @@ type ReadDays = (from: DateTime, to: DateTime) => Promise<ShownOccurrence[]>;
 /**
  * Reads the list a page at a time toward the side asked for, always one reading at a time. When what it reads changes (something
  * was saved, a filter), the days already listed are read again after the page on its way, so none is lost or stays as it was. With
- * many of them, the ones around the day on screen come first: what was deleted leaves the screen at once.
+ * many of them, the ones on screen and around them come first: what was deleted leaves the screen at once.
  */
 export function agendaListReader(first: DateTime) {
   let days: AgendaListDays = { from: first, to: first, items: [], ends: { past: false, future: false } };
@@ -24,7 +24,7 @@ export function agendaListReader(first: DateTime) {
   let listed: ReadDays | undefined;
   /** The reading that already brought the days on screen, with the others still to come. */
   let nearby: ReadDays | undefined;
-  let top = first;
+  let drawn = { from: first, to: first };
   let running = false;
   const asked = new Set<Side>(['future']);
   const change = (next: Partial<AgendaListDays>) => { days = { ...days, ...next }; source?.show(days); };
@@ -44,8 +44,8 @@ export function agendaListReader(first: DateTime) {
   }
 
   async function readNearby(read: ReadDays) {
-    const from = DateTime.max(days.from, top.minus({ days: agendaListPage / 2 }));
-    const to = DateTime.min(days.to, top.plus({ days: agendaListPage / 2 }));
+    const from = DateTime.max(days.from, drawn.from.minus({ days: agendaListPage / 2 }));
+    const to = DateTime.min(days.to, drawn.to.plus({ days: agendaListPage / 2 }));
     const items = await read(from, to);
     change({ items: [...days.items.filter(item => +item.start >= +to || +item.end <= +from), ...items] });
     nearby = read;
@@ -62,7 +62,8 @@ export function agendaListReader(first: DateTime) {
       change({ loading: side, error: undefined });
       try {
         if (side) await extend(side, read);
-        else if (nearby !== read && +days.to > +days.from.plus({ days: 2 * agendaListPage })) { await readNearby(read); continue; }
+        // In a list with little in it, the screen can take months: with little left out of them, everything is read at once.
+        else if (nearby !== read && +days.to > +days.from + +drawn.to - +drawn.from + 2 * agendaListPage * 86_400_000) { await readNearby(read); continue; }
         else change({ items: await read(days.from, days.to) });
         listed = read;
       } catch {
@@ -79,8 +80,8 @@ export function agendaListReader(first: DateTime) {
     days,
     /** From here on the list is read this way; without one, the screen is gone and the reading stops. */
     follow(read?: ReadDays, show: (days: AgendaListDays) => void = () => undefined) { source = read && { read, show }; void run(); },
-    /** The day at the top of the screen. */
-    near(day: string) { top = DateTime.fromISO(day, { zone: first.zone }); },
+    /** The first and the last day drawn, on the screen or close to it. */
+    near(from: string, to: string) { drawn = { from: DateTime.fromISO(from, { zone: first.zone }), to: DateTime.fromISO(to, { zone: first.zone }) }; },
     more(side: Side) { if (!days.ends[side]) { asked.add(side); void run(); } },
     retry() { void run(); },
   };
@@ -89,17 +90,24 @@ export function agendaListReader(first: DateTime) {
 export type AgendaListRow = { key: string; day: string; item: ShownOccurrence };
 export type AgendaListSection = { day: string; data: AgendaListRow[] };
 
-/** The days an occurrence shows on. Kept by its start, which stays the same object while its commitment does, as working them out is slow. */
+/** The days of [first, last) an occurrence shows on. Kept by its start, which stays the same object while its commitment does, as working them out is slow. */
 const shownDays = new WeakMap<DateTime, { zone: string | null; days: string[] }>();
-function daysOf(item: ShownOccurrence, zone: string | null) {
+function daysOf(item: ShownOccurrence, zone: string | null, first: string, last: string) {
+  const inside = (day: string) => day >= first && day < last;
   const known = shownDays.get(item.start);
-  if (known?.zone === zone) return known.days;
+  if (known?.zone === zone) return known.days.filter(inside);
   const start = item.entry.allDay ? DateTime.fromISO(item.day).startOf('day') : item.start.toLocal().startOf('day');
   const end = item.entry.allDay ? start.plus({ days: Math.max(1, Math.round(+item.end.diff(item.start, 'days').days)) }) : item.end.toLocal();
+  // One that takes years goes only through the days listed, and keeps none.
+  const long = +end > +start.plus({ days: agendaListPage });
   const days: string[] = [];
-  for (let day = start; +day < +end || +day === +start; day = day.plus({ days: 1 })) days.push(dayKey(day));
-  shownDays.set(item.start, { zone, days });
-  return days;
+  for (let day = long ? DateTime.max(start, DateTime.fromISO(first)) : start; +day < +end || +day === +start; day = day.plus({ days: 1 })) {
+    const key = dayKey(day);
+    if (long && key >= last) break;
+    days.push(key);
+  }
+  if (!long) shownDays.set(item.start, { zone, days });
+  return days.filter(inside);
 }
 
 /**
@@ -110,7 +118,7 @@ export function agendaListSections(items: Iterable<ShownOccurrence>, from: DateT
   const byDay = new Map<string, Map<string, AgendaListRow>>();
   const [first, last, zone] = [dayKey(from), dayKey(to), DateTime.local().zoneName];
   for (const item of items) {
-    for (const key of daysOf(item, zone)) if (key >= first && key < last) {
+    for (const key of daysOf(item, zone, first, last)) {
       const rows = byDay.get(key) ?? new Map<string, AgendaListRow>();
       rows.set(item.key, { key: `${key}:${item.key}`, day: key, item });
       byDay.set(key, rows);

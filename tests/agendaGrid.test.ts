@@ -242,6 +242,13 @@ it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada o
     ['2026-12-28', ['Férias', 'Plantão']],
     ['2026-12-29', ['Plantão']],
   ]);
+  // One without a real end, as some calendars give it, only goes through the days listed.
+  const [endless, always] = [item('endless', 'Contrato', '2020-01-01T00:00', '9999-12-31T00:00', true), item('always', 'Aberto', '2020-01-01T08:00', '9999-12-31T09:00')];
+  const listed = (from: string, to: string) => agendaListSections([endless, always], at(from), at(to)).map(section => [section.day, section.data.map(row => row.item.entry.title)]);
+  const both = ['Contrato', 'Aberto'];
+  expect(listed('2026-12-27T00:00', '2026-12-29T00:00')).toEqual([['2026-12-27', both], ['2026-12-28', both]]);
+  // Another page is not left with the days of the first one, and it starts where the commitment does.
+  expect(listed('2019-12-30T00:00', '2020-01-03T00:00')).toEqual([['2020-01-01', both], ['2020-01-02', both]]);
 });
 
 it('desenha na lista só os dias perto do que está no topo e diz quanto há para cada lado', () => {
@@ -309,17 +316,25 @@ it('com muitos dias listados, relê primeiro os que estão à vista, e o excluí
   for (let page = 0; page < 3; page++) { await settled(); reader.more('future'); }
   await settled();
   const listed = seen.length;
-  reader.near('2027-04-23');
+  reader.near('2027-04-20', '2027-04-23');
   reader.follow(reading('depois', [4]), show);
-  expect(await settled()).toEqual(['depois 2027-03-24 2027-05-23', 'depois 2026-12-24 2027-08-21']);
+  expect(await settled()).toEqual(['depois 2027-03-21 2027-05-23', 'depois 2026-12-24 2027-08-21']);
   expect(seen.slice(listed)).toEqual([['0 antes', '1 antes', '2 antes', '3 depois', '5 antes', '6 antes', '7 antes'], ['0', '1', '2', '3', '5', '6', '7'].map(index => `${index} depois`)]);
 
   // Changed again between the two, it starts over with what is there now.
-  reader.near('2026-12-24');
+  reader.near('2026-12-24', '2026-12-24');
   let changed = false;
   reader.follow(reading('outra', [4], () => { if (!changed) { changed = true; reader.follow(reading('última', [0, 4]), show); } }), show);
   expect(await settled()).toEqual(['outra 2026-12-24 2027-01-23', 'última 2026-12-24 2027-01-23', 'última 2026-12-24 2027-08-21']);
   expect(seen.at(-1)).toEqual(['1', '2', '3', '5', '6', '7'].map(index => `${index} última`));
+
+  // With little to list, the screen takes months: all of them are read first, or everything at once when little is left out.
+  reader.near('2026-12-24', '2027-02-22');
+  reader.follow(reading('meses'), show);
+  expect(await settled()).toEqual(['meses 2026-12-24 2027-03-24', 'meses 2026-12-24 2027-08-21']);
+  reader.near('2026-12-24', '2027-05-23');
+  reader.follow(reading('tudo'), show);
+  expect(await settled()).toEqual(['tudo 2026-12-24 2027-08-21']);
 });
 
 it('a Agenda deixada em hoje segue para o dia novo, e outro dia escolhido fica', () => {
