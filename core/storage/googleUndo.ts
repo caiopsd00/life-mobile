@@ -53,10 +53,12 @@ async function discardGooglePush(db: Database, entryId: string) {
   const defaults = parseReminders(row.defaults);
   const { own, others } = await projectStoredGoogleFamily(db, saved, defaults);
   // Back at another day or time, a ring dismissed where the change had it is of another occurrence.
-  const entry = { ...(own && startsElsewhere(saved, own) ? withRingsBack(saved) : saved), color: '', googleAlertOverride: false };
+  // The color and the alerts only of the Life stay; the ones chosen for Google had already taken their place.
+  const entry = { ...(own && startsElsewhere(saved, own) ? withRingsBack(saved) : saved), googleAlertOverride: saved.googleAlertOverride === true };
   const restored = own ? keepLocalGooglePreferences(own, entry) : remote ? (() => {
     const details = googleEventDetails(remote, { defaultReminders: defaults }, master, googleColorPalette);
-    return applyGoogleReminders({ ...entry, googleDetails: { ...entry.googleDetails, ...details } }, details);
+    const shown = { ...entry, googleDetails: { ...entry.googleDetails, ...details } };
+    return entry.googleAlertOverride ? shown : applyGoogleReminders(shown, details);
   })() : entry;
   // Whether it moved to another agenda is still for the next sync to find out.
   const { moving, problem } = googlePush ?? {};

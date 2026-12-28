@@ -252,6 +252,33 @@ it('desfaz a mudança inteira: já enviada, com o envio no ar ou ainda sem inter
   }
 });
 
+it('desfazer antes do envio mantém os avisos e a cor que são só do Life; os mudados voltam a ser os do Google', async () => {
+  const fromGoogle = { offsets: [15], googleAlertOverride: false };
+  const mine = { offsets: [0, 15], googleAlertOverride: true, color: '#123456' };
+  const cases: [Partial<Entry>, Partial<Entry>][] = [[{ title: 'Outra' }, mine], [{ offsets: [45] }, { ...mine, ...fromGoogle }], [{ googleColorChoice: '11' }, { ...mine, color: '' }]];
+  for (const [change, expected] of cases) {
+    const google = new FakeGoogle({ id: me });
+    const app = await life(google);
+    // Only one that arrives after the first reading takes the defaults of the Life.
+    google.put(me, { ...single('2035-03-06', 'Reunião'), colorId: '9', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] } });
+    await app.sync.syncGoogleCalendars();
+    await app.screen.save({ ...await app.find('Reunião'), color: '#123456' }, await app.find('Reunião'));
+    const [before, there] = [await app.find('Reunião'), google.event(me, 'reunião')];
+    expect(before).toMatchObject(mine);
+    const online = google.fail('offline');
+    await app.screen.save({ ...before, ...change }, before);
+    await app.settled();
+    expect((await app.find(change.title ?? 'Reunião')).googlePush).toBeDefined();
+    await app.screen.cancelPublish(before.id);
+    online();
+    await app.sync.syncGoogleCalendars();
+    const { colorId, reminders, usesDefaultReminders } = before.googleDetails!;
+    expect(await app.find('Reunião'), JSON.stringify(change)).toMatchObject({ title: before.title, ...expected, googleDetails: { colorId, reminders, usesDefaultReminders } });
+    expect((await app.find('Reunião')).googlePush).toBeUndefined();
+    expect(google.event(me, 'reunião')).toEqual(there);
+  }
+});
+
 it('muda ou exclui pelo Assistente só um dia da série do Google, depois de aprovado, e nada muda sem internet', async () => {
   const google = new FakeGoogle({ id: me });
   google.put(me, { ...series('2035-03-05', 'FREQ=WEEKLY;BYDAY=MO'), attendees: guests });
