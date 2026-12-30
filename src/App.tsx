@@ -50,6 +50,7 @@ import { useServerNews } from './workspace/useServerNews';
 import { useGoogleSync } from './workspace/useGoogleSync';
 import { alarmEditor, useOpenEditor } from './workspace/useOpenEditor';
 import { useOpenWindow } from './workspace/useOpenWindow';
+import { usePageRoom } from './workspace/usePageRoom';
 import { useScreenFilters } from './workspace/useScreenFilters';
 import { saveQuickAlarm, workspaceActions } from './workspace/workspaceActions';
 import { useReview } from './review/useReview';
@@ -266,7 +267,7 @@ function Workspace({ account, accountChanged, leave }: {
 
   useEffect(() => { if (covered) Keyboard.dismiss(); }, [covered]);
   // Under an editor the page keeps its height: shrinking with the keyboard would move its scroll.
-  const [pageHeight, setPageHeight] = useState<number>();
+  const pageRoom = usePageRoom(covered);
   const reviewing = !!review.session;
   const leaveTop = useCallback(() => {
     // In the review, closing one event goes to the next; the back button leaves the review.
@@ -407,10 +408,9 @@ function Workspace({ account, accountChanged, leave }: {
     {plan.error && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
       <ErrorLabel message={plan.error} /><Chip text="Tentar armar novamente" onPress={plan.resend} />
     </View>}
-    <View style={[s.screen, { overflow: 'hidden' }]}>
+    <View style={[s.screen, { overflow: 'hidden' }]} onLayout={pageRoom.measure}>
       {/* The page stays mounted and laid out under the editor, so going back finds it where it was, with no reload. */}
-      <View collapsable={false} style={covered && pageHeight ? { height: pageHeight } : s.screen}
-        onLayout={event => { if (!covered) setPageHeight(event.nativeEvent.layout.height); }} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
+      <View collapsable={false} style={pageRoom.height ? { height: pageRoom.height } : s.screen} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
       {!covered && loading}
       {ready && <View style={s.screen}>
         <ScreenBoundary key={page}><Suspense fallback={<ActivityIndicator style={s.screen} color={t.accent} />}>
