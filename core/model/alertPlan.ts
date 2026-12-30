@@ -132,6 +132,9 @@ export function* alarmRingsAfter(entry: Entry, alarm: EventAlarm, after: DateTim
   }
 }
 
+/** What an event of no agenda goes by where its agenda is asked for. */
+export const noAgenda = 'unassigned';
+
 /** The ring of one alarm, with the settings Android needs to play it without the app. */
 function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; key: string }): AlertJob {
   const offset = alarm.alarmOffset ?? 0;
@@ -141,7 +144,7 @@ function alarmJob(entry: Entry, alarm: EventAlarm, { at, key }: { at: number; ke
     sound: alarm.sound === 'gentle' ? 'default' : alarm.sound,
     toneUri: alarm.alarmTone?.uri, ringMinutes: alarm.ringMinutes ?? defaultRingMinutes, rampSeconds: alarmRamp(alarm),
     ...(alarm.alarmNoticeOffset != null && { noticeLead: alarm.alarmNoticeOffset }),
-    ...(entry.kind === 'alarm' && { zone: entry.zone }),
+    ...(entry.kind === 'alarm' ? { zone: entry.zone } : { agenda: entry.calendarId ?? noAgenda }),
   };
 }
 

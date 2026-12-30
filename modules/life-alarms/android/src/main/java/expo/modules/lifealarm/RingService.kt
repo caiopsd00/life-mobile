@@ -269,9 +269,12 @@ class RingService : Service() {
                     else if (alarm.commandKey == intent.getStringExtra(EXTRA_ALARM_ID)) {
                         stopSignals()
                         current = null
+                        // Turned on in the middle of it, "Não perturbe" only keeps it for later.
+                        val kept = AlarmQueue.keeps(this, alarm)
                         // The list of prices put off on the panel only stops for now.
-                        val back = if (domoList(alarm.job)) AlarmQueue.domo(this, DOMO_LIST) else null
-                        startNext(if (back != null) closing(alarm, snoozed = true, AlarmFinish(back)) else (if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
+                        val back = if (domoList(alarm.job) && !kept) AlarmQueue.domo(this, DOMO_LIST) else null
+                        startNext(if (back != null) closing(alarm, snoozed = true, AlarmFinish(back))
+                            else (if (kept) "Em Não perturbe" else if (domoAlarm(alarm.job)) "Resolvido" else "Finalizado") to alarm.title)
                     }
                 }
                 else -> {

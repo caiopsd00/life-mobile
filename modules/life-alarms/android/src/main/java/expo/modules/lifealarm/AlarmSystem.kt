@@ -15,6 +15,9 @@ import android.provider.Settings
 
 /** What the alerts need from Android: the notification channels, the permissions and the way into the app. */
 internal object AlarmSystem {
+    /** Of "Não perturbe", which never makes a sound. */
+    const val QUIET_CHANNEL = "life_quiet"
+
     /** How many times the phone started. */
     fun starts(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
     fun unlocked(c: Context) = c.getSystemService(UserManager::class.java).isUserUnlocked
@@ -59,6 +62,9 @@ internal object AlarmSystem {
             })
             if (manager.getNotificationChannel(reminder) == null)
                 manager.createNotificationChannel(NotificationChannel(reminder, "Lembretes da agenda", NotificationManager.IMPORTANCE_DEFAULT))
+            if (manager.getNotificationChannel(QUIET_CHANNEL) == null) manager.createNotificationChannel(NotificationChannel(QUIET_CHANNEL, "Não perturbe", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            })
         }
     }
 }

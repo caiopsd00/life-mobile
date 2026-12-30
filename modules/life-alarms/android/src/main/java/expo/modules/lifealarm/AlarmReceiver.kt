@@ -4,7 +4,6 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.Executor
@@ -24,18 +23,9 @@ class AlarmReceiver : BroadcastReceiver() {
         if (intent.action == FIRED && intent.getStringExtra("mode") == ALARM) {
             // Start from the exact-alarm broadcast before doing storage work.
             // That broadcast is exempt from foreground-service start restrictions.
-            val ring = Intent(context, RingService::class.java).setAction(RESUME_RINGING)
-            try {
-                RingStartup.acquire(context, ring)
-                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(ring) else context.startService(ring)
-                AlarmDiagnostics.mark(context, "receivedAt")
-            } catch (error: RuntimeException) {
-                RingStartup.release(ring)
-                Log.w(LOG_TAG, "O Android recusou a abertura do serviço de toque.", error)
-                AlarmDiagnostics.mark(context, "receivedAt")
-                AlarmDiagnostics.failure(context, "Abertura do serviço", error)
-                inBackground { AlarmQueue.collect(context, ALARM) }
-            }
+            val opened = RingStartup.open(context)
+            AlarmDiagnostics.mark(context, "receivedAt")
+            if (!opened) inBackground { AlarmQueue.collect(context, ALARM) }
             return
         }
         when (intent.action) {
@@ -56,6 +46,13 @@ class AlarmReceiver : BroadcastReceiver() {
                 val at = intent.getLongExtra("at", 0L)
                 val minutes = intent.getIntExtra("minutes", 0)
                 inBackground { AlarmQueue.move(context, source, at, at + minutes * 60_000L) }
+            }
+            QUIET_TURN -> inBackground { AlarmQueue.rearm(context) }
+            QUIET_OFF -> inBackground { AlarmQueue.endQuiet(context) }
+            QUIET_DISMISS -> {
+                val source = intent.getStringExtra("source") ?: return
+                val at = intent.getLongExtra("at", 0L)
+                inBackground { AlarmQueue.dismiss(context, source, at) }
             }
             FIRED -> if (intent.getStringExtra("mode") == REMINDER) inBackground { deliverReminders(context) }
             AirDomoWatch.CHECK -> {

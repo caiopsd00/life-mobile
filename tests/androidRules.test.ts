@@ -1,7 +1,8 @@
 import { globSync, readFileSync } from 'node:fs';
-import { createSourceFile, isTypeAliasDeclaration, isTypeLiteralNode, ScriptTarget } from 'typescript';
+import { createSourceFile, isTypeAliasDeclaration, isTypeLiteralNode, isUnionTypeNode, ScriptTarget } from 'typescript';
 import { expect, it } from 'vitest';
 import { airDomoPrices, airDomoSource, priceListSource } from '../core/alarms/panelAlarms';
+import { quietSource } from '../core/alarms/phoneAlarms';
 import { maxRingMinutes, maxSnooze } from '../core/model';
 import { latestRing } from '../core/protocol/alarmOrders';
 
@@ -23,10 +24,11 @@ function amount(name: string) {
   return Number(new Function(`return ${sum}`)());
 }
 
-/** The members of a type, by its text: the type itself is gone when the tests run. */
+/** The members of a type, or the texts it may be, by its text: the type itself is gone when the tests run. */
 function members(path: string, name: string) {
   const file = createSourceFile(path, readFileSync(path, 'utf8'), ScriptTarget.Latest);
   const type = file.statements.filter(isTypeAliasDeclaration).find(item => item.name.text === name)?.type;
+  if (type && isUnionTypeNode(type)) return type.types.map(item => item.getText(file).slice(1, -1));
   return type && isTypeLiteralNode(type) ? type.members.map(member => member.name!.getText(file)) : [];
 }
 
@@ -44,6 +46,11 @@ it('os limites e os nomes que o app repete são os do Android', () => {
   // What the user sets in an alarm goes in the plan by the names Android reads.
   const settings = only(/val settings = listOf\((.+)\)/g).split(', ').map(item => item.startsWith('"') ? JSON.parse(item) as string : text(item));
   expect(members('core/model/types.ts', 'AlertJob')).toEqual(expect.arrayContaining(settings));
+  // What "Não perturbe" is for: a kind or a field by another name would ring in the middle of it.
+  expect(members('core/alarms/panelAlarms.ts', 'PanelKind')).toEqual(only(/val domoKinds = listOf\((.+)\)/g).split(', ').map(text));
+  const read = [...only(/fun of\(json: JSONObject\) = Quiet\((.+?)\n    }/gs).matchAll(/json\.opt\w+\("(\w+)"\)/g)].map(([, name]) => name);
+  expect(members('core/alarms/phoneAlarms.ts', 'Quiet').toSorted()).toEqual(read.toSorted());
+  expect(quietSource).toBe(text('QUIET'));
   // With another name, Android would wake the app for a new plan and nobody would answer.
   expect(readFileSync('index.ts', 'utf8')).toContain(`registerHeadlessTask('${only(/HeadlessJsTaskConfig\("(.+?)"/g)}'`);
 });

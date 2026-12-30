@@ -18,6 +18,9 @@ export type PanelAlarm = {
   text?: string; limit?: number;
 };
 
+/** What waits for the host on the panel, each kind with its own alarm: something to approve, a payment, or the list of prices. */
+export type PanelKind = 'aprovar' | 'pagamento' | 'lista';
+
 /** What the alarm module gives when the user opens the app from an alarm of the panel. */
 export const airDomoSource = 'air-domo';
 export const airDomoPrices = 'air-domo:precos';

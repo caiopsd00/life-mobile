@@ -34,6 +34,24 @@ internal fun noticeMoment(at: Long, now: Long, time: DateFormat, always: Boolean
     return if (!always && civilDay(at, time.timeZone) == civilDay(now, time.timeZone)) hour else "${dayName(at, now, time.timeZone)} às $hour"
 }
 
+/** "Água", "Água e Pão", "Água, Pão e Café". */
+internal fun listed(names: List<String>) = names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty() + names.last()
+
+/** The notification that stays while "Não perturbe" is on: until when. */
+internal fun quietTitle(until: Long, now: Long, time: DateFormat) =
+    if (until == 0L) "Não perturbe ligado" else "Não perturbe até ${noticeMoment(until, now, time)}"
+
+/** And what is in silence, after how many it already [kept]. */
+internal fun quietText(quiet: Quiet, kept: Int): String {
+    val chosen = listOfNotNull("avulsos".takeIf { quiet.standalone }, (if (quiet.except.isEmpty()) "agendas" else "algumas agendas").takeIf { quiet.agendas },
+        (if (quiet.domo.size == domoKinds.size) "esteira" else "parte da esteira").takeIf { quiet.domo.isNotEmpty() })
+    val silence = if (quiet.everything) "Tudo em silêncio" else "Em silêncio: ${listed(chosen)}"
+    return if (kept == 0) silence else "$kept ${if (kept == 1) "guardado" else "guardados"} · $silence"
+}
+
+/** The notification of an alarm that "Não perturbe" keeps, always with the day: it may stay there for more than one. */
+internal fun keptText(at: Long, now: Long, time: DateFormat) = "Era para tocar ${noticeMoment(at, now, time, always = true)}"
+
 /** "10 min", "1 h", "1 h 30 min". */
 internal fun snoozeLength(minutes: Int): String = when {
     minutes < 60 -> "$minutes min"

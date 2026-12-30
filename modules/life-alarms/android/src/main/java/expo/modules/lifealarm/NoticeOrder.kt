@@ -6,12 +6,13 @@ internal const val UPCOMING_WINDOW = 2 * 60 * 60_000L
 internal const val NEAR_WINDOW = 30 * 60_000L
 
 /**
- * The Life's notifications in three bundles that never mix, from the top down: the alarms that ring within 30 minutes,
- * those after that up to 2 hours, and the agenda events. A snooze or a postponed alarm counts by its new time.
+ * The Life's notifications in four bundles that never mix, from the top down: the alarms that ring within 30 minutes,
+ * those after that up to 2 hours, the ones "Não perturbe" keeps, and the agenda events. A snooze or a postponed alarm counts by its new time.
  */
 internal enum class NoticeGroup(val key: String, val title: String) {
     NEAR("life.group.near", "Próximos 30 minutos"),
     LATER("life.group.later", "De 30 minutos a 2 horas"),
+    QUIET("life.group.quiet", "Guardados pelo Não perturbe"),
     EVENTS("life.group.events", "Eventos");
 
     /**

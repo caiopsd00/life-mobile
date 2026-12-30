@@ -16,6 +16,8 @@ internal object OpenedAlarm {
     const val AIR_DOMO = "air-domo"
     /** The same, on the prices, for the alarm of their list. */
     private const val AIR_DOMO_PRICES = "air-domo:precos"
+    /** And this one, on "Não perturbe". */
+    const val QUIET = "nao-perturbe"
     /** Where the app opens for this alarm of the panel. */
     fun placeOf(job: JSONObject) = if (domoList(job)) AIR_DOMO_PRICES else AIR_DOMO
     private fun store(context: Context) = context.getSharedPreferences("life_opened_alarm", Context.MODE_PRIVATE)
