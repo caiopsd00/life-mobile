@@ -73,15 +73,15 @@ export function customizedDefaults(general: CreationDefaults, calendar: Calendar
   return { ...(Object.keys(alarm).length ? { alarm } : {}), ...(Object.keys(event).length ? { event } : {}) };
 }
 
-/** A commitment as the editor opens it: the day and time touched, with the defaults of its agenda. */
+/** A commitment as the editor opens it: the day and time touched, with the defaults of its agenda. `minutes`: how long it is, when that was chosen too. */
 export function newCommitment(id: string, calendar: Calendar, day: string, { alarm, event }: CreationDefaults,
-  { time, inTimeline }: { time?: string; inTimeline?: boolean } = {}): Entry {
+  { time, minutes = event.duration, inTimeline }: { time?: string; minutes?: number; inTimeline?: boolean } = {}): Entry {
   const fresh = freshEntry(id, calendar.id, day);
   let entry: Entry = { ...fresh, ...alarm, offsets: event.offsets, alarmOffset: event.alarmOffset, mode: 'silent' };
   if (event.notify) entry = changeEntryAlert(entry, calendar, 'notification', true);
   if (event.wake) entry = changeEntryAlert(entry, calendar, 'alarm', true);
   const start = DateTime.fromISO(time ? `${day}T${time}` : `${fresh.startDay}T${fresh.startTime}`);
-  const end = start.plus({ minutes: event.duration });
+  const end = start.plus({ minutes });
   return { ...entry, ...(event.timeline || inTimeline ? { includeInTimeline: true } : {}), ...(inTimeline ? { attendance: 'inPerson' as const } : {}),
     startDay: dayKey(start), startTime: start.toFormat('HH:mm'), endDay: dayKey(end), endTime: end.toFormat('HH:mm') };
 }

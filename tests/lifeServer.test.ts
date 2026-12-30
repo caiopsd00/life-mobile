@@ -11,10 +11,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLifeServer } from '../server/app';
 import { compareDatabases } from '../server/compare';
 import { copiesStore, type Mac } from '../server/copies';
+import { entries } from '../server/entries';
 import { googleAccess, scopes } from '../server/google';
 import { describePhases, releaseStore } from '../server/phases';
 import { googleReading } from '../server/reading';
-import { onlyInAgenda } from '../server/testAgenda';
+import { onlyInAgendas } from '../server/testAgenda';
 import { keptLife } from '../server/keptLife';
 import { phoneMirror } from '../server/mirror';
 import { lifeView } from '../server/viewing';
@@ -296,6 +297,27 @@ it('keeps the later steps locked, with nothing to press', () => {
   expect(() => releases.save(6)).toThrow();
   releases.save(2);
   expect(releases.read()).toBe(2);
+});
+
+it('answers each request only from its step on, and nothing that has no step', async () => {
+  // Before any step is released, only the copy goes in, and only what there is comes out.
+  expect(Object.keys(entries).filter(entry => entries[entry] === 1)).toEqual(['GET fases', 'GET copias', 'POST copia', 'GET copia/*', 'PUT copia/*', 'POST copia/*/fim', 'GET vida', 'POST vida']);
+  const releases = releaseStore(join(folder, 'fase.json'));
+  for (const [entry, phase] of Object.entries(entries).filter(([, phase]) => phase > 1)) {
+    const [method, path] = entry.replace(/\*+/, 'algo').split(' ');
+    expect((await call(method, path, undefined, { 'x-life': '' })).status, entry).toBe(403);
+    releases.save(phase - 1);
+    expect(await call(method, path, undefined, { 'x-painel': '1' }), entry).toMatchObject({ status: 400, body: { error: 'Esta fase ainda não foi liberada.' } });
+  }
+  releases.save(5);
+  for (const entry of ['GET outra', 'POST fases/6', 'POST troca/outra', 'GET copia/a/b', 'POST espelho/outra']) {
+    const [method, path] = entry.split(' ');
+    expect(await call(method, path), entry).toMatchObject({ status: 404, body: { error: 'Endereço desconhecido.' } });
+  }
+  for (const kept of ['{}', '[]', 'null', '{"fase":4}', '{"released":"x"}', '{"released":9}']) {
+    writeFileSync(join(folder, 'fase.json'), kept);
+    expect(await call('GET', 'troca/marca'), kept).toMatchObject({ status: 400, body: { error: 'Esta fase ainda não foi liberada.' } });
+  }
 });
 
 const run = promisify(execFile);
@@ -651,18 +673,18 @@ it('tries writing in an agenda of its own, with an authorization that reaches no
   await post('/google/cliente', client);
   expect((await ask('Testar a escrita')).body.error).toContain('ainda não foi liberada');
   expect((await post('/google/teste', {})).status).toBe(404);
-  expect((await call('GET', '/google')).text).not.toContain('Agenda de teste');
+  expect((await call('GET', '/google')).text).not.toContain('Agendas de teste');
   release(3);
   expect(await phaseNow(3)).toMatchObject({ state: 'ready', note: expect.stringContaining(mail), actions: [{ kind: 'open', label: 'Autorizar no Google', url: 'https://life.teste/google' }] });
   expect((await ask('Testar a escrita')).body.error).toContain('Autorize primeiro');
 
   // An access that also reaches his agendas is not kept, and neither is the one of another account.
   granted = `${scopes.test} https://www.googleapis.com/auth/calendar.events`;
-  expect((await connect(mail, mail, 'test')).text).toContain('não foi só a da agenda de teste');
+  expect((await connect(mail, mail, 'test')).text).toContain('não foi só a das agendas de teste');
   granted = scopes.test;
   expect((await connect(mail, other, 'test')).text).toContain('outra conta');
   expect((await phaseNow(3)).actions).toMatchObject([{ label: 'Autorizar no Google' }]);
-  expect((await connect(mail, mail, 'test')).text).toContain('Agenda de teste autorizada');
+  expect((await connect(mail, mail, 'test')).text).toContain('Agendas de teste autorizadas');
   expect((await call('GET', '/google')).text).toContain(`Renovar ${mail}`);
   expect(await phaseNow(3)).toMatchObject({ state: 'ready', actions: [{ kind: 'server', label: 'Testar a escrita', confirm: expect.stringContaining('não são tocadas') }] });
   expect((await ask('Outra coisa')).status).toBe(400);
@@ -671,18 +693,19 @@ it('tries writing in an agenda of its own, with an authorization that reaches no
   openNetwork();
   expect((await ask('Testar a escrita')).status).toBe(200);
   expect((await phaseNow(3)).state).toBe('running');
-  expect((await ask('Apagar a agenda de teste')).body.error).toContain('está rodando');
+  expect((await ask('Apagar as agendas de teste')).body.error).toContain('está rodando');
   await writing.run();
   const { last } = writing.state();
   expect(last!.cases.filter(item => item.problem)).toEqual([]);
   const total = last!.cases.length;
   expect(total).toBeGreaterThan(20);
-  expect(await phaseNow(3)).toMatchObject({ state: 'checking', note: expect.stringMatching(new RegExp(`${total} de ${total} certos\\.$`)), actions: [{ label: 'Testar de novo' }, { label: 'Apagar a agenda de teste' }] });
-  const [agenda] = testAgendas(join(folder, 'teste')).all();
+  expect(await phaseNow(3)).toMatchObject({ state: 'checking', note: expect.stringMatching(new RegExp(`${total} de ${total} certos\\.$`)), actions: [{ label: 'Testar de novo' }, { label: 'Apagar as agendas de teste' }] });
+  const agendas = testAgendas(join(folder, 'teste')).all();
+  const [agenda, second] = agendas;
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
   expect(written.shows(agenda, today, '2035-01-01')).toEqual([`${today} 00:00 Teste do servidor: ${total} de ${total} certos`]);
   // Nothing of his was read or changed, and nobody was told anything.
-  expect(written.requests.map(item => item.path).filter(path => !path.includes(agenda) && path !== '/colors')).toEqual(['/calendars']);
+  expect(written.requests.map(item => item.path).filter(path => !agendas.some(id => path.includes(id)) && path !== '/colors')).toEqual(['/calendars', '/calendars']);
   expect(JSON.stringify(written.event(mail, 'meu'))).toBe(his);
   expect(written.emails).toEqual([]);
 
@@ -691,12 +714,12 @@ it('tries writing in an agenda of its own, with an authorization that reaches no
   await writing.run();
   back();
   expect(await phaseNow(3)).toMatchObject({ state: 'failed', note: expect.stringMatching(/^O teste parou no meio.*certos\.$/) });
-  expect((await ask('Apagar a agenda de teste')).status).toBe(200);
-  expect(written.requests.filter(item => item.method === 'POST' && item.path === '/calendars')).toHaveLength(1);
-  expect(() => written.calendar(agenda)).toThrow();
+  expect((await ask('Apagar as agendas de teste')).status).toBe(200);
+  expect(written.requests.filter(item => item.method === 'POST' && item.path === '/calendars')).toHaveLength(2);
+  for (const id of agendas) expect(() => written.calendar(id)).toThrow();
   expect(await phaseNow(3)).toMatchObject({ state: 'checking', actions: [{ label: 'Testar de novo' }] });
   // It is still known as one that was never his.
-  expect(testAgendas(join(folder, 'teste')).all()).toEqual([agenda]);
+  expect(testAgendas(join(folder, 'teste')).all()).toEqual([agenda, second]);
 }, 60_000);
 
 it('says which case went wrong, and is done once the next step is released', () => {
@@ -712,22 +735,25 @@ it('says which case went wrong, and is done once the next step is released', () 
   expect(phase(4, { ...right, allowed: false, agenda: false }).note).toMatch(/certos\.$/);
 });
 
-it('keeps the test inside its own agenda, without inviting or telling anyone', async () => {
+it('keeps the test inside its own agendas, without inviting anyone real nor telling anyone', async () => {
   const reached: string[] = [];
-  const inside = onlyInAgenda(async (input, init) => { reached.push(`${init?.method ?? 'GET'} ${String(input)}`); return Response.json({ id: 'teste' }); }, 'teste@group');
+  const inside = onlyInAgendas(async (input, init) => { reached.push(`${init?.method ?? 'GET'} ${String(input)}`); return Response.json({ id: 'teste' }); }, ['teste@group', 'outra@group']);
   const root = 'https://www.googleapis.com/calendar/v3';
   const mine = `${root}/calendars/teste%40group/events`;
   const quiet = { method: 'PATCH', body: '{"summary":"Outro"}' };
   const refused: [string, RequestInit?][] = [
     [`${root}/calendars/eu%40exemplo.com/events`], [`${root}/calendars/primary/events/a?sendUpdates=none`, quiet], [`${mine}/../../eu%40exemplo.com/events`], [`${mine}s/a`],
     [`${root}/calendars/teste%40group?sendUpdates=none`, { method: 'DELETE' }], [`${mine}/a/move?destination=primary&sendUpdates=none`, { method: 'POST' }], [`${root}/users/me/calendarList?sendUpdates=none`, quiet],
-    [`https://outro.site/calendar/v3/calendars/teste%40group/events`], [`${mine}/a?sendUpdates=all`, quiet], [`${mine}/a`, quiet], [`${mine}/a?sendUpdates=none`, { ...quiet, body: '{"attendees":[]}' }],
+    [`https://outro.site/calendar/v3/calendars/teste%40group/events`], [`${mine}/a?sendUpdates=all`, quiet], [`${mine}/a`, quiet], [`${mine}/a?sendUpdates=none`, { ...quiet, body: '{"attendees":[{"email":"ana@example.com"},{"email":"gente@exemplo.com"}]}' }],
+    [`${mine}/a?sendUpdates=all`, { ...quiet, body: '{"attendees":[{"email":"ana@example.com"}]}' }], [`${mine}/a/move?destination=outra%40group`, { method: 'POST' }],
   ];
   for (const [url, init] of refused) await expect(inside(url, init), url).rejects.toThrow('Neste teste');
   expect(reached).toEqual([]);
   await inside(`${mine}/a?sendUpdates=none`, quiet);
-  expect(await (await inside(`${root}/users/me/calendarList?showHidden=true`)).json()).toEqual({ items: [{ id: 'teste', accessRole: 'owner' }] });
-  expect(reached).toEqual([`PATCH ${mine}/a?sendUpdates=none`, `GET ${root}/calendars/teste%40group`]);
+  await inside(`${mine}/a?sendUpdates=none`, { ...quiet, body: '{"attendees":[{"email":"ana@example.com"}]}' });
+  await inside(`${mine}/a/move?destination=outra%40group&sendUpdates=none`, { method: 'POST' });
+  expect(await (await inside(`${root}/users/me/calendarList?showHidden=true`)).json()).toEqual({ items: Array(2).fill({ id: 'teste', accessRole: 'owner' }) });
+  expect(reached).toEqual([...Array(2).fill(`PATCH ${mine}/a?sendUpdates=none`), `POST ${mine}/a/move?destination=outra%40group&sendUpdates=none`, ...['teste', 'outra'].map(id => `GET ${root}/calendars/${id}%40group`)]);
 });
 
 it('runs one action at a time on the phone, whichever screen asks, and keeps its failure until the next one', async () => {

@@ -1,25 +1,34 @@
 import type { GoogleEvent } from '../core/googleCalendar/types.ts';
 
-/** The agenda the server makes to try writing in. Its authorization reaches only agendas made with it, and here only this one. */
-export const testAgendaName = 'Life · Teste';
+/** The agendas the server makes to try writing in: the second one is for what goes from one to the other. Its authorization reaches only agendas made with it, and here only these. */
+export const testAgendaNames = ['Life · Teste', 'Life · Teste 2'];
+/** Who is invited in the test. The domain belongs to nobody, and is kept for this: no message to it reaches anyone. */
+export const testGuests = ['ana@example.com', 'bruno@example.com', 'carla@example.com'];
 const root = 'https://www.googleapis.com/calendar/v3';
 const agendaPath = (id: string) => `/calendars/${encodeURIComponent(id)}`;
 
-/** Lets the Life's own code work in one agenda: what is about anything else, or would invite or e-mail someone, stops here. */
-export const onlyInAgenda = (fetcher: typeof fetch, id: string): typeof fetch => async (input, init) => {
+/** If the body of a request invites somebody who is not made up. The agenda itself is among the guests of what is in it. */
+function invites(body: unknown, agendas: string[]) {
+  if (!/"attendees"/.test(String(body ?? ''))) return false;
+  const { attendees } = JSON.parse(String(body)) as { attendees?: { email?: string }[] };
+  return !attendees || attendees.some(({ email }) => !email || ![...testGuests, ...agendas].includes(email));
+}
+
+/** Lets the Life's own code work in these agendas: what is about anything else, or would invite a real person or e-mail someone, stops here. */
+export const onlyInAgendas = (fetcher: typeof fetch, agendas: string[]): typeof fetch => async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
   const path = url.href.startsWith(`${root}/`) ? url.pathname.slice(new URL(root).pathname.length) : '';
   if (method === 'GET' && path === '/users/me/calendarList') {
     // Google refuses the list to this authorization, even for the agenda made with it and whatever its documentation says. It does
-    // tell about the agenda by itself, which belongs to the account that made it.
-    const response = await fetcher(`${root}${agendaPath(id)}`, init);
-    return response.ok ? Response.json({ items: [{ ...await response.json() as object, accessRole: 'owner' }] }) : response;
+    // tell about each agenda by itself, which belongs to the account that made it.
+    const responses = await Promise.all(agendas.map(id => fetcher(`${root}${agendaPath(id)}`, init)));
+    return responses.find(({ ok }) => !ok) ?? Response.json({ items: await Promise.all(responses.map(async response => ({ ...await response.json() as object, accessRole: 'owner' }))) });
   }
-  const events = `${agendaPath(id)}/events`;
-  const inside = path === events || path.startsWith(`${events}/`) && !path.endsWith('/move');
-  if (!inside && !(method === 'GET' && path === '/colors')) throw new Error('Neste teste o servidor só mexe na agenda de teste.');
-  if (method !== 'GET' && (url.searchParams.get('sendUpdates') !== 'none' || /"attendees"/.test(String(init?.body ?? '')))) throw new Error('Neste teste ninguém é convidado nem avisado.');
+  const inside = agendas.some(id => { const events = `${agendaPath(id)}/events`; return path === events || path.startsWith(`${events}/`); })
+    && (!path.endsWith('/move') || agendas.includes(url.searchParams.get('destination') ?? ''));
+  if (!inside && !(method === 'GET' && path === '/colors')) throw new Error('Neste teste o servidor só mexe nas agendas de teste.');
+  if (method !== 'GET' && (url.searchParams.get('sendUpdates') !== 'none' || invites(init?.body, agendas))) throw new Error('Neste teste ninguém de verdade é convidado nem avisado.');
   return fetcher(input, init);
 };
 
@@ -44,7 +53,7 @@ export function testAgenda(accessToken: string, fetcher: typeof fetch = fetch) {
     return items;
   }
   return {
-    create: async () => (await call<{ id: string }>('POST', '/calendars', { summary: testAgendaName, timeZone: 'America/Sao_Paulo',
+    create: async (name: string) => (await call<{ id: string }>('POST', '/calendars', { summary: name, timeZone: 'America/Sao_Paulo',
       description: 'Agenda criada pelo servidor do Life só para testar a escrita. Pode apagar quando o teste terminar.' })).id,
     exists: async (id: string) => !!await call<object | null>('GET', agendaPath(id), undefined, null),
     remove: (id: string) => call<object | undefined>('DELETE', agendaPath(id), undefined, {}),

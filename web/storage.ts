@@ -13,7 +13,7 @@ import { act, read, readEntries, readWithSeries } from './server';
 type Asked = Pick<typeof life, typeof storageActions[number]>;
 export const {
   calendarUseCount, saveCalendar, saveCalendarOrder, savePreferredCalendar, deleteCalendar, importCalendars,
-  loadSeries, findOccurrence, loadAlarmGroupNames, loadGuestSuggestions, daysStartingOver, listGoogleAccounts, listGoogleSources,
+  loadEntriesDescribed, loadSeries, findOccurrence, loadAlarmGroupNames, loadGuestSuggestions, daysStartingOver, listGoogleAccounts, listGoogleSources,
   saveEntry, applyEdits, undoEntries, deleteEntry, changeRecurringEvent, trackRecurringChange, undoChanges,
   queueGoogleCreation, queueGoogleSeries, loadDecorationRemovals, forgetDecorationRemoval, restoreDecorationRemoval,
   loadReviewProgress, saveReviewProgress, saveDefaults, orderAlarm, loadAlarmOrders,

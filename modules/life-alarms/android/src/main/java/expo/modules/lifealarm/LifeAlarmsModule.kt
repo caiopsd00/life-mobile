@@ -67,6 +67,7 @@ class LifeAlarmsModule : Module() {
         Function("heldMark") { AlarmQueue.heldMark(context) }
         Function("diagnostics") { AlarmDiagnostics.read(context) }
         Function("snoozes") { AlarmQueue.snoozes(context) }
+        Function("panelAlarms") { AirDomoWatch.ahead(context) }
         Function("heldRings") { AlarmQueue.held(context) }
         Function("dispensed") { AlarmQueue.dispensed(context) }
         Function("dismissals") { AlarmQueue.dismissals(context) }
@@ -83,6 +84,9 @@ class LifeAlarmsModule : Module() {
         AsyncFunction("dispenseAgain") { source: String, at: Double -> AlarmQueue.dispenseAgain(context, source, at.toLong()) }
         AsyncFunction("moveAlarm") { source: String, at: Double, to: Double -> AlarmQueue.move(context, source, at.toLong(), to.toLong()) }
         AsyncFunction("ringAgain") { job: String, at: Double -> AlarmQueue.ringAgain(context, JSONObject(job), at.toLong()) }
+        Function("quiet") { AlarmQueue.quiet(context) }
+        AsyncFunction("setQuiet") { quiet: String -> AlarmQueue.setQuiet(context, Quiet.of(JSONObject(quiet))) }
+        AsyncFunction("endQuiet") { -> AlarmQueue.endQuiet(context) }
         Function("reactivated") { AlarmQueue.reactivated(context) }
         AsyncFunction("dismissAlarm") { source: String, at: Double -> AlarmQueue.dismiss(context, source, at.toLong()) }
         AsyncFunction("undoDismissal") { source: String, at: Double -> AlarmQueue.undoDismissal(context, source, at.toLong()) }

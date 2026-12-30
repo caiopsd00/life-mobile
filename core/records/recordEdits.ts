@@ -2,6 +2,7 @@ import type { RemovedDecoration } from '../airDomo/panelApi';
 import type { AlarmActions, AlarmNotice } from '../alarms/alarmActions';
 import { willRing } from '../alarms/alarmEdits';
 import { restoreSavedAlarms } from '../alarms/alarms';
+import { changedNotice } from '../alarms/quiet';
 import { device } from '../device';
 import { type Entry, eventAlarms } from '../model';
 import type { RecurringAction } from '../model/recurringEvents';
@@ -42,13 +43,14 @@ export function recordEdits({ write, records, alarmActions, notify, leaving }: {
     save: closing(async (entry: Entry, current: Entry, saved: boolean) => {
       const alarm = entry.kind === 'alarm';
       const rings = (item: Entry) => willRing(item, eventAlarms(item)[0]);
+      const told = (text: string) => rings(entry) ? changedNotice(text, [[{ entry, alarm: eventAlarms(entry)[0] }]]) : text;
       const switchedOn = alarm && !rings(current) && rings(entry);
       const bringRingsBack = await alarmActions.editingRings([{ before: current, after: entry }], (wake, along) => write(async () => {
         await records.save(entry, current, along);
         await wake();
       }), { whole: true });
       // An edit can go back, as a deleted alarm can: the record returns as it was saved before.
-      if (saved) notify({ text: alarm ? `Despertador alterado${switchedOn ? ' e ligado' : ''}` : 'Compromisso alterado', undo: async () => {
+      if (saved) notify({ text: alarm ? told(`Despertador alterado${switchedOn ? ' e ligado' : ''}`) : 'Compromisso alterado', undo: async () => {
         let callGone = false;
         await bringRingsBack(async rings => {
           if (alarm) await write(() => records.save(current, entry, rings));
@@ -56,7 +58,7 @@ export function recordEdits({ write, records, alarmActions, notify, leaving }: {
         });
         if (callGone) notify({ text: 'Desfeito. Só a videochamada não volta.' });
       } });
-      else if (alarm) notify({ text: 'Alarme salvo', undo: () => write(() => db.deleteEntry(entry.id)) });
+      else if (alarm) notify({ text: told('Alarme salvo'), undo: () => write(() => db.deleteEntry(entry.id)) });
     }),
     /** `current`: the record that is open, the series or an occurrence of it. For `inPlace` and `movedFrom`, see the editor. */
     changeSeries: closing(async (action: RecurringAction, current: Entry, inPlace?: Partial<Entry>, movedFrom?: string) => {
@@ -74,8 +76,8 @@ export function recordEdits({ write, records, alarmActions, notify, leaving }: {
         await bringRingsBack(rings => write(() => db.undoEntries(series.flatMap(before => changed.has(before.id) ? [{ before, after: changed.get(before.id) }] : []), rings)));
       } });
     }),
-    /** A series dragged to another time or day. */
-    moveSeries: (action: RecurringAction) => withNotice('Compromisso movido', (settle, along) => records.editSeries(action, settle, undefined, along), action),
+    /** A series dragged to another time or day, or only its end; `done`: what to say of it. */
+    moveSeries: (action: RecurringAction, done = 'Compromisso movido') => withNotice(done, (settle, along) => records.editSeries(action, settle, undefined, along), action),
     remove: closing(async (entry: Entry, notifyGuests?: boolean, decoration?: RemovedDecoration) => {
       if (entry.kind === 'alarm') { await alarmActions.remove([{ entry, alarm: eventAlarms(entry)[0] }]); return; }
       await records.remove(entry, notifyGuests, decoration);

@@ -241,7 +241,7 @@ const emailMinutes = (reminders: GoogleReminder[] = []) =>
 
 const reminderKey = (reminders: GoogleReminder[]) =>
   [...new Set(reminders.map(item => `${item.method}:${item.minutes}`))].sort().join(',');
-const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
+export const sameReminders = (a: GoogleReminder[], b: GoogleReminder[]) => reminderKey(a) === reminderKey(b);
 
 function checkedOverrides(entry: Entry, emails: number[]) {
   const popups = googlePopupMinutes(entry);
@@ -269,7 +269,7 @@ export function effectiveReminders(reminders: { useDefault?: boolean; overrides?
 }
 
 /** Google's confirmed reminders, color and guests of the event behind a Life entry. */
-function confirmedState(prior: Entry, { remote, master, defaults }: GoogleEditTarget) {
+export function confirmedState(prior: Entry, { remote, master, defaults }: Pick<GoogleEditTarget, 'remote' | 'master' | 'defaults'>) {
   if (remote || master) {
     return {
       reminders: effectiveReminders(remote?.reminders ?? master?.reminders, defaults),
@@ -351,10 +351,18 @@ export function stageGoogleEdit(prior: Entry, next: Entry, target: GoogleEditTar
     else delete pending.fields;
   }
 
+  const back = next.googleReminders;
   const overrideCleared = prior.googleAlertOverride === true && entry.googleAlertOverride === false;
   const shownEmails = emailMinutes(pending.reminders && prior.googleDetails ? prior.googleDetails.reminders : confirmed.reminders);
   const emailsChanged = next.emailReminders !== undefined && !sameMinutes(next.emailReminders, shownEmails);
-  if (overrideCleared || emailsChanged || notificationState(prior) !== notificationState(entry)) {
+  if (back) {
+    // Taken back, the notifications only of the Life do not go to Google along with its own.
+    edited = true;
+    const reminders = effectiveReminders(back, target.defaults);
+    if (pending.reminders || !sameReminders(reminders, confirmed.reminders)) pending.reminders = back;
+    entry = { ...entry, googleAlertOverride: true,
+      ...(entry.googleDetails ? { googleDetails: { ...entry.googleDetails, reminders, usesDefaultReminders: back.useDefault } } : {}) };
+  } else if (overrideCleared || emailsChanged || notificationState(prior) !== notificationState(entry)) {
     edited = true;
     const emails = emailsChanged ? [...new Set(next.emailReminders)] : shownEmails;
     const overrides = checkedOverrides(entry, emails);
@@ -469,8 +477,14 @@ export function withoutEdit(current: Entry, before: Entry, edited: Entry): Entry
     ...(self?.email ? { googleResponse: { status: (self.responseStatus ?? 'needsAction') as GoogleResponse | 'needsAction', comment: self.comment, email: self.email } } : {}),
   };
   const single = (entry: Entry) => entry.frequency === 'none' && !entry.icalSeries;
-  return { ...mergedGoogleEdit(current, edited, named), googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
-    ...(details?.description ? { googleDescription: details.description } : {}) };
+  const merged = mergedGoogleEdit(current, edited, named);
+  // Notifications that changed since are not the ones from before: the ones Google had then do not go over them. Both are read as only
+  // of the Life, since the time they count back from on an all-day event can depend on whose they are.
+  const notified = before.googleAlertOverride === true && notificationState({ ...merged, googleAlertOverride: true }) === notificationState(before)
+    && (edited.googleAlertOverride !== true || notificationState(before) !== notificationState(edited) || edited.emailReminders !== undefined);
+  return { ...merged, googleNotify: edited.googleNotify, ...(single(before) && !single(edited) ? { googleSingle: true } : {}),
+    ...(details?.description ? { googleDescription: details.description } : {}),
+    ...(details && notified ? { googleReminders: details.usesDefaultReminders ? { useDefault: true } : { useDefault: false, overrides: details.reminders } } : {}) };
 }
 
 /**

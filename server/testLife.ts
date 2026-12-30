@@ -10,8 +10,8 @@ export const zone = 'America/Sao_Paulo';
 export const line = (start: DateTime, end: DateTime, allDay: boolean, title = '') =>
   `${start.toFormat('yyyy-MM-dd')} ${allDay ? `até ${end.minus(1).toFormat('dd')}` : `${start.toFormat('HH:mm')}–${end.toFormat('HH:mm')}`} ${title}`;
 
-/** The Life over an empty database, with one Google account, doing what its screens do. `runHere` comes before it, with the same folder. */
-export async function openTestLife(folder: string, email: string) {
+/** The Life over an empty database, with one Google account and these agendas in it, doing what its screens do. `runHere` comes before it, with the same folder. */
+export async function openTestLife(folder: string, email: string, ids: string[]) {
   const [storage, sync, model, recurring, duplicate, { recordActions }] = await Promise.all([
     import('../core/storage/index.ts'), import('../core/googleCalendar/sync.ts'), import('../core/model/index.ts'), import('../core/model/recurringEvents.ts'),
     import('../core/editor/duplicateEntry.ts'), import('../core/records/recordActions.ts')]);
@@ -19,8 +19,8 @@ export async function openTestLife(folder: string, email: string) {
   await storage.setGoogleWritePermission(email, true);
   await sync.syncGoogleCalendars();
   const { calendars } = await storage.loadOverview();
-  const agenda = calendars.find(calendar => calendar.googleSource);
-  if (!agenda) throw new Error('O Life não encontrou a agenda de teste no Google.');
+  const [agenda, other] = ids.map(id => calendars.find(calendar => calendar.googleSource === id));
+  if (!agenda || !other) throw new Error('O Life não encontrou as agendas de teste no Google.');
 
   const sending: Promise<unknown>[] = [];
   const screen = recordActions({ write: async job => { await job(); }, refresh() {}, reload: async () => undefined, calendars,
@@ -41,10 +41,13 @@ export async function openTestLife(folder: string, email: string) {
   const quiet = async () => undefined;
 
   return {
-    agenda, find,
+    agenda, other, find,
     draft: (edit: Partial<Entry> & Pick<Entry, 'title' | 'startDay'>): Entry =>
       ({ ...model.freshEntry(randomUUID(), agenda.id, edit.startDay), zone, endDay: edit.startDay, startTime: '10:00', endTime: '11:00', mode: 'silent', ...edit }),
-    publish: (entry: Entry, meet = false) => screen.publish(entry, meet),
+    /** Whoever is invited is not told. */
+    publish: (entry: Entry, meet = false) => screen.publish(entry, meet, !!entry.guests, email, true),
+    /** Takes an event, or a whole series, to another agenda. */
+    move: async (title: string, calendarId: string) => screen.moveCalendar((await find(title)).id, calendarId, false),
     /** Saves an open commitment; gives its "Desfazer". */
     async edit(title: string, change: Partial<Entry>) {
       const before = await find(title);

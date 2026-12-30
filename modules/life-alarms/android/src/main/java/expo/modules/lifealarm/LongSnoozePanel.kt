@@ -16,16 +16,21 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import java.util.Date
+
+/** Where the choice starts, whatever was chosen for another alarm. */
+private const val FIRST_CHOICE = 30
 
 /**
- * A longer snooze, chosen in hours and minutes with − and +, over the alarm screen or the list of the queue. Nothing
+ * A longer snooze, chosen in hours and minutes, and in days for an alarm that may wait that long, with − and +, over the alarm screen or the list of the queue. Nothing
  * happens until the confirmation; meanwhile the alarm keeps ringing.
  */
 @SuppressLint("ViewConstructor")
 internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(activity) {
-    private var minutes = 30
+    private var minutes = FIRST_CHOICE
+    private var longest = MAX_LONG_SNOOZE
     private var plural = false
+    /** "Volta" or, for one still to ring, "Toca". */
+    private var verb = "Volta"
     /** When the alarms of the list already return, which the length adds to; none for an alarm that rings. */
     private var returns = emptyList<Long>()
     /** What the longer snooze being chosen applies to: the ringing alarm, the whole queue or alarms of the list. */
@@ -51,8 +56,10 @@ internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(act
         textSize = 18f
         typeface = Typeface.create("sans-serif", Typeface.BOLD)
     }
+    private val daysText = number()
     private val hoursText = number()
     private val minutesText = number()
+    private val days = column(daysText, "dias", 24 * 60, "um dia")
 
     /** While the lengths show, going back closes only them; the alarm screen stays. */
     private val closeOnBack by lazy { if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { hide() } else null }
@@ -75,6 +82,7 @@ internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(act
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
+                addView(days, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(column(hoursText, "horas", 60, "uma hora"), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(column(minutesText, "minutos", 5, "cinco minutos"), LinearLayout.LayoutParams(0, -2, 1f))
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(18) })
@@ -106,7 +114,7 @@ internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(act
     }
 
     private fun step(symbol: String, description: String, delta: Int) = context.pill(symbol, RingColors.LIME, Color.rgb(51, 56, 61), null) {
-        choose((minutes + delta).coerceIn(MIN_LONG_SNOOZE, MAX_LONG_SNOOZE))
+        choose((minutes + delta).coerceIn(MIN_LONG_SNOOZE, longest))
     }.apply { textSize = 26f; contentDescription = description; setPadding(0, context.dp(8), 0, context.dp(8)) }
 
     private fun column(value: TextView, unit: String, delta: Int, description: String) = LinearLayout(context).apply {
@@ -126,23 +134,27 @@ internal class LongSnoozePanel(private val activity: Activity) : FrameLayout(act
 
     private fun choose(length: Int) {
         minutes = length
-        hoursText.text = (length / 60).toString()
+        daysText.text = (length / 1440).toString()
+        hoursText.text = (length / 60 % 24).toString()
         minutesText.text = (length % 60).toString().padStart(2, '0')
         val now = System.currentTimeMillis()
         val clock = DateFormat.getTimeFormat(context)
-        val back = returns.ifEmpty { listOf(now) }.map { clock.format(Date(laterReturn(it, length, now))) }.distinct()
-        preview.text = if (back.size > 1) "Cada um volta ${snoozeLength(length)} mais tarde" else "${if (plural) "Voltam" else "Volta"} às ${back.single()}"
+        val back = returns.ifEmpty { listOf(now) }.map { returnMoment(laterReturn(it, length, now), now, clock) }.distinct()
+        preview.text = if (back.size > 1) "Cada um ${verb.lowercase()} ${snoozeLength(length)} mais tarde" else "$verb${if (plural) "m" else ""} ${back.single()}"
         confirm.text = if (returns.isEmpty()) "Soneca de ${snoozeLength(length)}" else "Adiar ${snoozeLength(length)}"
     }
 
     /** [title] says what the snooze applies to; [plural] when it is more than one alarm; [returns] when they already return, if they
-     *  are in snooze; [apply] runs on confirming. */
-    fun show(title: String, plural: Boolean, returns: List<Long> = emptyList(), apply: (Int) -> Unit) {
+     *  are in snooze; [longest] is how long it can be, in minutes; [apply] runs on confirming. */
+    fun show(title: String, plural: Boolean, returns: List<Long> = emptyList(), longest: Int = MAX_LONG_SNOOZE, verb: String = "Volta", apply: (Int) -> Unit) {
         heading.text = title
         this.plural = plural
+        this.verb = verb
         this.returns = returns
         chosen = apply
-        choose(minutes)
+        this.longest = longest
+        days.visibility = if (longest >= 24 * 60) View.VISIBLE else View.GONE
+        choose(FIRST_CHOICE.coerceAtMost(longest))
         if (isOpen) return
         if (Build.VERSION.SDK_INT >= 33) closeOnBack?.let {
             activity.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)

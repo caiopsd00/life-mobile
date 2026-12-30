@@ -1,0 +1,32 @@
+# Types and tests of every pull request for `main`. It only checks: nothing is published from here, and it has no key of anything.
+name: Conferir
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: conferir-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tipos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { parte: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm }
+      - run: npm ci
+      - run: npx vitest run --shard=${{ matrix.parte }}/3 --testTimeout 120000

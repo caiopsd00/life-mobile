@@ -1,4 +1,5 @@
 import type { Database } from './database';
+import { bookingMark } from '../airDomo/bookingId';
 import { atPhoneZone, type Entry, legacyEntry } from '../model';
 
 /** The reads and writes of one row of `entries` that the other parts of the database share. */
@@ -19,6 +20,16 @@ export async function readSeries(db: Database, seriesId: string, googleSource: s
 
 export const insertEntry = (db: Database, entry: Entry) =>
   db.runAsync('INSERT INTO entries (id, calendar_id, body) VALUES (?, ?, ?)', entry.id, entry.calendarId, JSON.stringify(entry));
+
+/**
+ * Whether this agenda already has this same commitment, made from the same item of the panel by this device or by the other one. One he
+ * took to other days, or marked as cancelled, is not it.
+ */
+export async function isBooked(db: Database, { id, calendarId, title, startDay, endDay }: Entry) {
+  const mark = bookingMark(id);
+  return !!mark && !!await db.getFirstAsync(`SELECT 1 FROM entries WHERE id GLOB ? AND id <> ? AND calendar_id = ?
+    AND json_extract(body, '$.title') = ? AND json_extract(body, '$.startDay') = ? AND json_extract(body, '$.endDay') = ?`, `${mark}*`, id, calendarId, title, startDay, endDay);
+}
 
 /** Creates or replaces a record that belongs to the Life; false when Google owns it, or will once its creation arrives. */
 export async function saveLocalEntry(db: Database, entry: Entry) {

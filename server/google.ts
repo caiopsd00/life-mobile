@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { CopyError } from './copies.ts';
+import { replaceFile } from './files.ts';
 
 /** What each authorization lets the server do in Google Agenda. Anything else is refused by Google itself, whatever the server asks. */
 export const scopes = {
@@ -15,7 +16,7 @@ export type Purpose = keyof typeof scopes;
 type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string>; test?: Record<string, string>; write?: Record<string, string> };
 /** Each kind has a place of its own, so one never takes the place of another. */
 const places = { read: 'accounts', test: 'test', write: 'write' } as const satisfies Record<Purpose, keyof Saved>;
-const whatFor: Record<Purpose, string> = { read: 'de leitura das agendas', test: 'da agenda de teste', write: 'de ver as agendas e mudar os eventos delas' };
+const whatFor: Record<Purpose, string> = { read: 'de leitura das agendas', test: 'das agendas de teste', write: 'de ver as agendas e mudar os eventos delas' };
 type Token = { access_token?: string; expires_in?: number; refresh_token?: string; refresh_token_expires_in?: number; id_token?: string; scope?: string; error?: string };
 /** Google no longer takes an authorization: only the user can give another. */
 class ExpiredAccess extends CopyError {}
@@ -28,7 +29,7 @@ function accountOf({ id_token: token }: Token) {
 /** The server's own authorizations of each Google account, given by the user on Google's page. Kept only on this computer. */
 export function googleAccess(path: string, redirect: string, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
   const read = (): Saved => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Saved : { accounts: {} };
-  const save = (next: Saved) => { writeFileSync(`${path}.novo`, JSON.stringify(next), { mode: 0o600 }); renameSync(`${path}.novo`, path); };
+  const save = (next: Saved) => replaceFile(path, JSON.stringify(next));
   const kept = (saved: Saved, purpose: Purpose) => saved[places[purpose]] ?? {};
   const withKept = (saved: Saved, purpose: Purpose, next: Record<string, string>): Saved => ({ ...saved, [places[purpose]]: next });
   /** The accesses still good for a while, by the authorization they come from. */

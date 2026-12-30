@@ -1,9 +1,9 @@
 import type { Database } from './database';
 import { type AskedRow, type Handed, lifePart, type PartSide, restPart, type Side } from '../protocol/exchangeFormat';
-import { type MirrorKey, type MirrorRow, mirrored, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
+import { type MirrorKey, type MirrorRow, mirrored, type MirrorTable, type SharedTable, sharedTables } from '../protocol/mirrorFormat';
 import { hearHanded } from '../shared/takenOver';
 import { expectRings, noteMovedSeries } from './alarmOrderRows';
-import { columnsOf, keyJson, rowJson } from './rows';
+import { columnsOf, forgetColumns, keyJson, rowJson } from './rows';
 
 /**
  * Who keeps each part of the Life. Every change notes the rows it touches as they were, and at its end each side does what falls
@@ -35,8 +35,8 @@ const partOf: Record<SharedTable, (row: string) => string> = {
 };
 
 /** Notes each row a change touches as it was before it, with every column the tables have now. */
-export async function noteTouched(db: Database) {
-  for (const table of sharedTables) {
+export async function noteTouched(db: Database, tables: readonly SharedTable[] = sharedTables) {
+  for (const table of tables) {
     const columns = await columnsOf(db, table);
     // One of a later version, which notes it when it makes it.
     if (!columns.length) continue;
@@ -49,6 +49,28 @@ export async function noteTouched(db: Database) {
         CREATE TRIGGER touched_${table}_${kind} AFTER ${kind.toUpperCase()} ON ${table} WHEN (SELECT noting FROM this_side) BEGIN ${notes} END;`);
     }
   }
+}
+
+const isShared = (table: MirrorTable): table is SharedTable => (sharedTables as readonly MirrorTable[]).includes(table);
+/**
+ * For the step that creates a table both sides have, or gives it another column: from here on every change of it goes to the other
+ * side, also one of only the new column.
+ */
+export async function noteChanges(db: Database, table: MirrorTable) {
+  // The step itself has just changed them.
+  forgetColumns(db);
+  const keys: readonly string[] = mirrored[table];
+  const columns = (await columnsOf(db, table)).filter(column => !keys.includes(column));
+  const [was, now] = ['OLD.', 'NEW.'].map(row => `DELETE FROM mirror_changes WHERE tbl = '${table}' AND key = ${keyJson(table, row)};
+    INSERT INTO mirror_changes (tbl, key) VALUES ('${table}', ${keyJson(table, row)});`);
+  const values = (row: string) => `(${columns.map(column => row + column).join(', ')})`;
+  // Written again as it was, a row does not have to go again.
+  for (const [name, when, notes] of [['insert', `INSERT ON ${table}`, now], ['delete', `DELETE ON ${table}`, was],
+    ...(columns.length ? [['update', `UPDATE ON ${table} WHEN ${values('OLD.')} IS NOT ${values('NEW.')}`, now]] : []),
+    ['moved', `UPDATE OF ${keys.join(', ')} ON ${table} WHEN ${keyJson(table, 'OLD.')} <> ${keyJson(table, 'NEW.')}`, was + now]]) {
+    await db.execAsync(`DROP TRIGGER IF EXISTS mirror_${table}_${name}; CREATE TRIGGER mirror_${table}_${name} AFTER ${when} BEGIN ${notes} END;`);
+  }
+  if (isShared(table)) await noteTouched(db, [table]);
 }
 
 /** What the phone asks can still be about a part that was given back to it, when it did not know. */

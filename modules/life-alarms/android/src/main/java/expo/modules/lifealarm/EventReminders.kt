@@ -7,6 +7,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.format.DateFormat
+import android.util.Log
 import org.json.JSONObject
 import java.util.Date
 
@@ -34,18 +36,16 @@ internal object EventReminders {
     fun post(context: Context, job: JSONObject, quiet: Boolean = false) {
         val until = eventNoticeEnd(job)
         if (until != null && until <= System.currentTimeMillis()) return remove(context, listOf(eventTag(job)))
-        val timeFormat = android.text.format.DateFormat.getTimeFormat(context)
-        val dateFormat = android.text.format.DateFormat.getMediumDateFormat(context)
+        val timeFormat = DateFormat.getTimeFormat(context)
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AlarmSystem.channel(context, REMINDER))
             else Notification.Builder(context).apply { if (!quiet) setDefaults(Notification.DEFAULT_ALL) }
         val reminder = job.optJSONObject("reminder")
         reminder?.optString("calendar")?.takeIf { it.isNotBlank() }?.let { builder.setSubText(it) }
         builder.setShowWhen(false).setCategory(Notification.CATEGORY_EVENT)
-        val when_ = reminder?.let { agendaReminderText(it, Date(), timeFormat, dateFormat) } ?: "Compromisso da agenda"
         val start = reminder?.optLong("start", 0L) ?: 0L
-        val offered = job.optJSONObject("quickAlarm") != null && start > 0L && reminder?.has("allDay") != true
-        val choices = if (offered) AlarmQueue.quickChoices(context, job, start) else emptyList()
+        val choices = choices(context, job)
+        val when_ = text(context, job, choices)
         builder.setStyle(Notification.BigTextStyle().bigText(when_))
         for (choice in choices) {
             val label = if (choice.exists) "✓ ${timeFormat.format(Date(choice.at))}"
@@ -58,6 +58,33 @@ internal object EventReminders {
             .setContentIntent(AlarmSystem.launch(context))
             .addExtras(Bundle().apply { if (reminder != null) putString(JOB, job.toString()) }).build()
         AlarmSystem.notify(context).notify(eventTag(job), ID, notification)
+    }
+
+    private fun choices(context: Context, job: JSONObject): List<QuickChoice> {
+        val reminder = job.optJSONObject("reminder") ?: return emptyList()
+        val start = reminder.optLong("start", 0L)
+        val offered = job.optJSONObject("quickAlarm") != null && start > 0L && !reminder.has("allDay")
+        return if (offered) AlarmQueue.quickChoices(context, job, start) else emptyList()
+    }
+
+    private fun text(context: Context, job: JSONObject, choices: List<QuickChoice>): String {
+        val time = DateFormat.getTimeFormat(context)
+        return (job.optJSONObject("reminder")?.let { agendaReminderText(it, Date(), time, DateFormat.getMediumDateFormat(context)) } ?: "Compromisso da agenda") +
+            silentChoices(choices, time)
+    }
+
+    /** With "Não perturbe" turned on, changed or off, the ones on screen say, in silence, which of their alarms it keeps now. */
+    fun follow(context: Context) {
+        try {
+            val changed = AlarmSystem.notify(context).activeNotifications.map { it.notification.extras }.mapNotNull { shown ->
+                shown.getString(JOB)?.let(::JSONObject)?.takeIf { text(context, it, choices(context, it)) != shown.getCharSequence(Notification.EXTRA_TEXT)?.toString() }
+            }
+            for (job in changed) post(context, job, quiet = true)
+            if (changed.isNotEmpty()) NoticeGroups.sync(context)
+        } catch (error: RuntimeException) {
+            // A blocked notification must not interrupt the native ringing queue.
+            Log.w(LOG_TAG, "Não foi possível atualizar os lembretes com o Não perturbe.", error)
+        }
     }
 
     /** The event notifications on screen, for the app to say which ones no longer match the agenda. */

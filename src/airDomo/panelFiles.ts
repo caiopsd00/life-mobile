@@ -10,18 +10,18 @@ async function saveFile(name: string, text: string): Promise<PanelFileResult> {
   return { ok: true, message: `Arquivo salvo: ${name}` };
 }
 
-/** Opens a JSON file the user picks and gives its text to the panel, which checks the format itself. */
-async function openFile(): Promise<PanelFileResult> {
-  const picked = await DocumentPicker.getDocumentAsync({ type: ['application/json', 'text/plain', 'application/octet-stream'], copyToCacheDirectory: false });
+/** Opens a file the user picks and gives its text and name to the panel, which checks the format itself. */
+async function openFile(any: boolean): Promise<PanelFileResult> {
+  const picked = await DocumentPicker.getDocumentAsync({ type: any ? '*/*' : ['application/json', 'text/plain', 'application/octet-stream'], copyToCacheDirectory: false });
   if (picked.canceled) return { ok: false };
   const [asset] = picked.assets;
   if (asset.size !== undefined && asset.size > maxFileLength) return { ok: false, message: 'Esse arquivo é grande demais para um arquivo do painel.' };
-  return { ok: true, text: await new File(asset.uri).text() };
+  return { ok: true, name: asset.name, text: await new File(asset.uri).text() };
 }
 
 export async function handlePanelFile(request: PanelFileRequest): Promise<PanelFileResult> {
   try {
-    return request.type === 'saveFile' ? await saveFile(request.name, request.text) : await openFile();
+    return request.type === 'saveFile' ? await saveFile(request.name, request.text) : await openFile(request.any);
   } catch {
     return { ok: false, message: request.type === 'saveFile' ? 'Não consegui salvar o arquivo nessa pasta.' : 'Não consegui ler esse arquivo.' };
   }

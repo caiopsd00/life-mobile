@@ -1,5 +1,5 @@
 import type { DateTime } from 'luxon';
-import type { GoogleEventDetails, GooglePush } from '../googleCalendar/types';
+import type { GoogleEventDetails, GooglePush, GoogleReminders } from '../googleCalendar/types';
 import type { ContactSuggestion } from './guests';
 import type { eventStatuses } from './labels';
 
@@ -84,6 +84,8 @@ export type GoogleEditChoices = {
   googleSingle?: boolean;
   /** The description Google had before the edit taken back, with its formatting. */
   googleDescription?: string;
+  /** The notifications Google had before the edit taken back, while the Life had others only of its own. */
+  googleReminders?: GoogleReminders;
 };
 export type Entry = AlarmSettings & GoogleEditChoices & {
   id: string; calendarId: string | null; title: string; kind: Kind;
@@ -130,6 +132,8 @@ export type AlertJob = { id: string; source: string; at: number; title: string; 
   alarmAt?: number; ringMinutes?: number; rampSeconds?: number; reminder?: ReminderDetails;
   /** The zone that gave a clock alarm this time: the ring keeps it in a snooze taken on a trip. */
   zone?: string;
+  /** Only of an event's alarm: its agenda, or `noAgenda`. "Não perturbe" may be for some of them. */
+  agenda?: string;
   /** The app's default snooze, for alarms snoozed together with different snoozes. */
   groupSnooze?: number;
   /** The user's default alarm, for the buttons of an event notification that create one 1 hour or 30 minutes before. */

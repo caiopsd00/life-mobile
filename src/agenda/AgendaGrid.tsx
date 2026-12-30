@@ -4,16 +4,18 @@ import { Animated, AppState, type GestureResponderEvent, type NativeScrollEvent,
 import { agendaMaxDays, type AgendaStep } from '../../core/settings/displaySettings';
 import { dayKey, type Entry, isFinished, occurrenceStatusKey } from '../../core/model';
 import { fingerSpans, pinchAxis, twoFingers } from '../shared/pinch';
+import { withMouse } from '../shared/pointer';
 import { Chip, ErrorLabel, ModalCard, s, Txt, useTheme } from '../ui';
-import { clockFormat, DayHours, localTime } from './AgendaDay';
+import { DayHours, localTime } from './AgendaDay';
 import { AllDayBar } from './AllDayBar';
 import type { DragControl } from './DraggableCard';
+import { clockFormat } from './EmptyHours';
 import { type MoveEvent, useMoveFlow } from './useMoveFlow';
 import {
   agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
 } from './agendaScroll';
-import { currentMinute, dayBars, spansDays } from './agendaLayout';
+import { currentMinute, dayBars, pulledEnd, spansDays } from './agendaLayout';
 import { blockStart } from './agendaQueries';
 import type { AgendaDayCache, ShownOccurrence } from './agendaView';
 
@@ -61,7 +63,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   day: string; revision: number; cache: AgendaDayCache; dayCount: number; width: number; step: AgendaStep; centered?: boolean;
   open: (entry: Entry, occurrence?: string, statusKey?: string) => void;
   /** Without these two, nothing is created or dragged. */
-  add?: (day: string, time?: string) => void; move?: MoveEvent;
+  add?: (day: string, time?: string, minutes?: number) => void; move?: MoveEvent;
   /** Saves the days and the interval chosen by pinching. */
   zoom: (next: Zoom) => void;
   onVisiblePeriod: (from: string, to: string, selected: string) => void;
@@ -177,11 +179,18 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   }, [origin, scrollX]);
   const actions = useRef({ open, add });
   actions.current = { open, add };
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const frameAt = useRef({ x: 0, y: 0, width: 0, height: 0 });
+  const headerHeightNow = useRef(0);
+  const inside = useCallback(({ x, y }: { x: number; y: number }) => {
+    const { x: left, y: top, width, height } = frameAt.current;
+    return x >= left + gutter && x <= left + width && y >= top + headerHeightNow.current && y <= top + height;
+  }, []);
   const moving = useMoveFlow(move ?? (async () => undefined));
   const drag = useMemo<DragControl | undefined>(() => move && ({ columnWidth, hourHeight, start: setDraggedDay, end: () => setDraggedDay(undefined),
-    drop: moving.request }), [!move, columnWidth, hourHeight, moving.request]);
+    drop: moving.request, ...(withMouse && { stretch: (item, dy, at) => inside(at) ? pulledEnd(item, dy, hourHeight) : 0 }) }), [!move, columnWidth, hourHeight, moving.request, inside]);
   const openEvent = useCallback((item: ShownOccurrence) => actions.current.open(item.entry, item.day, occurrenceStatusKey(item)), []);
-  const addEvent = useCallback((day: string, time?: string) => actions.current.add?.(day, time), []);
+  const addEvent = useCallback((day: string, time?: string, minutes?: number) => actions.current.add?.(day, time, minutes), []);
   const updateVisible = useCallback((x: number) => {
     const next = { ...agendaDayRange(x, viewport, columnWidth), focused: agendaFocusedDay(x, viewport, columnWidth, !!centered) };
     if (lastRange.current.first === next.first && lastRange.current.end === next.end && lastRange.current.focused === next.focused) return;
@@ -194,8 +203,6 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   const pendingX = useRef<number | null>(null);
   const pendingY = useRef<number | null>(null);
   const settling = useRef(false);
-  const frame = useRef<ComponentRef<typeof View>>(null);
-  const frameAt = useRef({ x: 0, y: 0 });
   const pinch = useRef<Pinch | null>(null);
   // While two fingers pinch, neither list scrolls, so the gesture stays with the zoom.
   const [pinching, setPinching] = useState(false);
@@ -297,13 +304,14 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
   // Laid out over the loaded days, not only the mounted ones, so a bar keeps its row while the days scroll.
   const { bars, hidden } = dayBars(bufferedDays.map(({ index, date }) => ({ index, items: (cache.peek(date) ?? noOccurrences).filter(spansDays) })), shownAllDayRows);
   const headerHeight = dayHeaderHeight + (shownAllDayRows ? shownAllDayRows * allDayRowHeight + 6 : 0);
+  headerHeightNow.current = headerHeight;
   const light = t.light;
 
   return <>
     {moving.banner}
     {loadError && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message="Não consegui carregar este período." />
       <Chip text="Tentar novamente" onPress={() => retryLoad(v => v + 1)} /></View>}
-    <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y) => { frameAt.current = { x, y }; })}
+    <View ref={frame} style={s.screen} collapsable={false} onLayout={() => frame.current?.measureInWindow((x, y, width, height) => { frameAt.current = { x, y, width, height }; })}
       onStartShouldSetResponderCapture={twoFingers} onMoveShouldSetResponderCapture={twoFingers}
       onResponderGrant={startPinch} onResponderMove={movePinch} onResponderRelease={endPinch} onResponderTerminate={endPinch}
       onResponderTerminationRequest={() => false}>
@@ -365,7 +373,7 @@ export function AgendaGrid({ day, revision, cache, dayCount, width, step, center
             {columns.map(({ day, index, list }) => <DayHours key={+day} stamp={+day} left={gutter + index * columnWidth}
               width={columnWidth} height={height} hourHeight={hourHeight} slotHeight={slotHeight} ticks={ticks} list={list}
               minute={currentMinute(now, day)} openEvent={openEvent} add={add && addEvent} setOpenedPile={setOpenedPile} light={light}
-              drag={drag} lifted={draggedDay === +day} />)}
+              drag={drag} lifted={draggedDay === +day} inside={inside} />)}
           </View>
         </ScrollView>
       </View>

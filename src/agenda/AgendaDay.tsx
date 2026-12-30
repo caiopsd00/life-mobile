@@ -1,15 +1,15 @@
 import { DateTime } from 'luxon';
-import { memo, useMemo, useRef } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useMemo } from 'react';
+import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import { entryEditBlock } from '../../core/googleCalendar/rights';
-import { dayKey, isFinished } from '../../core/model';
+import { isFinished } from '../../core/model';
 import { Icon, type IconName, Txt, useTheme } from '../ui';
 import { type DragControl, DraggableCard } from './DraggableCard';
-import { agendaCardBounds, agendaDisplayItems, presentCalendarGrid, spansDays } from './agendaLayout';
+import { agendaCardBounds, agendaDisplayItems, endsOnItsDay, presentCalendarGrid, spansDays } from './agendaLayout';
+import { clockFormat, EmptyHours } from './EmptyHours';
 import { cardLook, inviteResponse, washLook } from './cardColors';
 import { Stripes } from './Stripes';
 import type { ShownOccurrence } from './agendaView';
-import { pressedAt, withMouse } from '../shared/pointer';
 
 const horizontalCardGap = 2;
 const verticalCardGap = 2;
@@ -31,14 +31,15 @@ export function ambientIcon(item: ShownOccurrence): IconName | undefined {
 }
 
 export const responseLabels = { accepted: 'você vai', declined: 'você recusou', tentative: 'talvez', needsAction: 'sem resposta' } as const;
-export const clockFormat = (i: number) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`;
 export const localTime = (date: DateTime) => date.toLocal().toFormat('HH:mm');
 
-export const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted }: {
+export const DayHours = memo(function DayHours({ stamp, left, width, height, hourHeight, slotHeight, ticks, list, minute, openEvent, add, setOpenedPile, light, drag, lifted, inside }: {
   stamp: number; left: number; width: number; height: number; hourHeight: number; slotHeight: number; ticks: number[];
   list: ShownOccurrence[]; minute?: number; openEvent: (item: ShownOccurrence) => void;
-  add?: (day: string, time?: string) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
+  add?: (day: string, time?: string, minutes?: number) => void; setOpenedPile: (items: ShownOccurrence[]) => void; light: boolean;
   drag?: DragControl; lifted: boolean;
+  /** Whether a place of the window is over the hours on screen. */
+  inside: (at: { x: number; y: number }) => boolean;
 }) {
   const t = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -54,8 +55,6 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
   }, [list, day, hourHeight, height, minCardHeight, width, lineHeight]);
 
   const label = useMemo(() => day.toFormat('dd/MM'), [day]);
-  const from = useRef<ReturnType<typeof pressedAt>>(undefined);
-  // One touch target per day instead of one per slot: the slot comes from the touch position.
   const lines = useMemo(() => <View pointerEvents="none">
     {ticks.map(time => <View key={time} style={{ height: slotHeight, borderColor: t.border,
       borderTopWidth: 1, borderLeftWidth: 1, opacity: time % 60 === 0 ? 1 : 0.55 }} />)}
@@ -63,15 +62,7 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
 
   return <View style={{ position: 'absolute', top: 0, left, width, height, backgroundColor: minute !== undefined ? t.surface : t.background,
     zIndex: lifted ? 10 : 0, elevation: lifted ? 10 : 0 }}>
-    {!add ? lines : <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={`Novo compromisso em ${label}`}
-      accessibilityHint="Toque no horário desejado da coluna para criar um compromisso."
-      onPressIn={event => { from.current = withMouse ? pressedAt(event) : undefined; }}
-      onPress={event => {
-        // Pulled with a mouse, it starts where the pull did.
-        const at = from.current ?? pressedAt(event);
-        const slot = at && Math.max(0, Math.min(ticks.length - 1, Math.floor(at.y / slotHeight)));
-        add(dayKey(day), slot === undefined ? undefined : clockFormat(ticks[slot]));
-      }}>{lines}</Pressable>}
+    {!add ? lines : <EmptyHours day={day} label={label} ticks={ticks} slotHeight={slotHeight} hourHeight={hourHeight} add={add} inside={inside}>{lines}</EmptyHours>}
     {cards.map(({ item: { item, start, end }, left, width: cardWidth }) => {
       const title = item.entry.title || '(Sem título)';
       const cardHeight = end - start - verticalCardGap;
@@ -89,18 +80,18 @@ export const DayHours = memo(function DayHours({ stamp, left, width, height, hou
       const showTime = rows >= 2 && cardWidth >= 54;
       const titleRows = Math.max(1, showTime ? rows - 1 : rows);
       return <DraggableCard key={item.key} item={item} label={`${title}, ${time}${done ? ', finalizado' : ''}${response ? `, ${responseLabels[response]}` : ''}`} open={openEvent}
-        drag={draggable(item) ? drag : undefined} stamp={stamp} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
-          width: cardWidth - horizontalCardGap, height: cardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
+        drag={draggable(item) ? drag : undefined} stamp={stamp} edge={cardHeight > minCardHeight && endsOnItsDay(item)} style={{ position: 'absolute', top: start, left: left + horizontalCardGap / 2,
+          width: cardWidth - horizontalCardGap, height: cardHeight, minHeight: minCardHeight, borderRadius: Math.min(6, cardHeight / 2), overflow: 'hidden',
           paddingHorizontal: cardWidth < 44 ? 3 : 5, paddingVertical: cardTitlePadding,
           justifyContent: rows === 1 ? 'center' : 'flex-start',
           ...(wash ? { backgroundColor: wash.fill, borderLeftWidth: 3, borderColor: done ? `${item.color}80` : item.color }
             : { backgroundColor: colors.fill, borderWidth: colors.border ? 1.5 : 1, borderColor: colors.border ?? t.background }) }}>
-        {moved => <>
+        {(moved, pulledHeight) => <>
           {!ambient && colors.stripes && <Stripes color={colors.stripes} width={cardWidth - horizontalCardGap} height={cardHeight} />}
-          <Text numberOfLines={moved ? 1 : titleRows} style={{ color: text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
+          {!(pulledHeight && pulledHeight < 2 * lineHeight + 2 * cardTitlePadding) && <Text numberOfLines={moved ? 1 : titleRows} style={{ color: text, fontSize: 12, lineHeight: cardTitleLine, fontWeight: '700',
             includeFontPadding: false, textDecorationLine: struck ? 'line-through' : 'none' }}>
             {ambient && <Icon name={ambient} size={11} color={text} />}{ambient ? ' ' : ''}{done ? '✓ ' : ''}{title}
-          </Text>
+          </Text>}
           {(showTime || moved) && <Text numberOfLines={1} style={{ color: soft, fontSize: 11,
             lineHeight: cardTitleLine, includeFontPadding: false, fontWeight: moved ? '700' : 'normal',
             textDecorationLine: colors.struck && !moved ? 'line-through' : 'none' }}>{moved ?? shownTime}</Text>}

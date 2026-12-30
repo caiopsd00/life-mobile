@@ -1,6 +1,7 @@
 import type { AskedOrder } from '../protocol/alarmOrders';
 import type { Dismissal } from './dismissals';
 import type { Snooze } from './alarmList';
+import type { PanelAlarm, PanelKind } from './panelAlarms';
 import type { QuickAlarmRequest } from './quickAlarm';
 
 export type AlarmStatus = { exact: boolean; notifications: boolean; fullScreen: boolean; overlay: boolean; alarmChannel: boolean; alarmHeadsUp: boolean; reminderChannel: boolean; backgroundAllowed: boolean; bootReceiver?: boolean };
@@ -12,6 +13,15 @@ export type AlarmDiagnostics = {
 export type AlarmTone = { title: string; uri: string };
 /** A ring of an alarm, by the time it rings at. */
 export type AlarmSpot = { source: string; at: number };
+/**
+ * What "Não perturbe" keeps from ringing: the standalone alarms, the ones of the agendas and the ones of the panel, by kind.
+ * `except`: the agendas (or `noAgenda`) that still ring, so a new one starts in silence. `until`: 0 until it is turned off.
+ */
+export type Quiet = { standalone: boolean; agendas: boolean; except: string[]; domo: PanelKind[]; until: number };
+/** A ring it keeps to go out when it ends, by the time it was due. */
+export type KeptRing = AlarmSpot & { title: string };
+/** What `takeOpenedAlarm` gives when the user taps its notification. */
+export const quietSource = 'nao-perturbe';
 /** The part of Android that rings, built into the same APK (`modules/life-alarms`). */
 export type PhoneAlarms = {
   status: () => AlarmStatus;
@@ -26,9 +36,17 @@ export type PhoneAlarms = {
   watchAirDomo: (address: string) => Promise<void>;
   /** Asks it right now: a case just solved or archived there ends its alarm, which nothing on the phone turns off. */
   checkAirDomo: () => void;
+  /** The alarms of that panel still to ring. Absent where the alarms are of another device. */
+  panelAlarms?: () => PanelAlarm[];
   /** Asks the Life's server, along with the panel, if it has more for the alarms than `line` and `cursor`, and then for a renewal; an empty address stops it. `held`: the `heldMark` the server knows. */
   followServer: (address: string, line: string, cursor: number, held: string) => Promise<void>;
-  /** Changes with what `heldRings`, `dispensed`, `dismissals` and `reactivated` tell, and not with time alone. */
+  /** "Não perturbe" while it is on, with what it keeps, by their times. Absent where the alarms are of another device and it did not tell. */
+  quiet?: () => (Quiet & { kept: KeptRing[] }) | null;
+  /** Turns it on, or changes it while on (`Quiet`): what is marked stops ringing, and what no longer is rings now. False when nothing is marked or `until` passed. */
+  setQuiet?: (quiet: string) => Promise<boolean>;
+  /** Turns it off: what it kept rings now. */
+  endQuiet?: () => Promise<void>;
+  /** Changes with what `heldRings`, `dispensed`, `dismissals`, `reactivated` and `quiet` tell, and not with time alone. */
   heldMark: () => string;
   listAlarmSounds: () => Promise<AlarmTone[]>;
   /** Plays a sound once, for the user to choose; null plays the system's alarm sound. It replaces the one that plays. */

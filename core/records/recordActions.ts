@@ -10,8 +10,9 @@ import { withoutEdit } from '../googleCalendar/update';
 import { settleEdit } from '../model/edits';
 import { editImportedTiming } from '../model/icalSchedule';
 import { type Calendar, type Entry, type RecurrencePoint, recurrencePointFor } from '../model';
-import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, shiftEntry } from '../model/recurringEvents';
+import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, type Shift, shiftEntry } from '../model/recurringEvents';
 import type { AskedOrder } from '../protocol/alarmOrders';
+import { hearsFirst } from '../protocol/serverActions';
 import { ownMessage } from '../shared/text';
 import * as db from '../storage';
 
@@ -156,9 +157,14 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       // One that stays in the revenue does not depend on the panel, which only learns that it is off.
       if (decoration?.counted) tellStays(decoration);
     }),
-    /** What he said of the money of a decoration deleted in Google Agenda: without the panel, it does not leave the revenue. Gives the way back. */
+    /**
+     * What he said of the money of a decoration deleted in Google Agenda: without the panel, it does not leave the revenue. Gives the
+     * way back, or nothing when there is no question any more: answered on the other device, the panel already has what he said there.
+     */
     async settleDecoration(removal: db.DecorationRemoval, counted: boolean) {
       const { code } = removal;
+      await device.server?.catchUp(hearsFirst);
+      if (!(await db.loadDecorationRemovals()).some(asked => asked.code === code)) return;
       if (counted) tellStays({ code, counted });
       else await cancelDecoration(await readPanelAddress(), { code, counted });
       await db.forgetDecorationRemoval(code);
@@ -168,11 +174,11 @@ export function recordActions({ write, refresh, reload, calendars, sendOutbox, s
       };
     },
     /**
-     * Moves a commitment dragged in the Agenda, as saving it in the editor would; a series changes in the chosen scope, by `move`. Gives
+     * Moves a commitment dragged in the Agenda, or only its end, as saving it in the editor would; a series changes in the chosen scope, by `move`. Gives
      * what changed in a commitment that moved alone, for `undoEdit`. When days of a series would go back to being like the others, it only
      * moves if the user is `sure`: before that it gives how many they are.
      */
-    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure = false,
+    async moveTime(item: { entry: Entry; day: string; statusKey?: string }, shift: Shift, scope?: RecurringScope, notify?: boolean, sure = false,
       move: (action: RecurringAction) => Promise<unknown> = changeSeries, along?: AskedOrder[]) {
       const { entry, parent } = await db.loadEntryContext(item.entry.id);
       if (!entry) throw new Error('O compromisso mudou. Confira a agenda e tente de novo.');

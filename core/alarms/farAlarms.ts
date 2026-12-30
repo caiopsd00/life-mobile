@@ -3,6 +3,7 @@ import type { MirrorPhone } from '../protocol/mirrorFormat';
 import { DateTime } from 'luxon';
 import { alarmOfSource, alarmPauseWindow, type AlertJob, alertZone, type Entry, eventAlarms, isAlarmPaused } from '../model';
 import type { Snooze } from './alarmList';
+import { ofPanel } from './panelAlarms';
 import type { AlarmSpot, PhoneAlarms } from './phoneAlarms';
 
 /** The alarms of the phone, for who is not there: as it last told them, and what was asked of them since. */
@@ -104,7 +105,7 @@ export function afterOrders(told: Told, orders: AlarmOrder[], { nameOf = ring =>
   const gone = plans ? held.filter(ring => !nameOf(ring)) : [];
   held = held.filter(ring => !gone.includes(ring));
   dispensed = dispensed.filter(({ source, at }) => !gone.some(ring => ring.source === source && ring.original === at));
-  return { heldRings: held, snoozes: held.filter(({ at }) => at > Date.now()), dispensed, dismissals, reactivated: [...new Set(held.flatMap(ring => ring.again ? ring.source : []))] };
+  return { ...told, heldRings: held, snoozes: held.filter(({ at }) => at > Date.now()), dispensed, dismissals, reactivated: [...new Set(held.flatMap(ring => ring.again ? ring.source : []))] };
 }
 /** For `silent`, from the commitments at hand. */
 export function silentAt(entries: Entry[], source: string, at: number) {
@@ -132,6 +133,12 @@ export function farAlarms({ told, waiting, order, silent = () => false, ...agend
   const moved = new Map<string, number>();
   return {
     snoozes: () => now().snoozes, heldRings: () => now().heldRings, dispensed: () => now().dispensed, dismissals: () => now().dismissals, reactivated: () => now().reactivated,
+    // An older app on the phone says nothing of it. What a change made here ends is no longer kept.
+    quiet: () => {
+      const { quiet, heldRings } = now();
+      if (!quiet || quiet.until && !ahead(quiet.until)) return null;
+      return { ...quiet, kept: quiet.kept.filter(({ source, at }) => ofPanel(source) || heldRings.some(isAt(source, at))) };
+    },
     dismissAlarm: (source, at) => {
       const ring = now().heldRings.find(isAt(source, at));
       if (ring?.postponedFrom) moved.set(`${source}@${at}`, ring.postponedFrom);

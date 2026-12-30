@@ -7,6 +7,7 @@ import type { AlarmActions } from '../../core/alarms/alarmActions';
 import { alarms } from '../phone/alarms';
 import { useDialogJob } from './MoveAlarm';
 import { againToday } from '../../core/alarms/move';
+import { silentLabel } from '../../core/alarms/quiet';
 
 type PassedAlarm = { entry: Entry; alarm: EventAlarm };
 
@@ -22,12 +23,14 @@ export function RingAgainDialog({ passed, total = passed.length, apply, close }:
   const [time, setTime] = useState(() => againToday(now).toFormat('HH:mm'));
   const at = +DateTime.fromISO(`${now.toFormat('yyyy-MM-dd')}T${time}`);
   const past = at <= +now;
+  const silent = past ? undefined : silentLabel(passed.map(of => ({ of, at })), now);
   const others = total - passed.length;
   return <ModalCard title="Reativar hoje" icon="refresh-outline" close={close}>
     <Txt muted>{`${passed.length === 1 ? `${alarmTitle(passed[0].entry, passed[0].alarm)} toca` : `Os ${passed.length} despertadores tocam`} mais uma vez, só hoje.`
       + (others ? ` ${others === 1 ? 'O outro não passou hoje e fica como está' : `Os outros ${others} não passaram hoje e ficam como estão`}.` : '')}</Txt>
     <View style={s.row}><TimeField label="Novo horário" value={time} change={setTime} /></View>
     {past && <Txt muted size={12}>Escolha um horário de hoje que ainda não passou.</Txt>}
+    {silent && <Txt muted size={12}>{`${silent[0].toUpperCase()}${silent.slice(1)}: vira só notificação até lá.`}</Txt>}
     <Button title={`Reativar para ${time}`} icon="refresh-outline" busy={busy} disabled={past}
       onPress={() => void run(() => apply(passed, at), 'Não foi possível reativar. O despertador pode estar tocando, ou o novo horário cai em uma pausa.')} />
     <ErrorLabel message={error} />

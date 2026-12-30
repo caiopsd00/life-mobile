@@ -165,6 +165,18 @@ it('não salva um despertador que já passou nem apaga o avulso que ia para um c
   expect((await records('consulta')).get('consulta')!.entry.alarms).toHaveLength(1);
 });
 
+it('mantém o despertador antigo quando o novo da mesma aprovação falha, e não quando ele foi desmarcado', async () => {
+  const { storage, prepare, records } = await life();
+  await storage.saveEntry(alarm('sair', '2027-03-03', '14:00'));
+  const swap = () => prepare(['delete_records', { ids: ['sair'] }], ['create_alarms', { items: [{ title: 'Partida', startTime: '14:00', weekdays: [] }] }]);
+  const [late, chosen] = [await swap(), await swap()];
+  vi.setSystemTime(new Date('2027-03-01T14:05:00-03:00'));
+  expect(await late.approve()).toEqual([{ state: 'skipped', message: 'Mantido: o despertador novo desta proposta não foi criado.' }, { state: 'failed', message: expect.stringMatching(/já passou/) }]);
+  expect((await records('sair')).has('sair')).toBe(true);
+  expect(await chosen.approve([0])).toMatchObject([{ state: 'applied' }, { state: 'skipped' }]);
+  expect((await records('sair')).has('sair')).toBe(false);
+});
+
 it('mantém o avulso quando o compromisso que ficaria com ele foi bloqueado na proposta', async () => {
   const { storage, prepare, records } = await life();
   for (const entry of [event('consulta', '2027-03-03', '15:00', '16:00'), alarm('sair', '2027-03-03', '14:00')]) await storage.saveEntry(entry);
@@ -208,6 +220,17 @@ it('pergunta de novo a mesma mensagem, sem duplicar nada, e guarda o que já foi
   const again = await storage.restartChatTurn(scope, pending.id);
   expect(again).toMatchObject({ sent, pending: { id: pending.id, status: 'pending', text: '', cost } });
   expect((await storage.readChatPage(scope)).messages).toEqual([again.pending, sent]);
+  // Closed in the middle of a call, even of the first one, what that call cost is never known.
+  const { joinCosts } = await import('../core/assistant/history');
+  for (const before of [undefined, cost]) {
+    await storage.updateChatReply(scope, { id: pending.id, role: 'assistant', status: 'pending', text: '', cost: before });
+    const cut = (await storage.restartChatTurn(scope, pending.id)).pending;
+    expect(cut.cost).toMatchObject({ total: null, usage: { cost: null } });
+    await storage.updateChatReply(scope, { ...cut, status: 'complete', text: 'Pronto.', cost: joinCosts(cut.cost, cost) });
+    const known = before ? 0.4 : 0.2;
+    expect(await storage.chatCost(scope)).toEqual({ total: known, unknown: 1 });
+    expect(await storage.assistantCostRecord(scope)).toMatchObject([{ model: 'm', total: known, partial: 1 }]);
+  }
   // A proposal already decided is never made again.
   await storage.updateChatReply(scope, { ...again.pending, status: 'error', batch: { state: 'pending', items: [] } });
   await storage.resolveAssistantBatch(scope, pending.id, null);

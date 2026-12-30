@@ -1,6 +1,5 @@
 import { DateTime } from 'luxon';
-import type { AlarmRef } from './alarmSeries';
-import { dayKey, frequencies, nextAlarmFiring, rampChoices, weekdayLabels, type AlarmPause, type Entry } from '../model';
+import { dayKey, frequencies, rampChoices, weekdayLabels, type AlarmPause, type Entry } from '../model';
 
 export const weekdayNames = ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo'];
 
@@ -77,12 +76,6 @@ export function relativeDay(at: DateTime, now: DateTime) {
   if (days === 1) return 'Amanhã';
   const local = at.setLocale('pt-BR');
   return days > 1 && days < 7 ? local.toFormat('cccc').replace(/^./, c => c.toUpperCase()) : local.toFormat('ccc, dd/MM');
-}
-
-/** The short notice shown after switching an alarm on: when it rings next, counted from now. */
-export function activationNotice(alarms: AlarmRef[], now: DateTime = DateTime.local()) {
-  const next = Math.min(...alarms.map(({ entry, alarm }) => nextAlarmFiring(entry, now, alarm)?.at ?? Infinity));
-  return next < Infinity ? `Despertador ativado · toca ${waitLabel(Math.ceil((next - +now) / 60_000))}` : 'Despertador ativado';
 }
 
 /** "1 d 2 h 30 min" */

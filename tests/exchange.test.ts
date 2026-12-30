@@ -1,6 +1,12 @@
 import { copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
+import { type MirrorBatch, mirrored, mirrorTables } from '../core/protocol/mirrorFormat';
+import { migrate } from '../core/storage/migrations';
+import { putRow } from '../core/storage/rows';
+import { overDatabase } from '../server/database';
+import { put } from '../server/mirror';
 import { openSide, type Side, twoSides } from './support/twoSides';
 
 afterEach(() => vi.restoreAllMocks());
@@ -51,6 +57,18 @@ it('sem nada passado, o servidor só acompanha o celular; depois de passar, cada
   await life.talk();
   life.expectSame();
   expect(await titles(life.server)).toEqual(['Antes de saber', 'Depois de saber', 'Do computador', 'Mudou lá']);
+});
+
+it('de uma parte que o servidor não conhece, nada do que o celular mandou junto fica pela metade', async () => {
+  const life = await twoSides();
+  await life.talk();
+  await add(life.phone, 'Dentista');
+  const request = await life.phone.phone.readExchange(life.cursor, 60, false);
+  const later = { ...request, changes: [...request.changes, ['tabela_nova', ['x'], { id: 'x' }]] as typeof request.changes };
+  await expect(life.server.server.answerExchange(later)).rejects.toThrow('uma parte que o servidor não conhece');
+  expect(await titles(life.server)).toEqual([]);
+  await life.talk();
+  life.expectSame();
 });
 
 it('junta o que cada lado mudou no mesmo compromisso e recusa, com aviso, só o que os dois mudaram', async () => {
@@ -431,4 +449,33 @@ it('um dia marcado no computador não fica para trás quando a série muda de di
   life.expectSame();
   expect(await entry(life.phone, 'Remédio')).toMatchObject({ startDay: day, occurrenceStatuses: { '2035-03-12': 'done' } });
   expect(await refused(life.phone)).toHaveLength(1);
+});
+
+it('o servidor guarda igual o que o celular manda, seja só um espelho ou o dono do Life', async () => {
+  const [mirror, own] = [new DatabaseSync(':memory:', { enableForeignKeyConstraints: false }), new DatabaseSync(':memory:', { enableForeignKeyConstraints: false })];
+  for (const db of [mirror, own]) await migrate(overDatabase(db));
+  const both = async (...changes: MirrorBatch['changes']) => { for (const [table, key, row] of changes) { put(mirror, table, key, row); await putRow(overDatabase(own), table, key, row); } };
+  const rows = (db: DatabaseSync) => Object.fromEntries(mirrorTables.map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY ${mirrored[table].join(', ')}`).all()]));
+  /** A row of the table, with every column told by `mark`; a number that is part of the key is always the same. */
+  const rowOf = (table: typeof mirrorTables[number], mark: number) => {
+    const keys = mirrored[table] as readonly string[];
+    const row = Object.fromEntries((mirror.prepare(`PRAGMA table_info(${table})`).all() as { name: string; type: string }[]).map(({ name, type }) =>
+      [name, type === 'INTEGER' ? keys.includes(name) ? 1 : mark : keys.includes(name) ? `${name}-1` : JSON.stringify({ mark })]));
+    return [table, keys.map(name => row[name]), row] as MirrorBatch['changes'][number];
+  };
+  await both(...mirrorTables.map(table => rowOf(table, 1)));
+  expect(Object.values(rows(own)).every(found => found.length === 1)).toBe(true);
+  expect(rows(own)).toEqual(rows(mirror));
+  await both(...mirrorTables.map(table => rowOf(table, 2)));
+  expect(rows(own)).toEqual(rows(mirror));
+  expect(JSON.stringify(rows(own))).not.toContain(':1}');
+  // The same record under another name in Google, before the former one goes.
+  const [, , named] = rowOf('google_creations', 2);
+  await both(['google_creations', ['source_id-1', 'outro'], { ...named, remote_id: 'outro' }]);
+  expect(rows(own).google_creations).toHaveLength(1);
+  expect(rows(own)).toEqual(rows(mirror));
+  await both(...mirrorTables.map(table => [table, rowOf(table, 2)[1], null] as MirrorBatch['changes'][number]));
+  expect(rows(own)).toEqual(rows(mirror));
+  expect(rows(own).entries).toEqual([]);
+  for (const db of [mirror, own]) db.close();
 });

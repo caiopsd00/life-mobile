@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Entry } from '../core/model';
 
-const mocks = vi.hoisted(() => ({ calls: [] as string[], googleFails: false }));
+const mocks = vi.hoisted(() => ({ calls: [] as string[], googleFails: false, asking: [] as string[] }));
 vi.mock('../core/googleCalendar/sync', () => ({ stopGoogleCreation: async () => undefined }));
 vi.mock('../core/googleCalendar/eventActions', () => ({ removeGoogleEvent: async (id: string) => {
   if (mocks.googleFails) throw new Error('Sem internet.');
   mocks.calls.push(`google ${id}`);
 } }));
 vi.mock('../core/storage', () => ({ deleteEntry: async (id: string) => { mocks.calls.push(`life ${id}`); },
+  loadDecorationRemovals: async () => mocks.asking.map(code => ({ code })),
   forgetDecorationRemoval: async (code: string) => { mocks.calls.push(`respondida ${code}`); }, restoreDecorationRemoval: async ({ code }: { code: string }) => { mocks.calls.push(`de volta ${code}`); } }));
 
 import { freshEntry } from '../core/model/entries';
@@ -62,6 +63,7 @@ it('mantida no faturamento, a decoração sai da agenda mesmo com o painel fora,
 it('tira do faturamento a decoração excluída no Google só quando ele responde e o painel confirma, com volta', async () => {
   const removal = { code: 'HMANA', sourceId: 'g', eventId: 'e', title: 'Decoração R$100 (Ana)', day: '2027-01-12' };
   const told = (counted: boolean) => `painel /api/money/decoration {"code":"HMANA","counted":${counted},"cancelled":true}`;
+  mocks.asking = ['HMANA'];
   panelUp = false;
   await expect(records.settleDecoration(removal, false)).rejects.toThrow(/Não consegui falar com o painel/);
   expect(mocks.calls).toEqual([]);
@@ -72,6 +74,6 @@ it('tira do faturamento a decoração excluída no Google só quando ele respond
   expect(mocks.calls).toEqual(['respondida HMANA']);
   mocks.calls = []; panelUp = true;
   const undo = await records.settleDecoration(removal, false);
-  await undo();
+  await undo!();
   expect(mocks.calls).toEqual([told(false), 'respondida HMANA', told(true), 'de volta HMANA']);
 });

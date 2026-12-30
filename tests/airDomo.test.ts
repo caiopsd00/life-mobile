@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { isPanelArea, panelPage } from '../src/airDomo/areas';
+import { calledSpots, isPanelArea, isPanelPlace, panelPage } from '../src/airDomo/areas';
 import { panelAddress, samePanel } from '../core/airDomo/address';
 import { panelFileRequest } from '../src/airDomo/panelFileRequest';
 import { askDecorationMoves, bookingsAsChanges, brl, decorationCode, domoCalendar, type PanelBookings, type PanelChange, planChanges, planDecorations, planLeft, withAnswers } from '../core/airDomo/reservations';
@@ -24,9 +24,12 @@ const domo: Calendar = { id: 'domo', name: 'Domo Recanto X', color: '#000', mode
 const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026-12-21'), startTime: '10:00', endTime: '11:00', ...change });
 
 it('cada item do menu abre a sua parte do painel, e só partes conhecidas trocam o título', () => {
-  expect(panelPage('https://servidor.exemplo.ts.net/', 'finance')).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
-  expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', 'linkedin'))).toBe(true);
+  expect(panelPage('https://servidor.exemplo.ts.net/', { area: 'finance' })).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
+  expect(calledSpots['air-domo:precos']).toEqual({ area: 'flow', tab: 'prices' });
+  expect(panelPage('https://servidor.exemplo.ts.net/', calledSpots['air-domo:precos'])).toBe('https://servidor.exemplo.ts.net/?menu=app#prices');
+  expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', { area: 'linkedin' }))).toBe(true);
   expect(['flow', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false]);
+  expect(['air-domo', 'air-domo:precos', 'reuniao'].map(isPanelPlace)).toEqual([true, true, false]);
 });
 
 it('planeja as reservas e bloqueios que faltam na agenda do domo, das 14:00 da entrada às 11:00 da saída, no Cronograma', () => {
@@ -227,7 +230,7 @@ it('antes de criar um segundo compromisso, pergunta se é o que ele escreveu com
 });
 
 it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', () => {
-  expect(panelFileRequest({ id: 1, type: 'openFile' })).toEqual({ id: 1, type: 'openFile' });
+  expect([{ id: 1, type: 'openFile' }, { id: 6, type: 'openFile', any: true }].map(panelFileRequest)).toEqual([{ id: 1, type: 'openFile', any: false }, { id: 6, type: 'openFile', any: true }]);
   expect(panelFileRequest({ id: 2, type: 'saveFile', name: 'agente-de-resposta-2026-12-18-1500.json', text: '{}' })).toMatchObject({ name: 'agente-de-resposta-2026-12-18-1500.json' });
   expect(panelFileRequest({ id: 3, type: 'saveFile', name: '../../etc/x.sh', text: '{}' })).toMatchObject({ name: 'air-domo.json' });
   expect([{ type: 'openFile' }, { id: 4, type: 'saveFile', text: 'x'.repeat(1_000_001) }, { id: 5, type: 'apagar' }, null, 'texto'].map(panelFileRequest))

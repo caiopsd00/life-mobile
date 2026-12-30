@@ -1,6 +1,6 @@
 import { moment } from './phases.ts';
 import type { Reading } from './reading.ts';
-import { testAgendaName } from './testAgenda.ts';
+import { testAgendaNames } from './testAgenda.ts';
 import type { WritingTest } from './writingTest.ts';
 
 const safe = (text: string) => text.replace(/[&<>"']/g, letter => `&#${letter.charCodeAt(0)};`);
@@ -13,7 +13,7 @@ ${connected ? `<p>✓&nbsp;${safe(email)}${until ? `<br><small>Vale até ${momen
 export function googlePage({ hasClient, accounts, test, writers, redirect, message }: { hasClient: boolean; accounts: Reading['accounts']; test?: WritingTest; writers?: Reading['accounts']; redirect: string; message?: string }) {
   const reading = `<h2>Ler as suas agendas</h2><p>Só leitura: com esta permissão, o próprio Google recusa qualquer mudança nas suas agendas.</p>
 ${accounts.map(account => row('/google/conectar', 'Conectar', account)).join('')}`;
-  const testing = test?.email ? `<h2>Agenda de teste</h2><p>Esta permissão só alcança uma agenda nova, “${testAgendaName}”. O próprio Google não deixa o servidor ver nem mudar as suas por ela.</p>
+  const testing = test?.email ? `<h2>Agendas de teste</h2><p>Esta permissão só alcança duas agendas novas, “${testAgendaNames.join('” e “')}”. O próprio Google não deixa o servidor ver nem mudar as suas por ela.</p>
 ${row('/google/teste', 'Autorizar', { email: test.email, connected: test.allowed })}` : '';
   const writing = writers ? `<h2>Mudar os seus compromissos</h2><p>Com esta permissão, o servidor cria, muda e exclui compromissos no Google, como o celular já faz. Ele só mexe nas agendas que você passar para ele, no Life do celular.</p>
 ${writers.map(account => row('/google/escrever', 'Permitir', account)).join('')}` : '';

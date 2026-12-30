@@ -7,12 +7,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import org.json.JSONObject
 
 /** The alarm whose notification was tapped, kept until the app asks for it, even if the app was closed or locked. */
 internal object OpenedAlarm {
     const val SOURCE = "source"
     /** In place of an alarm: the app opens on the Air Domo panel. The app knows it by this same name. */
     const val AIR_DOMO = "air-domo"
+    /** The same, on the prices, for the alarm of their list. */
+    private const val AIR_DOMO_PRICES = "air-domo:precos"
+    /** And this one, on "Não perturbe". */
+    const val QUIET = "nao-perturbe"
+    /** Where the app opens for this alarm of the panel. */
+    fun placeOf(job: JSONObject) = if (domoList(job)) AIR_DOMO_PRICES else AIR_DOMO
     private fun store(context: Context) = context.getSharedPreferences("life_opened_alarm", Context.MODE_PRIVATE)
 
     /** Opens the app on one alarm, and snoozes it if it is [ringing]. `notice` tells apart the notifications that can be on screen together. */

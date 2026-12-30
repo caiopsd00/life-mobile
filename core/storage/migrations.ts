@@ -1,12 +1,16 @@
 import type { Database } from './database';
 import type { Calendar } from '../model';
 import { entryQueryIndexes } from './entryQueries';
+import { forgetColumns } from './rows';
 import { noteTouched } from './sides';
 
 type Migration = (db: Database) => Promise<unknown>;
 
-/** One step per version of the database: the first creates version 1. A step that was released never changes; a new one goes at the end. */
-const migrations: Migration[] = [
+/**
+ * One step per version of the database: the first creates version 1. A step that was released never changes; a new one goes at the end.
+ * One that gives a column to a table both sides have, or creates such a table, calls `noteChanges` for it, before filling it.
+ */
+export const migrations: Migration[] = [
   // 1
   async db => {
     await db.execAsync(`CREATE TABLE IF NOT EXISTS calendars (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);
@@ -257,13 +261,15 @@ export class NewerDatabaseError extends Error {
 }
 
 /** Brings the database to the current version, one transaction per step, so an interrupted update resumes where it stopped. */
-export async function migrate(db: Database) {
+export async function migrate(db: Database, steps = migrations) {
   const current = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
-  if (current > migrations.length) throw new NewerDatabaseError();
-  for (let version = current; version < migrations.length; version++) {
-    await db.withTransactionAsync(async () => {
-      await migrations[version](db);
-      await db.execAsync(`PRAGMA user_version = ${version + 1};`);
-    });
+  if (current > steps.length) throw new NewerDatabaseError();
+  for (let version = current; version < steps.length; version++) {
+    try {
+      await db.withTransactionAsync(async () => {
+        await steps[version](db);
+        await db.execAsync(`PRAGMA user_version = ${version + 1};`);
+      });
+    } finally { forgetColumns(db); }
   }
 }

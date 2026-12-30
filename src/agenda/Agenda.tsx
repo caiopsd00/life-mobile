@@ -12,7 +12,7 @@ import { AgendaList } from './AgendaList';
 import type { AgendaDayCache } from './agendaView';
 
 const pt = (date: DateTime) => date.setLocale('pt-BR');
-type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; /** Changes when the day turned and the view must go to it. */ turn: number; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; /** Without these two, the Agenda only shows. */ add?: (day: string, time?: string) => void; move?: MoveEvent; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void;
+type Props = { defaultGridCache: AgendaDayCache; calendars: Calendar[]; revision: number; day: string; /** Changes when the day turned and the view must go to it. */ turn: number; onDay: (day: string) => void; open: (entry: Entry, occurrence?: string, statusKey?: string) => void; /** Without these two, the Agenda only shows. */ add?: (day: string, time?: string, minutes?: number) => void; move?: MoveEvent; selection: AgendaSelection; display: AgendaViewSettings; changeDisplay: (next: AgendaViewSettings) => void;
   /** An editor is open over the Agenda, which keeps its place underneath. */
   covered: boolean;
   /** The phone's back button inside the Agenda, while it has a search to close. */

@@ -17,7 +17,7 @@ internal const val SNOOZE_ALL = "life.alarm.SNOOZE_ALL"
  * also those with their own tone. With [EXTRA_MINUTES] (left, down and right), all of them for that longer time.
  */
 internal const val SNOOZE_QUEUE = "life.alarm.SNOOZE_QUEUE"
-/** The alarm that rings already left the queue, as nothing waits for the host anymore or its commitment was finished: it stops. */
+/** The alarm that rings already left the queue, as nothing waits for the host anymore, its commitment was finished or "Não perturbe" was turned on: it stops. */
 internal const val SOLVED = "life.alarm.SOLVED"
 /** The queue behind the alarm that rings changed, or the user swiped its notification away: both are shown as they are now. */
 internal const val REFRESH = "life.alarm.REFRESH"

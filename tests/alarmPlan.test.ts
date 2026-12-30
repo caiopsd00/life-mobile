@@ -399,3 +399,16 @@ it('agenda sem notificações cala só os avisos dela, tira da barra os que já 
   expect(mocks.removeNotices.mock.calls).toEqual([[['aviso', 'desperta']]]);
   expect(await plan(true)).toEqual(before);
 });
+
+it('diz ao Android de que agenda é cada despertador, para o Não perturbe poder ser só de algumas', async () => {
+  const zone = 'America/Sao_Paulo';
+  vi.useFakeTimers({ now: +DateTime.fromISO('2027-01-07T06:00', { zone }), toFake: ['Date'] });
+  const day = '2027-01-08';
+  mocks.calendars = [{ id: 'trabalho', name: 'Trabalho', color: '#fff', mode: 'silent', visible: true }];
+  mocks.entries.mockResolvedValue([{ ...freshEntry('avulso', null, day, 'alarm'), zone }, { ...freshEntry('reuniao', 'trabalho', day), zone, mode: 'alarm' }, { ...freshEntry('solto', null, day), zone, mode: 'alarm' }]);
+  mocks.quick.mockReturnValue([]);
+  const { configureAlerts } = await import('../core/alarms/alarms');
+  await configureAlerts();
+  const jobs = JSON.parse(mocks.replacePlan.mock.lastCall![0]) as { source: string; mode: string; agenda?: string }[];
+  expect(Object.fromEntries(jobs.filter(job => job.mode === 'alarm').map(job => [job.source, job.agenda]))).toEqual({ avulso: undefined, reuniao: 'trabalho', solto: 'unassigned' });
+});

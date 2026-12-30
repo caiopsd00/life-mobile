@@ -2,7 +2,7 @@
 # Compila o módulo de despertadores (menos a ponte com o app) com o Kotlin do Gradle já baixado e roda AlarmTurnsSmoke.kt;
 # depois repete nele histórias sorteadas da imitação que os outros testes usam (tests/support/fakeAndroid.ts).
 # Precisa de um build Android anterior neste computador e do SDK em ANDROID_HOME (ou ~/Android/sdk).
-set -e
+set -eo pipefail
 G=$HOME/.gradle; L=$(ls -d $G/wrapper/dists/gradle-*-bin/*/gradle-*/lib | tail -1); M=$G/caches/modules-2/files-2.1
 JSON=$(find $M/org.json -name 'json-*.jar' | grep -v sources | head -1); ANN=$(find $M/org.jetbrains/annotations -name 'annotations-13*.jar' | head -1)
 CP=$(ls $L/kotlin-compiler-embeddable-*.jar $L/kotlin-stdlib-*.jar $L/kotlin-script-runtime-*.jar $L/kotlin-reflect-*.jar $L/kotlin-daemon-embeddable-*.jar $L/kotlinx-coroutines-core-jvm-*.jar | tr '\n' ':')$ANN

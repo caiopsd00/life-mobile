@@ -1,17 +1,21 @@
 import { DateTime } from 'luxon';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   agendaBufferDays, agendaCanvasDays, agendaCenterDay, agendaDayRange, agendaFocusedDay, agendaHourHeight, agendaPinchDays, agendaPinchOffset,
   agendaPinchStep, agendaPinchTop, agendaRecentering, agendaSnapOffset, agendaStartOffset, agendaVisibleDays,
 } from '../src/agenda/agendaScroll';
-import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, minuteInDay, presentCalendarGrid, spansDays } from '../src/agenda/agendaLayout';
+import { agendaCardBounds, agendaDisplayItems, currentMinute, dayBars, endsOnItsDay, leastPull, minuteInDay, presentCalendarGrid, pulledEnd, pulledHours, spansDays } from '../src/agenda/agendaLayout';
 import { agendaSteps, agendaViewSettings } from '../core/settings/displaySettings';
 import { blendColor, readableText } from '../src/agenda/cardColors';
 import { type AgendaListDays, agendaListReader, agendaListSections, agendaListWindow } from '../src/agenda/agendaSchedule';
 import { agendaMonthCounts, createAgendaDayCache, dayOnReturn, projectAgenda } from '../src/agenda/agendaView';
 import { matchesAlarmSelection } from '../src/agenda/agendaSelection';
 import { dayKey, freshEntry, type Calendar } from '../core/model';
+import { followMouse } from '../src/shared/pointer';
 import { alertJobs } from './support/alerts';
+
+vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
+afterEach(() => vi.unstubAllGlobals());
 
 it('puts appointments that start together side by side', () => {
   const items = [{ id: 'a', start: 0, end: 60 }, { id: 'b', start: 10, end: 40 }];
@@ -242,6 +246,13 @@ it('lista por dia: o de vários dias em cada um, o dia inteiro primeiro e cada o
     ['2026-12-28', ['Férias', 'Plantão']],
     ['2026-12-29', ['Plantão']],
   ]);
+  // One without a real end, as some calendars give it, only goes through the days listed.
+  const [endless, always] = [item('endless', 'Contrato', '2020-01-01T00:00', '9999-12-31T00:00', true), item('always', 'Aberto', '2020-01-01T08:00', '9999-12-31T09:00')];
+  const listed = (from: string, to: string) => agendaListSections([endless, always], at(from), at(to)).map(section => [section.day, section.data.map(row => row.item.entry.title)]);
+  const both = ['Contrato', 'Aberto'];
+  expect(listed('2026-12-27T00:00', '2026-12-29T00:00')).toEqual([['2026-12-27', both], ['2026-12-28', both]]);
+  // Another page is not left with the days of the first one, and it starts where the commitment does.
+  expect(listed('2019-12-30T00:00', '2020-01-03T00:00')).toEqual([['2020-01-01', both], ['2020-01-02', both]]);
 });
 
 it('desenha na lista só os dias perto do que está no topo e diz quanto há para cada lado', () => {
@@ -291,6 +302,45 @@ it('relê a lista toda quando algo muda no meio de uma página, sem perder dias,
   expect(await settled()).toEqual(['busca 2027-04-23 2027-06-22']);
 });
 
+it('com muitos dias listados, relê primeiro os que estão à vista, e o excluído some deles antes de o resto chegar', async () => {
+  const first = DateTime.fromISO('2026-12-24', { zone: 'America/Sao_Paulo' });
+  const asked: string[] = [];
+  const seen: string[][] = [];
+  // One commitment every 30 days; what each version of the agenda no longer has was deleted.
+  const reading = (version: string, deleted: number[] = [], meanwhile = () => {}) => async (from: DateTime, to: DateTime) => {
+    asked.push(`${version} ${dayKey(from)} ${dayKey(to)}`);
+    meanwhile();
+    return Array.from({ length: 8 }, (_, index) => ({ key: `${index} ${version}`, index, start: first.plus({ days: index * 30 }), end: first.plus({ days: index * 30, hours: 1 }) }))
+      .filter(({ index, start, end }) => !deleted.includes(index) && start < to && end > from) as never;
+  };
+  const settled = async () => { await new Promise(resolve => setTimeout(resolve)); return asked.splice(0); };
+  const show = (days: AgendaListDays) => { const keys = days.items.map(item => item.key).sort(); if (keys.join() !== seen.at(-1)?.join()) seen.push(keys); };
+  const reader = agendaListReader(first);
+  reader.follow(reading('antes'), show);
+  for (let page = 0; page < 3; page++) { await settled(); reader.more('future'); }
+  await settled();
+  const listed = seen.length;
+  reader.near('2027-04-20', '2027-04-23');
+  reader.follow(reading('depois', [4]), show);
+  expect(await settled()).toEqual(['depois 2027-03-21 2027-05-23', 'depois 2026-12-24 2027-08-21']);
+  expect(seen.slice(listed)).toEqual([['0 antes', '1 antes', '2 antes', '3 depois', '5 antes', '6 antes', '7 antes'], ['0', '1', '2', '3', '5', '6', '7'].map(index => `${index} depois`)]);
+
+  // Changed again between the two, it starts over with what is there now.
+  reader.near('2026-12-24', '2026-12-24');
+  let changed = false;
+  reader.follow(reading('outra', [4], () => { if (!changed) { changed = true; reader.follow(reading('última', [0, 4]), show); } }), show);
+  expect(await settled()).toEqual(['outra 2026-12-24 2027-01-23', 'última 2026-12-24 2027-01-23', 'última 2026-12-24 2027-08-21']);
+  expect(seen.at(-1)).toEqual(['1', '2', '3', '5', '6', '7'].map(index => `${index} última`));
+
+  // With little to list, the screen takes months: all of them are read first, or everything at once when little is left out.
+  reader.near('2026-12-24', '2027-02-22');
+  reader.follow(reading('meses'), show);
+  expect(await settled()).toEqual(['meses 2026-12-24 2027-03-24', 'meses 2026-12-24 2027-08-21']);
+  reader.near('2026-12-24', '2027-05-23');
+  reader.follow(reading('tudo'), show);
+  expect(await settled()).toEqual(['tudo 2026-12-24 2027-08-21']);
+});
+
 it('a Agenda deixada em hoje segue para o dia novo, e outro dia escolhido fica', () => {
   expect(dayOnReturn('2026-12-23', '2026-12-23', '2026-12-24')).toBe('2026-12-24');
   expect(dayOnReturn('2026-12-20', '2026-12-23', '2026-12-24')).toBe('2026-12-20');
@@ -321,4 +371,35 @@ it('desenha o compromisso de vários dias como uma barra só, na mesma linha, e 
   expect([...hidden]).toEqual([[25, 2]]);
   // Como no Google Agenda, só o que dura 24 horas ou mais sai da grade de horas.
   expect([spansDays(event('foco', at(24, 16), at(25, 8))), spansDays(event('férias', at(24, 16), at(25, 16)))]).toEqual([false, true]);
+});
+
+it('a borda de baixo leva só o fim, de 15 em 15 minutos, com pelo menos 15 de duração e até a meia-noite', () => {
+  const at = (time: string, day = '2035-03-05') => DateTime.fromISO(`${day}T${time}`);
+  const pull = (start: string, end: string, hours: number) => pulledEnd({ start: at(start), end: at(end) }, hours * 48, 48);
+  expect([pull('10:00', '11:00', 0.8), pull('10:00', '11:00', -0.3), pull('10:00', '11:00', 0.1)]).toEqual([45, -15, 0]);
+  expect([pull('10:00', '11:00', -5), pull('10:00', '10:50', -5), pull('10:00', '10:05', -5)]).toEqual([-45, -30, 0]);
+  expect([pull('22:00', '23:00', 5), pull('22:00', '23:50', 5)]).toEqual([60, 0]);
+  expect([at('00:00', '2035-03-06'), at('00:30', '2035-03-06')].map(end => endsOnItsDay({ start: at('22:00'), end }))).toEqual([true, false]);
+});
+
+it('arrastar no vazio, para baixo ou para cima, dá começo e fim, com pelo menos 15 minutos e dentro do dia', () => {
+  const pull = (from: number, to: number) => { const { start, minutes } = pulledHours(from * 48, to * 48, 48); return [start / 60, minutes]; };
+  expect([pull(10.1, 11.45), pull(10.1, 10.2), pull(11.1, 9.55)]).toEqual([[10, 90], [10, 15], [9.5, 105]]);
+  expect([pull(23.9, 30), pull(1, -4)]).toEqual([[23.75, 15], [0, 75]]);
+});
+
+it('o mouse que escorrega num clique no vazio, mesmo só de lado, ainda é um clique', () => {
+  const listeners = new Map<string, (event: object) => void>();
+  vi.stubGlobal('addEventListener', (kind: string, listener: (event: object) => void) => listeners.set(kind, listener));
+  vi.stubGlobal('removeEventListener', () => undefined);
+  const chosen = (x: number, y: number, hourHeight = 66) => {
+    const seen: string[] = [];
+    followMouse({ clientY: 300 }, leastPull(hourHeight), () => seen.push('arrasta'), at => seen.push(`solta ${at?.y}`));
+    const event = { button: 0, buttons: 1, clientX: 100 + x, clientY: 300 + y };
+    listeners.get('mousemove')!(event);
+    listeners.get('mouseup')!(event);
+    return seen;
+  };
+  expect([chosen(40, 0), chosen(5, 6), chosen(0, -7), chosen(0, 7, 24)]).toEqual([[], [], [], []]);
+  expect([chosen(0, 9), chosen(30, -9)]).toEqual([['arrasta', 'solta 309'], ['arrasta', 'solta 291']]);
 });

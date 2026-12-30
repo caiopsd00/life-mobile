@@ -23,18 +23,29 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
-/** Something the Air Domo panel says waits for the host. [sound]: which alarm calls him, or [NOTICE] for a plain notification. */
-internal data class AttentionItem(val id: String, val name: String, val reason: String, val text: String, val title: String = "", val sound: String = NOTICE) {
+/** Something the Air Domo panel says waits for the host. [sound]: which alarm calls him, or [NOTICE] for a plain notification. [until]: when he put it off to. */
+internal data class AttentionItem(val id: String, val name: String, val reason: String, val text: String, val title: String = "", val sound: String = NOTICE, val until: Long? = null) {
     companion object { const val NOTICE = "aviso" }
 }
 
-/** What the panel says: the items that wait for the host and, when it knows of one about to, when to ask again. */
-internal data class PanelAnswer(val items: List<AttentionItem>, val askAt: Long? = null)
+/**
+ * The alarm of the list of prices of the week, as the panel tells it also before it rings. [own]: the time of the list. [until]: when
+ * he put it off to. [limit]: the latest he can.
+ */
+internal data class PriceList(val title: String, val text: String, val own: Long, val until: Long?, val limit: Long) {
+    fun encode() = JSONObject().put("title", title).put("text", text).put("own", own).put("until", until ?: 0L).put("limit", limit).toString()
+    companion object {
+        fun of(json: JSONObject) = PriceList(json.optString("title"), json.optString("text"), json.optLong("own"), json.optLong("until").takeIf { it > 0L }, json.optLong("limit")).takeIf { it.own > 0L }
+    }
+}
+
+/** What the panel says: the items that wait for the host, when to ask again, if it knows of one about to, and its next list of prices. */
+internal data class PanelAnswer(val items: List<AttentionItem>, val askAt: Long? = null, val list: PriceList? = null)
 
 /** What to ring for one kind of item: nothing new, or the title of the alarm that speaks for all of them. */
 internal fun domoTitle(items: List<AttentionItem>): String = items.singleOrNull()
-    // The contact's name carries the stay after "Air Domo", which does not help who just woke up.
-    ?.let { listOf(it.title, it.name.substringBefore(" Air Domo")).filter(String::isNotBlank).joinToString(" · ") }
+    // The list is always the same alarm; the contact's name carries the stay after "Air Domo", which does not help who just woke up.
+    ?.let { if (it.sound == DOMO_LIST) it.name else listOf(it.title, it.name.substringBefore(" Air Domo")).filter(String::isNotBlank).joinToString(" · ") }
     ?: "Air Domo · ${items.size} esperam você"
 
 /**
@@ -71,20 +82,24 @@ internal object AirDomoWatch {
     private const val NEXT = "nextAskAt"
     /** The question the panel asked for. */
     private const val HINTED = "hintedAt"
-    /** The question before a snooze of the panel's alarm returns. */
-    private const val BEFORE_RETURN = "beforeReturnAt"
+    /** The next list of prices, as last told. */
+    private const val LIST = "priceList"
+    /** When he put the list off to on this phone, until the panel takes it. Until then, this and not the panel's word counts. */
+    private const val WISH = "listWish"
+    /** Until when the list that waits is put off, as last known: gone from the panel before that time, he took it back there. */
+    private const val HELD = "listHeldUntil"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun update(context: Context, address: String) {
         val changed = prefs(context).getString("address", "") != address.trim()
-        prefs(context).edit().putString("address", address.trim()).apply { if (changed) for (key in listOf(ANSWERED, FAILURES, TOLD)) remove(key) }.apply()
+        prefs(context).edit().putString("address", address.trim()).apply { if (changed) for (key in listOf(ANSWERED, FAILURES, TOLD, LIST, WISH, HELD)) remove(key) }.apply()
         if (changed) AlarmSystem.notify(context).cancel(CONTACT_TAG, 0)
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (address.isBlank()) {
             scheduler.cancel(JOB_ID)
             context.getSystemService(AlarmManager::class.java).cancel(turn(context))
-            for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) AlarmQueue.endDomo(context, kind)
+            for (kind in domoKinds) AlarmQueue.endDomo(context, kind)
             removeClosed(context, emptyList())
             return
         }
@@ -120,14 +135,25 @@ internal object AirDomoWatch {
         return answered > 0L && System.currentTimeMillis() - answered > SILENCE
     }
 
-    /** After a snooze of the panel's alarm: what was solved meanwhile, here or on another screen, does not ring again. */
-    fun askBeforeReturn(context: Context, finished: List<AlarmFinish>) {
-        val at = (finished.mapNotNull { it.snoozed }.filter(::domoAlarm).minOfOrNull { it.getLong("at") } ?: return) - AHEAD
+    /** When to ask before the next of the panel's alarms in snooze returns, or 0 with none: read from the queue, as each has its own time. */
+    private fun beforeReturn(context: Context, now: Long) =
+        AlarmQueue.domoSnoozes(context).map { it.getLong("at") - AHEAD }.filter { it > now }.minOrNull() ?: 0L
+
+    /** After a snooze of the panel's alarm, or its move: what was solved meanwhile, here or on another screen, does not ring again. */
+    fun askBeforeReturn(context: Context) {
         if (!AlarmSystem.unlocked(context)) return
-        prefs(context).edit().putLong(BEFORE_RETURN, at).apply()
+        val now = System.currentTimeMillis()
+        val at = beforeReturn(context, now)
         // One already due sooner takes it from there.
-        if (prefs(context).getLong(NEXT, 0L) !in System.currentTimeMillis()..at) armAt(context, at)
+        if (at > 0L && prefs(context).getLong(NEXT, 0L) !in now..at) armAt(context, at)
     }
+
+    /** The longest snooze for this alarm, in minutes: the list of prices, until its own limit, and never so long that it says nothing. */
+    fun longestSnooze(context: Context, job: JSONObject): Int = when {
+        domoCase(job) -> LONGEST_CASE
+        domoList(job) && AlarmSystem.unlocked(context) -> list(context)?.let { ((it.limit - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(MIN_LONG_SNOOZE) }
+        else -> null
+    } ?: MAX_LONG_SNOOZE
 
     /**
      * When to ask again: after [wait], or sooner if a snooze returns ([beforeReturn]) or if the panel said so ([askAt]). For the
@@ -144,6 +170,68 @@ internal object AirDomoWatch {
     /** Whether to tell the host that the phone lost the panel: not for one failure, nor while a phone that just started finds the network. */
     fun outOfTouch(answered: Long, failures: Int, sinceStart: Long, now: Long) =
         failures >= 2 && now - answered >= OUT_OF_TOUCH && sinceStart >= OUT_OF_TOUCH
+
+    private fun list(context: Context) = prefs(context).getString(LIST, null)?.let { runCatching { PriceList.of(JSONObject(it)) }.getOrNull() }
+
+    /** Whether the alarm of the list can wait until [to]: not before the time of the list, nor for so long that the prices would lose theirs. */
+    fun canPutOff(context: Context, to: Long): Boolean =
+        AlarmSystem.unlocked(context) && list(context)?.let { to > System.currentTimeMillis() && to in it.own..it.limit } == true
+
+    /** He put the list off to [until] on this phone: the panel is told, now or as soon as it answers. */
+    fun putOff(context: Context, until: Long) {
+        if (!AlarmSystem.unlocked(context)) return
+        prefs(context).edit().putLong(WISH, until).apply()
+        checkNow(context)
+    }
+
+    /** The longer snooze picked for alarms that rang, if the list is one of them. */
+    fun putOff(context: Context, finished: List<AlarmFinish>) {
+        finished.mapNotNull { it.snoozed }.firstOrNull(::domoList)?.let { putOff(context, it.getLong("at")) }
+    }
+
+    /** Refused, the panel's own word is back; without an answer, it is told again on the next turn. */
+    private fun deliver(prefs: SharedPreferences, address: String) {
+        val wish = prefs.getLong(WISH, 0L)
+        if (wish == 0L) return
+        // Once it passed, nothing is put off anymore.
+        val until = wish.takeIf { it > System.currentTimeMillis() }
+        val taken = tellPrivately("$address/api/prices/later", JSONObject().put("until", until ?: JSONObject.NULL).toString(), ANSWER_LIMIT, "x-painel" to "1") ?: return
+        // Changed again meanwhile, the new one goes next.
+        if (prefs.getLong(WISH, 0L) != wish) return
+        val list = prefs.getString(LIST, null)?.let { PriceList.of(JSONObject(it)) }
+        prefs.edit().remove(WISH).apply {
+            if (taken) putLong(HELD, until ?: 0L)
+            if (taken && list != null) putString(LIST, list.copy(until = until?.takeIf { it > list.own }).encode())
+        }.apply()
+    }
+
+    /** The panel's alarms still to ring, for the list of the app: the ones in snooze and the list of prices before it comes out. */
+    fun ahead(context: Context): List<Map<String, Any>> {
+        if (!AlarmSystem.unlocked(context)) return emptyList()
+        val list = list(context)
+        fun card(source: String, title: String, at: Long, original: Long, waiting: Boolean, own: PriceList?) = buildMap<String, Any> {
+            put("source", source); put("title", title); put("at", at.toDouble()); put("original", original.toDouble()); put("waiting", waiting)
+            own?.let { put("text", it.text); put("limit", it.limit.toDouble()) }
+        }
+        val waiting = AlarmQueue.domoSnoozes(context).map { job ->
+            val own = list.takeIf { domoList(job) }
+            card(job.getString("source"), job.optString("title"), job.getLong("at"), own?.own ?: originalTime(job), waiting = true, own) +
+                // To the minute, as the app chooses.
+                if (domoCase(job)) mapOf("limit" to ((System.currentTimeMillis() / 60_000L + LONGEST_CASE) * 60_000L).toDouble()) else emptyMap()
+        }
+        if (list == null || AlarmQueue.domo(context, DOMO_LIST) != null) return waiting
+        val at = maxOf(list.own, prefs(context).getLong(WISH, 0L).takeIf { it > 0L } ?: list.until ?: 0L)
+        return if (at <= System.currentTimeMillis()) waiting else waiting + card(domoSource(DOMO_LIST), list.title, at, list.own, waiting = false, list)
+    }
+
+    /**
+     * What the alarm of the list does now: until when it waits, and, if it does not, whether it rings again. [wish]: put off on this
+     * phone, and the panel does not know yet. [told]: until when the panel says it waits. [held]: until when it was known to.
+     */
+    fun listTurn(wish: Long, told: Long?, held: Long, now: Long): Pair<Long?, Boolean> {
+        val until = (if (wish > 0L) wish else told)?.takeIf { it > now }
+        return until to (wish == 0L && until == null && held > now)
+    }
 
     /** Asks right now, as when a case was just solved on the panel's own page. */
     fun checkNow(context: Context) {
@@ -162,12 +250,12 @@ internal object AirDomoWatch {
         return PanelAnswer((0 until items.length()).mapNotNull { index ->
             val item = items.optJSONObject(index) ?: return@mapNotNull null
             AttentionItem(item.optString("id"), item.optString("name"), item.optString("reason"), item.optString("text"), item.optString("title"),
-                item.optString("sound").takeIf { it == DOMO_APPROVE || it == DOMO_PAYMENT } ?: AttentionItem.NOTICE).takeIf { it.id.isNotEmpty() }
-        }, answer.optLong("askAt").takeIf { it > 0L })
+                item.optString("sound").takeIf { it in domoKinds } ?: AttentionItem.NOTICE, item.optLong("until").takeIf { it > 0L }).takeIf { it.id.isNotEmpty() }
+        }, answer.optLong("askAt").takeIf { it > 0L }, answer.optJSONObject("list")?.let(PriceList::of))
     }
 
-    /** What the panel at [address] says, or null without its answer within [limit]. */
-    fun ask(address: String, limit: Long = ANSWER_LIMIT): PanelAnswer? = askPrivately("$address/api/attention", limit)?.let { runCatching { parse(it) }.getOrNull() }
+    /** What the panel at [address] says, or null without its answer within [limit]. `lista`: this phone has an alarm just for the list of prices. */
+    fun ask(address: String, limit: Long = ANSWER_LIMIT): PanelAnswer? = askPrivately("$address/api/attention?lista=1", limit)?.let { runCatching { parse(it) }.getOrNull() }
 
     /** One question at a time, each with its answer followed. Waiting for the one before has a limit too: a broadcast has little time. */
     fun check(context: Context) {
@@ -190,21 +278,27 @@ internal object AirDomoWatch {
         val lost = outOfTouch(prefs.getLong(ANSWERED, now), failures, SystemClock.elapsedRealtime(), now)
         prefs.edit().putInt(FAILURES, failures).apply()
         // Until it is sure, a failure is asked again soon.
-        val (at, hinted) = nextAsk(now, if (answer != null || lost) PERIOD else SOON, answer?.askAt, prefs.getLong(HINTED, 0L), prefs.getLong(BEFORE_RETURN, 0L))
+        val (at, hinted) = nextAsk(now, if (answer != null || lost) PERIOD else SOON, answer?.askAt, prefs.getLong(HINTED, 0L), beforeReturn(context, now))
         if (hinted) prefs.edit().putLong(HINTED, at).apply()
         armAt(context, at)
         tellContact(context, prefs, lost)
         val items = answer?.items ?: return
         removeClosed(context, items)
+        // The app shows the list before it rings.
+        prefs.edit().putString(LIST, answer.list?.encode()).apply()
         val seen = prefs.getStringSet("seen", emptySet()).orEmpty()
         val fresh = fresh(items, seen)
-        for (kind in listOf(DOMO_APPROVE, DOMO_PAYMENT)) {
-            val waiting = items.filter { it.sound == kind }
-            if (waiting.isEmpty()) AlarmQueue.endDomo(context, kind) else AlarmQueue.callDomo(context, kind, domoTitle(waiting), returned || fresh.any { it.sound == kind })
-        }
+        for (kind in domoKinds - DOMO_LIST) AlarmQueue.followCases(context, kind, items.filter { it.sound == kind }, seen, returned)
+        val prices = items.filter { it.sound == DOMO_LIST }
+        val (until, back) = if (prices.isEmpty()) null to false else listTurn(prefs.getLong(WISH, 0L), prices.first().until, prefs.getLong(HELD, 0L), now)
+        prefs.edit().putLong(HELD, until ?: 0L).apply()
+        if (prices.isEmpty()) AlarmQueue.endDomo(context, DOMO_LIST)
+        else AlarmQueue.callDomo(context, DOMO_LIST, domoTitle(prices), returned || back || fresh.any { it.sound == DOMO_LIST }, until)
         fresh.filter { it.sound == AttentionItem.NOTICE }.forEach { notify(context, it) }
         // Only the open ones are kept: an item closed on the panel no longer counts.
         prefs.edit().putStringSet("seen", items.map { it.id }.toSet()).apply()
+        // Last, so it never delays a guest.
+        deliver(prefs, address)
     }
 
     /** The notifications ([tags]) of the cases no longer among the open [items]. */

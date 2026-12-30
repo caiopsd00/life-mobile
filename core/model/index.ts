@@ -27,5 +27,5 @@ export {
   maxRepeatCount, monthlyWeekOptions, firstRepeat, sameDays, countedUntil, withCountedUntil, repeats, recurrencePointFor, drawnPoint, partDays, lastDay, occurrences, nextOccurrence,
 } from './recurrence';
 export {
-  standaloneWeekdays, scheduleStandaloneAlarm, alarmToSave, alertZone, nextAlarmTime, keepsRing, reminderDetails, heldRing, ringKeptApart, nextAlarmFiring, alarmRingsAfter, passedAlarmJob, reminderCalendarLabel, planEntryAlerts,
+  standaloneWeekdays, scheduleStandaloneAlarm, alarmToSave, alertZone, nextAlarmTime, keepsRing, reminderDetails, heldRing, ringKeptApart, nextAlarmFiring, alarmRingsAfter, passedAlarmJob, reminderCalendarLabel, noAgenda, planEntryAlerts,
 } from './alertPlan';

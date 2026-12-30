@@ -1,7 +1,9 @@
 import type { Database } from './database';
 import { applyGoogleReminders, googleEventDetails, keepLocalGooglePreferences } from '../googleCalendar/projection';
-import { googleColorPalette } from '../googleCalendar/update';
-import { dayKey, type Entry, recurrenceInstant } from '../model';
+import { confirmedState, googleColorPalette, sameReminders } from '../googleCalendar/update';
+import { dayKey, type Entry, recurrenceInstant, recurrencePointFor } from '../model';
+import { startsElsewhere, withRingsBack, withRingsOf } from '../model/edits';
+import { occurrenceDraft, recurringOccurrence } from '../model/recurringEvents';
 import { moveDays, takeOver } from '../shared/takenOver';
 import { writeTransaction } from './connection';
 import { deleteEntryRow, updateEntryBody } from './entryRows';
@@ -45,16 +47,26 @@ async function discardGooglePush(db: Database, entryId: string) {
   // A part, or the whole series, taken to other days: at the time of a ring of theirs there is now the ring of another occurrence.
   const { recurrenceRange: { before } = {}, recurrenceShift: shift } = saved;
   const cutDay = before !== undefined && dayKey(recurrenceInstant(before, shift?.dates.zone ?? saved.zone));
-  const sameDays: string[] = [];
-  for (const id of googlePush?.after ?? []) if (await dropNewPart(db, id) === cutDay) sameDays.push(id);
-  takeOver(entryId, sameDays);
+  const sameDays: Entry[] = [];
+  for (const id of googlePush?.after ?? []) {
+    const part = await dropNewPart(db, id);
+    if (part && part.startDay === cutDay) sameDays.push(part);
+  }
+  takeOver(entryId, sameDays.map(part => part.id));
   if (shift && shift.dates.startDay !== saved.startDay) moveDays(entryId);
-  const entry = { ...saved, color: '', googleAlertOverride: false };
   const defaults = parseReminders(row.defaults);
-  const { own, others } = await projectStoredGoogleFamily(db, entry, defaults);
+  const { own, others } = await projectStoredGoogleFamily(db, saved, defaults);
+  // Back at another day or time, a ring dismissed where the change had it is of another occurrence.
+  const rings = !own ? saved : sameDays.filter(part => !startsElsewhere(part, { ...own, startDay: part.startDay }))
+    .reduce((entry, part) => withRingsOf(entry, part, day => day >= part.startDay), startsElsewhere(saved, own) ? withRingsBack(saved) : saved);
+  // The color and the alerts only of the Life stay; the ones chosen for Google had already taken their place.
+  // Those of an undo that never left stay too, unless Google already had the notifications it would take back.
+  const alertsKept = !googlePush?.reminders || sameReminders(confirmedState(saved, { remote, master, defaults }).reminders, saved.googleDetails?.reminders ?? []);
+  const entry = { ...rings, googleAlertOverride: saved.googleAlertOverride === true && alertsKept };
   const restored = own ? keepLocalGooglePreferences(own, entry) : remote ? (() => {
     const details = googleEventDetails(remote, { defaultReminders: defaults }, master, googleColorPalette);
-    return applyGoogleReminders({ ...entry, googleDetails: { ...entry.googleDetails, ...details } }, details);
+    const shown = { ...entry, googleDetails: { ...entry.googleDetails, ...details } };
+    return entry.googleAlertOverride ? shown : applyGoogleReminders(shown, details);
   })() : entry;
   // Whether it moved to another agenda is still for the next sync to find out.
   const { moving, problem } = googlePush ?? {};
@@ -76,20 +88,24 @@ async function noteOrphans(db: Database, series: Entry) {
 }
 
 /** An occurrence Google never kept apart goes back to its series. */
-async function returnOccurrence(db: Database, { id, icalParentId, recurrenceId, startDay }: Entry) {
+async function returnOccurrence(db: Database, apart: Entry) {
+  const { id, icalParentId, recurrenceId, startDay } = apart;
   await deleteEntryRow(db, id);
   const row = await db.getFirstAsync<{ body: string }>('SELECT body FROM entries WHERE id = ?', icalParentId!);
   if (!row) return;
   const series = JSON.parse(row.body) as Entry;
   // Back from another day, its rings are not the ones the series has there.
   if (dayKey(recurrenceInstant(drawnPoint(series, recurrenceId!), series.zone)) === startDay) takeOver(series.id, [id]);
-  await updateEntryBody(db, { ...series, recurrenceRange: { ...series.recurrenceRange, excluded: series.recurrenceRange?.excluded?.filter(point => point !== recurrenceId) } });
+  const whole = { ...series, recurrenceRange: { ...series.recurrenceRange, excluded: series.recurrenceRange?.excluded?.filter(point => point !== recurrenceId) } };
+  const drawn = recurringOccurrence(whole, startDay);
+  const back = drawn && recurrencePointFor(drawn) === recurrenceId && !startsElsewhere(occurrenceDraft(whole, drawn), apart);
+  await updateEntryBody(db, back ? withRingsOf(whole, apart, day => day === startDay) : whole);
 }
 
-/** Takes out the new part of a split series; gives the day it began on. */
+/** Takes out the new part of a split series, and gives it. */
 async function dropNewPart(db: Database, id: string) {
-  const part = await db.getFirstAsync<{ attempted: number | null; blocked: number | null; startDay: string }>(
-    `SELECT o.attempted, o.blocked, json_extract(e.body, '$.startDay') AS startDay FROM entries e LEFT JOIN google_outbox o ON o.entry_id = e.id WHERE e.id = ?`, id);
+  const part = await db.getFirstAsync<{ attempted: number | null; blocked: number | null; body: string }>(
+    `SELECT o.attempted, o.blocked, e.body FROM entries e LEFT JOIN google_outbox o ON o.entry_id = e.id WHERE e.id = ?`, id);
   if (!part) return;
   if (part.attempted === null) {
     throw new Error('A parte nova desta série já está no Google Agenda, então a divisão não se desfaz por aqui. Abra a parte nova para mudar ou excluir.');
@@ -98,5 +114,5 @@ async function dropNewPart(db: Database, id: string) {
   await deleteEntryRow(db, id);
   await db.runAsync('DELETE FROM google_outbox WHERE entry_id = ?', id);
   await db.runAsync('DELETE FROM google_creations WHERE entry_id = ? AND confirmed = 0', id);
-  return part.startDay;
+  return JSON.parse(part.body) as Entry;
 }

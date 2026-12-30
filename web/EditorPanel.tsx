@@ -1,5 +1,6 @@
-import { type ComponentRef, useCallback, useEffect, useRef } from 'react';
+import { type ComponentRef, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import { useDecorationRemovals } from '../src/airDomo/useDecorationRemovals';
 import { editorBack } from '../src/editor/editorBack';
 import { reviewTitles } from '../src/review/review';
 import { ReviewScreen } from '../src/review/ReviewScreen';
@@ -101,11 +102,23 @@ export function EditorPanel({ editing: { open, calendars, allCalendars, review, 
   </View>;
 }
 
+/** A window that opens by itself waits for the ones the screens have open. */
+function AfterOthers({ children }: { children: ReactNode }) {
+  const [free, setFree] = useState(false);
+  useEffect(() => {
+    if (free) return;
+    const timer = setInterval(() => { if (!dialogOpen()) setFree(true); }, 300);
+    return () => clearInterval(timer);
+  }, [free]);
+  return free && children;
+}
+
 /** What comes over every screen while something is being changed. */
-export function EditingLayer({ editing, revision, busy, ...alarms }: ReviewedAlarms & { editing: Editing; revision: number;
+export function EditingLayer({ editing, revision, busy, inLife, ...alarms }: ReviewedAlarms & { editing: Editing; revision: number;
   /** Another window is open: the question about the draft waits. */
-  busy: boolean }) {
-  const { open, notice, notify, tell, quickAlarm } = editing;
+  busy: boolean; /** One of the screens of the Life is on view: only there it asks about a decoration deleted in Google. */ inLife: boolean }) {
+  const { open, notice, notify, tell, quickAlarm, actions } = editing;
+  const removedDecoration = useDecorationRemovals({ version: revision, settle: actions.records.settleDecoration, notify });
   const undo = notice?.undo;
   const undoFailed = useCallback(() => tell('Não foi possível desfazer. Confira como ficou.'), [tell]);
   useEffect(() => {
@@ -124,6 +137,6 @@ export function EditingLayer({ editing, revision, busy, ...alarms }: ReviewedAla
     {quickAlarm && <QuickAlarmDialog {...quickAlarm} />}
     {notice && <View style={{ position: 'absolute', left: 0, bottom: 0, width: 460, maxWidth: '100%' }}>
       <AlarmNoticeBar notice={notice} bottom={16} close={() => notify(undefined)} undoFailed={undoFailed} /></View>}
-    {!open.covered && !busy && !quickAlarm && !notice && open.draft.dialog}
+    {!open.covered && !busy && !quickAlarm && !notice && (open.draft.dialog || inLife && removedDecoration && <AfterOthers>{removedDecoration}</AfterOthers>)}
   </>;
 }

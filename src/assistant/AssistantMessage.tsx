@@ -177,7 +177,8 @@ const effortName = (effort: string | null) => effort ? effortLabel[effort as Eff
 /** Under each answer: what it cost, which model answered and at which reasoning level. */
 function costLine(cost: MessageCost, interrupted: boolean) {
   const price = cost.total !== null ? `${formatCost(cost.total)}${interrupted ? ' · parcial' : ''}` : cost.known ? `${formatCost(cost.known)} · parcial` : 'Custo indisponível';
-  return [price, shortModel(cost.model), effortName(cost.effort)].join(' · ');
+  // Of a call lost with the app, nobody knows the model until the next one answers.
+  return [price, ...(cost.model ? [shortModel(cost.model), effortName(cost.effort)] : [])].join(' · ');
 }
 /** In the details: tokens, cache, reasoning, calls and the summary of older messages. */
 function costDetails(cost: MessageCost) {

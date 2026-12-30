@@ -17,7 +17,8 @@ fun main(args: Array<String>) {
         steps++
         t = AlarmTurns(JSONObject(t.encode().toString()))
         val a = o.getJSONArray("args")
-        val before = t.encode().toString()
+        // As Android does it: with every change, and when something in silence is due.
+        t.followQuiet(now)
         val result: Any? = when (op) {
             "replacePlan" -> { t.replace(objects(JSONArray(a.getString(0))), JSONObject(a.getString(1)), JSONObject(a.getString(2)), a.getLong(3), a.getLong(4), JSONObject(a.getString(5))); null }
             "moveAlarm" -> t.move(a.getString(0), a.getLong(1), a.getLong(2), now)
@@ -27,15 +28,20 @@ fun main(args: Array<String>) {
             "cancelSnooze" -> t.cancelSnooze(a.getString(0), now)
             "restoreDispensed" -> { t.restoreDispensed(a.getString(0), now); null }
             "dispenseAgain" -> t.dispenseAgain(a.getString(0), a.getLong(1), now)
+            "setQuiet" -> t.setQuiet(Quiet.of(JSONObject(a.getString(0))), now)
+            "endQuiet" -> { t.endQuiet(now); null }
             "ring" -> { t.collect(ALARM, now); while (true) { val j = t.selectAlarm(now) ?: break; t.finish(j, now, !a.isNull(0), if (a.isNull(0)) null else a.getInt(0)) }; null }
             else -> error(op)
         }
+        t.followQuiet(now)
         val s = o.getJSONObject("state")
         fun lines(name: String, vararg n: String) = objects(s.getJSONArray(name)).map { key(it, *n) }.toSortedSet().toString()
         val pairs = listOf(
             Triple("held", lines("held", "source", "at", "original", "postponedFrom", "again"), t.held(now).map(::ring).map { key(it, "source", "at", "original", "postponedFrom", "again") }.toSortedSet().toString()),
             Triple("dispensed", lines("dispensed", "source", "at"), t.dispensed(now).map { key(it, "source", "at") }.toSortedSet().toString()),
             Triple("dismissals", lines("dismissals", "source", "original", "how"), t.dismissals().map { key(it, "source", "original", "how") }.toSortedSet().toString()),
+            Triple("kept", lines("kept", "source", "at"), t.kept().map { key(it, "source", "at") }.toSortedSet().toString()),
+            Triple("quiet", s.optString("until"), t.quiet?.until?.toString().orEmpty()),
             Triple("result", o.get("result").toString(), (result ?: JSONObject.NULL).toString()))
         val bad = pairs.filter { it.second != it.third }
         if (bad.isNotEmpty()) { wrong++; skip = true

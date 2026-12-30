@@ -14,6 +14,8 @@ export async function columnsOf(db: Database, table: MirrorTable) {
   }
   return columns;
 }
+/** A step of the database can give a table another column. */
+export const forgetColumns = (db: Database) => { known.delete(db); };
 
 const isRow = (table: MirrorTable) => mirrored[table].map(column => `${column} = ?`).join(' AND ');
 /** A row as JSON, for SQL: the same values always give the same text. */
