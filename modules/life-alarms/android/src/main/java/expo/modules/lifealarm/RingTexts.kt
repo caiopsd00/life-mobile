@@ -49,6 +49,12 @@ internal fun quietText(quiet: Quiet, kept: Int): String {
     return if (kept == 0) silence else "$kept ${if (kept == 1) "guardado" else "guardados"} · $silence"
 }
 
+/** What the notification of an event adds of the alarms on its buttons that will not ring at their time. */
+internal fun silentChoices(choices: List<QuickChoice>, time: DateFormat): String {
+    val silent = choices.filter { it.silent }
+    return if (silent.isEmpty()) "" else " · ${if (silent.size == 1) "despertador" else "despertadores"} das ${listed(silent.map { time.format(Date(it.at)) })} em Não perturbe"
+}
+
 /** The notification of an alarm that "Não perturbe" keeps, always with the day: it may stay there for more than one. */
 internal fun keptText(at: Long, now: Long, time: DateFormat) = "Era para tocar ${noticeMoment(at, now, time, always = true)}"
 

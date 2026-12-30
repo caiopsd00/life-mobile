@@ -136,8 +136,8 @@ internal object AlarmQueue {
         val shown = state.enterGroups(now, entering.map { it.getString("id") }.toHashSet())
         persist(c, state, strict = false)
         arm(c, state)
-        // The notice of one that will not ring makes no sound either.
-        showNotices(c, state, shown, entering.filterNot(state::silenced).map { it.getString("id") }.toHashSet())
+        // While "Não perturbe" is on for them, their notices make no sound either, also for one that rings after its end.
+        showNotices(c, state, shown, entering.filterNot(state::marked).map { it.getString("id") }.toHashSet())
     }
 
     /**
@@ -309,6 +309,7 @@ internal object AlarmQueue {
     private fun settleQuiet(c: Context, state: AlarmTurns, strict: Boolean = true) {
         settle(c, state, strict)
         renameNotices(c, state)
+        EventReminders.follow(c)
         // He is looking: what may ring again does not wait for the next try, which stays armed if Android refuses this.
         if (!ringing && state.waiting(ALARM).isNotEmpty()) Handler(Looper.getMainLooper()).post { RingStartup.open(c) }
     }

@@ -136,7 +136,8 @@ internal fun eventNotice(tag: String?): EventNotice? {
 internal const val QUICK = "quick"
 /** The leads, in minutes before the event, offered as buttons on an event notification. */
 internal val quickLeads = listOf(60, 30)
-internal data class QuickChoice(val minutes: Int, val at: Long, val exists: Boolean)
+/** [silent]: it exists and "Não perturbe" keeps it from ringing. */
+internal data class QuickChoice(val minutes: Int, val at: Long, val exists: Boolean, val silent: Boolean = false)
 
 /** The occurrence an event notification speaks of: its id without the notification's ending, as the app plans both. */
 internal fun occurrenceOf(notice: JSONObject) = notice.optString("id").replace(Regex("(:notification)?:-?\\d+$"), "")
@@ -387,7 +388,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /** The common snoozes that return within [minutes] from [now]. One that "Não perturbe" is for keeps its time, also after its end. */
     private fun nearSnoozes(now: Long, minutes: Int) =
-        pendingSnoozes().filter { it.getLong("at") <= now + minutes * 60_000L && quiet?.chooses(it) != true }
+        pendingSnoozes().filter { it.getLong("at") <= now + minutes * 60_000L && !marked(it) }
 
     /** The queue, without what "Não perturbe" keeps. */
     fun waiting(mode: String) = jobs.filter { it.getString("mode") == mode && it.optBoolean(AWAITING) && !it.optBoolean(KEPT) }
@@ -399,8 +400,11 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     /** The notifications of all of them are out. */
     fun keptShown() { for (job in kept()) job.put(KEPT_SHOWN, true) }
 
+    /** Whether "Não perturbe" is on for this one, whatever its time: until it ends, nothing of it makes a sound, not even its notice. */
+    fun marked(job: JSONObject) = quiet?.chooses(job) == true
+
     /** Whether "Não perturbe" keeps this one, still to come, from ringing at its time. */
-    fun silenced(job: JSONObject) = job.optString("mode") == ALARM && quiet?.run { chooses(job) && !over(job.getLong("at")) } == true
+    fun silenced(job: JSONObject) = job.optString("mode") == ALARM && marked(job) && quiet?.over(job.getLong("at")) == false
 
     /** Turns "Não perturbe" on, or changes it while on. False when it would keep nothing or is already over. */
     fun setQuiet(next: Quiet, now: Long): Boolean {
@@ -425,7 +429,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
         if (changed) quiet = null
         for (job in jobs) if (job.optString("mode") == ALARM && !job.optBoolean(KEPT)) {
             // One already in the queue may have come before its own time, along with another, or wait there for long, as the panel's.
-            val stops = if (job.optBoolean(AWAITING)) quiet?.chooses(job) == true
+            val stops = if (job.optBoolean(AWAITING)) marked(job)
                 else job.getLong("at") <= now && silenced(job) && !lost(job, now)
             if (!stops) continue
             if (!job.optBoolean(AWAITING)) job.put(AWAITING, true).put("signature", signatures.optString(job.getString("source")))
@@ -434,7 +438,7 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
             job.remove(PRESENTED)
             changed = true
         }
-        for (job in kept()) if (quiet?.chooses(job) != true) {
+        for (job in kept()) if (!marked(job)) {
             job.remove(KEPT)
             job.remove(KEPT_SHOWN)
             tellMissed(job, now)
@@ -526,13 +530,15 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
                     // Once the app saves a button's alarm, it rings as a standalone alarm whose id still names the event.
                     it.optString("id").startsWith("quick-$made"))
         }.map(::originalTime).distinct().sortedDescending().take(2)
+        fun silent(at: Long) = jobs.filter { it.optString("mode") == ALARM && !it.optBoolean("snoozed") && it.getLong("at") == at }
+            .run { isNotEmpty() && all(::silenced) }
         val offered = quickLeads.mapNotNull { minutes ->
             val at = start - minutes * 60_000L
             // Another alarm at that very time already wakes for it: shown as existing, never doubled.
             val other = jobs.any { it.optString("mode") == ALARM && !it.optBoolean("snoozed") && it.getLong("at") == at }
-            if (at in own || at <= now + 60_000L) null else QuickChoice(minutes, at, other)
+            if (at in own || at <= now + 60_000L) null else QuickChoice(minutes, at, other, silent(at))
         }.take(2 - own.size)
-        return (own.map { QuickChoice(((start - it) / 60_000L).toInt(), it, true) } + offered).sortedBy { it.at }
+        return (own.map { QuickChoice(((start - it) / 60_000L).toInt(), it, true, silent(it)) } + offered).sortedBy { it.at }
     }
 
     /**

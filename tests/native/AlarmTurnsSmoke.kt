@@ -890,6 +890,19 @@ private fun quiet() {
     check(turns(alarm("solo", 3 * hour)).run { setQuiet(everything.copy(until = 2 * hour), 0L) && nextDue(ALARM, 0L) == 3 * hour && nextQuiet(0L) == 2 * hour })
     check(turns(alarm("solo", hour)).run { setQuiet(everything, 0L) && nextDue(ALARM, 0L) == null && nextQuiet(0L) == hour && followQuiet(hour) && nextQuiet(hour) == null && nextDue(ALARM, hour) == null })
 
+    // The notice of one that rings after the end comes out while it is on: it makes no sound either, but does not say that it will not ring.
+    check(turns(alarm("solo", 3 * hour), of("work", "meeting", 3 * hour)).run { setQuiet(onlyAgendas.copy(until = 2 * hour), 0L) && jobs.none(::silenced) && jobs.single(::marked).getString("source") == "meeting" })
+
+    // The notification of an event says which of its alarms will not ring: one its button made, one it already had, but not one that rings with another.
+    val notice = alarm("trip:notification", 0L).put("source", "trip")
+    val time = SimpleDateFormat("HH:mm", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    fun tripWith(vararg others: JSONObject) = turns(*others).apply { setQuiet(everything.copy(agendas = false, until = 5 * hour), 0L); addQuick(notice, 6 * hour, 60, JSONObject(), 0L); addQuick(notice, 5 * hour, 30, JSONObject(), 0L) }
+    fun AlarmTurns.says(start: Long) = silentChoices(quickChoices(notice, start, 0L), time)
+    val trip = tripWith()
+    check(trip.says(5 * hour) == " · despertador das 04:30 em Não perturbe" && trip.says(6 * hour).isEmpty() && trip.addQuick(notice, 5 * hour, 60, JSONObject(), 0L) != null)
+    check(trip.says(5 * hour) == " · despertadores das 04:00 e 04:30 em Não perturbe" && trip.reopened().apply { followQuiet(4 * hour) }.says(5 * hour) == trip.says(5 * hour))
+    check(tripWith(of("work", "meeting", 4 * hour), alarm("solo", 4 * hour)).says(5 * hour) == " · despertador das 04:30 em Não perturbe" && trip.run { endQuiet(0L); says(5 * hour) }.isEmpty())
+
     // Due in the very minute it ends, it rings as always; a minute before, it was kept and says when it was due.
     val edge = turns(alarm("before", 2 * hour - minute), alarm("edge", 2 * hour)).apply { setQuiet(everything.copy(until = 2 * hour), 0L); followQuiet(2 * hour - minute) }
     check(edge.nextDue(ALARM, 2 * hour - minute) == 2 * hour && edge.collect(ALARM, 2 * hour) && edge.quiet == null)
@@ -989,6 +1002,7 @@ private fun quiet() {
     // Kept for hours, with the alarms refused for a while, or with the phone off in the middle of another ring, it is still there and rings.
     val long = turns(alarm("solo", hour), of("work", "meeting", 2 * hour)).apply { setQuiet(everything.copy(agendas = false, until = 7 * hour), 0L); followQuiet(hour); collect(ALARM, 2 * hour); check(presented(checkNotNull(selectAlarm(2 * hour)))); armed(false, 3 * hour); armed(true, 4 * hour) }
     check(long.reopened().run { collect(ALARM, 6 * hour, ringing = false) && jobs.single().optBoolean(KEPT) })
+    // Android gets the clock before the queue when it starts: it is let go first.
     val off = long.reopened()
     check(off.followQuiet(8 * hour) && off.collect(ALARM, 8 * hour, ringing = false) && off.queue() == listOf("solo") && checkNotNull(off.selectAlarm(8 * hour)).getLong(RING_UNTIL) == 8 * hour + 5 * minute)
     // Its turn ended just as it was turned on: what comes back is a snooze as any other, silent only if it is due then.
@@ -1002,7 +1016,7 @@ private fun quiet() {
     val case = turns().apply { setQuiet(everything, 0L); ringDomo(DOMO_APPROVE, hour); followQuiet(hour) }
     val id = case.kept().single().getString("id")
     check(case.ringDomo(DOMO_APPROVE, 2 * hour).getString("id") == id && !case.followQuiet(2 * hour) && case.domo(DOMO_APPROVE, 3 * hour) != null)
-    // Android gets the clock before the queue when it starts: it is let go first.
+    check(case.apply { keptShown() }.reopened().run { !followQuiet(2 * hour) && kept().single().has(KEPT_SHOWN) && !ringDomo(DOMO_APPROVE, 2 * hour).has(KEPT_SHOWN) })
     check(case.reopened().run { endDomo(DOMO_APPROVE) && kept().isEmpty() } && case.reopened().run { endQuiet(4 * hour); !collect(ALARM, 4 * hour) && queue().size == 1 && !waiting(ALARM).single().has(MISSED) })
     check(case.holdDomo(DOMO_APPROVE, 5 * hour, 4 * hour) != null && case.kept().isEmpty() && case.nextQuiet(4 * hour) == 5 * hour && case.followQuiet(5 * hour) && case.kept().size == 1)
 
@@ -1015,4 +1029,3 @@ private fun quiet() {
     check(marks.toSet().size == marks.size)
     println("Não perturbe OK")
 }
-    check(case.apply { keptShown() }.reopened().run { !followQuiet(2 * hour) && kept().single().has(KEPT_SHOWN) && !ringDomo(DOMO_APPROVE, 2 * hour).has(KEPT_SHOWN) })
