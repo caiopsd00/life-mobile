@@ -100,10 +100,10 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
   };
   /**
    * How the rings a change takes away return once it is undone: by `back`, if it is given, which answers false when nothing went back.
-   * The ones in `passed`, whose own time is over, have to be turned off along with it.
+   * The ones in `passed`, whose own time is over or that were already due, as one "Não perturbe" keeps, have to be turned off along with it.
    */
   const wayBack = (lost: Snooze[], wakes: (source: string) => boolean, off: string[] = []) => {
-    const ahead = lost.filter(({ source, original }) => original > Date.now() && !off.includes(source));
+    const ahead = lost.filter(({ source, original, at }) => original > Date.now() && at > Date.now() && !off.includes(source));
     const passed = lost.filter(item => !ahead.includes(item));
     const dispensed = (device.alarms?.dispensed() ?? []).filter(({ source }) => wakes(source));
     const nothing = !lost.length && !dispensed.length;

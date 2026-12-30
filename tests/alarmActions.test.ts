@@ -332,6 +332,18 @@ it('ligar, desligar, editar e excluir pelo quadradinho valem para a série toda,
   expect(mocks.entries).toEqual(before);
 });
 
+it('devolve com Desfazer o toque adiantado que já venceu e está guardado, mesmo com o horário normal ainda por vir', async () => {
+  const past = +now.minus({ minutes: 10 });
+  mocks.waits = [{ source: 'once', at: past, original: +now.plus({ hours: 1 }) }];
+  mocks.dispensed = [{ source: 'once', at: +now.plus({ hours: 1 }), original: +now.plus({ hours: 1 }) }];
+  vi.useFakeTimers({ now: +now, toFake: ['Date'] });
+  await actions.edit(cards().filter(card => card.source === 'once'), entry => ({ ...entry, startTime: '12:00', endTime: '12:00', alarmTime: '12:00' }));
+  expect(mocks.calls).toEqual([`dispensa once ${past}`]);
+  await notice!.undo!();
+  expect(mocks.calls.slice(1)).toEqual(['plano', `redispensa once ${+now.plus({ hours: 1 })}`, `desfaz once ${past}`]);
+  expect(mocks.entries.get('once')).toEqual(once);
+});
+
 it('dispensa o guardado pelo Não perturbe sem tirar o toque de amanhã, e desativar ou excluir o leva junto, com Desfazer', async () => {
   const past = +now.minus({ hours: 1 });
   const daily: Entry = { ...once, id: 'diario', startTime: '09:00', endTime: '09:00', alarmTime: '09:00', frequency: 'daily' };
