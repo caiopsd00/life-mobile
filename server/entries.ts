@@ -9,7 +9,7 @@ export const entries: Record<string, number> = {
   'POST fases/3': 3,
   'POST fases/4': 4, 'GET painel/api/prices/alarm': 4, 'POST espelho': 4, 'POST espelho/conferir': 4, 'POST espelho/conferido': 4,
   'POST fases/5': 5, 'GET troca/marca': 5, 'POST troca': 5, 'POST troca/conferir': 5, 'POST troca/conferido': 5, 'POST troca/copia': 5, 'POST troca/devolver': 5, 'POST vida/*': 5,
-  'GET anexos': 5, 'GET anexos/*': 5, 'PUT anexos/*': 5, 'DELETE anexos/*': 5, 'GET openrouter/**': 5, 'POST openrouter/**': 5, 'POST painel/**': 5,
+  'GET anexos': 5, 'GET anexos/*': 5, 'PUT anexos/*': 5, 'DELETE anexos/*': 5, 'GET openrouter/**': 5, 'POST openrouter/**': 5, 'GET painel/api/runs/*': 5, 'POST painel/**': 5,
 };
 
 const known = Object.entries(entries).map(([entry, step]) => ({ step, asked: new RegExp(`^${entry.replace(/\*+/g, stars => stars === '*' ? '[^/]+' : '.+')}$`) }));

@@ -1,10 +1,21 @@
 import { DateTime } from 'luxon';
+import { domoCalendar } from '../core/airDomo/reservations';
 import type { Calendar } from '../core/model';
 import type { AlarmOrder, AlarmOrderName } from '../core/protocol/alarmOrders';
 
 /** The agendas as the page may use them: into one the phone still keeps nothing goes from here. */
 export const usable = (calendars: Calendar[]) => calendars.some(({ keptByPhone }) => keptByPhone)
   ? calendars.map(calendar => calendar.keptByPhone ? { ...calendar, googleWritable: false, googleMeetSupported: false, googlePrimaryWritable: false } : calendar) : calendars;
+
+/**
+ * The domo's agenda, once the server keeps it: until then what the panel found only goes there by the phone. `saved`: the one chosen on
+ * the phone, which no other stands for.
+ */
+export function domoHere(calendars: Calendar[], saved = '') {
+  const domo = domoCalendar(calendars, saved);
+  const another = domo?.id !== saved && calendars.some(({ id }) => id === saved);
+  return domo && !domo.keptByPhone && !another ? domo : undefined;
+}
 
 const texts: Partial<Record<AlarmOrderName, string>> = {
   moveAlarm: 'O celular não deslocou o despertador: ele já tinha tocado, ou mudou por lá.',

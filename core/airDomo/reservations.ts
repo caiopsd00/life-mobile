@@ -70,6 +70,8 @@ export type Adjustment = Booking & { original: Entry };
 export type Choice = { id: string; label: string; create?: Entry; update?: Omit<Adjustment, 'key' | 'label'> };
 /** What the Life does not decide alone: nothing of it goes to the agenda before he answers. */
 export type Question = { key: string; label: string; about: string[]; choices: Choice[] };
+/** Of the commitment made from this item or, without one, of anything else. */
+export type NewId = (item?: string) => string;
 export type AgendaPlan = { create: Booking[]; update: Adjustment[]; remove: Booking[]; present: { key: string; label: string }[]; ask: Question[] };
 
 /** Whether its hours are the ones the Life gives a stay: any other is one the user set. */
@@ -188,7 +190,7 @@ function commitmentsOf(changes: PanelChange[], mine: Entry[]) {
  * only one refunded in full leaves the agenda, and one that stands again comes back to the Cronograma. Its decoration is
  * another matter: it stays until the user deletes it.
  */
-export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
+export function planChanges(changes: PanelChange[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: NewId): AgendaPlan {
   const mine = agenda.filter(entry => entry.calendarId === calendar.id && entry.kind === 'event' && entry.frequency === 'none');
   const { found: commitments, doubts } = commitmentsOf(changes, mine);
   const plan: AgendaPlan = { create: [], update: [], remove: [], present: [], ask: [] };
@@ -221,7 +223,7 @@ export function planChanges(changes: PanelChange[], calendar: Calendar, defaults
       continue;
     }
     if (change.action === 'cancelled') { plan.present.push({ key: change.key, label: `${label} (não estava na agenda)` }); continue; }
-    const entry = newCommitment(newId(), calendar, change.checkIn, defaults, { time: checkInTime, inTimeline: true });
+    const entry = newCommitment(newId(change.key), calendar, change.checkIn, defaults, { time: checkInTime, inTimeline: true });
     const own = { ...entry, zone: domoZone, title: change.title, description, endDay: change.checkOut, endTime: checkOutTime };
     const doubt = doubts.get(change) ?? [];
     if (!doubt.length) { plan.create.push({ key: change.key, label, entry: own }); continue; }
@@ -241,7 +243,7 @@ export const decorationOffsets = (price: number) => [...price >= 250 ? [7 * DAY]
  * Adds to the plan the paid decorations: from 14:00 to 14:30 of the check-in in the domo's agenda, with their alarms. One
  * already there by its code stays; with another price it takes the new title and alarms.
  */
-export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: () => string): AgendaPlan {
+export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[], calendar: Calendar, defaults: CreationDefaults, agenda: Entry[], newId: NewId): AgendaPlan {
   const next: AgendaPlan = { ...plan, create: [...plan.create], update: [...plan.update], present: [...plan.present] };
   for (const item of decorations) {
     const label = `${item.title} · ${shortDay(item.day)}, 14:00`;
@@ -253,7 +255,7 @@ export function planDecorations(plan: AgendaPlan, decorations: PanelDecoration[]
       next.update.push({ key: item.key, label, original: found, entry: { ...changeEntryAlert(found, calendar, 'alarm', true), title: item.title, description, alarms, alarmOffset: alarms[0]!.alarmOffset } });
       continue;
     }
-    const entry = newCommitment(newId(), calendar, item.day, defaults, { time: '14:00', inTimeline: true });
+    const entry = newCommitment(newId(item.key), calendar, item.day, defaults, { time: '14:00', inTimeline: true });
     next.create.push({ key: item.key, label, entry: { ...changeEntryAlert(entry, calendar, 'alarm', true), zone: domoZone, title: item.title, description, endDay: item.day, endTime: '14:30', alarms, alarmOffset: alarms[0]!.alarmOffset } });
   }
   next.create.sort((a, b) => a.entry.startDay.localeCompare(b.entry.startDay));

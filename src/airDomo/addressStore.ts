@@ -22,7 +22,7 @@ export async function resumeAirDomoWatch() {
 }
 
 // The name stays as it was first saved, so a choice already made is kept.
-const domoKey = 'life.air-domo.owner-calendar.v1';
+export const domoKey = 'life.air-domo.owner-calendar.v1';
 
 /** The agenda that receives the reservations, chosen on this phone. */
 export async function readDomoCalendar() {

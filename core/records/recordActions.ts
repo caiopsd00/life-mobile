@@ -12,11 +12,10 @@ import { editImportedTiming } from '../model/icalSchedule';
 import { type Calendar, type Entry, type RecurrencePoint, recurrencePointFor } from '../model';
 import { occurrenceDraft, type RecurringAction, recurringOccurrence, type RecurringScope, type Shift, shiftEntry } from '../model/recurringEvents';
 import type { AskedOrder } from '../protocol/alarmOrders';
+import { hearsFirst } from '../protocol/serverActions';
 import { ownMessage } from '../shared/text';
 import * as db from '../storage';
 
-/** How long an answer waits to hear whether the other device gave one first. */
-const hearsFirst = 8000;
 export type MovedEvent = { event: Entry; apart?: Entry };
 /**
  * The way back from a change to a series. `leave`: it is no longer offered, and what waited for that goes to Google. `along`, here and in

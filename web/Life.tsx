@@ -2,8 +2,11 @@ import { DateTime } from 'luxon';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
+import type { AgendaSource } from '../core/airDomo/panelApi';
 import { Agenda } from '../src/agenda/Agenda';
+import { domoKey } from '../src/airDomo/addressStore';
 import { calledSpots, isPanelArea, type PanelArea, panelAreas, type PanelSpot } from '../src/airDomo/areas';
+import { ReservationSync } from '../src/airDomo/ReservationSync';
 import { agendaGridCache } from '../src/agenda/agendaQueries';
 import { useAgendaDay } from '../src/agenda/useAgendaDay';
 import type { AlarmActions } from '../core/alarms/alarmActions';
@@ -26,9 +29,10 @@ import { Button, Chip, ErrorLabel, Icon, IconButton, type IconName, LoadState, s
 import { type Choices, choose, readChoices, saveChoices, withChoices } from './choices';
 import AssistantPage from './AssistantPage';
 import { Behind } from './Behind';
+import { panelAddress } from './device';
 import { Details, type Opened } from './Details';
 import { EditingLayer, writing } from './EditorPanel';
-import { usable } from './editingRules';
+import { domoHere, usable } from './editingRules';
 import { useOnTheWay } from './onTheWay';
 import { Panel } from './Panel';
 import { Area } from './phone/area';
@@ -158,6 +162,12 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const open = useCallback((entry: Entry, day?: string, statusKey?: string) => {
     if (!editable || onlyShown(entry)) setOpened({ entry, day, statusKey }); else openEntry(entry, day, statusKey);
   }, [editable, onlyShown, openEntry]);
+  const domo = useMemo(() => editable ? domoHere(data.overview.calendars, state.device?.preferences[domoKey]) : undefined, [editable, data.overview.calendars, state.device]);
+  /** A result of the panel being taken to the agenda, in place of the panel; going to another screen leaves it. */
+  const [toAgenda, setToAgenda] = useState<AgendaSource>();
+  const leaveSync = useRef<(() => void) | null>(null);
+  useEffect(() => setToAgenda(undefined), [shownPage]);
+  const syncing = area && domo ? toAgenda : undefined;
   const grid = useMemo(() => agendaGridCache(agendaCalendars, selection, '', t.accent), [agendaCalendars, selection, t.accent]);
   const covered = !!opened || settingsOpen || editing.open.covered || !!editing.quickAlarm;
   const timeline = useRef<TimelineControl>(undefined);
@@ -181,12 +191,12 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   useEffect(() => {
     if (covered) return;
     const pressed = BackHandler.addEventListener('hardwareBackPress', () => {
-      const leave = page === 'agenda' ? back.current : page === 'alarms' ? unselect.current : undefined;
+      const leave = syncing ? leaveSync.current : page === 'agenda' ? back.current : page === 'alarms' ? unselect.current : undefined;
       leave?.();
       return !!leave;
     });
     return () => pressed.remove();
-  }, [page, covered]);
+  }, [page, covered, syncing]);
 
   /** What new commitments start with is of every device; the rest of what is chosen here, of this browser. */
   const apply = async (next: DisplaySettings) => {
@@ -233,7 +243,11 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
         {!!page && !editable && <Txt size={12} muted>Só para ver: por enquanto, mudanças só pelo celular.</Txt>}
       </View>
     </View>
-    <Panel area={area} called={called} show={goTo} />
+    <Panel area={area} called={called} show={goTo} openAgenda={domo ? setToAgenda : undefined} covered={!!syncing} />
+    {syncing && domo && <Room><View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+      <ReservationSync key={`${syncing.stage}:${syncing.run}`} address={panelAddress} source={syncing} calendars={calendars} chosen={domo} general={editing.defaults} close={() => setToAgenda(undefined)} back={leaveSync}
+        publish={entry => editing.actions.records.publish(entry, false)} update={editing.actions.adjust} remove={entry => editing.actions.records.remove(entry)} />
+    </View></Room>}
     {inAssistant && <Room><AssistantPage data={data} editing={editing} open={openEntry} /></Room>}
     {inAgendas && <Room><View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
       <CalendarList calendars={data.overview.calendars} open={editing.openCalendar} add={() => create()} reorder={ids => editing.write(() => saveCalendarOrder(ids))} choosePreferred={id => editing.write(() => savePreferredCalendar(id))} />

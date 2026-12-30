@@ -6,7 +6,7 @@ import { type Calendar, type Entry, validateEntry } from '../model';
 import { ChangedInBoth, joinEdits, joinRequest, joinValues, sameValue } from '../model/joinEdits';
 import type { AskedRow } from '../protocol/exchangeFormat';
 import type { MirrorKey, MirrorRow, SharedTable } from '../protocol/mirrorFormat';
-import { deleteLocalEntry } from './entryRows';
+import { deleteLocalEntry, isBooked } from './entryRows';
 import { holds, putRow, readRow } from './rows';
 import { Refused } from './sides';
 
@@ -152,6 +152,7 @@ export async function makeAsked(db: Database, rows: AskedRow[]) {
   const steps: Step[] = [];
   for (const [table, key, before, after] of rows) {
     const current = await readRow(db, table, key);
+    if (table === 'entries' && !current && !before && after && await isBooked(db, bodyOf(after))) throw new Refused(`${named([{ table, before, after }])} já estava na agenda, e não entrou de novo.`);
     steps.push({ table, key, before, after, current, fits: holds(current, before) || holds(current, after) });
   }
   try {

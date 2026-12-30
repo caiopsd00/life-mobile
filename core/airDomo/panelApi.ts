@@ -8,6 +8,9 @@ const unreachable = 'Não consegui falar com o painel. Confira se o Tailscale es
  */
 export const agendaStages = ['sync', 'register', 'reservation', 'cancellation', 'decorationTest'] as const;
 export type AgendaSource = { stage: typeof agendaStages[number]; run: number };
+/** What a message of the panel's page asks to take to the agenda, if that is what it is. */
+export const agendaAsked = (message: { type?: string; stage?: unknown; run?: unknown } | null): AgendaSource | undefined =>
+  message?.type === 'agenda' && agendaStages.includes(message.stage as AgendaSource['stage']) && Number.isInteger(message.run) ? { stage: message.stage as AgendaSource['stage'], run: message.run as number } : undefined;
 
 async function ask<T>(url: string, init?: RequestInit): Promise<T> {
   // With the server off, the phone alone would wait for minutes.
@@ -28,7 +31,7 @@ const post = <T>(address: string, path: string, body: unknown) => ask<T>(new URL
 
 /** What that run found, read again from the panel: the page only says which run it was. */
 export async function readRun<T>(address: string, { stage, run }: AgendaSource) {
-  const found = await ask<Run>(new URL(`api/runs/${run}`, address).href);
+  const found = await ask<Run>(new URL(`api/runs/${run}`, address).href, { headers });
   if (found.stage !== stage || found.status !== 'done' || !found.data) throw new Error('Esse resultado não está mais no painel. Rode a etapa de novo.');
   return found.data as T;
 }
