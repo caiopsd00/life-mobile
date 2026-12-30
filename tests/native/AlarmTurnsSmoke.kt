@@ -944,6 +944,13 @@ private fun quiet() {
     val finished = planned(verdict = "finished")
     check(finished.keeps().isEmpty() && finished.undoDismissal("solo", hour, hour + 2 * minute) != null && finished.keeps() == listOf("solo"))
     check(planned(verdict = alarm("solo", hour).put("sound", "silent"), rings = emptyList()).kept().single().getString("sound") == "silent")
+    // Of a record that takes the place of another, it goes on, with its notification by the new name, and rings at the end. A snooze too.
+    val apart = alarm("apart", hour)
+    fun AlarmTurns.takenOver() = apply { keptShown(); replace(emptyList(), JSONObject().put("apart", "v1"), JSONObject(), hour + minute, 0L, JSONObject().put(key, apart)) }
+    check(alone.reopened().takenOver().run { kept().single().run { getString("id") == "apart" && !has(KEPT_SHOWN) } && collect(ALARM, 2 * hour) && queue() == listOf("apart") })
+    val napping = turns(alarm("solo", hour)).apply { collect(ALARM, hour); ring(hour, snooze = 10); setQuiet(everything, hour); followQuiet(hour + 10 * minute) }
+    val nap = napping.kept().single().getString("id").substringAfter(":snooze:")
+    check(napping.takenOver().kept().single().getString("id") == "apart:snooze:$nap")
     // Now of an agenda that rings, or no longer of one that did not, it follows it at once.
     val moved = turns(of("work", "meeting", hour)).apply { setQuiet(everything.copy(except = setOf("home")), 0L); followQuiet(hour) }
     fun AlarmTurns.goesTo(agenda: String) = replace(emptyList(), JSONObject().put("meeting", "v1"), JSONObject(), hour + minute, 0L, JSONObject().put("meeting@$hour", of(agenda, "meeting", hour)))

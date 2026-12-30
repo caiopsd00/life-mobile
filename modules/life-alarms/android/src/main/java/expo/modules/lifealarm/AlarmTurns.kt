@@ -278,10 +278,13 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
     ) {
         fun finished(job: JSONObject) = verdicts.opt(heldKey(job)) == FINISHED
         val apart = verdicts.keys().asSequence().toList().mapNotNull { key -> verdicts.optJSONObject(key)?.let { key to it } }.toMap()
-        // One in the queue or ringing keeps its name until it snoozes: the buttons on the screen speak of it.
-        for (job in jobs) if (idleAlarm(job) && job.optBoolean("snoozed")) apart[heldKey(job)]?.let { ring ->
+        // One in the queue or ringing keeps its name until it snoozes: the buttons on the screen speak of it. One that "Não perturbe"
+        // keeps is on no screen, and may wait there for days: its notification goes out again by the new name.
+        for (job in jobs) if (job.optBoolean(KEPT) || idleAlarm(job) && job.optBoolean("snoozed")) apart[heldKey(job)]?.let { ring ->
             val source = ring.getString("source")
-            job.put("id", ring.getString("id") + ":snooze:" + job.getString("id").substringAfter(":snooze:")).put("source", source)
+            if (source != job.getString("source")) job.remove(KEPT_SHOWN)
+            val turn = job.getString("id").substringAfter(":snooze:", "")
+            job.put("id", ring.getString("id") + if (turn.isEmpty()) "" else ":snooze:$turn").put("source", source)
                 .put("signature", newSignatures.optString(source))
         }
         for (entry in handled) if (entry.optBoolean("dispensed")) apart["${entry.optString("source")}@${entry.getLong("at")}"]?.let { ring ->

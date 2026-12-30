@@ -61,7 +61,7 @@ export function fakeAndroid() {
       const verdictOf = (job: Job) => verdicts[`${job.source}@${own(job)}`];
       const finished = (job: Job) => verdictOf(job) === 'finished';
       const names = new Map<Job | Handled | Off, string>();
-      for (const job of jobs) if (job.snoozed && !job.awaiting) names.set(job, `${job.source}@${own(job)}`);
+      for (const job of jobs) if (job.kept || job.snoozed && !job.awaiting) names.set(job, `${job.source}@${own(job)}`);
       for (const item of handled) if (item.dispensed) names.set(item, `${item.source}@${item.at}`);
       for (const item of off) names.set(item, `${item.source}@${item.original}`);
       const apart = new Set<string>();
@@ -69,7 +69,7 @@ export function fakeAndroid() {
         const ring = verdicts[name];
         if (!ring || ring === 'finished') continue;
         apart.add(`${ring.source}@${name.slice(name.lastIndexOf('@') + 1)}`);
-        if ('mode' in item && item.mode) { item.id = `${ring.id}:snooze:${item.id.split(':snooze:')[1]}`; item.source = ring.source; item.signature = next[ring.source]; }
+        if ('mode' in item && item.mode) { item.id = [ring.id, ...item.id.split(':snooze:').slice(1)].join(':snooze:'); item.source = ring.source; item.signature = next[ring.source]; }
         else { if ('id' in item) item.id = ring.id; item.source = ring.source; }
       }
       const stays = (job: Job) => job.source in next && !finished(job)
