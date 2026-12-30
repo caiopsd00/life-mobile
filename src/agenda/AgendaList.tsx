@@ -96,6 +96,8 @@ export function AgendaList({ start, revision, calendars, selection, query, color
   }, [reader, opened, sections, top]);
   const shownDay = sections[top]?.day;
   useEffect(() => { if (shownDay) onTopDay?.(shownDay); }, [shownDay, onTopDay]);
+  const [firstDrawn, lastDrawn] = [sections[near.first]?.day, sections[near.last]?.day];
+  useEffect(() => { if (firstDrawn && lastDrawn) reader.near(firstDrawn, lastDrawn); }, [reader, firstDrawn, lastDrawn]);
 
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const touched = useRef(false);

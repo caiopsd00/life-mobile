@@ -1,5 +1,5 @@
 import type { DateTime } from 'luxon';
-import type { GoogleEventDetails, GooglePush } from '../googleCalendar/types';
+import type { GoogleEventDetails, GooglePush, GoogleReminders } from '../googleCalendar/types';
 import type { ContactSuggestion } from './guests';
 import type { eventStatuses } from './labels';
 
@@ -84,6 +84,8 @@ export type GoogleEditChoices = {
   googleSingle?: boolean;
   /** The description Google had before the edit taken back, with its formatting. */
   googleDescription?: string;
+  /** The notifications Google had before the edit taken back, while the Life had others only of its own. */
+  googleReminders?: GoogleReminders;
 };
 export type Entry = AlarmSettings & GoogleEditChoices & {
   id: string; calendarId: string | null; title: string; kind: Kind;

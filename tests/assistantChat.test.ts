@@ -126,6 +126,44 @@ it('não propõe excluir o despertador avulso enquanto o compromisso que ficaria
     .toMatchObject({ text: expect.stringMatching(/^Nada pôde ser preparado/), batch: { items: [{ targetId: 'sair', problem: expect.stringMatching(/Mantido/) }, { targetId: 'consulta' }] } });
 });
 
+it('não propõe excluir um despertador enquanto o novo da mesma proposta foi recusado', async () => {
+  const old = { ...freshEntry('sair', null, '2027-01-06', 'alarm'), zone: 'America/Sao_Paulo', title: 'Sair', startTime: '14:00', frequency: 'none' as const };
+  const records = new Map([['sair', { entry: old, revision: 1 } satisfies BatchRecord]]);
+  const create = (id: string, item: object) => ({ id, name: 'create_alarms', arguments: JSON.stringify({ items: [{ title: 'Partida', startTime: '08:00', ...item }] }) });
+  const remove = { id: 'b', name: 'delete_records', arguments: '{"ids":["sair"]}' };
+  const other = { id: 'c', name: 'create_events', arguments: JSON.stringify({ items: [args] }) };
+  const [corrected, alone] = [create('d', {}), { ...create('e', {}), arguments: '{"items":[{"title":"Partida"' }];
+  const propose = async (...steps: Parameters<typeof calling>[]) => {
+    const respond = vi.fn<Respond>();
+    for (const calls of steps) respond.mockResolvedValueOnce(calling(...calls));
+    respond.mockResolvedValue(reply('Pronto.'));
+    const { batch } = await answerChat({ respond, encode, summary: '', recent, now, eventId: 'fixture', agenda: agenda(records) });
+    return batch?.items.map(item => [item.entry?.title ?? item.before?.title ?? item.changes?.[0], /^Mantido: o (despertador novo|compromisso com despertador) desta proposta/.test(item.problem ?? '') ? 'mantido' : !item.problem]);
+  };
+  // One item refused, the whole call refused for a field out of place, and one that is not even valid JSON.
+  for (const [refused, name] of [[create('a', { pauseFrom: '2027-01-10', pauseUntil: '2027-01-05' }), 'Partida'], [create('a', { campo: 1 }), 'Partida'], [alone, 'Partida'], [{ ...alone, arguments: '{"items":' }, 'Despertador']] as const) {
+    // Another change in the next round neither frees the deletion nor hides the refusal, which is there once.
+    expect(await propose([refused, remove], [other])).toEqual([['Sair', 'mantido'], ['Terapia', true], [name, false]]);
+    expect(await propose([refused, remove], [refused], [other])).toEqual([['Sair', 'mantido'], ['Terapia', true], [name, false]]);
+    expect(await propose([refused, remove], [corrected])).toEqual([['Sair', true], ['Partida', true]]);
+  }
+  // Of two refused, in one call or in two, the one not tried again still holds the deletion; corrected, also under another name, both free it.
+  const alarms = (...items: object[]) => ({ id: 'f', name: 'create_alarms', arguments: JSON.stringify({ items: items.map(item => ({ startTime: '08:00', ...item })) }) });
+  const wrong = { pauseFrom: '2027-01-10', pauseUntil: '2027-01-05' };
+  const [first, second] = [{ title: 'Partida' }, { title: 'Chegada' }];
+  for (const refused of [[alarms({ ...first, ...wrong }, { ...second, ...wrong })], [alarms(first, { ...second, campo: 1 })], [alarms({ ...first, ...wrong }), alarms({ ...second, campo: 1 })]]) {
+    expect(await propose([...refused, remove], [alarms(first)])).toEqual([['Sair', 'mantido'], ['Partida', true], ['Chegada', false]]);
+    expect(await propose([...refused, remove], [alarms(first, { title: 'Volta' })])).toEqual([['Sair', true], ['Partida', true], ['Volta', true]]);
+  }
+  // A commitment that wakes the user takes its place just the same; one that does not wake holds nothing.
+  const visit = (item: object) => ({ ...other, arguments: JSON.stringify({ items: [{ ...args, title: 'Consulta', ...item }] }) });
+  for (const refusal of [{ endTime: '09:00' }, { campo: 1 }]) {
+    expect(await propose([visit({ wake: true, ...refusal }), remove], [other])).toEqual([['Sair', 'mantido'], ['Terapia', true], ['Consulta', false]]);
+    expect(await propose([visit({ wake: true, ...refusal }), remove], [visit({ wake: true })])).toEqual([['Sair', true], ['Consulta', true]]);
+    expect((await propose([visit(refusal), remove]))?.[0]).toEqual(['Sair', true]);
+  }
+});
+
 it('conta ao modelo a proposta no horário do celular', () => {
   const { defaultZone } = Settings;
   Settings.defaultZone = 'America/Sao_Paulo';

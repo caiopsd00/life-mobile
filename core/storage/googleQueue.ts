@@ -19,7 +19,7 @@ const forget = [
   `UPDATE entries SET body = json_remove(body, '$.googleMeetStatus') WHERE id IN (SELECT entry_id FROM google_outbox WHERE entry_id ${these}) AND json_extract(body, '$.googleSource') IS NULL`,
   `DELETE FROM google_outbox WHERE entry_id ${these}`,
   `UPDATE entries SET body = json_set(body, '$.color', '') WHERE id ${these} AND json_type(body, '$.googlePush.colorId') IS NOT NULL`,
-  `UPDATE entries SET body = json_set(body, '$.googleAlertOverride', json('false')) WHERE id ${these} AND json_type(body, '$.googlePush.reminders') IS NOT NULL`,
+  `UPDATE entries SET body = json_set(body, '$.googleAlertOverride', json('false')) WHERE id ${these} AND json_type(body, '$.googlePush.reminders') IS NOT NULL AND json_extract(body, '$.googleAlertOverride') IS NOT 1`,
   `UPDATE entries SET body = json_set(body, '$.googlePush', json_object('moving', json_extract(body, '$.googlePush.moving'))) WHERE id ${these} AND json_type(body, '$.googlePush') = 'object'`,
   `UPDATE entries SET body = json_remove(body, '$.googlePush') WHERE id ${these} AND json_type(body, '$.googlePush') = 'object' AND json_extract(body, '$.googlePush.moving') IS NULL`,
 ];

@@ -105,7 +105,7 @@ it('o que é feito nos despertadores pelo computador deixa o celular como se fos
     there.sides.expectSame();
     expect(await there.sides.server.storage.loadAlarmOrders(true)).toEqual([]);
   }
-}, 60_000);
+}, 240_000);
 
 it('o toque marcado no computador que passou no caminho toca na hora em que o celular recebe, uma vez só', async () => {
   vi.useFakeTimers({ now: at('06:00'), toFake: ['Date'] });

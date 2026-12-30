@@ -1,7 +1,7 @@
 import type { Database } from './database';
 import { DateTime } from 'luxon';
 import { validateActionEntry } from '../assistant/actions';
-import { applyOrder, asProposed, keptAlarmMessage, leftBehind, type BatchItem } from '../assistant/batch';
+import { applyOrder, asProposed, keptBecause, type BatchItem } from '../assistant/batch';
 import { answeredElsewhere, type ChatScope, stillAnswering } from '../assistant/history';
 import { withSeriesPreferences } from '../googleCalendar/update';
 import { atPhoneZone, type Entry, repeats } from '../model';
@@ -35,13 +35,14 @@ export async function resolveAssistantBatch(scope: ChatScope, messageId: number,
     } else {
       const chosen = new Set(approved);
       const outcomes: NonNullable<BatchItem['outcome']>[] = [];
-      const kept = (item: BatchItem) => item.operation === 'delete'
-        && leftBehind(item.targetId!, batch.items, (_, index) => outcomes[index].state === 'applied');
+      const kept = (item: BatchItem) => keptBecause(item, batch.items, (_, index) => outcomes[index].state === 'applied',
+        (created, index) => !!created.problem || outcomes[index].state === 'failed');
       const undo: BatchItem['undo'][] = [];
       for (const index of applyOrder(batch.items)) {
         const item = batch.items[index];
         if (!chosen.has(index) || item.problem) { outcomes[index] = { state: 'skipped' }; continue; }
-        if (kept(item)) { outcomes[index] = { state: 'skipped', message: keptAlarmMessage }; continue; }
+        const message = kept(item);
+        if (message) { outcomes[index] = { state: 'skipped', message }; continue; }
         await db.execAsync('SAVEPOINT assistant_item;');
         try {
           const done = await tracked(db, item.targetId, () => applyBatchItem(db, item));

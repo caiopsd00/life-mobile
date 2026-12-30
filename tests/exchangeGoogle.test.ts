@@ -175,18 +175,20 @@ it('sem o servidor, o celular retoma tudo e só manda ao Google o que foi mudado
 
 it('servidor de volta a uma cópia mais antiga não manda ao Google o que ela ainda esperava mandar', async () => {
   const google = both();
-  google.put(family, event('Almoço'));
+  for (const title of ['Almoço', 'Festa']) google.put(family, event(title));
   const life = await twoSides(google);
   await life.pass([family]);
   const online = google.fail('offline');
   await change(life.server, 'Almoço', { title: 'Antigo' });
+  // A change of the notifications taken back: Google's wait to go and the ones only of the Life stay.
+  await change(life.server, 'Festa', { mode: 'notification', offsets: [10], googleReminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 15 }] } });
   online();
   // Of what came after it, only what the phone was told is known.
   await life.server.server.beServer(1_000_000);
   google.requests.length = 0;
   await life.server.sync.syncGoogleCalendars();
   expect(asked(google)).toEqual([]);
-  expect((await entries(life.server)).map(({ title, googlePush }) => [title, googlePush])).toEqual([['Almoço', undefined]]);
+  expect((await entries(life.server)).map(({ title, offsets, googlePush }) => [title, offsets, googlePush])).toEqual([['Almoço', [], undefined], ['Festa', [10], undefined]]);
 });
 
 it('evento a caminho de outra agenda não se separa das escolhas dele quando só uma das duas volta para o celular', async () => {
