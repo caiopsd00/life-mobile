@@ -1,5 +1,5 @@
 import './loader.ts';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
@@ -7,6 +7,7 @@ import type { GoogleEvent } from '../core/googleCalendar/types.ts';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { Comparison } from './compare.ts';
 import { runHere } from './device.ts';
+import { replaceFile } from './files.ts';
 import { readOnlyFetch } from './google.ts';
 import { comparisonFile, type ReadingOrder } from './reading.ts';
 
@@ -75,9 +76,7 @@ async function read(order: ReadingOrder) {
 
   const deleted = new Set(readFileSync(deletedPath, 'utf8').split('\n'));
   const last: Comparison = { copy: order.copy, at: Date.now(), ...compareDatabases(order.copied, join(base, copyDatabase), deleted, undefined, order.tests) };
-  const path = join(order.folder, comparisonFile);
-  writeFileSync(`${path}.novo`, JSON.stringify(last, null, 1), { mode: 0o600 });
-  renameSync(`${path}.novo`, path);
+  replaceFile(join(order.folder, comparisonFile), JSON.stringify(last, null, 1));
   // The database of an earlier copy was what the page on the computer showed until now.
   for (const name of readdirSync(order.folder)) if (name !== comparisonFile && name !== order.copy) rmSync(join(order.folder, name), { recursive: true });
 }

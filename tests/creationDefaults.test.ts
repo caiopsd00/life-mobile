@@ -30,6 +30,8 @@ it('abre um compromisso novo no horário tocado, com os padrões do usuário', (
   const entry = newCommitment('novo', calendar, '2027-01-07', defaults, { time: '23:00', inTimeline: true });
   expect(entry).toMatchObject({ id: 'novo', calendarId: 'casa', startDay: '2027-01-07', startTime: '23:00', endDay: '2027-01-08', endTime: '00:30',
     offsets: [10], alarmOffset: 20, includeInTimeline: true });
+  // Pulled over the free hours, it also comes with its end.
+  expect(newCommitment('puxado', calendar, '2027-01-07', defaults, { time: '22:30', minutes: 45 })).toMatchObject({ startTime: '22:30', endDay: '2027-01-07', endTime: '23:15', offsets: [10] });
   expect(entryAlerts(entry, calendar)).toEqual({ alarm: true, notification: true });
   expect(entryAlerts(newCommitment('outro', calendar, '2027-01-07', creationDefaults({ event: { notify: false } })), calendar)).toEqual({ alarm: false, notification: false });
 });

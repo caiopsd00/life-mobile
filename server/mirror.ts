@@ -1,14 +1,16 @@
 import './loader.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { copyDatabase } from '../core/protocol/copyFormat.ts';
 import type { MirrorAnswer, MirrorBatch, MirrorKey, MirrorPhone, MirrorRange, MirrorRangeAnswer, MirrorRow, MirrorTable } from '../core/protocol/mirrorFormat.ts';
+import { checksLog } from './checks.ts';
 import { CopyError } from './copies.ts';
 import { overDatabase } from './database.ts';
+import { replaceFile } from './files.ts';
 
-const [{ databaseVersion, migrate }, { mirrored, mirrorTables, rowsText }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
+const [{ databaseVersion, migrate }, { differentRows, mirrored, mirrorTables, rowsText, unknownPart }] = await Promise.all([import('../core/storage/migrations.ts'), import('../core/protocol/mirrorFormat.ts')]);
 
 /** A whole comparison of the two databases; `different`: rows the server had otherwise, or that only one of them had. */
 export type MirrorCheck = { at: number; rows: number; different: number; samples: string[] };
@@ -28,12 +30,12 @@ const same = (table: MirrorTable) => mirrored[table].map(column => `${column} = 
 
 function columnsOf(db: DatabaseSync, table: MirrorTable, names: string[]) {
   const known = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(({ name }) => name));
-  if (!names.length || names.some(name => !known.has(name))) throw new CopyError('O celular mandou uma parte que o servidor não conhece.');
+  if (!names.length || names.some(name => !known.has(name))) throw new CopyError(unknownPart);
   return names;
 }
 /**
- * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` does the same where the server keeps the
- * Life: what changes here may have to change there.
+ * Leaves a row as the phone has it now, or without it. `putRow` of `core/storage/rows.ts` leaves the same where the server keeps the
+ * Life, but for a column that is not known: here it is refused, and there it says nothing.
  */
 export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: MirrorRow | null) {
   db.prepare(`DELETE FROM ${table} WHERE ${same(table)}`).run(...key);
@@ -46,10 +48,8 @@ export function put(db: DatabaseSync, table: MirrorTable, key: MirrorKey, row: M
 export function phoneMirror(folder: string, now = Date.now) {
   const statePath = join(folder, 'estado.json');
   const read = (): Kept => existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) as Kept : { past: [] };
-  const save = (kept: Kept) => {
-    writeFileSync(`${statePath}.novo`, JSON.stringify(kept), { mode: 0o600 });
-    renameSync(`${statePath}.novo`, statePath);
-  };
+  const save = (kept: Kept) => replaceFile(statePath, JSON.stringify(kept));
+  const noteCheck = checksLog(folder, () => read().check);
   let open: { line: string; db: Promise<DatabaseSync> } | undefined;
   /** What was found in the comparison that is going on, and whether one was asked for. */
   let found: { line: string; different: number; samples: string[] } | undefined;
@@ -88,7 +88,7 @@ export function phoneMirror(folder: string, now = Date.now) {
     if (typeof line !== 'string' || !/^[0-9a-f]{32}$/.test(line)) throw new CopyError('Pedido inválido.');
     if (past.includes(line)) throw new CopyError('Outro Life tomou o lugar deste no servidor.');
   };
-  const checkTable = (table: MirrorTable) => { if (!mirrorTables.includes(table)) throw new CopyError('O celular mandou uma parte que o servidor não conhece.'); };
+  const checkTable = (table: MirrorTable) => { if (!mirrorTables.includes(table)) throw new CopyError(unknownPart); };
 
   return {
     /** Takes what changed on the phone, if it goes on from what is here (`taken`); answers up to where the server has it. */
@@ -128,16 +128,14 @@ export function phoneMirror(folder: string, now = Date.now) {
         .all(...after ?? [], ...upto ?? []) as MirrorRow[];
       if (createHash('sha256').update(rowsText(names, mine)).digest('hex') === hash) return { same: true };
       if (!rows) return { same: false };
-      const keyOf = (row: MirrorRow) => mirrored[table].map(column => row[column]) as MirrorKey;
-      const [here, there] = [mine, rows].map(side => new Map(side.map(row => [JSON.stringify(keyOf(row)), row])));
-      const wrong = [...new Set([...here.keys(), ...there.keys()])].filter(at => !here.has(at) || !there.has(at) || rowsText(names, [here.get(at)!]) !== rowsText(names, [there.get(at)!]));
+      const wrong = differentRows(table, names, mine, rows);
       transaction(db, () => {
-        for (const at of wrong) put(db, table, JSON.parse(at) as MirrorKey, there.get(at) ?? null);
+        for (const { key, theirs } of wrong) put(db, table, key, theirs ?? null);
         db.exec('UPDATE mirror_cursor SET mended = mended + 1');
       });
       if (found?.line !== line) found = { line, different: 0, samples: [] };
       found.different += wrong.length;
-      found.samples.push(...wrong.slice(0, 50 - found.samples.length).map(at => `${table} ${at}: ${!here.has(at) ? 'faltava no servidor' : !there.has(at) ? 'sobrava no servidor' : 'diferente'}`));
+      found.samples.push(...wrong.slice(0, 50 - found.samples.length).map(row => `${table} ${JSON.stringify(row.key)}: ${!row.mine ? 'faltava no servidor' : !row.theirs ? 'sobrava no servidor' : 'diferente'}`));
       return { same: false };
     },
     /** The phone went through everything. */
@@ -148,8 +146,10 @@ export function phoneMirror(folder: string, now = Date.now) {
       const { different, samples } = found;
       found = undefined;
       if (different) console.error(`Espelho: ${different} diferenças${kept.behind ? ' do tempo em que o servidor cuidava do Life' : ''}.`, samples);
+      const at = now();
       // Those were expected, and are already put right.
-      save({ ...kept, behind: undefined, check: { at: now(), rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
+      noteCheck({ at, rows, different }, kept.behind ? 'esperadas: do tempo em que o servidor cuidava do Life' : undefined);
+      save({ ...kept, behind: undefined, check: { at, rows, ...(kept.behind ? { different: 0, samples: [] } : { different, samples }) } });
     },
     /** The next time the phone speaks, the two are compared. */
     askToCompare() { asked = true; },

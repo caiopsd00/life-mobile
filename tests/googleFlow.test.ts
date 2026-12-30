@@ -658,7 +658,7 @@ it('pergunta do valor só da decoração que o Google diz que foi excluída, e n
   const [removal] = await app.storage.loadDecorationRemovals();
   const undo = await app.screen.settleDecoration(removal!, true);
   expect(await asked()).toEqual([]);
-  await undo();
+  await undo!();
   expect(await asked()).toHaveLength(1);
 });
 

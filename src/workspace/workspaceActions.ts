@@ -17,17 +17,18 @@ export function workspaceActions({ notify, queueChanged, leaving, ...work }: Wor
   const records = recordActions(work);
   const alarms = alarmActions({ write, calendars, notify, queueChanged });
   const edits = recordEdits({ write, records, alarmActions: alarms, notify, leaving });
-  /** A commitment dragged to another time or day, with "Desfazer". */
+  /** A commitment dragged to another time or day, or only its end, with "Desfazer". */
   const move: MoveEvent = async (item, shift, scope, tellGuests, sure) => {
+    const done = typeof shift === 'number' ? 'Compromisso movido' : 'Duração alterada';
     if (scope) {
-      const days = await records.moveTime(item, shift, scope, tellGuests, sure, edits.moveSeries);
+      const days = await records.moveTime(item, shift, scope, tellGuests, sure, action => edits.moveSeries(action, done));
       return typeof days === 'number' ? days : undefined;
     }
     let moved: Awaited<ReturnType<typeof records.moveTime>>;
     // Only its time changes, never the alarms: none of them has to be woken.
     const bringRingsBack = await alarms.editingRings([{ before: item.entry, after: shiftEntry(item.entry, shift) }],
       async (_wake, along) => { moved = await records.moveTime(item, shift, undefined, tellGuests, false, undefined, along); }, { whole: true });
-    notify({ text: 'Compromisso movido', undo: () => bringRingsBack(async rings => {
+    notify({ text: done, undo: () => bringRingsBack(async rings => {
       if (typeof moved === 'object') await records.undoEdit(moved.before, moved.edited, rings);
     }) });
   };

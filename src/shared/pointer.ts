@@ -35,6 +35,42 @@ export function dropClick() {
   setTimeout(() => removeEventListener('click', stop, true));
 }
 
+/** How far a mouse pulls something before it goes along: less is still a click. */
+export const pullToDrag = 5;
+type Mouse = { clientX: number; clientY: number; button: number; buttons: number };
+type Mice = (kind: 'mousemove' | 'mouseup', listener: (event: Mouse) => void) => void;
+/**
+ * Follows a mouse from where its button went down: `pull`, each time it moves, and `over`, where it was let go, or nowhere when Esc
+ * gave it up. It begins `least` up or down from there: less, or only to the side, is still a click. A finger never gets here, as a
+ * browser only makes a mouse of it once it is a tap. Returns how to stop.
+ */
+export function followMouse(down: Pick<Mouse, 'clientY'>, least: number, pull: (at: { x: number; y: number }) => void, over: (at?: { x: number; y: number }) => void) {
+  const { addEventListener, removeEventListener } = globalThis as unknown as { addEventListener: Mice; removeEventListener: Mice };
+  const at = ({ clientX, clientY }: Mouse) => ({ x: clientX, y: clientY });
+  let deaf: (() => void) | undefined;
+  let gaveUp = false;
+  const stop = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); deaf?.(); };
+  const move = (event: Mouse) => {
+    // Let go where the page could not see it.
+    if (!(event.buttons & 1)) { stop(); if (!gaveUp) over(); return; }
+    if (!deaf) {
+      if (Math.abs(event.clientY - down.clientY) < least) return;
+      deaf = onEscape(() => { if (!gaveUp) { gaveUp = true; over(); } });
+    }
+    if (!gaveUp) pull(at(event));
+  };
+  const up = (event: Mouse) => {
+    if (event.button !== 0) return;
+    stop();
+    if (!deaf) return;
+    dropClick();
+    if (!gaveUp) over(at(event));
+  };
+  addEventListener('mousemove', move);
+  addEventListener('mouseup', up);
+  return stop;
+}
+
 type Browser = { matchMedia?: (query: string) => { matches: boolean } };
 /** With a mouse, holding and pulling is never a scroll. */
 export const withMouse = onComputer && !!(globalThis as Browser).matchMedia?.('(pointer: fine)').matches;

@@ -1,4 +1,5 @@
 import type { DateTime } from 'luxon';
+import { shortestMinutes } from '../../core/model/recurringEvents';
 
 export function minuteInDay(time: DateTime, day: DateTime): number {
   const local = time.setZone(day.zone);
@@ -14,6 +15,31 @@ export function agendaCardBounds(item: { start: DateTime; end: DateTime }, day: 
   // A clock change can move the local end time back into the same hour.
   const duration = Math.max(0, +item.end - +item.start);
   return { start, end: Math.min(hourHeight * 24, start + duration * hourHeight / 3_600_000) };
+}
+
+/** The minutes everything pulled in the hours goes by. */
+const pullStep = 15;
+/** How many minutes a pull is worth. */
+export const pulledMinutes = (distance: number, hourHeight: number) => Math.round(distance / hourHeight * 60 / pullStep) * pullStep;
+
+const nextMidnight = (date: DateTime) => +date.toLocal().startOf('day').plus({ days: 1 });
+/** Whether the bottom of the card is the end of the commitment, and it can be pulled: one that goes on to another day changes in the editor. */
+export const endsOnItsDay = ({ start, end }: { start: DateTime; end: DateTime }) => +end <= nextMidnight(start);
+/** How many minutes a pull takes the end of a commitment: it neither gets too short nor goes past its day. */
+export function pulledEnd({ start, end }: { start: DateTime; end: DateTime }, distance: number, hourHeight: number) {
+  const whole = (milliseconds: number) => Math.max(0, Math.floor(milliseconds / 60_000 / pullStep) * pullStep);
+  const [shorter, longer] = [whole(+end - +start - shortestMinutes * 60_000), whole(nextMidnight(start) - +end)];
+  return Math.min(longer, Math.max(0 - shorter, pulledMinutes(distance, hourHeight)));
+}
+
+/** How far up or down a mouse goes over the free hours before it chooses an end: a hand that slips in a click never gets there. */
+export const leastPull = (hourHeight: number) => Math.max(8, hourHeight * pullStep / 60 / 2);
+/** The minutes of the day a pull over the free hours goes through, up or down, from where it began to where it is. */
+export function pulledHours(from: number, to: number, hourHeight: number) {
+  const first = Math.max(0, Math.min(1440 - pullStep, Math.floor(from / hourHeight * 60 / pullStep) * pullStep));
+  const at = Math.max(0, Math.min(1440, pulledMinutes(to, hourHeight)));
+  const start = Math.min(first, at);
+  return { start, minutes: Math.max(first + pullStep, at) - start };
 }
 
 type Span = { start: number; end: number; actual?: { start: number; end: number } };

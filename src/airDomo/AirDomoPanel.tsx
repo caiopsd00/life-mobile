@@ -6,7 +6,7 @@ import { Button, ErrorLabel, Field, s, Txt, useTheme } from '../ui';
 import { panelAddress, samePanel, readPanelAddress } from '../../core/airDomo/address';
 import { checkAirDomo, savePanelAddress } from './addressStore';
 import { isPanelArea, type PanelArea, panelPage, type PanelSpot, showSpot } from './areas';
-import { type AgendaSource, agendaStages } from '../../core/airDomo/panelApi';
+import { agendaAsked, type AgendaSource } from '../../core/airDomo/panelApi';
 import { panelFileRequest } from './panelFileRequest';
 import { handlePanelFile, panelFileReply } from './panelFiles';
 import { ReservationSync } from './ReservationSync';
@@ -63,14 +63,15 @@ export function AirDomoPanel({ spot, showArea, reload, called, editing, edit, ag
     onMessage={event => {
       // Only the panel's own page opens the agenda, and only says which of its runs to read.
       if (!samePanel(address, event.nativeEvent.url)) return;
-      const message = (() => { try { return JSON.parse(event.nativeEvent.data) as Partial<AgendaSource> & { type?: string; inside?: boolean; area?: unknown }; } catch { return null; } })();
+      const message = (() => { try { return JSON.parse(event.nativeEvent.data) as { type?: string; stage?: unknown; run?: unknown; inside?: boolean; area?: unknown }; } catch { return null; } })();
       if (message?.type === 'attention') { checkAirDomo(); return; }
       if (message?.type === 'area') { if (isPanelArea(message.area)) showArea(message.area); return; }
       if (message?.type === 'back') { back.current = message.inside ? () => page.current?.injectJavaScript('window.airDomoBack?.();true;') : null; return; }
       // Exporting and importing the agent's file: the page asks, Android's own pickers choose where, no permission needed.
       const file = panelFileRequest(message);
       if (file) { void handlePanelFile(file).then(result => page.current?.injectJavaScript(panelFileReply(file.id, result))); return; }
-      if (message?.type === 'agenda' && agendaStages.includes(message.stage!) && Number.isInteger(message.run)) openAgenda({ stage: message.stage!, run: message.run! });
+      const asked = agendaAsked(message);
+      if (asked) openAgenda(asked);
     }}
     // Android may close the page to free memory while the app is behind: it opens again instead of staying blank.
     // Closing again right after, it stops and leaves the try to him.

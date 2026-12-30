@@ -5,17 +5,17 @@ import { editingRights } from '../../core/googleCalendar/rights';
 import { googleGuestEmails } from '../../core/googleCalendar/update';
 import { type Entry, occurrenceStatusKey, repeats } from '../../core/model';
 import { guestEmails } from '../../core/model/guests';
-import { type RecurringScope, recurringScopes } from '../../core/model/recurringEvents';
+import { type RecurringScope, recurringScopes, type Shift } from '../../core/model/recurringEvents';
 import { errorMessage } from '../../core/shared/text';
 import { Button, Chip, ErrorLabel, ModalCard, RadioRow, s } from '../ui';
 import type { Drop } from './DraggableCard';
 import type { ShownOccurrence } from './agendaView';
 
 /**
- * Moves a dragged commitment by `shift` milliseconds; a series says which occurrences move. Without being `sure`, it moves nothing
+ * Moves a dragged commitment, or only its end, by `shift`; a series says which occurrences move. Without being `sure`, it moves nothing
  * and gives how many days of the series would go back to being like the others, when there are any.
  */
-export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: number, scope?: RecurringScope, notify?: boolean, sure?: boolean) => Promise<number | void>;
+export type MoveEvent = (item: { entry: Entry; day: string; statusKey?: string }, shift: Shift, scope?: RecurringScope, notify?: boolean, sure?: boolean) => Promise<number | void>;
 
 /** The guests Google would e-mail about moving a Google event: everyone but the account that sends. */
 const moveAudience = (item: ShownOccurrence) => !item.entry.googleSource ? [] : guestEmails(googleGuestEmails(item.entry.googleDetails?.attendees).join(','))
@@ -34,13 +34,14 @@ export function useMoveFlow(move: MoveEvent) {
   current.current = move;
   /** Gives whether it moved, once that is known; nothing when it is still to be asked. */
   const apply = useCallback((drop: Drop, scope?: RecurringScope, notify?: boolean, sure?: boolean): Promise<boolean> | undefined => {
-    const { item, days, minutes } = drop;
+    const { item, days, minutes, onlyEnd } = drop;
     setError(undefined);
     if (notify === undefined && moveAudience(item).length) { setNotifyFor({ drop, scope }); return undefined; }
-    const shift = +item.start.toLocal().plus({ days, minutes }) - +item.start;
-    return current.current({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, shift, scope, notify, sure)
+    const from = onlyEnd ? item.end : item.start;
+    const far = +from.toLocal().plus({ days, minutes }) - +from;
+    return current.current({ entry: item.entry, day: item.day, statusKey: occurrenceStatusKey(item) }, onlyEnd ? { end: far } : far, scope, notify, sure)
       .then(days => { if (days) setStartOver({ days, move: () => void apply(drop, scope, notify, true) }); return !days; })
-      .catch((failure: unknown) => { setError(errorMessage(failure, 'Não foi possível mover o compromisso.')); return false; });
+      .catch((failure: unknown) => { setError(errorMessage(failure, onlyEnd ? 'Não foi possível mudar a duração.' : 'Não foi possível mover o compromisso.')); return false; });
   }, []);
   const request = useCallback((drop: Drop) => {
     if (repeats(drop.item.entry) || drop.item.entry.icalParentId) setScopeFor({ drop, scope: 'this' });
@@ -50,14 +51,14 @@ export function useMoveFlow(move: MoveEvent) {
   const banner = error && <View style={[s.row, { paddingHorizontal: 12 }]}><ErrorLabel message={error} />
     <Chip text="Fechar" onPress={() => setError(undefined)} /></View>;
   const dialogs = <>
-    {scopeFor && <ModalCard title="Mover evento recorrente" icon="repeat-outline" close={() => setScopeFor(undefined)}>
+    {scopeFor && <ModalCard title={scopeFor.drop.onlyEnd ? 'Mudar a duração' : 'Mover evento recorrente'} icon="repeat-outline" close={() => setScopeFor(undefined)}>
       <View accessibilityRole="radiogroup">
         {recurringScopes.filter(({ id }) => id !== 'following' || editingRights(scopeFor.drop.item.entry, scopeFor.drop.item.calendar).organizes).map(option => <RadioRow key={option.id} label={option.label} selected={scopeFor.scope === option.id}
           choose={() => setScopeFor({ ...scopeFor, scope: option.id })} />)}
       </View>
       <View style={s.wrap}>
         <Button title="Cancelar" variant="secondary" style={{ flex: 1 }} onPress={() => setScopeFor(undefined)} />
-        <Button title="Mover" style={{ flex: 1 }} onPress={() => { setScopeFor(undefined); void apply(scopeFor.drop, scopeFor.scope); }} />
+        <Button title={scopeFor.drop.onlyEnd ? 'Mudar' : 'Mover'} style={{ flex: 1 }} onPress={() => { setScopeFor(undefined); void apply(scopeFor.drop, scopeFor.scope); }} />
       </View>
     </ModalCard>}
     {startOver && <StartOverDialog days={startOver.days} move={startOver.move} close={() => setStartOver(undefined)} />}

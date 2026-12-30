@@ -60,11 +60,20 @@ export function recurringOccurrence(entry: Entry, day?: string, statusKey?: stri
   return nextOccurrence(entry, now) ?? nextOccurrence(entry, DateTime.fromISO('0001-01-01', { zone }));
 }
 
-/** A timed commitment moved by `shift` milliseconds, keeping its duration, as when dragged in the Agenda. */
-export function shiftEntry(entry: Entry, shift: number): Entry {
-  const move = (day: string, time: string) => DateTime.fromISO(`${day}T${time}`, { zone: entry.zone }).plus({ milliseconds: shift });
-  const start = move(entry.startDay, entry.startTime);
-  const end = move(entry.endDay, entry.endTime);
+/** How far a timed commitment is dragged in the Agenda, in milliseconds: the whole of it, or only its end. */
+export type Shift = number | { end: number };
+/** The shortest a commitment gets when only its end is dragged. */
+export const shortestMinutes = 15;
+/** A timed commitment dragged by `shift`: it keeps its duration, or its start. */
+export function shiftEntry(entry: Entry, shift: Shift): Entry {
+  const move = (day: string, time: string, by: number) => DateTime.fromISO(`${day}T${time}`, { zone: entry.zone }).plus({ milliseconds: by });
+  if (typeof shift !== 'number') {
+    // Changed on the other side meanwhile, the end could land before the start.
+    const end = DateTime.max(move(entry.endDay, entry.endTime, shift.end), move(entry.startDay, entry.startTime, shortestMinutes * 60_000));
+    return { ...entry, endDay: dayKey(end), endTime: timeText(end) };
+  }
+  const start = move(entry.startDay, entry.startTime, shift);
+  const end = move(entry.endDay, entry.endTime, shift);
   return { ...entry, startDay: dayKey(start), startTime: timeText(start), endDay: dayKey(end), endTime: timeText(end) };
 }
 

@@ -230,6 +230,12 @@ it('move um compromisso arrastado mantendo a duração, inclusive para outro dia
   expect(shiftEntry(visit, -2 * 86_400_000)).toMatchObject({ startDay: '2035-02-27', startTime: '22:30', endDay: '2035-02-27', endTime: '23:30' });
 });
 
+it('puxado só o fim, o começo fica, e a duração nunca passa de 15 minutos para baixo, mesmo se ele mudou no meio do caminho', () => {
+  const visit: Entry = { ...freshEntry('visit', 'local', '2035-03-01'), zone: 'America/Sao_Paulo', endDay: '2035-03-01', startTime: '22:30', endTime: '23:30' };
+  expect(shiftEntry(visit, { end: 30 * 60_000 })).toEqual({ ...visit, endDay: '2035-03-02', endTime: '00:00' });
+  expect(shiftEntry(visit, { end: -90 * 60_000 })).toEqual({ ...visit, endTime: '22:45' });
+});
+
 it('uma série semanal movida de dia diz os novos dias no texto e na cópia, e o que saiu dela continua fora', () => {
   const days = (entry: Entry) => occurrences(entry, at('2027-01-01'), at('2027-02-01')).map(item => item.day.slice(-2)).join(' ');
   const shown = (entry: Entry) => [days(entry), days(duplicateEntry(entry, 'copia')), repeatSummary(entry, entry.startDay)];

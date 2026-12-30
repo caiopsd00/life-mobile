@@ -191,7 +191,7 @@ function Workspace({ account, accountChanged, leave }: {
   const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
   const queueChanged = () => setAlarmQueueRevision(value => value + 1);
   const quiet = useQuiet(alarmQueueRevision);
-  useServerNews({ readLocal, refresh, sendPlan: plan.send, queueChanged, readDefaults });
+  const serverNews = useServerNews({ readLocal, refresh, sendPlan: plan.send, queueChanged, readDefaults });
   // The Life Dev has a database of its own, which must not take the place of this one on the server.
   useEffect(() => __DEV__ ? undefined : followWithServer(), []);
   const revision = data?.revision ?? 0;
@@ -299,7 +299,7 @@ function Workspace({ account, accountChanged, leave }: {
   const actions = workspaceActions({ write, refresh, reload: readLocal, calendars: calendars ?? [], sendOutbox: google.sendOutbox, syncNow: google.syncNow,
     seriesContinued: review.seriesContinued, notify: notifyAlarm, queueChanged, leaving: draft.leaving });
   const { records, edits } = actions;
-  const removedDecoration = useDecorationRemovals({ version: google.revision, settle: records.settleDecoration, notify: notifyAlarm });
+  const removedDecoration = useDecorationRemovals({ version: google.revision + serverNews, settle: records.settleDecoration, notify: notifyAlarm });
 
   /** A pinch is kept on the phone, so the Agenda and the Cronograma open at the same scale next time. */
   const changeDisplay = (change: (current: DisplaySettings) => DisplaySettings) => {

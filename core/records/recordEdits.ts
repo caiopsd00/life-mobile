@@ -76,8 +76,8 @@ export function recordEdits({ write, records, alarmActions, notify, leaving }: {
         await bringRingsBack(rings => write(() => db.undoEntries(series.flatMap(before => changed.has(before.id) ? [{ before, after: changed.get(before.id) }] : []), rings)));
       } });
     }),
-    /** A series dragged to another time or day. */
-    moveSeries: (action: RecurringAction) => withNotice('Compromisso movido', (settle, along) => records.editSeries(action, settle, undefined, along), action),
+    /** A series dragged to another time or day, or only its end; `done`: what to say of it. */
+    moveSeries: (action: RecurringAction, done = 'Compromisso movido') => withNotice(done, (settle, along) => records.editSeries(action, settle, undefined, along), action),
     remove: closing(async (entry: Entry, notifyGuests?: boolean, decoration?: RemovedDecoration) => {
       if (entry.kind === 'alarm') { await alarmActions.remove([{ entry, alarm: eventAlarms(entry)[0] }]); return; }
       await records.remove(entry, notifyGuests, decoration);

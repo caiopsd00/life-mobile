@@ -13,7 +13,7 @@ import { withSeriesNotifications, withSeriesPreferences } from '../googleCalenda
 import { withArrivalDefaults } from '../settings/creationDefaults';
 import type { CreationDefaults, Entry } from '../model';
 import { database, runWrite, writeTransaction } from './connection';
-import { deleteEntryRow, saveLocalEntry, updateEntryBody } from './entryRows';
+import { deleteEntryRow, isBooked, saveLocalEntry, updateEntryBody } from './entryRows';
 import { writableGoogleCalendar } from './googleAccess';
 import { changedInSync, saveGoogleEvent, updateGoogleEvent } from './googleEventRows';
 import { isHeld } from './keptHere';
@@ -40,6 +40,7 @@ export async function queueCreation(transaction: Database, entry: Entry, { addMe
   if (body.attendees?.length && !body.quietGuests && source.writeEmail !== inviteEmail) {
     throw new Error('A conta de envio mudou. Reabra o compromisso e confirme o envio dos convites.');
   }
+  if (await isBooked(transaction, entry)) throw new Error(`“${entry.title}” já está na agenda.`);
   // The notifications go with the event, so afterwards they follow Google; an out-of-office block keeps them in the Life.
   const local = { ...entry, googleAlertOverride: entry.kind === 'away', ...(body.conferenceData?.createRequest ? { googleMeetStatus: 'pending' as const } : {}) };
   // A commitment kept only in the Life inside a Google agenda becomes this creation; a Google event never does.

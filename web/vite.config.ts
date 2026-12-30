@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -13,9 +13,16 @@ const asked = new Map([[core('storage/index.ts'), 'storage.ts'], ...['sync', 'ev
 const instead = new Map([['assistant/attachments', 'attachments.ts'], ['ui/lifeIcon', 'phone/lifeIcon.ts']].map(([name, inPage]) => [resolve(here, `../src/${name}.ts`), resolve(here, inPage)]));
 /** One of these in the page would only fail in the browser. */
 const neverHere = (id: string) => id.startsWith(core('storage/')) || [...asked.keys(), ...instead.keys(), ...['api', 'http', 'access', 'people'].map(engine)].includes(id);
-const words = (names: string) => names.split(',').map(name => name.trim()).filter(name => /^\w+$/.test(name));
-/** The names a file gives to the others. */
-const namesIn = (code: string) => [...code.matchAll(/^export (?:(?:async )?(?:const|function|class) (\w+)|(?:const )?\{([^}]*)\})/gm)].flatMap(([, one, several]) => one ? [one] : words(several));
+/**
+ * What of `core/storage` is left out of the page by choice: its files name it, and none gets to do it there. Anything else they name and
+ * the page does not have stops the build.
+ */
+const onlyOnPhone = [
+  // The phone carries out what the page asks of its alarms: `core/alarms/alarms.ts` stops before these where it asks another device.
+  'answerAlarmOrders', 'readHanded', 'forgetHanded',
+  // It is the server that cleans the files no message has any more.
+  'attachmentsInUse',
+];
 /** What the screens import that only exists on the phone, and what takes its place in a browser. */
 const replaced: Record<string, string> = {
   'react-native': 'reactNative.ts', 'react-native-safe-area-context': 'safeArea.ts', '@expo/vector-icons/Ionicons': 'Ionicons.tsx',
@@ -33,14 +40,12 @@ const life = (): Plugin => ({
     const found = await this.resolve(source, importer, { ...options, skipSelf: true });
     return found && (asked.get(found.id) ?? instead.get(found.id)) || found;
   },
-  /** What can only be done on the phone: the screens may name it, and asking for it fails. */
   transform(code, id) {
-    const places = [...asked].filter(([, inPage]) => inPage === id).map(([path]) => path);
-    if (!places.length) return;
-    const given = namesIn(code);
-    const missing = places.flatMap(path => namesIn(readFileSync(path, 'utf8'))).filter(name => !given.includes(name));
-    return { code: `${code}\nconst unavailable = async () => { throw new Error('Por enquanto, isto só dá para fazer pelo celular.'); };\nexport { ${missing.map(name => `unavailable as ${name}`).join(', ')} };`, map: null };
+    if (id !== asked.get(core('storage/index.ts'))) return;
+    return { code: `${code}\nconst unavailable = async () => { throw new Error('Por enquanto, isto só dá para fazer pelo celular.'); };\nexport { ${onlyOnPhone.map(name => `unavailable as ${name}`).join(', ')} };`, map: null };
   },
+  /** Reached by `db.name`, what the page does not have is only a warning. */
+  onLog(_level, { code, message }) { if (code === 'IMPORT_IS_UNDEFINED') this.error(message); },
   generateBundle(_, bundle) {
     const kept = Object.values(bundle).flatMap(part => part.type === 'chunk' ? Object.keys(part.modules) : []).filter(neverHere);
     if (kept.length) this.error(`A página levaria o banco ou o Google do celular: ${kept.join(', ')}`);
