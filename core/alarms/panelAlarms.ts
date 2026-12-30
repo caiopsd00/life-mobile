@@ -31,6 +31,7 @@ const domoPrefix = 'domo:';
 /** Where the panel opens for one of its alarms. */
 export const panelPlace = (source: string): PanelPlace => source === priceListSource ? airDomoPrices : airDomoSource;
 export const ofPanel = (source: string) => source.startsWith(domoPrefix);
+export const panelKind = (source: string) => source.slice(domoPrefix.length) as PanelKind;
 
 /** The alarms of the panel among the others. They are of no agenda: nothing here is saved, and the screen filters do not hide them. */
 export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], now: DateTime): AlarmCardState[] {
@@ -45,7 +46,7 @@ export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], no
       key: source, entry, alarm: eventAlarms(entry)[0], source, title, time, minuteOfDay: own.hour * 60 + own.minute, active: true, canRing: true,
       ...held ? { snoozedUntil: at, original, postponedFrom: waiting ? undefined : original } : { nextAt: at, nextDay: day },
       dayLabel: relativeDay(own, now),
-      panel: { kind: source.slice(domoPrefix.length) as PanelKind, place: panelPlace(source), limit,
+      panel: { kind: panelKind(source), place: panelPlace(source), limit,
         note: [text, list ? 'Toca até você responder todas as noites.' : 'Toca até você resolver no painel.'].filter(Boolean).join(' ') },
     };
   })].sort(clockOrder);

@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
 import { device } from '../device';
-import { nextAlarmFiring, noAgenda } from '../model';
+import { type Entry, nextAlarmFiring, noAgenda } from '../model';
 import { relativeDay, waitLabel } from './alarmLabels';
 import { type AlarmCardState, firstRing, type KeptAlarm } from './alarmList';
 import type { AlarmRef } from './alarmSeries';
@@ -28,8 +28,10 @@ export function readQuiet(native: Pick<PhoneAlarms, 'quiet' | 'heldRings'> | nul
   } catch { return null; }
 }
 
+/** What tells whether it is for an alarm: a card, a record with its alarm, or only its kind. */
+export type QuietScope = { entry: Pick<Entry, 'kind' | 'calendarId'>; panel?: { kind: PanelKind } };
 /** Whether it silences this alarm at `at`, as `silenced` in AlarmTurns.kt: what is due at the very minute it ends rings. */
-export function silences({ standalone, agendas, except, domo, until }: Quiet, { entry, panel }: Pick<AlarmCardState, 'entry' | 'panel'>, at: number) {
+export function silences({ standalone, agendas, except, domo, until }: Quiet, { entry, panel }: QuietScope, at: number) {
   const marked = panel ? domo.includes(panel.kind) : entry.kind === 'alarm' ? standalone : agendas && !except.includes(entry.calendarId ?? noAgenda);
   return marked && (!until || at < until);
 }
@@ -84,14 +86,23 @@ export function wasDueLabel(at: number, now: DateTime) {
   return words(day, 'às', due.toFormat('HH:mm'));
 }
 
-/** When an alarm just saved or switched on rings: "em Não perturbe até 18:30" when that falls in the silence, or what `ahead` says of it. */
-function soundNotice(ref: Pick<AlarmRef, 'entry'>, at: number, now: DateTime, quiet: Quiet | null, ahead: (wait: string) => string) {
-  if (quiet && silences(quiet, ref, at)) return `em Não perturbe ${untilLabel(quiet.until, now) || 'até você desligar'}`;
-  return ahead(waitLabel(Math.ceil((at - +now) / minute)));
+/** "em Não perturbe até 18:30" for these rings to come, or "2 em Não perturbe até 18:30" when only some fall in the silence. */
+export function silentLabel(rings: { of: QuietScope; at: number }[], now: DateTime = DateTime.local(), quiet: Quiet | null = readQuiet(device.alarms)) {
+  const silent = quiet ? rings.filter(ring => silences(quiet, ring.of, ring.at)).length : 0;
+  return silent ? words(silent < rings.length ? String(silent) : '', 'em Não perturbe', untilLabel(quiet!.until, now) || 'até você desligar') : undefined;
 }
+/** The first of these alarms to ring, as if they were on. */
+const firstOf = (alarms: AlarmRef[], now: DateTime) =>
+  alarms.flatMap(ref => { const at = nextAlarmFiring(ref.entry, now, ref.alarm)?.at; return at === undefined ? [] : [{ of: ref, at }]; }).sort((a, b) => a.at - b.at)[0];
+/** `done` for these alarms, all on, each with its records, and which of them will not be heard at their next ring. */
+export function changedNotice(done: string, alarms: AlarmRef[][], now: DateTime = DateTime.local(), quiet = readQuiet(device.alarms)) {
+  const label = quiet && silentLabel(alarms.map(refs => firstOf(refs, now)).filter(ring => !!ring), now, quiet);
+  return label ? `${done} · ${label}` : done;
+}
+/** When an alarm just saved or switched on rings: that it falls in the silence, or what `ahead` says of it. */
 const notice = (done: string, alarms: AlarmRef[], now: DateTime, quiet: Quiet | null, ahead: (wait: string) => string) => {
-  const [next] = alarms.flatMap(ref => { const at = nextAlarmFiring(ref.entry, now, ref.alarm)?.at; return at === undefined ? [] : [{ ref, at }]; }).sort((a, b) => a.at - b.at);
-  return next ? `${done} · ${soundNotice(next.ref, next.at, now, quiet, ahead)}` : done;
+  const next = firstOf(alarms, now);
+  return next ? `${done} · ${silentLabel([next], now, quiet) ?? ahead(waitLabel(Math.ceil((next.at - +now) / minute)))}` : done;
 };
 /** The short notice shown after switching an alarm on. */
 export const activationNotice = (alarms: AlarmRef[], now: DateTime = DateTime.local(), quiet = readQuiet(device.alarms)) =>
