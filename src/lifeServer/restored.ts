@@ -27,7 +27,7 @@ export const canRestore = (version: number) => version <= databaseVersion;
 /** How many changes of the Life as it is now this phone still has to send to Google. */
 export const countUnsent = async () => (await waitingRecords(await database(), 'phone')).length;
 
-const inServer = 'O servidor cuida de uma parte do Life. Em “Life no servidor”, traga tudo de volta para o celular e tente de novo. Nada foi mudado.';
+const inServer = 'O servidor cuida de uma parte do Life. Em Configurações, “Life no servidor”, traga tudo de volta para o celular e tente de novo. Nada foi mudado.';
 /** A copy only takes the place of a Life that is all of this phone: the server would go on from what it has. */
 export async function checkAllHere(db?: Database) {
   if (await serverKeepsSome(db ?? await database())) throw new Error(inServer);

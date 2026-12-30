@@ -74,7 +74,7 @@ export function stayWithPhone() {
   return queue(() => inTurn(async () => { const lost = await takeBack(state.apart); setState({}); forgetServer(); return lost; }));
 }
 
-const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em “Life no servidor”, escolha com qual continuar.';
+const apartError = 'Este celular e o servidor têm versões diferentes do Life. Em Configurações, “Life no servidor”, escolha com qual continuar.';
 
 async function goThrough(address: string, wait: number | undefined, signal: AbortSignal): Promise<Talked> {
   let limit = rowsAtOnce;

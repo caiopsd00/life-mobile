@@ -28,7 +28,7 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 
 export const liveAnswer = (profile: string) => lives.get(profile) ?? none;
 export const useLiveAnswer = (profile: string) => useSyncExternalStore(subscribe, () => liveAnswer(profile));
-/** Whether an answer waits to be seen, for the mark on the Assistant's tab. */
+/** Whether an answer waits to be seen, for the mark on the menu. */
 export const useUnseenAnswer = (profile: string) => useSyncExternalStore(subscribe, () => !!liveAnswer(profile).unseen);
 
 /** The chat is on screen, and what ends there is seen. Gives how it leaves. */

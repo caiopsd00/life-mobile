@@ -46,7 +46,7 @@ export type RemovedDecoration = { code: string; counted: boolean };
 
 /** Tells the panel that a decoration is off, whatever happened to the stay. Telling it again changes nothing. */
 export async function cancelDecoration(address: string, { code, counted }: RemovedDecoration) {
-  if (!address) throw new Error('Falta o endereço do painel. Abra o Airbnb Flow no menu e informe.');
+  if (!address) throw new Error('Falta o endereço do painel. Abra o Airbnb Flow e informe.');
   await post<{ ok: boolean }>(address, 'api/money/decoration', { code, counted, cancelled: true });
 }
 

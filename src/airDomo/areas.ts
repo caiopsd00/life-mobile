@@ -1,11 +1,11 @@
 import { airDomoPrices, airDomoSource, type PanelPlace } from '../../core/alarms/panelAlarms';
 
-/** The parts of the panel, each an item of the menu. The panel shows only the tabs of the part it was opened on. */
+/** The parts of the panel, each an item of the menu. The panel shows only the tabs of the part it was opened on. `short`: the title where the name does not fit. */
 export const panelAreas = {
-  flow: { name: 'Airbnb Flow', icon: 'home-outline', home: 'desk' },
-  finance: { name: 'Airbnb Finance', icon: 'stats-chart-outline', home: 'money' },
-  personal: { name: 'Personal Finance', icon: 'wallet-outline', home: 'personal' },
-  linkedin: { name: 'LinkedIn Flow', icon: 'logo-linkedin', home: 'jobs' },
+  flow: { name: 'Airbnb Flow', short: 'Airbnb', icon: 'home-outline', home: 'desk' },
+  finance: { name: 'Airbnb Finance', short: 'Finance', icon: 'stats-chart-outline', home: 'money' },
+  personal: { name: 'Personal Finance', short: 'Personal', icon: 'wallet-outline', home: 'personal' },
+  linkedin: { name: 'LinkedIn Flow', short: 'LinkedIn', icon: 'logo-linkedin', home: 'jobs' },
 } as const;
 export type PanelArea = keyof typeof panelAreas;
 
