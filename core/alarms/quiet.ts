@@ -58,7 +58,8 @@ export function silencedLabel(cards: AlarmCardState[], quiet: Quiet, now: DateTi
     const at = card.active ? firstRing(card) : undefined;
     return at !== undefined && at > +now && silences(quiet, card, at) ? [{ at, title: card.title }] : [];
   }).sort((a, b) => a.at - b.at);
-  if (!due.length) return quiet.until ? 'Nada marcado toca até lá' : undefined;
+  // What a guest may still send has no time to show.
+  if (!due.length) return !quiet.until ? undefined : quiet.domo.some(kind => kind !== 'lista') ? 'Até lá: só o que chegar da esteira' : 'Até lá: nada para silenciar';
   const [{ at, title }] = due;
   const first = `${title.length > 40 ? `${title.slice(0, 39).trimEnd()}…` : title}, ${relativeDay(DateTime.fromMillis(at).setZone(now.zone), now) === 'Hoje' ? 'às ' : ''}${ringLabel(at, now)}`;
   return quiet.until ? `Até lá: ${first}${due.length > 1 ? `, e mais ${due.length - 1}` : ''}` : `O primeiro: ${first}`;
@@ -123,6 +124,9 @@ export function chosenQuiet({ standalone, except, domo }: QuietChoice, offered: 
   // What the window does not offer goes with the rest, so that everything marked is everything.
   return { standalone, agendas, except: out, domo: panel ? domo : standalone && agendas && !out.length ? allKinds : [], until };
 }
+/** Whether the window offers "Sem agenda". One left out before is there also while the alarms are read: it must not go silent unseen. */
+export const offersNoAgenda = ({ except }: QuietChoice, entries: Entry[] | undefined) =>
+  entries ? entries.some(entry => entry.kind !== 'alarm' && entry.calendarId === null) : except.includes(noAgenda);
 export const nothingMarked = ({ standalone, agendas, domo }: Quiet) => !standalone && !agendas && !domo.length;
 /** The other way: the choice that is on. */
 export const choiceOf = ({ standalone, agendas, except, domo }: Quiet, offered: string[], minutes: number): QuietChoice =>

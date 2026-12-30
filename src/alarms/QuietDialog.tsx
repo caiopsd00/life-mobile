@@ -8,7 +8,7 @@ import { alarmCards, alarmDispatchKey, distinctAlarmCards, snoozesBySource } fro
 import { ofPanel, panelPlace, type PanelPlace, withPanelAlarms } from '../../core/alarms/panelAlarms';
 import type { KeptRing } from '../../core/alarms/phoneAlarms';
 import {
-  choiceOf, chosenQuiet, endLabel, longestQuiet, markedLabel, nothingMarked, panelKinds, type QuietChoice, quietEnd, type QuietNow, readQuietChoice, saveQuietChoice, silencedLabel, wasDueLabel,
+  choiceOf, chosenQuiet, endLabel, longestQuiet, markedLabel, nothingMarked, offersNoAgenda, panelKinds, type QuietChoice, quietEnd, type QuietNow, readQuietChoice, saveQuietChoice, silencedLabel, wasDueLabel,
 } from '../../core/alarms/quiet';
 import { type Calendar, type Entry, noAgenda } from '../../core/model';
 import { filterGroups } from '../../core/settings/displaySettings';
@@ -69,9 +69,11 @@ function Choices({ quiet, calendars, entries, sendPlan, actions, openPanel, clos
   const [choice, setChoice] = useState(start.choice);
   // "Até eu desligar" only comes marked when it is already so.
   const [forever, setForever] = useState(quiet?.until === 0);
-  const [minutes, setMinutes] = useState(() => quiet?.until ? Math.min(longestQuiet, Math.max(1, Math.ceil((quiet.until - Date.now()) / 60_000))) : start.choice.minutes);
-  // Until the user moves the time, the end that is already on stays.
-  const [timed, setTimed] = useState(false);
+  /** `from`: what the wheels showed when he first moved them. */
+  const [chosen, setChosen] = useState<{ minutes: number; from: number }>();
+  // Until the user moves the time, the end that is already on stays, and the wheels follow what is left of it.
+  const timed = chosen !== undefined;
+  const minutes = chosen?.minutes ?? (quiet?.until ? Math.min(longestQuiet, Math.max(1, Math.ceil((quiet.until - +now) / 60_000))) : start.choice.minutes);
   const [part, setPart] = useState<Part | undefined>(quiet ? undefined : 'time');
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const opening = useRef<Part>(undefined);
@@ -81,7 +83,7 @@ function Choices({ quiet, calendars, entries, sendPlan, actions, openPanel, clos
   const until = forever ? 0 : quiet?.until && !timed ? quiet.until : quietEnd(+now, minutes);
 
   const option = (id: string, label: string, color?: string): FilterOption => ({ id, label, color, checked: !choice.except.includes(id) });
-  const unassigned = !!entries?.some(entry => entry.kind !== 'alarm' && entry.calendarId === null);
+  const unassigned = offersNoAgenda(choice, entries);
   const groups = filterGroups('alarms', calendars, start.airbnb).map(({ id, calendars: members }) => ({ id, options: [
     ...members.map(({ id, name, color }) => option(id, name, color)), ...id === 'mine' && unassigned ? [option(noAgenda, 'Sem agenda')] : []] })).filter(({ options }) => options.length);
   const next = chosenQuiet(choice, groups.flatMap(({ options }) => options.map(({ id }) => id)), start.panel, until);
@@ -130,7 +132,8 @@ function Choices({ quiet, calendars, entries, sendPlan, actions, openPanel, clos
   const end = endLabel(until, now);
   const lead = <Txt size={14} muted>O que estiver marcado não toca: vira só notificação. Quando desligar, toca tudo o que ficou guardado.</Txt>;
   const time = <View {...place('time')}>{part === 'time' ? <View style={{ gap: 4 }}>
-    {!forever && <DurationWheels value={minutes} min={1} max={longestQuiet} minuteStep={1} change={value => { setMinutes(value); setTimed(true); }} />}
+    {/* Wheels scroll by hand: another number that comes by itself needs new ones. */}
+    {!forever && <DurationWheels key={chosen?.from ?? minutes} value={minutes} min={1} max={longestQuiet} minuteStep={1} change={value => setChosen(current => ({ minutes: value, from: current?.from ?? minutes }))} />}
     <CheckRow label="Até eu desligar" checked={forever} toggle={() => setForever(!forever)} />
   </View> : <Fold title="Tempo" summary={end[0].toUpperCase() + end.slice(1)} {...fold('time')} />}</View>;
   const rest = <>
@@ -152,7 +155,7 @@ function Choices({ quiet, calendars, entries, sendPlan, actions, openPanel, clos
     <View accessibilityLiveRegion="polite"><Txt size={13} bold>{nothing ? 'Escolha pelo menos um.' : cards && silencedLabel(cards, next, now)?.replace(/ mais (\d+)$/, '\u00a0mais\u00a0$1') || ' '}</Txt></View>
     <ErrorLabel message={error} />
     {quiet ? <View style={s.wrap}>
-      <Button title="Salvar" busy={busy} disabled={nothing} onPress={() => void save()} style={{ flexGrow: 1 }} />
+      <Button title={until === quiet.until ? 'Salvar' : `Salvar ${end}`} busy={busy} disabled={nothing} onPress={() => void save()} style={{ flexGrow: 1 }} />
       <Button title="Desligar agora" variant="secondary" disabled={busy} onPress={() => { close(); void actions.end(quiet); }} style={{ flexGrow: 1 }} />
     </View> : <Button title={`Ligar ${end}`} busy={busy} disabled={nothing} onPress={() => void save()} />}
   </>;

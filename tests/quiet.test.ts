@@ -5,7 +5,7 @@ import { farAlarms } from '../core/alarms/farAlarms';
 import { type PanelAlarm, withPanelAlarms } from '../core/alarms/panelAlarms';
 import type { Quiet } from '../core/alarms/phoneAlarms';
 import {
-  choiceOf, chosenQuiet, endLabel, markedLabel, nextSound, nothingMarked, type QuietChoice, quietEnd, type QuietNow, quietOnLabel, quietStrip, quietTitle, readQuiet, readQuietChoice, saveQuietChoice,
+  choiceOf, chosenQuiet, endLabel, markedLabel, nextSound, nothingMarked, offersNoAgenda, type QuietChoice, quietEnd, type QuietNow, quietOnLabel, quietStrip, quietTitle, readQuiet, readQuietChoice, saveQuietChoice,
   silencedLabel, silences, wasDueLabel,
 } from '../core/alarms/quiet';
 import { type Entry, freshEntry, newEventAlarm, noAgenda } from '../core/model';
@@ -64,7 +64,8 @@ it('antes de ligar, diz o que vai calar: conta cada despertador uma vez, só os 
   expect(say({})).toBe('Até lá: Reunião, às 16:00');
   expect(say({ until: at('08:00', '2027-01-10') })).toBe('Até lá: Reunião, às 16:00, e mais 2');
   expect(say({ until: at('08:00', '2027-01-08'), agendas: false })).toBe('Até lá: Remédio, às 22:00, e mais 1');
-  expect(say({ standalone: false, agendas: false })).toBe('Nada marcado toca até lá');
+  expect(say({ standalone: false, agendas: false })).toBe('Até lá: só o que chegar da esteira');
+  expect(say({ standalone: false, agendas: false, domo: ['lista'] })).toBe('Até lá: nada para silenciar');
   expect(say({ until: 0, agendas: false })).toBe('O primeiro: Remédio, às 22:00');
   expect(say({ until: 0, standalone: false, agendas: false })).toBeUndefined();
   expect(silencedLabel(cards([clock('Academia', '07:00', daily)]), { ...all, until: at('08:00', '2027-01-08') }, now)).toBe('Até lá: Academia, amanhã às 07:00');
@@ -96,6 +97,14 @@ it('a janela começa com tudo marcado por uma hora e depois lembra a escolha, co
   expect(chosenQuiet(choiceOf({ ...all, agendas: false, except: ['work'] }, ['work', 'home'], 60), ['work', 'home', noAgenda], true, 0)).toMatchObject({ agendas: false });
   choices.set([...choices.keys()][0], '{"minutes":-3,"domo":["outro"]}');
   expect(await readQuietChoice()).toEqual({ standalone: true, except: [], domo: [], minutes: 60 });
+});
+
+it('"Sem agenda" desmarcado antes não cai no silêncio enquanto os despertadores são lidos', () => {
+  const choice: QuietChoice = { standalone: true, except: [noAgenda], domo: all.domo, minutes: 60 };
+  const loose = event('solto', '15:00', null);
+  const offers = (entries?: Entry[], except = choice.except) => offersNoAgenda({ ...choice, except }, entries);
+  expect([offers(), offers([loose]), offers([clock('avulso', '15:00')]), offers(undefined, []), offers([loose], [])]).toEqual([true, true, false, false, true]);
+  expect(silences(chosenQuiet(choice, ['work', noAgenda], true, 0), { entry: loose }, at('15:00'))).toBe(false);
 });
 
 it('o resumo diz o que está marcado, e sem o painel tudo continua sendo tudo', () => {
