@@ -1,10 +1,14 @@
 import { StatusBar } from 'expo-status-bar';
+import { DateTime } from 'luxon';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { agendaGridCache } from './agenda/agendaQueries';
 import { useAgendaDay } from './agenda/useAgendaDay';
 import { AlarmList, type AlarmTab } from './alarms/AlarmListView';
+import { QuietBar } from './alarms/QuietBar';
+import { QuietDialog } from './alarms/QuietDialog';
+import { quietActions, useQuiet } from './alarms/useQuiet';
 import { AndroidPermissions } from './permissions/AndroidPermissions';
 import { device } from '../core/device';
 import { defaultDisplaySettings, screenSelection, type DisplaySettings, type FilteredScreen } from '../core/settings/displaySettings';
@@ -17,7 +21,9 @@ import { ExitDialog, Profile } from './account/Profile';
 import { SignIn } from './account/SignIn';
 import { useProfilePhoto } from './account/useProfilePhoto';
 import { loadAlarm } from '../core/alarms/alarms';
+import { quietSource } from '../core/alarms/phoneAlarms';
 import { samePlannedAlarm } from '../core/alarms/plan';
+import { quietOnLabel } from '../core/alarms/quiet';
 import { alarms } from './phone/alarms';
 import * as auth from './account/auth';
 import { colors, eventStatus, preferredCreationCalendar, today, type Entry } from '../core/model';
@@ -32,6 +38,7 @@ import { Button, Chip, ErrorLabel, Icon, IconButton, LoadState, Txt, s, useTheme
 import { AlarmNoticeBar, useAlarmNotice } from './workspace/AlarmNoticeBar';
 import { CalendarsPage, type CalendarTab } from './workspace/CalendarsPage';
 import { EditorScreen } from './workspace/EditorScreen';
+import { PageTitle } from './workspace/PageTitle';
 import { QuickAlarmDialog } from './workspace/QuickAlarmDialog';
 import { ScreenBoundary } from './workspace/ScreenBoundary';
 import { reviewTitles } from './review/review';
@@ -182,6 +189,7 @@ function Workspace({ account, accountChanged, leave }: {
   const google = useGoogleSync(refresh);
   const [alarmQueueRevision, setAlarmQueueRevision] = useState(0);
   const queueChanged = () => setAlarmQueueRevision(value => value + 1);
+  const quiet = useQuiet(alarmQueueRevision);
   useServerNews({ readLocal, refresh, sendPlan: plan.send, queueChanged, readDefaults });
   // The Life Dev has a database of its own, which must not take the place of this one on the server.
   useEffect(() => __DEV__ ? undefined : followWithServer(), []);
@@ -193,10 +201,11 @@ function Workspace({ account, accountChanged, leave }: {
   const [createdAlarm, setCreatedAlarm] = useState<string>();
   const showCreatedAlarm = (entry: Entry) => { setAlarmTab('all'); setCreatedAlarm(entry.id); };
   const [alarmNotice, notifyAlarm] = useAlarmNotice();
+  const silence = quietActions({ notify: notifyAlarm, changed: queueChanged });
   // While alarms are selected, the back button clears the selection and the new alarm button gives way to the actions.
   const alarmSelection = useRef<() => void>(undefined);
   const [alarmSelecting, setAlarmSelecting] = useState(false);
-  const alarmList = useLocalQuery(data && page === 'alarms'
+  const alarmList = useLocalQuery(data && (page === 'alarms' || openWindow === 'quiet')
     ? JSON.stringify([data.zone, data.calendars.map(c => [c.id, c.mode])]) : undefined, revision, () => db.loadAlarmEntries(data!));
   // Each screen shows the agendas of its own filter.
   const { agendaCalendars, timelineCalendars, visibleAlarms } = useScreenFilters(calendars, screens, alarmList.value);
@@ -218,6 +227,11 @@ function Workspace({ account, accountChanged, leave }: {
   const openTappedAlarm = useCallback(async () => {
     const source = alarms?.takeOpenedAlarm();
     if (!source) return;
+    if (source === quietSource) {
+      const show = () => { closeReview(); setEditor(undefined); showWindow('quiet'); };
+      if (!editorBack.current?.(show)) show();
+      return;
+    }
     if (isPanelPlace(source)) {
       const show = () => {
         closeAnyWindow(); closeReview(); setEditor(undefined);
@@ -234,7 +248,7 @@ function Workspace({ account, accountChanged, leave }: {
       if (!target) notifyAlarm({ text: 'Este despertador não existe mais.' });
     };
     if (!editorBack.current?.(show)) show();
-  }, [closeAnyWindow, closeReview, notifyAlarm, setEditor, openAgain, openCalled]);
+  }, [closeAnyWindow, showWindow, closeReview, notifyAlarm, setEditor, openAgain, openCalled]);
   const { resend: resendPlan } = plan;
   useEffect(() => {
     const resume = () => {
@@ -359,6 +373,7 @@ function Workspace({ account, accountChanged, leave }: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingVertical: 18 }}>
         <DrawerItem icon="lock-closed-outline" label="Bloquear App" onPress={() => void lockApp()} />
         <ErrorLabel message={lockError} />
+        {!!alarms?.setQuiet && <DrawerItem icon={quiet ? 'moon' : 'moon-outline'} label="Não perturbe" onPress={() => showWindow('quiet')} />}
         <DrawerItem icon={nav.calendars.icon} label={nav.calendars.name} onPress={() => { navigate('calendars'); setCalendarTab('list'); }} />
         <DrawerItem icon="list-outline" label={reviewTitles[reviewScreen]} onPress={() => { review.start(reviewScreen); closeWindow('menu'); }} />
         {(Object.keys(panelAreas) as PanelArea[]).map(area => <DrawerItem key={area} icon={panelAreas[area].icon} label={panelAreas[area].name} onPress={() => openPanel(area)} />)}
@@ -377,15 +392,18 @@ function Workspace({ account, accountChanged, leave }: {
           if (covered) leaveTop();
           else { Keyboard.dismiss(); showWindow('menu'); }
         }} />
-      <View style={{ flex: 1 }}><Brand title={heading} /></View>
+      <PageTitle title={heading} short={covered || page === 'airDomo' ? undefined : nav[page].short} />
       {!covered && data && displayPage(page) && <IconButton icon="options-outline" label={`Configurações · ${nav[page].name}`}
         onPress={() => { Keyboard.dismiss(); void readDisplay().then(() => showWindow('settings'), error => setError(errorMessage(error, unreadable))); }} />}
       {!covered && page === 'airDomo' && airDomo.onPanel && <>
         <IconButton icon="refresh" label="Recarregar painel" onPress={airDomo.reloadPanel} />
         <IconButton icon="link-outline" label="Endereço do painel" onPress={() => airDomo.panel.edit(true)} />
       </>}
+      {!covered && page !== 'airDomo' && !!alarms?.setQuiet && <IconButton icon={quiet ? 'moon' : 'moon-outline'} color={quiet ? t.accent : undefined}
+        label={quiet ? quietOnLabel(quiet.until, DateTime.local()) : 'Não perturbe'} onPress={() => { Keyboard.dismiss(); showWindow('quiet'); }} />}
       {!covered && <View style={{ marginLeft: 4 }}><ProfilePhotoButton photo={profilePhoto} open={() => navigate('profile')} /></View>}
     </View>
+    {quiet && !covered && <QuietBar quiet={quiet} phone={{ open: () => showWindow('quiet'), turnOff: () => void silence.end(quiet) }} />}
     {plan.error && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 6 }}>
       <ErrorLabel message={plan.error} /><Chip text="Tentar armar novamente" onPress={plan.resend} />
     </View>}
@@ -406,7 +424,7 @@ function Workspace({ account, accountChanged, leave }: {
           {page === 'alarms' && (alarmList.value ? <AlarmList entries={visibleAlarms} allEntries={alarmList.value} calendars={data.calendars} tab={alarmTab} changeTab={setAlarmTab}
             openGroup={openAlarmGroup} changeGroup={setOpenAlarmGroup} created={createdAlarm} moved={() => setCreatedAlarm(undefined)}
             open={(entry, alarmId) => setEditor(alarmEditor(entry, alarmId))} openPanel={openCalled} report={plan.setError}
-            actions={actions.alarms} queueRevision={alarmQueueRevision}
+            actions={actions.alarms} quiet={quiet} queueRevision={alarmQueueRevision}
             onSelection={clear => { alarmSelection.current = clear; setAlarmSelecting(!!clear); }} /> :
             <LoadState error={alarmList.error} retry={alarmList.retry} />)}
           {page === 'calendars' && <CalendarsPage tab={calendarTab} changeTab={setCalendarTab} calendars={data.calendars}
@@ -450,7 +468,7 @@ function Workspace({ account, accountChanged, leave }: {
         </ScreenBoundary>
       </View>}
     </View>
-    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || covered) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={covered ? 80 : 130}
+    {(page === 'alarms' || page === 'agenda' || page === 'timeline' || covered || alarmNotice?.everywhere) && alarmNotice && <AlarmNoticeBar notice={alarmNotice} bottom={covered ? 80 : 130}
       close={() => notifyAlarm(undefined)}
       undoFailed={() => plan.setError(page === 'alarms' ? 'Não foi possível desfazer. Confira o despertador na lista.' : 'Não foi possível desfazer. Confira o compromisso na agenda.')} />}
     {clear && displayPage(page) && removedDecoration}
@@ -458,6 +476,8 @@ function Workspace({ account, accountChanged, leave }: {
     {/* “Life no servidor” shows the same on its own, and nothing goes over a talk with a guest. */}
     {clear && page !== 'server' && page !== 'airDomo' && !removedDecoration && <ServerNotices choose={() => navigate('server')} />}
     {openWindow === 'quickAlarm' && <QuickAlarmDialog save={createAlarm} close={() => closeWindow('quickAlarm')} />}
+    {openWindow === 'quiet' && data && <QuietDialog quiet={quiet} calendars={data.calendars} entries={alarmList.value} sendPlan={() => plan.send(data)} actions={silence}
+      openPanel={place => { closeWindow('quiet'); openCalled(place); }} close={() => closeWindow('quiet')} />}
     {openWindow === 'settings' && data && displayPage(page) && <ViewSettings page={page}
       settings={display} calendars={data.calendars}
       hasUnassigned={!!unassigned.value}

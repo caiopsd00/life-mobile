@@ -9,9 +9,10 @@ import {
 } from '../../core/settings/displaySettings';
 import { creationDefaults } from '../../core/settings/creationDefaults';
 import { AlarmDefaultsFields, EventDefaultsFields } from './DefaultsFields';
+import { CheckRow, FilterGroup, type FilterOption, groupNames } from './FilterGroup';
 
 export type SettingsView = FilteredScreen;
-const groupNames: Record<FilterGroupId, string> = { mine: 'Minhas agendas', airbnb: 'Agendas Airbnb', contacts: 'Contatos', others: 'Outros' };
+type ScreenOption = FilterOption & { apply: (current: ScreenFilter, show: boolean) => ScreenFilter };
 const agendaViews: { view: AgendaView; label: string; hint: string; icon: IconName }[] = [
   { view: 'grid', label: 'Grade', hint: 'Junte ou afaste dois dedos: na vertical muda as horas, na lateral muda os dias.', icon: 'calendar-outline' },
   { view: 'list', label: 'Lista', hint: 'Compromissos em ordem, por dia. Role para cima para ver o passado.', icon: 'list-outline' },
@@ -51,7 +52,7 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
   useEffect(() => { void readDomoCalendar().then(setAirbnbChoice); }, []);
   const airbnb = airbnbChoice === undefined ? undefined : domoCalendar(calendars, airbnbChoice)?.id;
   const groups = airbnbChoice === undefined ? [] : filterGroups(page, calendars, airbnb).flatMap(({ id, calendars: members }) => {
-    const options: FilterOption[] = members.map(({ id, name, color }) => ({
+    const options: ScreenOption[] = members.map(({ id, name, color }) => ({
       id, label: name, color, checked: !filter.hiddenCalendars.includes(id),
       apply: (current, show) => ({ ...current, hiddenCalendars: [...current.hiddenCalendars.filter(item => item !== id), ...(show ? [] : [id])] }),
     }));
@@ -59,10 +60,11 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
       apply: (current, show) => ({ ...current, selection: { ...current.selection, unassigned: show } }) });
     return options.length ? [{ id, options }] : [];
   });
+  const mark = (marked: ScreenOption[], show: boolean) => setFilter(current => marked.reduce((next, option) => option.apply(next, show), current));
   const options = groups.flatMap(group => group.options);
   const shownLabel = `${options.filter(option => option.checked).length} de ${options.length} ${options.length === 1 ? 'agenda' : 'agendas'}`;
   const groupList = (ids: FilterGroupId[]) => groups.filter(({ id }) => ids.includes(id))
-    .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} change={setFilter} {...part(id)} />);
+    .map(({ id, options }) => <FilterGroup key={id} title={groupNames[id]} options={options} mark={mark} {...part(id)} />);
   const defaults = creationDefaults(draft.defaults);
   const changeDefaults = (change: SavedDefaults) => setDraft(current => {
     const base = creationDefaults(current.defaults);
@@ -104,12 +106,12 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
           }))} />)}
       </Fold>}
       {inAlarms ? <Fold title="Filtros" {...part('filters')} summary={[filter.standalone ? 'Avulsos' : 'Sem avulsos', options.length > 0 && shownLabel].filter(Boolean).join(' · ')}>
-        <AgendaOption label="Despertadores avulsos" checked={filter.standalone}
+        <CheckRow label="Despertadores avulsos" checked={filter.standalone}
           toggle={() => setFilter(current => ({ ...current, standalone: !current.standalone }))} />
         {groupList(['mine', 'airbnb'])}
       </Fold> : <Fold title="Agendas" {...part('calendars')} summary={shownLabel}>
         {groupList(['mine', 'airbnb', 'contacts'])}
-        {page === 'agenda' && <FilterGroup title="Ferramentas internas" change={setFilter} {...part('tools')} options={[{
+        {page === 'agenda' && <FilterGroup title="Ferramentas internas" mark={mark} {...part('tools')} options={[{
           id: 'alarm', label: 'Despertadores avulsos', checked: filter.selection.alarm,
           apply: (current, show) => ({ ...current, selection: { ...current.selection, alarm: show } }),
         }]} />}
@@ -127,42 +129,6 @@ export function ViewSettings({ page, settings, calendars, hasUnassigned, apply, 
     <ErrorLabel message={error} />
     <Button title="Aplicar" busy={busy} onPress={() => void applyDraft()} />
   </ModalCard>;
-}
-
-type FilterOption = { id: string; label: string; color?: string; checked: boolean; apply: (current: ScreenFilter, show: boolean) => ScreenFilter };
-
-/** A group of agendas: the box marks or clears them all, the rest of the row opens the list. */
-function FilterGroup({ title, options, change, open, toggle }: {
-  title: string; options: FilterOption[]; change: (change: (current: ScreenFilter) => ScreenFilter) => void; open: boolean; toggle: () => void;
-}) {
-  const t = useTheme();
-  const count = options.filter(option => option.checked).length;
-  const all = count === options.length;
-  return <View>
-    <View style={[s.row, { gap: 0 }]}>
-      <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityState={{ checked: all || (count ? 'mixed' : false) }}
-        onPress={() => change(current => options.reduce((next, option) => option.apply(next, !all), current))}
-        style={{ width: 44, minHeight: 48, justifyContent: 'center', paddingLeft: 8 }}>
-        <Icon name={all ? 'checkbox' : count ? 'checkbox-outline' : 'square-outline'} size={20} color={count ? t.accent : t.muted} />
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${title}, ${count} de ${options.length}`} accessibilityState={{ expanded: open }}
-        onPress={toggle} android_ripple={{ color: t.tint }} style={[s.row, { flex: 1, minHeight: 48, paddingRight: 8 }]}>
-        <View style={s.screen}><Txt bold>{title}</Txt></View>
-        <Txt muted size={12}>{count} de {options.length}</Txt>
-        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={17} color={t.muted} />
-      </Pressable>
-    </View>
-    {open && <View style={{ paddingLeft: 20 }}>{options.map(option => <AgendaOption key={option.id} label={option.label} checked={option.checked}
-      color={option.color} toggle={() => change(current => option.apply(current, !option.checked))} />)}</View>}
-  </View>;
-}
-
-function AgendaOption({ label, checked, color, toggle }: { label: string; checked: boolean; color?: string; toggle: () => void }) {
-  const t = useTheme();
-  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }} onPress={toggle} style={[s.row, { minHeight: 44, paddingHorizontal: 8 }]}>
-    <Icon name={checked ? 'checkbox' : 'square-outline'} size={20} color={color ?? (checked ? t.accent : t.muted)} />
-    <View style={s.screen}><Txt lines={2}>{label}</Txt></View>
-  </Pressable>;
 }
 
 /** A view of the Agenda as a card with its icon, as calendar apps offer the layout. */

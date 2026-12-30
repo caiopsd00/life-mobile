@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 
 /** The windows opened from the main screen. The editor and the questions that come by themselves are not among them. */
-export type WindowName = 'menu' | 'settings' | 'quickAlarm' | 'exit';
+export type WindowName = 'menu' | 'settings' | 'quickAlarm' | 'quiet' | 'exit';
 
 /** The one open over the page: opening another takes its place, so there are never two. */
 export function useOpenWindow() {

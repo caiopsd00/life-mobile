@@ -8,6 +8,8 @@ import { agendaGridCache } from '../src/agenda/agendaQueries';
 import { useAgendaDay } from '../src/agenda/useAgendaDay';
 import type { AlarmActions } from '../core/alarms/alarmActions';
 import { AlarmList, type AlarmTab } from '../src/alarms/AlarmListView';
+import { QuietBar } from '../src/alarms/QuietBar';
+import { useQuiet } from '../src/alarms/useQuiet';
 import type { ViewState } from '../core/protocol/viewFormat';
 import { dayKey, type Entry } from '../core/model';
 import { sameValue } from '../core/model/joinEdits';
@@ -95,6 +97,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
   const t = useTheme();
   const { display: phone, state, revision, queue } = data;
   const { editable } = state;
+  const quiet = useQuiet(queue);
   const [shownPage, setPage] = useState(pageOf);
   const area = isPanelArea(shownPage) ? shownPage : undefined;
   // The agendas are only for who can change them.
@@ -208,7 +211,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
     <IconButton icon="chevron-back" label="Período anterior (seta para a esquerda)" onPress={() => timeline.current?.step(-1)} />
     <IconButton icon="chevron-forward" label="Próximo período (seta para a direita)" onPress={() => timeline.current?.step(1)} />
   </View>;
-  return <Room whole><View style={{ flex: 1, flexDirection: 'row' }}>
+  return <Room whole>{quiet && <QuietBar quiet={quiet} />}<View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
     <Behind covered={editing.open.covered}><View role="navigation" style={{ width: menuWidth, padding: 14, gap: 4, borderRightWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <View style={[s.row, { gap: 10, paddingHorizontal: 6, paddingTop: 4, paddingBottom: 14 }]}>
         <img src={icon} width={32} height={32} alt="" style={{ borderRadius: 8 }} /><Txt size={20} bold>Life</Txt>
@@ -244,7 +247,7 @@ function Screens({ data, error }: { data: LifeData; error?: string }) {
           {!!onTheWay && <View style={{ margin: 12, marginBottom: 0, padding: 12, borderRadius: 13, backgroundColor: t.tint }}><Txt size={13} bold>{onTheWay}</Txt></View>}
           <AlarmList readOnly={editable ? onlyShown : true} entries={visibleAlarms} allEntries={alarmList.value} calendars={calendars} tab={alarmTab} changeTab={setAlarmTab} openGroup={group} changeGroup={setGroup}
             created={createdAlarm} moved={() => setCreatedAlarm(undefined)} open={(entry, alarmId) => { if (!editable || onlyShown(entry)) open(entry); else openAlarm(entry, alarmId); }}
-            actions={editable ? editing.actions.alarms : noActions} queueRevision={queue} report={editing.tell} onSelection={clear => { unselect.current = clear; }} /></View>
+            actions={editable ? editing.actions.alarms : noActions} quiet={quiet} queueRevision={queue} report={editing.tell} onSelection={clear => { unselect.current = clear; }} /></View>
           : <LoadState error={alarmList.error} retry={alarmList.retry} />)}
         {opened && <Details key={`${opened.entry.id}:${opened.day}`} opened={opened} calendars={calendars} revision={revision} close={() => setOpened(undefined)} />}
         {settingsOpen && unassigned.value !== undefined && <ViewSettings onComputer onlyView={!editable} page={page} settings={settings} calendars={calendars} hasUnassigned={unassigned.value}

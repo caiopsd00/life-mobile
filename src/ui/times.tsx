@@ -41,7 +41,7 @@ function Wheel({ max, value, onChange, label, jump = 0, step }: {
           target.current = n;
           onChange(n); ref.current?.scrollTo({ y: rowFor(n) * wheelRow, animated: false });
         }}
-        showsVerticalScrollIndicator={false} contentOffset={initial.current} contentContainerStyle={{ paddingVertical: wheelRow }}
+        nestedScrollEnabled showsVerticalScrollIndicator={false} contentOffset={initial.current} contentContainerStyle={{ paddingVertical: wheelRow }}
         snapToInterval={wheelRow} decelerationRate="fast" scrollEventThrottle={32} onScrollBeginDrag={() => { target.current = null; }} onScroll={e => {
           const row = Math.max(0, Math.min(max, Math.round(e.nativeEvent.contentOffset.y / wheelRow)));
           const n = step ? max - row : row;
@@ -190,9 +190,9 @@ export function TimeField({ label, value, change, large, hero }: {
       confirm={time => { change(time); setEditing(false); }} />}
   </View>;
 }
-/** Hours and minutes, and days [withDays], on wheels with + and − above each one; − and + move by an hour or five minutes. */
-function DurationWheels({ value, change, min = 0, max, withDays }: {
-  value: number; change: (minutes: number) => void; min?: number; max: number; withDays?: boolean;
+/** Hours and minutes, and days [withDays], on wheels with + and − above each one; − and + move by an hour or by five minutes, or [minuteStep]. */
+export function DurationWheels({ value, change, min = 0, max, withDays, minuteStep = 5 }: {
+  value: number; change: (minutes: number) => void; min?: number; max: number; withDays?: boolean; minuteStep?: 1 | 5;
 }) {
   const [jump, setJump] = useState(0);
   const adjust = (getValue: (minutes: number) => number, forced = false) => {
@@ -211,7 +211,7 @@ function DurationWheels({ value, change, min = 0, max, withDays }: {
       step={{ label: 'uma hora', change: direction => adjust(v => v + direction * 60, true) }}
       onChange={hours => adjust(minutes => (withDays ? Math.floor(minutes / 1440) * 1440 : 0) + hours * 60 + minutes % 60)} />
     <Wheel label="Minutos" max={59} value={value % 60} jump={jump}
-      step={{ label: 'cinco minutos', change: direction => adjust(v => v + direction * 5, true) }}
+      step={{ label: minuteStep === 1 ? 'um minuto' : 'cinco minutos', change: direction => adjust(v => v + direction * minuteStep, true) }}
       onChange={part => adjust(minutes => Math.floor(minutes / 60) * 60 + part)} />
   </View>;
 }

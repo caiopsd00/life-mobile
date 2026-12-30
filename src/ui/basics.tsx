@@ -20,8 +20,8 @@ export function Button({ title, onPress, variant = 'primary', icon, busy, disabl
     {busy ? <ActivityIndicator color={color} /> : <>{icon && <Icon name={icon} color={color} size={19} />}<Txt color={color} bold>{title}</Txt></>}
   </Pressable>;
 }
-export function IconButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={4} onPress={onPress} style={s.iconButton}><Icon name={icon} /></Pressable>;
+export function IconButton({ icon, label, color, onPress }: { icon: IconName; label: string; color?: string; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={4} onPress={onPress} style={s.iconButton}><Icon name={icon} color={color} /></Pressable>;
 }
 export function Chip({ text, label, selected, onPress }: { text: string; label?: string; selected?: boolean; onPress: () => void }) {
   const t = useTheme();
