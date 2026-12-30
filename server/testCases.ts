@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DateTime } from 'luxon';
 import type { GoogleEvent } from '../core/googleCalendar/types.ts';
-import type { TestAgenda } from './testAgenda.ts';
+import { type TestAgenda, testGuests } from './testAgenda.ts';
 import { line, type TestLife, zone } from './testLife.ts';
 
 /** What happens to the Life's requests, and not to the ones that check it: they do not leave, or Google does them and the answer gets lost. */
 export type Cut = (how: 'offline' | 'lost', times?: number) => () => void;
 /** `told`: what the Life already said was wrong before this case, which is not about it. */
-export type Trial = { life: TestLife; google: TestAgenda; agenda: string; cut: Cut; pause: () => Promise<unknown>; told?: string };
+export type Trial = { life: TestLife; google: TestAgenda; agenda: string; other: string; cut: Cut; pause: () => Promise<unknown>; told?: string };
 
 /** Far enough not to be on any screen he uses, nor ring. */
 const [from, to] = ['2035-03-01', '2035-05-01'];
@@ -20,9 +20,9 @@ const list = (lines: string[]) => lines.length ? lines.join(' | ') : 'nada';
 /** How many looks at Google a case takes before it says something is wrong. */
 const tries = 12;
 
-async function drawnByGoogle({ google, agenda }: Trial) {
+async function drawnByGoogle({ google, agenda, other }: Trial) {
   const [begin, end] = [from, to].map(day => DateTime.fromISO(day, { zone }).toISO()!);
-  return (await google.shown(agenda, begin, end)).map(({ start, end: until, summary }) => {
+  return (await Promise.all([agenda, other].map(id => google.shown(id, begin, end)))).flat().map(({ start, end: until, summary }) => {
     const [first, last] = [start, until].map(when => DateTime.fromISO((when?.dateTime ?? when?.date)!, { zone }));
     return line(first, last, !!start?.date, summary);
   }).sort();
@@ -47,8 +47,8 @@ async function agree(trial: Trial, names: string[], expected: string[]) {
   }
   throw new Error(found);
 }
-const eventNamed = async ({ google, agenda }: Trial, name: string) => {
-  const found = (await google.kept(agenda)).filter(item => item.status !== 'cancelled' && item.summary === name);
+const eventNamed = async ({ google, agenda }: Trial, name: string, where = agenda) => {
+  const found = (await google.kept(where)).filter(item => item.status !== 'cancelled' && item.summary === name);
   if (found.length !== 1) throw new Error(`O Google tem ${found.length} eventos “${name}”.`);
   return found[0];
 };
@@ -59,6 +59,12 @@ async function keeps(trial: Trial, name: string, expected: Partial<GoogleEvent>)
     const found = there[field as keyof GoogleEvent];
     if (!isDeepStrictEqual(found, value)) throw new Error(`No Google, ${field} de “${name}” é ${JSON.stringify(found)}, e devia ser ${JSON.stringify(value)}.`);
   }
+}
+/** Checks who is invited to an event, in Google and in the Life; `?` after an optional one. */
+async function invited(trial: Trial, name: string, ...expected: string[]) {
+  const told = (details: Pick<GoogleEvent, 'attendees'> | undefined) => (details?.attendees ?? []).filter(({ email }) => testGuests.includes(email!)).map(({ email, optional }) => `${email}${optional ? '?' : ''}`).sort();
+  const [there, here] = [told(await eventNamed(trial, name)), told((await trial.life.find(name)).googleDetails)];
+  if (!isDeepStrictEqual(there, expected) || !isDeepStrictEqual(here, expected)) throw new Error(`Convidados de “${name}”: esperado ${list(expected)}; no Google, ${list(there)}; no Life, ${list(here)}.`);
 }
 /** Makes events in Google Agenda and waits for the Life to have them. */
 async function inGoogle(trial: Trial, expected: string[], ...events: Partial<GoogleEvent>[]) {
@@ -227,6 +233,47 @@ export const testCases: { name: string; run: (trial: Trial) => Promise<void> }[]
     await trial.life.edit('Praia', { title: 'Praia com a turma' });
     await agree(trial, ['Praia', 'Praia com a turma'], daily('Praia com a turma', '22'));
     await keeps(trial, 'Praia com a turma', { description: kept });
+  } },
+  { name: 'Convidar, trocar os convidados e excluir', async run(trial) {
+    const [ana, bruno, carla] = testGuests;
+    // Google has the invitation, but the Life does not know: sent again, nobody is invited twice.
+    trial.cut('lost', 1);
+    await trial.life.publish(trial.life.draft({ title: 'Churrasco', startDay: '2035-03-23', guests: `${ana}, ${bruno}`, optionalGuests: [bruno] }));
+    await agree(trial, ['Churrasco'], daily('Churrasco', '23'));
+    await invited(trial, 'Churrasco', ana, `${bruno}?`);
+    await trial.life.edit('Churrasco', { googleGuests: `${ana}, ${carla}`, optionalGuests: [ana], googleNotify: false });
+    await agree(trial, ['Churrasco'], daily('Churrasco', '23'));
+    await invited(trial, 'Churrasco', `${ana}?`, carla);
+    await trial.life.edit('Churrasco', { startTime: '12:00', endTime: '15:00', googleNotify: false });
+    await agree(trial, ['Churrasco'], march('23 12:00–15:00 Churrasco'));
+    await invited(trial, 'Churrasco', `${ana}?`, carla);
+    await trial.life.remove('Churrasco');
+    await agree(trial, ['Churrasco'], []);
+  } },
+  { name: 'Levar um compromisso para outra agenda e trazer de volta', async run(trial) {
+    await inGoogle(trial, daily('Oficina', '24'), { ...event('Oficina', '24'), location: 'Garagem', reminders: popup(20) });
+    await trial.life.move('Oficina', trial.life.other.id);
+    await agree(trial, ['Oficina'], daily('Oficina', '24'));
+    const { location, reminders } = await eventNamed(trial, 'Oficina', trial.other);
+    if (location !== 'Garagem' || !isDeepStrictEqual(reminders, popup(20))) throw new Error('O compromisso chegou diferente à outra agenda.');
+    // Google moves it, but the answer gets lost: it is in one place only, and the Life finds out which.
+    trial.cut('lost', 1);
+    await trial.life.move('Oficina', trial.life.agenda.id);
+    await agree(trial, ['Oficina'], daily('Oficina', '24'));
+    await eventNamed(trial, 'Oficina');
+    if ((await trial.life.find('Oficina')).calendarId !== trial.life.agenda.id) throw new Error('O Life não trouxe o compromisso de volta.');
+  } },
+  { name: 'Levar para outra agenda uma série com um dia mudado', async run(trial) {
+    await inGoogle(trial, daily('Francês', '26', '27', '28'), event('Francês', '26', 'FREQ=DAILY;COUNT=3'));
+    await trial.life.change('Francês', '2035-03-27', 'this', { title: 'Francês, prova', startTime: '16:00', endTime: '17:00' });
+    const days = [...daily('Francês', '26', '28'), ...march('27 16:00–17:00 Francês, prova')];
+    await agree(trial, ['Francês', 'Francês, prova'], days);
+    for (const [home, id] of [[trial.life.other.id, trial.other], [trial.life.agenda.id, trial.agenda]]) {
+      await trial.life.move('Francês', home);
+      await agree(trial, ['Francês', 'Francês, prova'], days);
+      await eventNamed(trial, 'Francês', id);
+      for (const title of ['Francês', 'Francês, prova']) if ((await trial.life.find(title)).calendarId !== home) throw new Error(`“${title}” não foi junto para a outra agenda.`);
+    }
   } },
   { name: 'Ler a agenda inteira de novo', async run(trial) {
     const before = await trial.life.shows(from, to);

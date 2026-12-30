@@ -83,7 +83,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
         const code = url.searchParams.get('code');
         if (!code) return show('O Google não liberou o acesso. Se for a conta do trabalho, a empresa pode ter bloqueado.');
         const purpose = await google.finish(url.searchParams.get('state') ?? '', code);
-        if (purpose === 'test') return show(`Agenda de teste autorizada. Volte ao Life e toque em “${testActions.first}”.`);
+        if (purpose === 'test') return show(`Agendas de teste autorizadas. Volte ao Life e toque em “${testActions.first}”.`);
         if (purpose === 'write') {
           await life.connected();
           return await show(writers(await lifeNow()).every(account => account.connected) ? 'Tudo permitido. Volte ao Life do celular e escolha as agendas.' : 'Conta permitida. Falta a próxima.');
@@ -170,7 +170,7 @@ export function createLifeServer({ copies, released, hosts, devices, google, rea
     }
     if (request.method === 'POST' && what === 'fases' && id === '3') {
       const { allowed, done } = writing.state();
-      if (!allowed) throw new CopyError('Autorize primeiro a agenda de teste no Google.');
+      if (!allowed) throw new CopyError('Autorize primeiro as agendas de teste no Google.');
       if (done !== undefined) throw new CopyError('O teste está rodando. Espere ele terminar.');
       const { action: asked } = await readJson() as { action?: string };
       if (asked === testActions.remove) await writing.remove();

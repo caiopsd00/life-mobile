@@ -5,7 +5,7 @@ import { replaceFile } from './files.ts';
 import type { LifePhase } from './life/life.ts';
 import type { MirrorState } from './mirror.ts';
 import type { Reading } from './reading.ts';
-import { testAgendaName } from './testAgenda.ts';
+import { testAgendaNames } from './testAgenda.ts';
 import type { WritingTest } from './writingTest.ts';
 
 /** The highest step the user may run. It only goes up by `liberar.ts`, after the data of the step before was checked. */
@@ -29,7 +29,7 @@ export function releaseStore(path: string) {
 const steps = [
   { title: 'Cópia de segurança', text: 'Copia tudo o que está no Life para o servidor e para o Mac. Não muda nada no celular nem no Google.' },
   { title: 'Servidor lê o Google', text: 'O servidor só lê o Google Agenda, e eu comparo com o que está no Life. Não escreve nada.' },
-  { title: 'Teste de escrita', text: 'O servidor cria, muda e exclui compromissos só numa agenda de teste, separada das suas.' },
+  { title: 'Teste de escrita', text: 'O servidor cria, muda e exclui compromissos só em duas agendas de teste, separadas das suas.' },
   { title: 'Life pelo web', text: 'Você abre o Life no computador, só para ver. O celular manda cada mudança na hora para o servidor, e o Google continua com o celular.' },
   { title: 'Editar pelo computador', text: 'O servidor cuida das agendas que você escolher, e você muda tudo também pelo computador. O celular continua fazendo tudo o que faz hoje e tocando os despertadores.' },
 ];
@@ -62,17 +62,17 @@ function readingPhase({ accounts, running, problem, last }: Reading, googleUrl: 
 }
 
 /** What the buttons of the third step say, which is how the phone asks for each thing. */
-export const testActions = { first: 'Testar a escrita', again: 'Testar de novo', remove: 'Apagar a agenda de teste' };
+export const testActions = { first: 'Testar a escrita', again: 'Testar de novo', remove: 'Apagar as agendas de teste' };
 
 function writingPhase({ email, allowed, done, problem, last, agenda }: WritingTest, googleUrl: string): Pick<Phase, 'state' | 'note' | 'actions'> {
-  if (done !== undefined) return { state: 'running', note: done ? `Testando no Google: ${done}.` : 'Preparando a agenda de teste…', actions: [] };
+  if (done !== undefined) return { state: 'running', note: done ? `Testando no Google: ${done}.` : 'Preparando as agendas de teste…', actions: [] };
   const wrong = last?.cases.flatMap(({ name, problem }) => problem ? [`“${name}”`] : []) ?? [];
   const result = last && `Testado em ${moment(last.at)}: ${last.cases.length - wrong.length} de ${last.cases.length} certos.${wrong.length ? ` Não deu certo: ${wrong.join(', ')}. O Claude confere.` : ''}`;
   const actions: Phase['actions'] = !allowed ? [{ kind: 'open', label: 'Autorizar no Google', url: googleUrl }] : [
-    last ? { kind: 'server', label: testActions.again } : { kind: 'server', label: testActions.first, confirm: `O servidor cria a agenda “${testAgendaName}” no seu Google e treina só nela. As suas outras agendas não são tocadas.` },
-    ...(agenda ? [{ kind: 'server' as const, label: testActions.remove, confirm: `A agenda “${testAgendaName}” sai do seu Google com tudo o que está nela. As suas outras agendas não mudam.` }] : [])];
+    { kind: 'server', label: last ? testActions.again : testActions.first, confirm: `O servidor treina só nas agendas “${testAgendaNames.join('” e “')}” do seu Google, e cria a que faltar. As suas outras agendas não são tocadas, e ninguém recebe convite.` },
+    ...(agenda ? [{ kind: 'server' as const, label: testActions.remove, confirm: `As agendas “${testAgendaNames.join('” e “')}” saem do seu Google com tudo o que está nelas. As suas outras agendas não mudam.` }] : [])];
   return { state: problem || wrong.length ? 'failed' : last ? 'checking' : 'ready', actions,
-    note: [problem, result, !allowed && (!last || agenda) && `Falta autorizar no Google a conta ${email}. Essa permissão só alcança a agenda de teste.`].filter(Boolean).join(' ') || undefined };
+    note: [problem, result, !allowed && (!last || agenda) && `Falta autorizar no Google a conta ${email}. Essa permissão só alcança as agendas de teste.`].filter(Boolean).join(' ') || undefined };
 }
 
 /** `over`: the next step was released, and the phone tells the server everything there. */

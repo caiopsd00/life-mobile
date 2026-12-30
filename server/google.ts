@@ -16,7 +16,7 @@ export type Purpose = keyof typeof scopes;
 type Saved = { client?: { id: string; secret: string }; accounts: Record<string, string>; test?: Record<string, string>; write?: Record<string, string> };
 /** Each kind has a place of its own, so one never takes the place of another. */
 const places = { read: 'accounts', test: 'test', write: 'write' } as const satisfies Record<Purpose, keyof Saved>;
-const whatFor: Record<Purpose, string> = { read: 'de leitura das agendas', test: 'da agenda de teste', write: 'de ver as agendas e mudar os eventos delas' };
+const whatFor: Record<Purpose, string> = { read: 'de leitura das agendas', test: 'das agendas de teste', write: 'de ver as agendas e mudar os eventos delas' };
 type Token = { access_token?: string; expires_in?: number; refresh_token?: string; refresh_token_expires_in?: number; id_token?: string; scope?: string; error?: string };
 /** Google no longer takes an authorization: only the user can give another. */
 class ExpiredAccess extends CopyError {}
