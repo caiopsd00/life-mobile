@@ -1014,3 +1014,4 @@ private fun quiet() {
     check(marks.toSet().size == marks.size)
     println("Não perturbe OK")
 }
+    check(case.apply { keptShown() }.reopened().run { !followQuiet(2 * hour) && kept().single().has(KEPT_SHOWN) && !ringDomo(DOMO_APPROVE, 2 * hour).has(KEPT_SHOWN) })

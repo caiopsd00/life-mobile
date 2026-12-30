@@ -559,10 +559,11 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
 
     /**
      * The panel has something of this [kind] waiting for the host. One alarm speaks for all of the same kind: while it rings
-     * or waits in the queue nothing changes, and one in snooze rings now, as what arrived is new. Gives the alarm to title.
+     * or waits in the queue nothing changes, and one in snooze rings now, as what arrived is new. One that "Não perturbe" keeps
+     * shows its notification again, if it was swiped away. Gives the alarm to title.
      */
     fun ringDomo(kind: String, now: Long): JSONObject {
-        jobs.firstOrNull { it.getString("source") == domoSource(kind) && !idleAlarm(it) }?.let { return it }
+        jobs.firstOrNull { it.getString("source") == domoSource(kind) && !idleAlarm(it) }?.let { return it.apply { remove(KEPT_SHOWN) } }
         return newDomo(kind, now, now)
     }
 
