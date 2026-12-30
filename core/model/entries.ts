@@ -74,8 +74,15 @@ export function atPhoneZone(entry: Entry): Entry {
   return entry.zone === zone ? entry : { ...entry, zone };
 }
 
+/** A stay at the domo: one the panel wrote, with its code, or one he wrote by hand with where it came from in the name. Its decoration is not one. */
+const isStay = ({ kind, frequency, icalSeries, startDay, endDay, title, description }: Entry) => kind === 'event' && frequency === 'none' && !icalSeries && startDay < endDay
+  && (description.includes('Código Airbnb: ') ? !description.includes('Decoração do Código Airbnb: ') : /\b(airbnb|fora)\b/i.test(title));
+/** Past its check-out, nobody has to say it is over. Worked out each time and never written, so nothing of it goes to Google. */
+const isStayOver = (entry: Entry) => isStay(entry) && +(entry.allDay ? DateTime.fromISO(entry.endDay).plus({ days: 1 }) : zoned(entry.endDay, entry.endTime, entry.zone)) <= Date.now();
+
+/** What the user said it is, whatever the time. */
 export const eventStatus = (entry: Entry, occurrence?: string): EventStatus =>
-  (occurrence ? entry.occurrenceStatuses?.[occurrence] : undefined) ?? entry.status ?? 'pending';
+  (occurrence ? entry.occurrenceStatuses?.[occurrence] : undefined) ?? entry.status ?? (isStayOver(entry) ? 'done' : 'pending');
 
 /**
  * A commitment with its day and time read in the zone of `now`, the phone's unless told. Whole days are the same everywhere.

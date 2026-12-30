@@ -17,5 +17,5 @@ export const panelPage = (address: string, spot: PanelSpot) => `${address}?menu=
 /** Takes a panel already open to what waits for the host, without loading it again: what he was writing there stays. */
 export const showSpot = (spot: PanelSpot) => `location.hash = '${tabOf(spot)}'; true;`;
 /** Where the panel opens for an alarm of it. */
-export const calledSpots: Record<PanelPlace, PanelSpot> = { [airDomoSource]: { area: 'flow' }, [airDomoPrices]: { area: 'finance', tab: 'prices' } };
+export const calledSpots: Record<PanelPlace, PanelSpot> = { [airDomoSource]: { area: 'flow' }, [airDomoPrices]: { area: 'flow', tab: 'prices' } };
 export const isPanelPlace = (source: string): source is PanelPlace => Object.hasOwn(calledSpots, source);

@@ -25,6 +25,7 @@ const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026
 
 it('cada item do menu abre a sua parte do painel, e só partes conhecidas trocam o título', () => {
   expect(panelPage('https://servidor.exemplo.ts.net/', { area: 'finance' })).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
+  expect(calledSpots['air-domo:precos']).toEqual({ area: 'flow', tab: 'prices' });
   expect(panelPage('https://servidor.exemplo.ts.net/', calledSpots['air-domo:precos'])).toBe('https://servidor.exemplo.ts.net/?menu=app#prices');
   expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', { area: 'linkedin' }))).toBe(true);
   expect(['flow', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false]);
@@ -229,7 +230,7 @@ it('antes de criar um segundo compromisso, pergunta se é o que ele escreveu com
 });
 
 it('aceita do painel só pedidos de arquivo JSON com nome e tamanho sensatos', () => {
-  expect(panelFileRequest({ id: 1, type: 'openFile' })).toEqual({ id: 1, type: 'openFile' });
+  expect([{ id: 1, type: 'openFile' }, { id: 6, type: 'openFile', any: true }].map(panelFileRequest)).toEqual([{ id: 1, type: 'openFile', any: false }, { id: 6, type: 'openFile', any: true }]);
   expect(panelFileRequest({ id: 2, type: 'saveFile', name: 'agente-de-resposta-2026-12-18-1500.json', text: '{}' })).toMatchObject({ name: 'agente-de-resposta-2026-12-18-1500.json' });
   expect(panelFileRequest({ id: 3, type: 'saveFile', name: '../../etc/x.sh', text: '{}' })).toMatchObject({ name: 'air-domo.json' });
   expect([{ type: 'openFile' }, { id: 4, type: 'saveFile', text: 'x'.repeat(1_000_001) }, { id: 5, type: 'apagar' }, null, 'texto'].map(panelFileRequest))

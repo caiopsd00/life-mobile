@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon';
-import { describe, expect, it } from 'vitest';
-import { effectiveMode, freshEntry, nextAlarmTime, occurrences, validateEntry, type Calendar, type Entry } from '../core/model';
+import { describe, expect, it, vi } from 'vitest';
+import { effectiveMode, eventStatus, freshEntry, nextAlarmTime, occurrences, validateEntry, type Calendar, type Entry } from '../core/model';
 import { alertJobs, planAlerts } from './support/alerts';
 
 const at = (iso: string, zone = 'America/Sao_Paulo') => DateTime.fromISO(iso, { zone });
@@ -124,4 +124,19 @@ it('limita lembretes da agenda às próximas semanas e renova antes do fim', () 
 
   // Alarms keep the full reserve.
   expect(planAlerts([build({ frequency: 'daily', mode: 'alarm', alarmOffset: 0 })], [calendar], now).jobs).toHaveLength(32);
+});
+
+it('a reserva do domo se dá por finalizada na hora da saída, sem gravar nada e sem passar por cima do que o usuário escolheu', () => {
+  vi.useFakeTimers();
+  try {
+    const stay = { ...freshEntry('r', 'domo', '2026-12-28'), title: 'Bia Lua (Airbnb)', description: 'Telefone: \nCódigo Airbnb: HMTESTE', startTime: '14:00', endDay: '2026-12-30', endTime: '11:00', zone: 'America/Sao_Paulo' };
+    const at = (time: string, entry: Entry = stay) => { vi.setSystemTime(new Date(`2026-12-30T${time}:00-03:00`)); return eventStatus(entry); };
+    expect([at('10:59'), at('11:00')]).toEqual(['pending', 'done']);
+    expect(stay.status).toBeUndefined();
+    expect(at('12:00', { ...stay, status: 'inProgress' })).toBe('inProgress');
+    // Written by hand, he says in the name where it came from; the decoration and any other commitment stay as they are.
+    expect(['Bia fora', 'Viagem'].map(title => at('12:00', { ...stay, title, description: '' }))).toEqual(['done', 'pending']);
+    expect(at('12:00', { ...stay, title: 'Decoração', description: 'Decoração do Código Airbnb: HMTESTE' })).toBe('pending');
+    expect(at('12:00', { ...stay, title: 'Jantar fora', description: '', startDay: '2026-12-29', endDay: '2026-12-29' })).toBe('pending');
+  } finally { vi.useRealTimers(); }
 });
