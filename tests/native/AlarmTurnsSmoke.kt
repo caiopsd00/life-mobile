@@ -990,7 +990,7 @@ private fun quiet() {
     val long = turns(alarm("solo", hour), of("work", "meeting", 2 * hour)).apply { setQuiet(everything.copy(agendas = false, until = 7 * hour), 0L); followQuiet(hour); collect(ALARM, 2 * hour); check(presented(checkNotNull(selectAlarm(2 * hour)))); armed(false, 3 * hour); armed(true, 4 * hour) }
     check(long.reopened().run { collect(ALARM, 6 * hour, ringing = false) && jobs.single().optBoolean(KEPT) })
     val off = long.reopened()
-    check(off.collect(ALARM, 8 * hour, ringing = false) && off.queue() == listOf("solo") && checkNotNull(off.selectAlarm(8 * hour)).getLong(RING_UNTIL) == 8 * hour + 5 * minute)
+    check(off.followQuiet(8 * hour) && off.collect(ALARM, 8 * hour, ringing = false) && off.queue() == listOf("solo") && checkNotNull(off.selectAlarm(8 * hour)).getLong(RING_UNTIL) == 8 * hour + 5 * minute)
     // Its turn ended just as it was turned on: what comes back is a snooze as any other, silent only if it is due then.
     val last = turns(alarm("solo", hour)).apply { collect(ALARM, hour); selectAlarm(hour); setQuiet(everything, hour + minute); keptShown() }
     val next = checkNotNull(last.finish(alarm("solo", hour), hour + minute, snooze = true, byUser = false)?.snoozed)
@@ -1002,6 +1002,7 @@ private fun quiet() {
     val case = turns().apply { setQuiet(everything, 0L); ringDomo(DOMO_APPROVE, hour); followQuiet(hour) }
     val id = case.kept().single().getString("id")
     check(case.ringDomo(DOMO_APPROVE, 2 * hour).getString("id") == id && !case.followQuiet(2 * hour) && case.domo(DOMO_APPROVE, 3 * hour) != null)
+    // Android gets the clock before the queue when it starts: it is let go first.
     check(case.reopened().run { endDomo(DOMO_APPROVE) && kept().isEmpty() } && case.reopened().run { endQuiet(4 * hour); !collect(ALARM, 4 * hour) && queue().size == 1 && !waiting(ALARM).single().has(MISSED) })
     check(case.holdDomo(DOMO_APPROVE, 5 * hour, 4 * hour) != null && case.kept().isEmpty() && case.nextQuiet(4 * hour) == 5 * hour && case.followQuiet(5 * hour) && case.kept().size == 1)
 

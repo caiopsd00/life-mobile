@@ -346,17 +346,17 @@ internal class AlarmTurns(json: JSONObject = JSONObject()) {
      * went out without it too.
      */
     fun collect(mode: String, now: Long, ringing: Boolean = true, unlocked: Boolean = true): Boolean {
-        val quieted = kept()
         var changed = mode == ALARM && followQuiet(now)
         val rang = mutableListOf<JSONObject>()
         val abandoned = mode == ALARM && !ringing && jobs.any { it.optLong(RING_UNTIL, now) < now - MAX_DELAY }
         jobs = jobs.filter { job ->
             if (job.getString("mode") != mode) return@filter true
             if (job.optBoolean(AWAITING)) {
-                // What "Não perturbe" keeps, or just let go, is not of the queue that was left in the middle.
-                if (!abandoned || domoAlarm(job) || job.optBoolean(KEPT) || quieted.any { it === job }) return@filter true
+                // What "Não perturbe" keeps is not of the queue that was left in the middle.
+                if (!abandoned || domoAlarm(job) || job.optBoolean(KEPT)) return@filter true
                 changed = true
-                if (lost(job, now)) return@filter false
+                // One that already came late, as when "Não perturbe" let it go, was not lost for that.
+                if (lost(job, now) && !job.has(MISSED)) return@filter false
                 job.remove(RING_UNTIL)
                 job.remove(PRESENTED)
                 if (late(job, now)) job.put(MISSED, job.getLong("at"))
