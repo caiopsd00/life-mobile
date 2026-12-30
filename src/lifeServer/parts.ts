@@ -1,6 +1,6 @@
 import type { Calendar } from '../../core/model';
 import { lifePart, type PartSide, restPart, type ServerAccount } from '../../core/protocol/exchangeFormat';
-import type { Passing } from '../../core/protocol/phaseFormat';
+import type { Passing, Phase } from '../../core/protocol/phaseFormat';
 import { moment } from './texts';
 
 /** Which agendas can go to the server or come back, in which order, and what the user reads about it. */
@@ -67,6 +67,13 @@ export function describeParts({ calendars, connected, sides }: Pick<LifeParts, '
       : { ...rest, hint: ['As que aparecerem depois.', ...lacks].join('\n'), ...(open && !lacks.length ? { can: 'pass' } : {}) },
   ];
 }
+
+/** The server keeps everything: the steps that took it there are behind. */
+export const allThere = ({ calendars, connected, sides, apart }: Pick<LifeParts, 'calendars' | 'connected' | 'sides' | 'apart'>) =>
+  !apart && describeParts({ calendars, connected, sides }).every(row => row.there);
+/** What the user still has to do once everything is there: all of it when something is wrong, or else only a permission that is missing. */
+export const stillToDo = ({ state, actions }: Pick<Phase, 'state' | 'actions'>) =>
+  actions.filter(({ kind }) => kind === 'open' || kind === 'server' && state === 'failed');
 
 export type Question = { title: string; text: string; confirm: string };
 const asToday = 'No celular você continua mudando tudo como hoje.';

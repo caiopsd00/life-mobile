@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { Calendar } from '../core/model';
 import type { PartSide } from '../core/protocol/exchangeFormat';
 import { describePhases } from '../server/phases';
-import { apartChoices, backQuestion, bringQuestion, describeParts, onTheWay, passQuestion, standstillText, stayedText, stillToPermit } from '../src/lifeServer/parts';
+import { allThere, apartChoices, backQuestion, bringQuestion, describeParts, onTheWay, passQuestion, standstillText, stayedText, stillToDo, stillToPermit } from '../src/lifeServer/parts';
 
 const [mine, work] = ['eu@exemplo.com', 'trabalho@exemplo.com'];
 const agenda = (name: string, more: Partial<Calendar> = {}): Calendar => ({ id: `c-${name}`, name, color: '', mode: 'silent', visible: true, googleSource: name, googleReadAccount: mine, googleWriteAccount: mine, ...more });
@@ -81,4 +81,20 @@ it('a quinta fase conta quem já deu permissão, e segura a primeira agenda até
   // Not released, nothing of it is told.
   expect(describePhases(4, [])).toHaveLength(4);
   expect(JSON.stringify(describePhases(4, []))).not.toContain('passing');
+});
+
+it('com tudo no servidor, a tela só pede o que falta: uma permissão, ou o que resolve um problema', () => {
+  const all = there('life', 'Pessoal', 'Reuniões', '*');
+  const given = { calendars, connected: [mine, work] };
+  expect(allThere({ ...given, sides: all })).toBe(true);
+  expect(allThere({ ...given, sides: all, apart: all })).toBe(false);
+  // One brought back, or the new ones still here: the steps are there to take it again.
+  expect(allThere({ ...given, sides: all.map(side => side.part === 'Pessoal' ? { ...side, side: 'phone' as const } : side) })).toBe(false);
+  expect(allThere({ ...given, sides: there('life', 'Pessoal', 'Reuniões') })).toBe(false);
+  const left = (life: Partial<Parameters<typeof describePhases>[6]>) => stillToDo(describePhases(5, [], undefined, '', undefined, undefined,
+    { at: 1, keeps: true, stopped: false, problems: [], authorized: [mine], missing: [], check: { at: 1, rows: 10, different: 0, samples: [] }, ...life })[4]).map(({ label }) => label);
+  expect(left({})).toEqual([]);
+  expect(left({ missing: [work] })).toEqual(['Permitir mudanças no Google']);
+  expect(left({ check: { at: 1, rows: 10, different: 2, samples: [] } })).toEqual(['Conferir agora']);
+  expect(left({ stopped: true })).toEqual(['Continuar mandando']);
 });

@@ -81,12 +81,18 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24, borderBottomRightRadius: 24, overflow: 'hidden' },
 });
 
-/** One entry of the side menu. */
-export function DrawerItem({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+/** There is something new behind the icon it is over. */
+export function NewsDot() {
   const t = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+  return <View pointerEvents="none" style={{ position: 'absolute', top: 8, right: 7, width: 11, height: 11, borderRadius: 6, backgroundColor: t.accent, borderWidth: 2, borderColor: t.surface }} />;
+}
+
+/** One entry of the side menu. `news`: what is new in it. */
+export function DrawerItem({ icon, label, news, onPress }: { icon: IconName; label: string; news?: string; onPress: () => void }) {
+  const t = useTheme();
+  return <Pressable accessibilityRole="button" accessibilityLabel={news ? `${label}, ${news}` : label} onPress={onPress}
     android_ripple={{ color: t.tint }} style={[s.row, { minHeight: 53, gap: 12, paddingHorizontal: 10, borderRadius: 13, overflow: 'hidden' }]}>
     <Icon name={icon} size={22} color={t.accent} />
-    <View style={s.screen}><Txt bold>{label}</Txt></View>
+    <View style={s.screen}><Txt bold>{label}</Txt>{news && <Txt size={12} color={t.accent}>{news}</Txt>}</View>
   </Pressable>;
 }

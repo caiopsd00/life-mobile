@@ -2,7 +2,7 @@ import { expect } from 'vitest';
 import type { MirrorBatch } from '../../core/protocol/mirrorFormat';
 
 /**
- * What the Life installed on the phone says to the server and what it reads of each answer, as written by the APK of 26/12/2026, with
+ * What the Life installed on the phone says to the server and what it reads of each answer, as written by the APK of 30/12/2026, with
  * made-up data. The server is updated without waiting for the next APK, so it has to go on taking this as it is. With each APK the user
  * approves, these become what that one says; until then, nothing here changes for a change of the server to pass.
  */
@@ -48,7 +48,8 @@ const changes: MirrorBatch['changes'] = [
   ['alarm_orders', [1], { id: 1, at: 1_798_000_000_000, name: 'plan', args: '[]', result: 1 }],
 ];
 const to = changes.length;
-const phone = { zone: 'America/Sao_Paulo', workspace: {}, profile: 'perfil', accounts: [me], preferences: { 'life.alarm.next-only.v1': '1' }, alarms: { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [] } };
+const phone = { zone: 'America/Sao_Paulo', workspace: {}, profile: 'perfil', accounts: [me], preferences: { 'life.alarm.next-only.v1': '1' }, alarms: { snoozes: [], heldRings: [], dispensed: [], dismissals: [], reactivated: [],
+  quiet: { standalone: true, agendas: true, except: ['remedio'], domo: ['aprovar'], until: 2_056_800_000_000, kept: [{ source: 'almoco', at: 2_056_700_000_000, title: 'Almoço' }] } } };
 const sides = [{ part: family, side: 'server', epoch: 1 }, { part: 'life', side: 'server', epoch: 1 }];
 const given = [{ ...sides[0], side: 'phone', epoch: 2 }, sides[1]];
 /** The two agendas, compared by the hash the phone makes of them. */

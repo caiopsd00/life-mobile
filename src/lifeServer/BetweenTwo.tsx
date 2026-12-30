@@ -18,13 +18,14 @@ const keep = (tell: boolean) => void runPhaseAction(phase, async say => {
 });
 
 /** How the phone and the server are with each other: nothing while the server keeps no part of the Life. */
-export function BetweenTwo({ address, parts, answers, dismiss }: { address: string; parts: LifeParts; /** The server answered the last time. */ answers: boolean; dismiss: (id: number) => void }) {
+export function BetweenTwo({ address, parts, answers, brief, dismiss }: { address: string; parts: LifeParts; /** The server answered the last time. */ answers: boolean; /** Only what needs the user. */ brief: boolean; dismiss: (id: number) => void }) {
   if (parts.apart) return <Apart address={address} parts={parts} answers={answers} />;
-  const { sides, asked, refused, servers, problem } = parts;
+  const { sides, asked, refused, problem } = parts;
   const there = someThere(sides);
+  const servers = brief ? parts.servers.filter(account => account.problem) : parts.servers;
   return <>
     {there && (!answers || problem) && <WithoutServer why={answers ? problem : undefined} />}
-    {(there || refused.length > 0) && <Section title="Entre o celular e o servidor">
+    {(there && (!brief || asked > 0 || servers.length > 0) || refused.length > 0) && <Section title="Entre o celular e o servidor">
       {refused.map(({ id, text }) => <View key={id} style={{ gap: 8 }}>
         <Txt bold size={14}>Não foi feito no servidor</Txt><Txt size={14}>{text}</Txt>
         <Button title="Entendi" variant="secondary" onPress={() => dismiss(id)} />

@@ -73,10 +73,10 @@ export function copiesStore(folder: string, mac: Mac, now: () => number = Date.n
   const read = (name: string) => JSON.parse(readFileSync(summary(name), 'utf8')) as SavedCopy;
   const sameAsPhone = (path: string, files: CopyFile[]) => files.every(file => statSync(join(path, file.name)).size === file.bytes && hash(join(path, file.name)) === file.sha256);
   const save = (copy: SavedCopy) => replaceFile(summary(copy.name), JSON.stringify(copy, null, 1));
-  /** A copy whose note no longer opens stays in its folder, without taking the others down. */
+  /** From the oldest: the names tell the second, and two can be of the same one. A copy whose note no longer opens stays in its folder, without taking the others down. */
   const every = () => readdirSync(folder).filter(name => existsSync(summary(name))).sort().flatMap(name => {
     try { return [read(name)]; } catch (error) { console.error(`A cópia ${name} não abre.`, error); return []; }
-  });
+  }).sort((a, b) => a.at - b.at);
 
   /** The ones of the phone. */
   const list = () => every().filter(({ fromServer }) => !fromServer);
