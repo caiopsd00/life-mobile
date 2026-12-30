@@ -1,6 +1,6 @@
 import type { Dismissal } from '../alarms/dismissals';
 import type { Snooze } from '../alarms/alarmList';
-import type { AlarmSpot } from '../alarms/phoneAlarms';
+import type { AlarmSpot, KeptRing, Quiet } from '../alarms/phoneAlarms';
 
 /**
  * What the phone tells the server to keep it with the same database, agreed between the two. Each change to a row of these tables
@@ -33,7 +33,11 @@ export type MirrorPhone = {
   /** The accounts of Google connected on it. */
   accounts?: string[];
   preferences: Record<string, string>;
-  alarms: { snoozes: Snooze[]; heldRings: Snooze[]; dispensed: AlarmSpot[]; dismissals: Dismissal[]; reactivated: string[] };
+  alarms: {
+    snoozes: Snooze[]; heldRings: Snooze[]; dispensed: AlarmSpot[]; dismissals: Dismissal[]; reactivated: string[];
+    /** "Não perturbe" while it is on. */
+    quiet?: Quiet & { kept: KeptRing[] };
+  };
 };
 /**
  * The rows that changed after `from`, up to `to`; without a row, it is gone. `line` tells this database from any other, also from

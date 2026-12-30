@@ -1,9 +1,8 @@
-import { DateTime } from 'luxon';
 import { alarmActions, type AlarmNotice } from '../../core/alarms/alarmActions';
-import { waitLabel } from '../../core/alarms/alarmLabels';
 import { quickAlarm } from '../../core/alarms/quickAlarm';
+import { savedNotice } from '../../core/alarms/quiet';
 import { device } from '../../core/device';
-import { type AlarmDefaults, type Entry, nextAlarmFiring } from '../../core/model';
+import { type AlarmDefaults, type Entry, eventAlarms } from '../../core/model';
 import { shiftEntry } from '../../core/model/recurringEvents';
 import { recordActions } from '../../core/records/recordActions';
 import { recordEdits } from '../../core/records/recordEdits';
@@ -50,9 +49,7 @@ export async function saveQuickAlarm(time: string, defaults: AlarmDefaults, { sa
 }) {
   const entry = quickAlarm(device.newId(), time, defaults);
   await saveAndArm(entry);
-  const now = DateTime.local();
-  const next = nextAlarmFiring(entry, now);
-  notify({ text: next ? `Alarme salvo · Próximo disparo ${waitLabel(Math.ceil((next.at - +now) / 60_000))}` : 'Alarme salvo', undo: async () => {
+  notify({ text: savedNotice({ entry, alarm: eventAlarms(entry)[0] }), undo: async () => {
     await write(() => deleteEntry(entry.id));
     gone(entry);
   } });

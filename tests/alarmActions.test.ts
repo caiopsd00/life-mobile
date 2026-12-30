@@ -331,3 +331,27 @@ it('ligar, desligar, editar e excluir pelo quadradinho valem para a série toda,
   await notice!.undo!();
   expect(mocks.entries).toEqual(before);
 });
+
+it('dispensa o guardado pelo Não perturbe sem tirar o toque de amanhã, e desativar ou excluir o leva junto, com Desfazer', async () => {
+  const past = +now.minus({ hours: 1 });
+  const daily: Entry = { ...once, id: 'diario', startTime: '09:00', endTime: '09:00', alarmTime: '09:00', frequency: 'daily' };
+  mocks.entries.set('diario', daily);
+  mocks.waits = [{ source: 'diario', at: past, original: past }];
+  const [card] = alarmCards([daily], now, undefined, undefined, new Map([['diario', { at: past, original: past }]]));
+  expect(card.nextAt).toBe(+now.plus({ hours: 23 }));
+  await actions.dismiss([card]);
+  expect(notice!.text).toBe('Toque das 09:00 dispensado');
+  expect(mocks.calls).toEqual([`dispensa diario ${past}`]);
+  expect(mocks.entries.get('diario')).toEqual(daily);
+  await notice!.undo!();
+  expect(mocks.calls.at(-1)).toBe(`desfaz diario ${past}`);
+  for (const change of [() => actions.setActive([card], false), () => actions.remove([card])]) {
+    mocks.calls = [];
+    await change();
+    expect(mocks.calls).toContain(`dispensa diario ${past}`);
+    expect(mocks.entries.get('diario')?.enabled ?? false).toBe(false);
+    await notice!.undo!();
+    expect(mocks.calls).toContain(`desfaz diario ${past}`);
+    expect(mocks.entries.get('diario')).toEqual(daily);
+  }
+});

@@ -1,7 +1,6 @@
 import ICAL from 'ical.js';
 import { DateTime, Settings } from 'luxon';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { activationNotice } from '../core/alarms/alarmLabels';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, upcomingRingCards, waitingRing,
 } from '../core/alarms/alarmList';
@@ -10,6 +9,7 @@ import { againToday, moveTarget, ringLabel, ringMoves } from '../core/alarms/mov
 import { dismissNextRing, alarmChanges, changedAlarms, changesInBulk, editAlarm, editAlarmInBulk, saveAlarmEdits, setAlarmActive } from '../core/alarms/alarmEdits';
 import { dismissedCards } from '../core/alarms/dismissals';
 import { quickAlarm, quickAlarmTime } from '../core/alarms/quickAlarm';
+import { activationNotice, type QuietNow, savedNotice } from '../core/alarms/quiet';
 import { builtInDefaults } from '../core/settings/creationDefaults';
 import { alarmSource, eventAlarms, freshEntry, newEventAlarm, nextAlarmFiring, passedAlarmJob, type Entry } from '../core/model';
 
@@ -402,4 +402,29 @@ it('os despertadores do painel aparecem com os outros, tocam na ordem e só a li
   expect(moved).toMatchObject({ time: '09:00', snoozedUntil: at(11, 14), postponedFrom: at(11, 9) });
   expect([at(11, 8), at(11, 9), at(13, 9), at(13, 10)].map(to => whyNotMove(moved, to, clock)?.slice(0, 16))).toEqual(['Para tocar antes', undefined, undefined, 'Dá para adiar no']);
   expect(whyNotMove(own[0], at(20, 9), clock)).toBeUndefined();
+});
+
+it('o guardado pelo Não perturbe continua ligado, também o do compromisso único que passou, e fala do toque dele', () => {
+  const quiet: QuietNow = { standalone: true, agendas: true, except: [], domo: [], until: +DateTime.fromISO('2027-01-08T08:00', { zone }), kept: [] };
+  const daily = alarm('diario', { startTime: '22:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });
+  const meeting: Entry = { ...freshEntry('reuniao', 'work', '2027-01-07'), zone, title: 'Reunião', startDay: '2027-01-07', endDay: '2027-01-07', startTime: '21:00', endTime: '22:00', mode: 'alarm',
+    alarms: [{ ...newEventAlarm('a'), alarmOffset: 0 }] };
+  const due = (time: string) => +DateTime.fromISO(`2027-01-07T${time}`, { zone });
+  const source = alarmSource(meeting, eventAlarms(meeting)[0]);
+  // The one of the meeting was snoozed: the card still says its own time.
+  const kept = new Map([['diario', { at: due('22:00'), original: due('22:00') }], [source, { at: due('21:10'), original: due('21:00') }]]);
+  expect(alarmCards([daily, meeting], now)).toHaveLength(1);
+  const cards = alarmCards([daily, meeting], now, undefined, undefined, kept);
+  expect(cards.map(card => [card.title, card.time, card.active, card.kept, card.dayLabel])).toEqual([['Reunião', '21:00', true, due('21:10'), 'Hoje'], ['diario', '22:00', true, due('22:00'), 'Todos os dias']]);
+  // In "Só próximos" it comes first, on a card of its own, and the next days follow without it.
+  expect(upcomingRingCards(cards, 4, now).map(card => [card.title, card.kept !== undefined])).toEqual([['Reunião', true], ['diario', true], ['diario', false], ['diario', false]]);
+  // In a series, the day kept apart whose ring waits is the one shown, before the next one.
+  const series: Entry = { ...meeting, id: 'serie', startDay: '2027-01-08', endDay: '2027-01-08', frequency: 'daily' };
+  expect(distinctAlarmCards(alarmCards([series, { ...meeting, icalParentId: 'serie' }], now, undefined, undefined, kept)).map(card => [card.entry.id, card.kept])).toEqual([['reuniao', due('21:10')]]);
+  // An alarm switched on says that it falls in the silence, and one after the end says when it rings.
+  const [early, late] = [alarm('cedo', { startTime: '07:00' }), alarm('tarde', { startTime: '09:00' })].map(entry => ({ entry: setAlarmActive(entry, eventAlarms(entry)[0], true, now), alarm: eventAlarms(entry)[0] }));
+  expect(activationNotice([early], now, quiet)).toBe('Despertador ativado · em Não perturbe até amanhã às 08:00');
+  expect(savedNotice(early, now, { ...quiet, until: 0 })).toBe('Alarme salvo · em Não perturbe até você desligar');
+  expect(savedNotice(late, now, quiet)).toBe('Alarme salvo · Próximo disparo em 9 h 55 min');
+  expect(activationNotice([early, late], now, { ...quiet, standalone: false })).toBe('Despertador ativado · toca em 7 h 55 min');
 });

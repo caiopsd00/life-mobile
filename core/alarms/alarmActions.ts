@@ -8,14 +8,15 @@ import * as db from '../storage';
 import { device } from '../device';
 import { configureAlerts, restoreSavedAlarm, ringAgainToday } from './alarms';
 import { ringAmong } from './plan';
-import { activationNotice, relativeDay } from './alarmLabels';
+import { relativeDay } from './alarmLabels';
 import { changedAlarms, dismissNextRing, onItsRing, setAlarmActive, willRing, withoutEventAlarm } from './alarmEdits';
 import type { AlarmCardState, Snooze } from './alarmList';
 import { type AlarmRef, seriesAlarms, sourceOf } from './alarmSeries';
 import type { RingMove } from './move';
+import { activationNotice } from './quiet';
 
 /** `leave`: the notice went away without its "Desfazer", or with it, which then has already begun. */
-export type AlarmNotice = { text: string; undo?: () => Promise<void>; leave?: () => void };
+export type AlarmNotice = { text: string; undo?: () => Promise<void>; leave?: () => void; /** For every page: it is not only of what the alarms and the agenda show. */ everywhere?: boolean };
 type Ring = { source: string; at: number };
 
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -24,7 +25,10 @@ const ringTime = (at: number, now = DateTime.local()) => {
   const day = relativeDay(DateTime.fromMillis(at), now);
   return `${DateTime.fromMillis(at).toFormat('HH:mm')}${day === 'Hoje' ? '' : ` de ${day.toLowerCase()}`}`;
 };
-const ring = ({ source, snoozedUntil, nextAt }: AlarmCardState): Ring => ({ source, at: (snoozedUntil ?? nextAt)! });
+/** The ring a card is about: the one "Não perturbe" keeps, never the next day's behind it. */
+const ring = ({ source, kept, snoozedUntil, nextAt }: AlarmCardState): Ring => ({ source, at: (kept ?? snoozedUntil ?? nextAt)! });
+/** That ring still comes from the agenda: only skipping its day there turns it off for good. */
+const comesFromAgenda = ({ kept, snoozedUntil }: AlarmCardState) => kept === undefined && snoozedUntil === undefined;
 const sameRing = (a: Ring) => (b: Ring) => a.source === b.source && a.at === b.at;
 /**
  * Every ring of the alarms of `before` that waits in Android, also behind the one that rings, and that the change takes away. A pause
@@ -198,20 +202,21 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
   };
 
   return {
-    /** Skips the next ring of each alarm, postponed or snoozed ones included. `left`: the chosen ones that were off. */
+    /** Skips the next ring of each alarm, kept, postponed or snoozed ones included. `left`: the chosen ones that were off. */
     async dismiss(cards: AlarmCardState[], left = 0) {
       let silent: Ring[] = [];
       let edits: db.EntryEdit[] = [];
-      const skips = cards.some(card => card.snoozedUntil === undefined);
+      const skips = cards.some(comesFromAgenda);
       const job = () => (skips ? silenceAlong : silence)(cards.map(ring), async (rings, along?: AskedOrder[]) => {
         silent = rings;
         // One that already rings keeps its day: without it, its snooze would end.
-        const upcoming = cards.filter(card => card.snoozedUntil === undefined && rings.some(sameRing(ring(card))));
+        const upcoming = cards.filter(card => comesFromAgenda(card) && rings.some(sameRing(ring(card))));
         // Each card skips its own day: in "Só próximos" two rings of one alarm can be chosen together.
         if (upcoming.length) edits = await save(upcoming, (entry, { alarm, nextDay }) => dismissNextRing(entry, alarm, nextDay!), along);
         else if (along?.length) await db.applyEdits([], along);
       });
       await (skips ? write(job) : job());
+      queueChanged();
       const ringing = cards.length - silent.length;
       if (!silent.length) { notify({ text: ringing === 1 ? 'Já está tocando' : 'Já estão tocando' }); return; }
       const text = cards.length === 1 && !left ? `Toque das ${ringTime(silent[0].at)} dispensado`
