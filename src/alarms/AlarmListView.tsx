@@ -179,7 +179,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   useEffect(() => () => reportSelection.current(undefined), []);
   useEffect(() => clearSelection(), [tab, nextOnly, clearSelection]);
   const shownCards = useMemo(() => sections.flatMap(section => section.data), [sections]);
-  const pickable = shownCards.filter(card => !card.panel && !(typeof readOnly === 'function' && readOnly(card.entry)));
+  const pickable = shownCards.filter(card => (!card.panel || !!alarms) && !(typeof readOnly === 'function' && readOnly(card.entry)));
   // Cards that left the list, after a change or a filter, leave the selection. A closed group keeps its selected cards.
   const chosen = useMemo(() => (everyAlarm ? shownCards : listed).filter(card => selected.has(card.key)), [everyAlarm, shownCards, listed, selected]);
   useEffect(() => { if (selecting && chosen.length !== selected.size) setSelected(new Set(chosen.map(card => card.key))); }, [chosen, selected, selecting]);
@@ -188,16 +188,18 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     if (!next.delete(key)) next.add(key);
     return next;
   });
+  // The panel's alarms only go to another time: nothing else reaches them, as only the panel ends them.
+  const own = useMemo(() => chosen.filter(card => !card.panel), [chosen]);
   // In "Só próximos" one alarm can be picked on several rings: what changes the alarm itself runs once for it.
-  const chosenAlarms = useMemo(() => [...new Map(chosen.map(card => [alarmOf.get(card.source), card])).values()], [chosen, alarmOf]);
+  const chosenAlarms = useMemo(() => [...new Map(own.map(card => [alarmOf.get(card.source), card])).values()], [own, alarmOf]);
   const everyDay = (some: AlarmCardState[]) => {
     const names = new Set(some.map(card => alarmOf.get(card.source)));
     return allCards.filter(card => names.has(alarmOf.get(card.source)));
   };
-  const anyOn = chosen.some(isOn);
+  const anyOn = own.some(isOn);
   // One that "Não perturbe" keeps is only dismissed, and on the phone, which has it.
-  const soon = chosen.filter(card => isOn(card) && (card.kept === undefined ? waitingRing(card) !== undefined : !!alarms?.endQuiet));
-  const movable = soon.filter(card => card.kept === undefined);
+  const soon = own.filter(card => isOn(card) && (card.kept === undefined ? waitingRing(card) !== undefined : !!alarms?.endQuiet));
+  const movable = chosen.filter(card => isOn(card) && card.kept === undefined && waitingRing(card) !== undefined);
   // Those whose time already passed today can ring once more; one that already waits has "Deslocar".
   const passed = useMemo(() => alarms ? chosenAlarms.filter(card => card.snoozedUntil === undefined && card.kept === undefined && passedAlarmJob(card.entry, card.alarm, now)) : [], [chosenAlarms, now]);
   const runBulk = async (job: () => Promise<void>, failure: string) => {
@@ -206,7 +208,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     setSending('bulk');
     try { await job(); clearSelection(); } catch { report(failure); } finally { operation.current = false; setSending(undefined); tick(); }
   };
-  const dismissChosen = () => void runBulk(() => actions.dismiss(soon, chosen.filter(card => !isOn(card)).length), 'Não foi possível dispensar os despertadores.');
+  const dismissChosen = () => void runBulk(() => actions.dismiss(soon, own.filter(card => !isOn(card)).length), 'Não foi possível dispensar os despertadores.');
   const switchChosen = () => void runBulk(() => actions.setActive(chosenAlarms, !anyOn), 'Não foi possível alterar os despertadores.');
   // The cards keep one object of actions, always pointing to the current ones: a change draws again only the cards it touches.
   const current = useRef<AlarmCardActions>(undefined);
@@ -323,9 +325,9 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
       {!!alarms && <BulkAction icon="time-outline" label="Deslocar" disabled={!movable.length || !!sending} onPress={() => setBulk('move')} />}
       {passed.length > 0 && <BulkAction icon="refresh-outline" label="Reativar hoje" disabled={!!sending} onPress={() => setBulk('again')} />}
       <BulkAction icon="alarm-outline" label="Dispensar" disabled={!soon.length || !!sending} onPress={dismissChosen} />
-      <BulkAction icon={anyOn ? 'power-outline' : 'power'} label={anyOn ? 'Desativar' : 'Ativar'} disabled={!!sending} onPress={switchChosen} />
-      <BulkAction icon="create-outline" label="Editar" disabled={!!sending} onPress={() => setBulk('edit')} />
-      <BulkAction icon="trash-outline" label="Excluir" danger disabled={!!sending} onPress={() => setBulk('delete')} />
+      <BulkAction icon={own.length && !anyOn ? 'power' : 'power-outline'} label={own.length && !anyOn ? 'Ativar' : 'Desativar'} disabled={!own.length || !!sending} onPress={switchChosen} />
+      <BulkAction icon="create-outline" label="Editar" disabled={!own.length || !!sending} onPress={() => setBulk('edit')} />
+      <BulkAction icon="trash-outline" label="Excluir" danger disabled={!own.length || !!sending} onPress={() => setBulk('delete')} />
     </View>}
     {bulk === 'delete' && <ConfirmDialog title={`Excluir ${plural(chosenAlarms.length, 'despertador', 'despertadores')}?`}
       description={(chosenAlarms.length === 1 ? `${chosenAlarms[0].title} sai da lista. Você pode desfazer logo em seguida.`
@@ -340,7 +342,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     {bulk === 'edit' && <BulkAlarmEdit cards={chosenAlarms} days={everyDay(chosenAlarms)} close={() => setBulk(undefined)}
       save={change => runBulk(() => actions.edit(chosenAlarms, change), 'Não foi possível alterar os despertadores.')} />}
     {toMove && <MoveAlarmDialog title={toMove.title} source={toMove.source} at={(toMove.snoozedUntil ?? toMove.nextAt)!}
-      waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} whyNot={(to, now) => whyNotMove(toMove, to, now)} apply={actions.move}
+      waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} urgent={!!toMove.panel} whyNot={(to, now) => whyNotMove(toMove, to, now)} apply={actions.move}
       undo={() => actions.undoMove(toMove.source, toMove.snoozedUntil!, toMove.postponedFrom!).finally(tick)} close={() => setToMove(undefined)} />}
   </>;
 }

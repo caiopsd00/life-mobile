@@ -82,8 +82,6 @@ internal object AirDomoWatch {
     private const val NEXT = "nextAskAt"
     /** The question the panel asked for. */
     private const val HINTED = "hintedAt"
-    /** The question before a snooze of the panel's alarm returns. */
-    private const val BEFORE_RETURN = "beforeReturnAt"
     /** The next list of prices, as last told. */
     private const val LIST = "priceList"
     /** When he put the list off to on this phone, until the panel takes it. Until then, this and not the panel's word counts. */
@@ -137,16 +135,25 @@ internal object AirDomoWatch {
         return answered > 0L && System.currentTimeMillis() - answered > SILENCE
     }
 
-    /** After a snooze of the panel's alarm: what was solved meanwhile, here or on another screen, does not ring again. */
-    fun askBeforeReturn(context: Context, finished: List<AlarmFinish>) {
-        var at = (finished.mapNotNull { it.snoozed }.filter(::domoAlarm).minOfOrNull { it.getLong("at") } ?: return) - AHEAD
+    /** When to ask before the next of the panel's alarms in snooze returns, or 0 with none: read from the queue, as each has its own time. */
+    private fun beforeReturn(context: Context, now: Long) =
+        AlarmQueue.domoSnoozes(context).map { it.getLong("at") - AHEAD }.filter { it > now }.minOrNull() ?: 0L
+
+    /** After a snooze of the panel's alarm, or its move: what was solved meanwhile, here or on another screen, does not ring again. */
+    fun askBeforeReturn(context: Context) {
         if (!AlarmSystem.unlocked(context)) return
-        // One put off for hours does not take the place of a guest's, which returns in minutes.
-        prefs(context).getLong(BEFORE_RETURN, 0L).let { if (it > System.currentTimeMillis()) at = minOf(at, it) }
-        prefs(context).edit().putLong(BEFORE_RETURN, at).apply()
+        val now = System.currentTimeMillis()
+        val at = beforeReturn(context, now)
         // One already due sooner takes it from there.
-        if (prefs(context).getLong(NEXT, 0L) !in System.currentTimeMillis()..at) armAt(context, at)
+        if (at > 0L && prefs(context).getLong(NEXT, 0L) !in now..at) armAt(context, at)
     }
+
+    /** The longest snooze for this alarm, in minutes: the list of prices, until its own limit, and never so long that it says nothing. */
+    fun longestSnooze(context: Context, job: JSONObject): Int = when {
+        domoCase(job) -> LONGEST_CASE
+        domoList(job) && AlarmSystem.unlocked(context) -> list(context)?.let { ((it.limit - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(MIN_LONG_SNOOZE) }
+        else -> null
+    } ?: MAX_LONG_SNOOZE
 
     /**
      * When to ask again: after [wait], or sooner if a snooze returns ([beforeReturn]) or if the panel said so ([askAt]). For the
@@ -208,7 +215,9 @@ internal object AirDomoWatch {
         }
         val waiting = AlarmQueue.domoSnoozes(context).map { job ->
             val own = list.takeIf { domoList(job) }
-            card(job.getString("source"), job.optString("title"), job.getLong("at"), own?.own ?: originalTime(job), waiting = true, own)
+            card(job.getString("source"), job.optString("title"), job.getLong("at"), own?.own ?: originalTime(job), waiting = true, own) +
+                // To the minute, as the app chooses.
+                if (domoCase(job)) mapOf("limit" to ((System.currentTimeMillis() / 60_000L + LONGEST_CASE) * 60_000L).toDouble()) else emptyMap()
         }
         if (list == null || AlarmQueue.domo(context, DOMO_LIST) != null) return waiting
         val at = maxOf(list.own, prefs(context).getLong(WISH, 0L).takeIf { it > 0L } ?: list.until ?: 0L)
@@ -269,7 +278,7 @@ internal object AirDomoWatch {
         val lost = outOfTouch(prefs.getLong(ANSWERED, now), failures, SystemClock.elapsedRealtime(), now)
         prefs.edit().putInt(FAILURES, failures).apply()
         // Until it is sure, a failure is asked again soon.
-        val (at, hinted) = nextAsk(now, if (answer != null || lost) PERIOD else SOON, answer?.askAt, prefs.getLong(HINTED, 0L), prefs.getLong(BEFORE_RETURN, 0L))
+        val (at, hinted) = nextAsk(now, if (answer != null || lost) PERIOD else SOON, answer?.askAt, prefs.getLong(HINTED, 0L), beforeReturn(context, now))
         if (hinted) prefs.edit().putLong(HINTED, at).apply()
         armAt(context, at)
         tellContact(context, prefs, lost)
@@ -279,14 +288,12 @@ internal object AirDomoWatch {
         prefs.edit().putString(LIST, answer.list?.encode()).apply()
         val seen = prefs.getStringSet("seen", emptySet()).orEmpty()
         val fresh = fresh(items, seen)
-        for (kind in domoKinds) {
-            val waiting = items.filter { it.sound == kind }
-            val (until, back) = if (kind != DOMO_LIST || waiting.isEmpty()) null to false
-                else listTurn(prefs.getLong(WISH, 0L), waiting.first().until, prefs.getLong(HELD, 0L), now)
-            if (kind == DOMO_LIST) prefs.edit().putLong(HELD, until ?: 0L).apply()
-            if (waiting.isEmpty()) AlarmQueue.endDomo(context, kind)
-            else AlarmQueue.callDomo(context, kind, domoTitle(waiting), returned || back || fresh.any { it.sound == kind }, until)
-        }
+        for (kind in domoKinds - DOMO_LIST) AlarmQueue.followCases(context, kind, items.filter { it.sound == kind }, seen, returned)
+        val prices = items.filter { it.sound == DOMO_LIST }
+        val (until, back) = if (prices.isEmpty()) null to false else listTurn(prefs.getLong(WISH, 0L), prices.first().until, prefs.getLong(HELD, 0L), now)
+        prefs.edit().putLong(HELD, until ?: 0L).apply()
+        if (prices.isEmpty()) AlarmQueue.endDomo(context, DOMO_LIST)
+        else AlarmQueue.callDomo(context, DOMO_LIST, domoTitle(prices), returned || back || fresh.any { it.sound == DOMO_LIST }, until)
         fresh.filter { it.sound == AttentionItem.NOTICE }.forEach { notify(context, it) }
         // Only the open ones are kept: an item closed on the panel no longer counts.
         prefs.edit().putStringSet("seen", items.map { it.id }.toSet()).apply()

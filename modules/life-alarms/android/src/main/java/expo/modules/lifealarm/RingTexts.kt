@@ -34,6 +34,10 @@ internal fun noticeMoment(at: Long, now: Long, time: DateFormat, always: Boolean
     return if (!always && civilDay(at, time.timeZone) == civilDay(now, time.timeZone)) hour else "${dayName(at, now, time.timeZone)} às $hour"
 }
 
+/** After "Volta" or "Toca": "às 18:30" or, of another day, "amanhã às 07:00". [notice]: as in [noticeMoment]. */
+internal fun returnMoment(at: Long, now: Long, time: DateFormat, notice: Boolean = false) =
+    if (civilDay(at, time.timeZone) == civilDay(now, time.timeZone)) "às ${time.format(Date(at))}" else if (notice) noticeMoment(at, now, time) else screenMoment(at, now, time)
+
 /** "Água", "Água e Pão", "Água, Pão e Café". */
 internal fun listed(names: List<String>) = names.dropLast(1).joinToString(", ").ifEmpty { null }?.let { "$it e " }.orEmpty() + names.last()
 
@@ -58,32 +62,34 @@ internal fun silentChoices(choices: List<QuickChoice>, time: DateFormat): String
 /** The notification of an alarm that "Não perturbe" keeps, always with the day: it may stay there for more than one. */
 internal fun keptText(at: Long, now: Long, time: DateFormat) = "Era para tocar ${noticeMoment(at, now, time, always = true)}"
 
-/** "10 min", "1 h", "1 h 30 min". */
-internal fun snoozeLength(minutes: Int): String = when {
-    minutes < 60 -> "$minutes min"
-    minutes % 60 == 0 -> "${minutes / 60} h"
-    else -> "${minutes / 60} h ${minutes % 60} min"
+/** "10 min", "1 h", "1 h 30 min", "1 dia 12 h". */
+internal fun snoozeLength(minutes: Int): String {
+    val (days, hours, left) = Triple(minutes / 1440, minutes / 60 % 24, minutes % 60)
+    return listOfNotNull("$days ${if (days == 1) "dia" else "dias"}".takeIf { days > 0 }, "$hours h".takeIf { hours > 0 }, "$left min".takeIf { left > 0 }).joinToString(" ")
 }
 
 /**
  * What the alarm screen says for 2 seconds after the user handles the last alarm of the queue:
  * a headline with the result ("Volta às 07:20" or "Desativado") and a line with the alarm's name.
  */
-internal fun closingMessage(title: String, snooze: Boolean, finished: AlarmFinish?, clock: (Long) -> String): Pair<String, String> {
+internal fun closingMessage(title: String, snooze: Boolean, finished: AlarmFinish?, moment: (Long) -> String): Pair<String, String> {
     val name = title.ifBlank { "Despertador" }
     val delayed = finished?.snoozed
     return when {
         !snooze -> "Desativado" to name
-        delayed != null -> "Volta às ${clock(delayed.getLong("at"))}" to name
+        delayed != null -> "Volta ${moment(delayed.getLong("at"))}" to name
         else -> "Soneca não agendada" to "$name · pausado nesse horário ou alterado no Life"
     }
 }
 
-/** What happened to one alarm of the queue, for the list the user confirms. */
-internal data class TurnOutcome(val source: String, val title: String, val snoozed: Boolean, val at: Long)
+/**
+ * What happened to one alarm of the queue, for the list the user confirms. [undo]: the time of the ring turned off on the list itself.
+ * [key]: one row for each alarm, and another for each of its next rings turned off there, so that it hides nothing of the alarm.
+ */
+internal data class TurnOutcome(val source: String, val title: String, val snoozed: Boolean, val at: Long, val undo: Long? = null, val key: String = source)
 
 /** One alarm of the list the user confirms. [returnsAt]: when a snoozed one rings again; none if its pause ended it. */
-internal data class SummaryRow(val source: String, val title: String, val snoozed: Boolean, val returnsAt: Long?)
+internal data class SummaryRow(val source: String, val title: String, val snoozed: Boolean, val returnsAt: Long?, val outcome: TurnOutcome)
 
 /**
  * The list shown after the whole queue snoozed at once, which waits for the user's OK: the snoozed alarms first, by return
@@ -91,8 +97,8 @@ internal data class SummaryRow(val source: String, val title: String, val snooze
  * the time each snoozed alarm rings again, read only now: a later snooze or a change on the list moves them.
  */
 internal fun summaryRows(outcomes: List<TurnOutcome>, returns: Map<String, Long>): List<SummaryRow> =
-    outcomes.associateBy { it.source }.values.map {
-        SummaryRow(it.source, it.title.ifBlank { "Despertador" }, it.snoozed, returns[it.source]?.takeIf { _ -> it.snoozed })
+    outcomes.associateBy { it.key }.values.map {
+        SummaryRow(it.source, it.title.ifBlank { "Despertador" }, it.snoozed, returns[it.source]?.takeIf { _ -> it.snoozed }, it)
     }.sortedWith(compareBy({ !it.snoozed }, { it.returnsAt ?: Long.MAX_VALUE }, { it.title }))
 
 /** The snoozed rows, already in order, by the minute they return: those that ring together again. Without a time, the ones that do not return. */

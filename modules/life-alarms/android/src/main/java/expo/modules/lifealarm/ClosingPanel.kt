@@ -17,7 +17,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import java.util.Date
 
 /**
  * What the alarm screen shows when nothing else rings: a short message with what the user did to the last alarm, or the list
@@ -27,6 +26,7 @@ import java.util.Date
 @SuppressLint("ViewConstructor")
 internal class ClosingPanel(private val activity: Activity, private val lengths: LongSnoozePanel, private val confirm: () -> Unit) : FrameLayout(activity) {
     private var showDismissed = false
+    private var showUpcoming = false
     private val headline = TextView(context).apply {
         textSize = 26f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -109,6 +109,7 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
     /** The list of the alarms that snoozed together. It stays until the user's OK, so none goes unnoticed. */
     fun showSummary() {
         showDismissed = false
+        showUpcoming = false
         fill()
         scroll.visibility = View.VISIBLE
         ok.visibility = View.VISIBLE
@@ -137,9 +138,11 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
 
     private fun rows() = runCatching { summaryRows(RingScreen.outcomes, AlarmQueue.returns(context)) }.getOrDefault(emptyList())
 
+    private fun moment(at: Long) = returnMoment(at, System.currentTimeMillis(), DateFormat.getTimeFormat(context))
+
     /**
      * Draws the list again, with the times read now: the snoozed alarms by the time they return, each one with the alarm
-     * screen's handle when touched, and the dismissed ones folded at the end.
+     * screen's handle when touched, and, folded at the end, the dismissed ones and the next rings, which take the same handle.
      */
     private fun fill() {
         val rows = rows()
@@ -150,35 +153,50 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
         }
         val groups = summaryGroups(rows)
         val returning = groups.count { it.first != null }
-        detail.text = if (returning == 0) "" else "Toque em um deles e arraste"
-        detail.visibility = if (returning == 0) View.GONE else View.VISIBLE
+        val shown = rows.mapNotNull { row -> row.returnsAt?.let { row.source to it } }.toSet()
+        val next = runCatching { AlarmQueue.upcoming(context, shown) }.getOrDefault(emptyList()).map(::RingingAlarm)
+        val draggable = returning > 0 || showUpcoming && next.isNotEmpty()
+        detail.text = if (draggable) "Toque em um deles e arraste" else ""
+        detail.visibility = if (draggable) View.VISIBLE else View.GONE
         // With a single group, its own "Adiar" already is for all of them.
         postponeAll.visibility = if (returning > 1) View.VISIBLE else View.GONE
         list.removeAllViews()
         for ((index, entry) in groups.withIndex()) {
             val (at, members) = entry
-            val time = at?.let { DateFormat.getTimeFormat(context).format(Date(it)) }
-            list.addView(groupHeading(time, members),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(if (index == 0) 4 else 18); bottomMargin = context.dp(10) })
-            for (row in members) list.addView(if (time == null) rowCard(row.title, dim = true) else snoozedRow(row, time, members),
-                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
+            val several = members.size > 1
+            val postpone = { postpone(members) }
+            addHeading(if (at == null) "${if (several) "Não voltam" else "Não volta"} a tocar" else "${if (several) "Voltam" else "Volta"} ${moment(at)}",
+                members.size, first = index == 0, postpone.takeIf { at != null })
+            for (row in members) addRow(if (at == null) rowCard(row.title, dim = true) else snoozedRow(row, moment(at), members), 12)
         }
         val off = rows.filterNot { it.snoozed }
-        if (off.isEmpty()) return
-        list.addView(TextView(context).apply {
-            text = "Desativados (${off.size})  ${if (showDismissed) "▴" else "▾"}"
-            textSize = 16f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            setTextColor(RingColors.MUTED)
-            setPadding(0, context.dp(14), 0, context.dp(14))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showDismissed = !showDismissed; fill() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
-        if (showDismissed) for (row in off) list.addView(rowCard(row.title, dim = true),
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
+        if (off.isNotEmpty()) {
+            fold("Desativados (${off.size})", showDismissed) { showDismissed = !showDismissed }
+            if (showDismissed) for (row in off) addRow(if (row.outcome.undo == null) rowCard(row.title, dim = true) else undoCard(row), 10)
+        }
+        if (next.isEmpty()) return
+        fold("Próximos (${next.size})", showUpcoming) { showUpcoming = !showUpcoming }
+        if (showUpcoming) for ((at, members) in next.groupBy { it.at - it.at % 60_000L }) {
+            addHeading("${if (members.size > 1) "Tocam" else "Toca"} ${moment(at)}", members.size, first = false) { choosePostpone(members) }
+            for (alarm in members) addRow(upcomingRow(alarm, members), 12)
+        }
     }
+
+    private fun addRow(row: View, space: Int) = list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(space) })
+
+    /** The title of a part of the list that opens and closes. */
+    private fun fold(title: String, open: Boolean, toggle: () -> Unit) = list.addView(TextView(context).apply {
+        text = "$title  ${if (open) "▴" else "▾"}"
+        contentDescription = "$title, ${if (open) "aberto" else "fechado"}"
+        textSize = 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        setTextColor(RingColors.MUTED)
+        setPadding(0, context.dp(14), 0, context.dp(14))
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { toggle(); fill() }
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
 
     private fun rowCard(name: String, dim: Boolean = false) = TextView(context).apply {
         text = name
@@ -188,53 +206,80 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
         ellipsize = TextUtils.TruncateAt.END
         setTextColor(if (dim) RingColors.MUTED else Color.WHITE)
         setPadding(context.dp(20), context.dp(if (dim) 16 else 22), context.dp(20), context.dp(if (dim) 16 else 22))
-        background = GradientDrawable().apply {
-            cornerRadius = context.dp(20).toFloat()
-            setColor(if (dim) Color.rgb(26, 29, 32) else Color.rgb(38, 42, 46))
-        }
+        background = cardBack(dim)
+    }
+
+    private fun cardBack(dim: Boolean) = GradientDrawable().apply {
+        cornerRadius = context.dp(20).toFloat()
+        setColor(if (dim) Color.rgb(26, 29, 32) else Color.rgb(38, 42, 46))
+    }
+
+    /** One turned off on this very list, which a wrong drag may have done. */
+    private fun undoCard(row: SummaryRow) = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = cardBack(dim = true)
+        setPadding(0, 0, context.dp(12), 0)
+        addView(rowCard(row.title, dim = true).apply { background = null }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(smallPill("Desfazer", "Desfazer: ${row.title} volta a tocar") { undo(row.outcome) }, LinearLayout.LayoutParams(-2, -2))
+    }
+
+    private fun smallPill(text: String, description: String, run: () -> Unit) = context.pill(text, RingColors.LIME, Color.TRANSPARENT, RingColors.LIME) { run() }.apply {
+        textSize = 14f
+        setPadding(context.dp(16), context.dp(8), context.dp(16), context.dp(8))
+        contentDescription = description
     }
 
     /** [members]: the alarms that return with this one, which the handle also reaches with "Todos". */
-    private fun snoozedRow(row: SummaryRow, time: String, members: List<SummaryRow>) = HandleRow(context, rowCard(row.title), handle).apply {
-        contentDescription = "${row.title}, volta às $time"
+    private fun snoozedRow(row: SummaryRow, moment: String, members: List<SummaryRow>) = HandleRow(context, rowCard(row.title), handle).apply {
+        contentDescription = "${row.title}, volta $moment"
         together = members.size
         onSnooze = { resnooze(setOf(row.source), null) }
         onDismiss = { row.returnsAt?.let { dismiss(row, it) } }
         onChooseLength = { lengths.show(row.title, plural = false, listOfNotNull(row.returnsAt)) { minutes -> resnooze(setOf(row.source), minutes) } }
         onSnoozeAll = { resnooze(members.map { it.source }.toSet(), null) }
-        onChooseAllLength = { postpone(time, members) }
+        onChooseAllLength = { postpone(members) }
     }
 
-    /** When these alarms return, together, and how many they are, with their own longer snooze. */
-    private fun groupHeading(time: String?, members: List<SummaryRow>) = LinearLayout(context).apply {
+    /** One still to ring: later, it counts from its own time; off, only this ring goes. [members]: those that ring with it. */
+    private fun upcomingRow(alarm: RingingAlarm, members: List<RingingAlarm>) = HandleRow(context, rowCard(alarm.title.ifBlank { "Despertador" }), handle).apply {
+        contentDescription = "${alarm.title.ifBlank { "Despertador" }}, toca ${moment(alarm.at)}"
+        together = members.size
+        onSnooze = { postponeUpcoming(listOf(alarm), null) }
+        onDismiss = { dismissUpcoming(alarm) }
+        onChooseLength = { choosePostpone(listOf(alarm)) }
+        onSnoozeAll = { postponeUpcoming(members, null) }
+        onChooseAllLength = { choosePostpone(members) }
+    }
+
+    /** When these alarms ring, together, and how many they are, with their own longer snooze. */
+    private fun addHeading(says: String, count: Int, first: Boolean, postpone: (() -> Unit)?) = list.addView(LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(context.dp(4), 0, 0, 0)
-        val several = members.size > 1
         addView(TextView(context).apply {
-            text = when {
-                time != null -> "${if (several) "Voltam" else "Volta"} às $time  ·  ${members.size}"
-                else -> "${if (several) "Não voltam" else "Não volta"} a tocar  ·  ${members.size}"
-            }
+            text = "$says  ·  $count"
             textSize = 17f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(if (time != null) RingColors.LIME else RingColors.MUTED)
+            setTextColor(if (postpone != null) RingColors.LIME else RingColors.MUTED)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (time != null) addView(context.pill("Adiar", RingColors.LIME, Color.TRANSPARENT, RingColors.LIME) { postpone(time, members) }.apply {
-            textSize = 14f
-            setPadding(context.dp(16), context.dp(8), context.dp(16), context.dp(8))
-            contentDescription = if (several) "Adiar os ${members.size} que voltam às $time" else "Adiar o que volta às $time"
-        }, LinearLayout.LayoutParams(-2, -2))
-    }
+        if (postpone != null) addView(smallPill("Adiar", "Adiar ${if (count > 1) "os $count" else "o"} que ${says.replaceFirstChar(Char::lowercase)}", postpone), LinearLayout.LayoutParams(-2, -2))
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(if (first) 4 else 18); bottomMargin = context.dp(10) })
 
-    private fun postpone(time: String, members: List<SummaryRow>) {
+    private fun postpone(members: List<SummaryRow>) {
         val several = members.size > 1
-        lengths.show(if (several) "Adiar os ${members.size} das $time" else members.single().title, plural = several,
+        lengths.show(if (several) "Adiar os ${members.size} despertadores" else members.single().title, plural = several,
             members.mapNotNull { it.returnsAt }) { minutes ->
             resnooze(members.map { it.source }.toSet(), minutes)
         }
+    }
+
+    private fun choosePostpone(members: List<RingingAlarm>) {
+        val several = members.size > 1
+        lengths.show(if (several) "Adiar os ${members.size} despertadores" else members.single().title.ifBlank { "Despertador" }, plural = several,
+            members.map { it.at }, verb = "Toca") { minutes -> postponeUpcoming(members, minutes) }
     }
 
     private fun postponeEvery() {
@@ -245,17 +290,43 @@ internal class ClosingPanel(private val activity: Activity, private val lengths:
         }
     }
 
+    /** Does it and draws the list as it is then: what could not be done leaves everything as it was. */
+    private fun act(what: String, job: () -> Boolean): Boolean =
+        runCatching(job).onFailure { AlarmDiagnostics.failure(context, what, it) }.getOrDefault(false)
+
     /** [minutes]: a longer snooze; without it, their own one. Both add to the time each one already returns. */
     private fun resnooze(sources: Set<String>, minutes: Int?) {
-        runCatching { AlarmQueue.resnooze(context, sources, minutes) }.onFailure { AlarmDiagnostics.failure(context, "Soneca pela lista", it) }
+        act("Soneca pela lista") { AlarmQueue.resnooze(context, sources, minutes) }
+        fill()
+    }
+
+    private fun postponeUpcoming(alarms: List<RingingAlarm>, minutes: Int?) {
+        act("Soneca de um próximo pela lista") { AlarmQueue.postpone(context, alarms.map { it.job.getString("source") to it.at }, minutes) }
         fill()
     }
 
     private fun dismiss(row: SummaryRow, at: Long) {
-        val off = runCatching { AlarmQueue.dismiss(context, row.source, at) }
-            .onFailure { AlarmDiagnostics.failure(context, "Desativar pela lista", it) }.getOrDefault(false)
         // One that no longer returns at that time goes on: the list shows when it does.
-        if (off) RingScreen.outcomes += TurnOutcome(row.source, row.title, false, System.currentTimeMillis())
+        if (act("Desativar pela lista") { AlarmQueue.dismiss(context, row.source, at) })
+            RingScreen.outcomes += TurnOutcome(row.source, row.title, false, System.currentTimeMillis(), undo = at)
+        fill()
+    }
+
+    private fun dismissUpcoming(alarm: RingingAlarm) {
+        val source = alarm.job.getString("source")
+        // With the time, as two days of the same alarm may be there.
+        if (act("Desativar um próximo pela lista") { AlarmQueue.dismissUpcoming(context, alarm.job) })
+            RingScreen.outcomes += TurnOutcome(source, "${alarm.title.ifBlank { "Despertador" }} · ${moment(alarm.at).removePrefix("às ")}", false, System.currentTimeMillis(),
+                undo = alarm.at, key = "$source@${alarm.at}")
+        fill()
+    }
+
+    /** It rings again at the time it had: back among those in snooze or among the next ones. */
+    private fun undo(outcome: TurnOutcome) {
+        if (act("Desfazer pela lista") { AlarmQueue.undoDismissal(context, outcome.source, outcome.undo!!) }) {
+            RingScreen.outcomes.removeAll { it.key == outcome.key }
+            if (outcome.key == outcome.source) RingScreen.outcomes += TurnOutcome(outcome.source, outcome.title, true, System.currentTimeMillis())
+        }
         fill()
     }
 }

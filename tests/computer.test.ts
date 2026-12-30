@@ -7,7 +7,7 @@ import { DateTime, Settings } from 'luxon';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AlarmNotice } from '../core/alarms/alarmActions';
 import type { EditorDraft } from '../core/editor/editorDraft';
-import type { Entry } from '../core/model';
+import type { Calendar, Entry } from '../core/model';
 import { toWire } from '../core/protocol/wire';
 import type { RecurringScope } from '../core/model/recurringEvents';
 import { createLifeServer } from '../server/app';
@@ -327,6 +327,40 @@ it('a lista de preços do painel aparece entre os despertadores do computador, �
   domo.leave();
   await expect(askPriceList()).rejects.toThrow('não respondeu');
   expect([shown(), await pc.cards()]).toEqual([[[later, own, false]], []]);
+  await domo.close();
+}, 60_000);
+
+it('as reservas do painel entram na agenda pelo computador, uma vez só, também com o celular aplicando a mesma lista, e o painel fica sabendo', async () => {
+  const guest = { name: 'Hóspede Fictício', phone: '', paidCents: 50_000, payoutCents: 45_000 };
+  const found = { agenda: [
+    { action: 'new', kind: 'reservation', key: 'HMTESTE1', checkIn: '2035-03-05', checkOut: '2035-03-07', title: 'Hóspede Fictício (Airbnb)', guest },
+    { action: 'new', kind: 'block', key: 'bloqueio-1', checkIn: '2035-03-08', checkOut: '2035-03-09', title: 'Bloqueio' }], problems: [] };
+  const domo = await fakePanel({ 'GET /api/runs/7': () => ({ body: { stage: 'register', status: 'done', data: found } }), 'POST /api/mapped': () => ({ body: { marked: 2 } }) });
+  panel = panelPassage(domo.address);
+  const cell = await openPhone();
+  const onPhone = [await import('../core/airDomo/bookingSync'), await import('../core/settings/creationDefaults')] as const;
+  const pc = await openPage();
+  const onPage = [await import('../core/airDomo/bookingSync'), await import('../core/settings/creationDefaults')] as const;
+  const list = ([, { builtInDefaults }]: typeof onPage, address: string, calendar: Calendar) => ({ address, source: { stage: 'register' as const, run: 7 }, calendar, general: builtInDefaults });
+  const told = { done: () => undefined, adjusted: () => undefined };
+  const hands = (records: typeof cell.records) => ({ publish: (entry: Entry) => records.publish(entry, false, undefined, undefined, true), update: async () => async () => undefined, remove: async () => undefined });
+  const there = list(onPage, 'https://life.teste/api/painel/', pc.agenda('Projeto'));
+  const { plan } = await onPage[0].compareBookings(there);
+  expect(plan.create.map(item => item.key)).toEqual(['HMTESTE1', 'bloqueio-1']);
+
+  // The phone compared the same list before the computer applied it.
+  await cell.talk();
+  const here = list(onPhone, `${domo.address}/`, (await cell.storage.loadOverview()).calendars.find(({ name }) => name === 'Projeto')!);
+  const before = (await onPhone[0].compareBookings(here)).plan;
+  expect(before.create).toHaveLength(2);
+  expect(await onPage[0].applyBookings(there, plan, {}, hands(pc.rules().records), told)).toMatchObject({ how: 'done' });
+  await until(() => names(work).length === 2);
+  expect(await onPhone[0].applyBookings(here, before, {}, hands(cell.records), told)).toMatchObject({ how: 'changed', compared: { plan: { create: [] } } });
+  const again = (await onPage[0].compareBookings(there)).plan;
+  expect([again.create, again.present.length]).toEqual([[], 2]);
+  expect(await onPage[0].applyBookings(there, again, {}, hands(pc.rules().records), told)).toMatchObject({ how: 'done' });
+  expect(names(work).sort()).toEqual([expect.stringContaining('Bloqueio'), expect.stringContaining('Hóspede Fictício (Airbnb)')]);
+  expect(domo.told).toEqual(Array(2).fill({ asked: 'POST /api/mapped', body: { run: 7, keys: ['HMTESTE1', 'bloqueio-1'] } }));
   await domo.close();
 }, 60_000);
 

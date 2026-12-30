@@ -71,8 +71,9 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
   const t = useTheme();
   const { entry, alarm, title } = card;
   const standalone = entry.kind === 'alarm';
-  // An alarm of the panel is neither edited nor turned off here.
+  // An alarm of the panel is neither edited nor turned off here: it is only selected to go to another time.
   const fixed = !!readOnly || !!card.panel;
+  const selectable = !readOnly && (!card.panel || !!alarms);
   const color = entry.color || calendar?.color || t.accent;
   // Off, the card has no color.
   const look = on ? washLook(color, 0.19, t) : { fill: t.surface, text: t.muted, soft: t.muted };
@@ -94,25 +95,25 @@ export const AlarmCard = memo(function AlarmCard({ card, calendar, on, busy, loc
     : card.nextAt ? `toca ${waitLabel(Math.ceil((card.nextAt - Date.now()) / 60_000))}` : '' : '';
   return <SwipeAlarm disabled={locked || selecting || fixed} remove={() => act.remove(card)}><Pressable accessibilityRole={selecting ? 'checkbox' : 'button'}
     accessibilityState={selecting ? { checked: picked } : undefined}
-    accessibilityActions={fixed ? undefined : [{ name: 'delete', label: 'Excluir despertador' }, { name: 'longpress', label: 'Selecionar' }]}
+    accessibilityActions={[...fixed ? [] : [{ name: 'delete', label: 'Excluir despertador' }], ...selectable ? [{ name: 'longpress', label: 'Selecionar' }] : []]}
     onAccessibilityAction={event => {
       if (event.nativeEvent.actionName === 'delete') void act.remove(card);
       if (event.nativeEvent.actionName === 'longpress') act.select(card);
     }}
-    accessibilityLabel={`${title}, ${card.time}, ${[header, status, !kept && silent && 'em Não perturbe'].filter(Boolean).join(', ')}. ${card.panel ? `${card.panel.note} Toque para abrir no painel.` : selecting || readOnly ? '' : 'Toque para editar. Segure para selecionar.'}`}
-    onPress={() => !selecting ? act.open(card) : card.panel ? undefined : act.select(card)}
-    onLongPress={() => { if (selecting || locked || fixed) return; Vibration.vibrate(15); act.select(card); }}
+    accessibilityLabel={`${title}, ${card.time}, ${[header, status, !kept && silent && 'em Não perturbe'].filter(Boolean).join(', ')}. ${card.panel ? `${card.panel.note}${selecting ? '' : ' Toque para abrir no painel.'}` : selecting || readOnly ? '' : 'Toque para editar. Segure para selecionar.'}`}
+    onPress={() => !selecting ? act.open(card) : card.panel && !selectable ? undefined : act.select(card)}
+    onLongPress={() => { if (selecting || locked || !selectable) return; Vibration.vibrate(15); act.select(card); }}
     android_ripple={{ color: `${color}55` }}
     style={{ borderRadius: 24, paddingHorizontal: 18, paddingVertical: 14, gap: 4, overflow: 'hidden', borderWidth: picked ? 2 : 1,
       backgroundColor: look.fill, borderColor: picked ? t.accent : on ? `${color}99` : t.border }}>
     <View style={[s.row, { minHeight: 28 }]}>
-      {selecting && !card.panel && <Icon name={picked ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={picked ? t.accent : t.muted} />}
+      {selecting && (!card.panel || selectable) && <Icon name={picked ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={picked ? t.accent : t.muted} />}
       {card.pauseLabel && <Icon name="pause-circle-outline" size={17} color={look.text} />}
       <View style={{ flexShrink: 1 }}><Txt size={13} bold lines={1} color={look.text}>{header}</Txt></View>
       <View style={{ flex: 1, minWidth: 60 }}><Txt size={13} color={look.soft} lines={1}>{title}</Txt></View>
       {!selecting && !readOnly && kept && !!alarms?.endQuiet && <CardAction text="Dispensar" label={`Dispensar ${title}, guardado pelo Não perturbe`} disabled={busy} onPress={() => act.dismiss(card)} />}
       {!selecting && !readOnly && on && !kept && ring !== undefined && <View style={[s.row, { gap: 10 }]}>
-        {card.panel && card.panel.limit === undefined ? <Txt size={13} bold color={look.text}>{waiting}</Txt> : !!alarms && <CardAction text={waiting ?? 'Deslocar'} disabled={busy} onPress={() => act.move(card)}
+        {!!alarms && <CardAction text={waiting ?? 'Deslocar'} disabled={busy} onPress={() => act.move(card)}
             label={waiting ? `${waiting}. Toque para mudar o horário de ${title}.` : `Deslocar o próximo toque de ${title}`} />}
         {!card.panel && !!alarms && <View style={{ width: 1, height: 14, backgroundColor: t.muted }} />}
         {card.panel ? null : card.snoozedUntil !== undefined && card.postponedFrom === undefined

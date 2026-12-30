@@ -72,7 +72,7 @@ class RingActivity : Activity() {
             val domo = domoAlarm(alarm.job)
             pull.visibility = if (domo) View.VISIBLE else View.GONE
             slider.visibility = if (domo) View.GONE else View.VISIBLE
-            later.visibility = if (domoList(alarm.job)) View.VISIBLE else View.GONE
+            later.visibility = if (domo) View.VISIBLE else View.GONE
             pull.onPull = {
                 val place = OpenedAlarm.placeOf(alarm.job)
                 openPanel = place
@@ -87,7 +87,7 @@ class RingActivity : Activity() {
             slider.onSnooze = { startService(ringAction(this, SNOOZE, alarm)) }
             slider.onSnoozeAll = { startService(ringAction(this, SNOOZE_QUEUE, alarm)) }
             val chooseLength = {
-                lengths.show("Soneca longa", plural = false) { minutes -> startService(ringAction(this, SNOOZE, alarm, minutes)) }
+                lengths.show("Soneca longa", plural = false, longest = AirDomoWatch.longestSnooze(this, alarm.job)) { minutes -> startService(ringAction(this, SNOOZE, alarm, minutes)) }
             }
             slider.onChooseLength = chooseLength
             later.setOnClickListener { chooseLength() }

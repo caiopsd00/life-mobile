@@ -408,6 +408,7 @@ internal object AlarmQueue {
             settle(c, state)
         }
         if (list) AirDomoWatch.putOff(c, to)
+        AirDomoWatch.askBeforeReturn(c)
         return true
     }
 
@@ -418,6 +419,21 @@ internal object AlarmQueue {
         AlarmPresentation.add(c, job, job.optString("title"), job.optString("toneUri"))
         settle(c, state)
         return true
+    }
+
+    /** The guests' cases of this [kind] [open] on the panel, each alarm with the title of those it speaks for (see [AlarmTurns.followCases]). */
+    @Synchronized fun followCases(c: Context, kind: String, open: List<AttentionItem>, told: Set<String>, wake: Boolean) {
+        val state = state(c)
+        val now = System.currentTimeMillis()
+        val changed = state.followCases(kind, open.map { caseKey(it.id) }, told.map(::caseKey).toSet(), wake, now)
+        val renamed = if (!AlarmSystem.unlocked(c)) emptyList() else state.domos(kind, now).filter { job ->
+            val title = domoTitle(open.filter { caseKey(it.id) in casesOf(job) })
+            (titled(c, listOf(job)).single().optString("title") != title).also { if (it) AlarmPresentation.add(c, job, title, "") }
+        }
+        if (changed) settle(c, state, strict = false)
+        // One put off for long is not in the notifications yet.
+        showNotices(c, state, renamed.filter { it.getLong("at") - now <= UPCOMING_WINDOW })
+        if (!changed && renamed.any { it.optBoolean(KEPT) }) followQuietNotices(c, state)
     }
 
     /**
@@ -520,6 +536,25 @@ internal object AlarmQueue {
     @Synchronized fun resnooze(c: Context, sources: Set<String>, minutes: Int?): Boolean {
         val state = state(c)
         if (!state.resnooze(sources, minutes, System.currentTimeMillis())) return false
+        settle(c, state)
+        return true
+    }
+
+    /** The next rings, for the list after the queue (see [AlarmTurns.upcoming]). */
+    @Synchronized fun upcoming(c: Context, shown: Set<Pair<String, Long>>): List<JSONObject> = titled(c, state(c).upcoming(shown, System.currentTimeMillis()))
+
+    /** From that list, these rings go to later. */
+    @Synchronized fun postpone(c: Context, rings: List<Pair<String, Long>>, minutes: Int?): Boolean {
+        val state = state(c)
+        if (!state.postpone(rings, minutes, System.currentTimeMillis())) return false
+        settle(c, state)
+        return true
+    }
+
+    /** From that list, only this ring is turned off: the repetition stays, and "Desfazer" brings it back. */
+    @Synchronized fun dismissUpcoming(c: Context, job: JSONObject): Boolean {
+        val state = state(c)
+        if (!state.dismissPending(job.getString("id"), job.getLong("at"), job.optBoolean("snoozed"), System.currentTimeMillis(), undoable = true)) return false
         settle(c, state)
         return true
     }

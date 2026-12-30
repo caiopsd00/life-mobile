@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
 /**
  * The control of the Air Domo alarms: an upright pill whose handle is pulled down to snooze, which also opens the panel on
  * what waits for the host. Upright on purpose, so the hand that swipes the usual alarms away without looking finds something
- * else. Nothing here turns the alarm off, nor snoozes it for longer: only solving the case on the panel ends it.
+ * else. Nothing here turns the alarm off: only solving the case on the panel ends it.
  */
 internal class PullSlider(context: Context) : View(context) {
     var onPull: (() -> Unit)? = null

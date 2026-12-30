@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, firstRing, groupAlarmCards, nextRingCards, snoozesBySource, upcomingRingCards, waitingRing,
 } from '../core/alarms/alarmList';
-import { type PanelAlarm, whyNotMove, withPanelAlarms } from '../core/alarms/panelAlarms';
+import { type PanelAlarm, urgentMoves, whyNotMove, whyNotMoveAll, withPanelAlarms } from '../core/alarms/panelAlarms';
 import { againToday, moveTarget, ringLabel, ringMoves } from '../core/alarms/move';
 import { dismissNextRing, alarmChanges, changedAlarms, changesInBulk, editAlarm, editAlarmInBulk, saveAlarmEdits, setAlarmActive } from '../core/alarms/alarmEdits';
 import { dismissedCards } from '../core/alarms/dismissals';
@@ -382,12 +382,12 @@ it('o despertador desligado diz quando tocaria, também com o próximo toque dis
   expect(offAt(alarm('passou', { startTime: '07:00', startDay: '2026-12-01', enabled: false }))).toEqual(next);
 });
 
-it('os despertadores do painel aparecem com os outros, tocam na ordem e só a lista de preços muda de horário', () => {
+it('os despertadores do painel aparecem com os outros, tocam na ordem e mudam de horário, cada um até o seu limite', () => {
   const at = (day: number, hour: number, minutes = 0) => +DateTime.fromObject({ year: 2027, month: 1, day, hour, minute: minutes }, { zone });
   const clock = DateTime.fromMillis(at(7, 12)).setZone(zone);
   const own = alarmCards([alarm('remedio', { startDay: '2027-01-08', endDay: '2027-01-08', startTime: '08:00' })], clock);
   const list: PanelAlarm = { source: 'domo:lista', title: 'Preços do domo', at: at(11, 9), original: at(11, 9), waiting: false, text: '4 noites para mudar no Airbnb.', limit: at(13, 9) };
-  const guest: PanelAlarm = { source: 'domo:aprovar', title: 'Mensagem de Bia', at: at(7, 12, 3), original: at(7, 11, 58), waiting: true };
+  const guest: PanelAlarm = { source: 'domo:aprovar', title: 'Mensagem de Bia', at: at(7, 12, 3), original: at(7, 11, 58), waiting: true, limit: at(9, 12) };
   expect(withPanelAlarms(own, [], clock)).toBe(own);
   const cards = withPanelAlarms(own, [list, guest], clock);
   // By the clock in the list, and by when each rings in "Só próximos", once each.
@@ -395,13 +395,21 @@ it('os despertadores do painel aparecem com os outros, tocam na ordem e só a li
   expect(upcomingRingCards(cards, 10, clock).map(card => [card.source, firstRing(card)])).toEqual([['domo:aprovar', at(7, 12, 3)], ['remedio', at(8, 8)], ['domo:lista', at(11, 9)]]);
   expect(groupAlarmCards(distinctAlarmCards(cards))[0]).toMatchObject({ title: 'Air Domo', data: [{ source: 'domo:lista' }, { source: 'domo:aprovar' }] });
   const [prices, message] = [cards[1], cards[2]];
-  expect([prices.panel!.place, message.panel!.place, message.panel!.limit]).toEqual(['air-domo:precos', 'air-domo', undefined]);
+  expect([prices.panel!.place, message.panel!.place]).toEqual(['air-domo:precos', 'air-domo']);
   expect(prices.panel!.note).toBe('4 noites para mudar no Airbnb. Toca até você responder todas as noites.');
   // Put off, it is one ring moved from its own time.
   const [moved] = withPanelAlarms([], [{ ...list, at: at(11, 14) }], clock);
   expect(moved).toMatchObject({ time: '09:00', snoozedUntil: at(11, 14), postponedFrom: at(11, 9) });
   expect([at(11, 8), at(11, 9), at(13, 9), at(13, 10)].map(to => whyNotMove(moved, to, clock)?.slice(0, 16))).toEqual(['Para tocar antes', undefined, undefined, 'Dá para adiar no']);
   expect(whyNotMove(own[0], at(20, 9), clock)).toBeUndefined();
+  // Another message while that one is put off is a second alarm of the same kind.
+  expect(withPanelAlarms([], [{ ...guest, source: 'domo:aprovar:1798' }], clock)[0].panel).toMatchObject({ kind: 'aprovar', place: 'air-domo' });
+  // Several at once: the urgent ones are named with the time of now and the new one, but one already there; common alarms alone alert of nothing.
+  const urgent = (some: typeof cards, to: number) => urgentMoves(some, ringMoves(some, to)).map(move => [move.title, move.at, move.to]);
+  expect(urgent(cards, at(9, 9))).toEqual([['Preços do domo', at(11, 9), at(9, 9)], ['Mensagem de Bia', at(7, 12, 3), at(9, 9)]]);
+  expect([urgent([cards[0], message], at(7, 12, 3)), urgent(own, at(9, 9))]).toEqual([[], []]);
+  expect([at(8, 9), at(9, 13)].map(to => whyNotMoveAll([message], to, clock))).toEqual([undefined, expect.stringMatching(/^Mensagem de Bia: dá para adiar no máximo para /)]);
+  expect(whyNotMoveAll([message, prices], at(8, 9), clock)).toMatch(/^Preços do domo: para tocar antes, /);
 });
 
 it('o guardado pelo Não perturbe continua ligado, também o do compromisso único que passou, e fala do toque dele', () => {

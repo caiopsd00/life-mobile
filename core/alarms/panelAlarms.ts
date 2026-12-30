@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import { dayKey, eventAlarms, freshEntry } from '../model';
 import { type AlarmCardState, clockOrder } from './alarmList';
 import { relativeDay } from './alarmLabels';
-import { ringLabel } from './move';
+import { ringLabel, type RingMove } from './move';
 
 /**
  * An alarm of the Air Domo panel still to ring, as the phone knows it: one in snooze or, before it comes out, the list of prices of
@@ -14,8 +14,10 @@ export type PanelAlarm = {
   original: number;
   /** It already rang and waits in snooze. */
   waiting: boolean;
-  /** Only the list of prices: what it is about, and the latest it can be put off to. */
-  text?: string; limit?: number;
+  /** The latest it can be put off to. */
+  limit?: number;
+  /** Only the list of prices: what it is about. */
+  text?: string;
 };
 
 /** What waits for the host on the panel, each kind with its own alarm: something to approve, a payment, or the list of prices. */
@@ -31,7 +33,8 @@ const domoPrefix = 'domo:';
 /** Where the panel opens for one of its alarms. */
 export const panelPlace = (source: string): PanelPlace => source === priceListSource ? airDomoPrices : airDomoSource;
 export const ofPanel = (source: string) => source.startsWith(domoPrefix);
-export const panelKind = (source: string) => source.slice(domoPrefix.length) as PanelKind;
+/** One kind can have more than one alarm, as when a message comes with another put off: `domo:aprovar:<moment>`. */
+export const panelKind = (source: string) => source.slice(domoPrefix.length).split(':')[0] as PanelKind;
 
 /** The alarms of the panel among the others. They are of no agenda: nothing here is saved, and the screen filters do not hide them. */
 export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], now: DateTime): AlarmCardState[] {
@@ -55,6 +58,23 @@ export function withPanelAlarms(cards: AlarmCardState[], panel: PanelAlarm[], no
 /** Why an alarm of the panel cannot go to `to`, or nothing when it can. */
 export function whyNotMove({ panel, original, nextAt }: AlarmCardState, to: number, now: DateTime) {
   if (!panel) return;
-  if (to < (original ?? nextAt!)) return 'Para tocar antes, mude o dia ou a hora da lista na aba Preços do painel.';
+  if (panel.kind === 'lista' && to < (original ?? nextAt!)) return 'Para tocar antes, mude o dia ou a hora da lista na aba Preços do painel.';
   if (panel.limit !== undefined && to > panel.limit) return `Dá para adiar no máximo para ${ringLabel(panel.limit, now)}.`;
+}
+
+/** A guest's message, a payment or the list of prices among the alarms going to another time, which then stays quiet until `to`. */
+export type UrgentMove = { source: string; title: string; at: number; to: number };
+
+/** The urgent ones of these moves: every alarm of the panel whose time changes. */
+export function urgentMoves(cards: AlarmCardState[], moves: RingMove[]): UrgentMove[] {
+  const titles = new Map(cards.filter(card => card.panel).map(card => [card.source, card.title]));
+  return moves.flatMap(({ source, at, to }) => titles.has(source) ? [{ source, title: titles.get(source)!, at, to }] : []);
+}
+
+/** Why some of these alarms cannot go to `to`, saying which one. */
+export function whyNotMoveAll(cards: AlarmCardState[], to: number, now: DateTime) {
+  for (const card of cards) {
+    const why = whyNotMove(card, to, now);
+    if (why) return `${card.title}: ${why[0].toLowerCase()}${why.slice(1)}`;
+  }
 }

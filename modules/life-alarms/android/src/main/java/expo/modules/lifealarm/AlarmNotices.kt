@@ -100,11 +100,11 @@ internal object AlarmNotices {
         val manager = AlarmSystem.notify(context)
         val snoozed = job.optBoolean("snoozed")
         val postponed = job.has(POSTPONED)
-        // The panel's alarm has no "Desativar", nor, but for the list of prices, a longer snooze: its notice opens the case and stays until it is solved there.
+        // The panel's alarm has no "Desativar": its notice opens the case and stays until it is solved there.
         val case = if (domoAlarm(job)) OpenedAlarm.launch(context, OpenedAlarm.placeOf(job), tag) else null
         val list = domoList(job)
-        val says = if (case != null && AirDomoWatch.unreachable(context)) "Sem resposta do painel. Toca de novo quando ele voltar"
-            else if (case != null) "Volta às ${DateFormat.getTimeFormat(context).format(Date(at))} até você ${if (list) "responder todas as noites" else "resolver no painel"}"
+        val says = if (case != null && !job.optBoolean(PUT_OFF) && AirDomoWatch.unreachable(context)) "Sem resposta do painel. Toca de novo quando ele voltar"
+            else if (case != null) "Volta ${returnMoment(at, now, DateFormat.getTimeFormat(context), notice = true)} até você ${if (list) "responder todas as noites" else "resolver no painel"}"
             else alarmNoticeText(at, snoozed, postponed, Date(), DateFormat.getTimeFormat(context), DateFormat.getMediumDateFormat(context))
         val text = if (silenced) says + SILENCED else says
         @Suppress("DEPRECATION")
@@ -120,7 +120,7 @@ internal object AlarmNotices {
             .setContentIntent(case ?: OpenedAlarm.launch(context, job.getString("source"), tag))
             .apply {
                 // The same order as the alarm's card in the app: first later, then off.
-                if (case == null || list) for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
+                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
                 if (case != null) addAction(Notification.Action.Builder(null, if (list) "Abrir preços" else "Abrir caso", case).build())
                 else addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
                     dismissAction(context, id, at, snoozed)).build())

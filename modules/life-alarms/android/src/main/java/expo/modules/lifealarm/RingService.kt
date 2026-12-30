@@ -15,7 +15,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.text.format.DateFormat
 import android.util.Log
-import java.util.Date
 
 private const val PREPARING_NOTIFICATION_ID = 820
 private const val FIRST_RING_NOTIFICATION_ID = 821
@@ -185,12 +184,12 @@ class RingService : Service() {
         current = null
         quietQueue = true
         for (turn in finished) turn.job?.let { record(RingingAlarm(it)) }
-        AirDomoWatch.askBeforeReturn(this, finished)
+        AirDomoWatch.askBeforeReturn(this)
         if (chosen != null) AirDomoWatch.putOff(this, finished)
         // Snoozed from the notification there is no alarm screen to confirm on: the notice of each snooze shows its time.
         if (finished.size > 1 && RingScreen.visible) RingScreen.mustConfirm = true
         startNext(closing(alarm, snoozed = true, finished.firstOrNull()))
-        // The panel's alarm takes no longer snooze: its own notice speaks for it.
+        // The panel's alarm returns by itself: its own notice speaks for it.
         val back = finished.filter { turn -> turn.snoozed?.let { !domoAlarm(it) } == true }
         val at = back.minOfOrNull { it.snoozed!!.getLong("at") }
         if (fromNotification && current == null && at != null) runCatching { AlarmQueue.announceQueue(this, at) }
@@ -210,7 +209,7 @@ class RingService : Service() {
         current = null
         if (finished != null) {
             record(alarm, snoozed)
-            AirDomoWatch.askBeforeReturn(this, listOf(finished))
+            AirDomoWatch.askBeforeReturn(this)
             if (chosen != null) AirDomoWatch.putOff(this, listOf(finished))
         }
         if (byUser) quietQueue = true
@@ -222,7 +221,7 @@ class RingService : Service() {
     /** What the screen says once the queue empties after the user's own action. */
     private fun closing(alarm: RingingAlarm, snoozed: Boolean, finished: AlarmFinish?): Pair<String, String>? = runCatching {
         val clock = DateFormat.getTimeFormat(this)
-        closingMessage(alarm.title, snoozed, finished) { clock.format(Date(it)) }
+        closingMessage(alarm.title, snoozed, finished) { returnMoment(it, System.currentTimeMillis(), clock) }
     }.getOrNull()
 
     /** Nothing else rings from here: the service ends, unless Android already asked for another start. */
@@ -255,12 +254,13 @@ class RingService : Service() {
                     val key = intent.getStringExtra(EXTRA_ALARM_ID)
                     val alarm = current ?: AlarmQueue.next(this)
                     if (alarm != null && alarm.commandKey == key) {
+                        val picked = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it > 0 }
                         if (intent.action == SNOOZE_ALL || intent.action == SNOOZE_QUEUE) {
                             snoozeQueue(alarm, everyTone = intent.action == SNOOZE_QUEUE,
-                                chosen = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it in 1..MAX_LONG_SNOOZE })
+                                chosen = picked?.coerceAtMost(MAX_LONG_SNOOZE))
                         }
                         else finishTurn(alarm, snoozed = intent.action == SNOOZE, byUser = true,
-                            chosen = intent.getIntExtra(EXTRA_MINUTES, 0).takeIf { it in 1..MAX_LONG_SNOOZE })
+                            chosen = picked?.coerceAtMost(AirDomoWatch.longestSnooze(this, alarm.job)))
                     } else if (current == null) startNext()
                 }
                 SOLVED -> {
