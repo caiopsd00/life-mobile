@@ -10,8 +10,9 @@ import { ChooseAgendas } from './ChooseAgendas';
 import { onServerNews, talkProblem, watchTalks } from './exchange';
 import { RestoreCopy } from './RestoreCopy';
 import { sendToServer } from './follow';
-import { type LifeParts, someThere } from './parts';
-import { readParts } from './passing';
+import { ask } from './ask';
+import { allBackQuestion, allThere, type LifeParts, someThere, stillToDo } from './parts';
+import { bringAllBack, readParts } from './passing';
 import { compareNow, type Phase, type PhaseAction, type PhaseState } from '../../core/protocol/phaseFormat';
 import { currentPhaseRun, runPhaseAction, watchPhaseRun } from './phaseRun';
 import { isDev, onlyLife, readPhases, runPhase, serverAddress } from './serverApi';
@@ -90,11 +91,27 @@ export function ServerPhases() {
     {parts && someThere(parts.sides) && <WithoutServer />}
   </View>;
   const choosable = phases?.find(phase => phase.actions.some(({ kind }) => kind === 'agendas'));
+  const between = (brief: boolean) => address && parts && <BetweenTwo address={address} parts={parts} answers={!error} brief={brief} dismiss={id => void dismissRefused([id]).then(readHere, () => undefined)} />;
+  if (parts && allThere(parts)) {
+    const last = phases?.at(-1);
+    const left = last ? stillToDo(last) : [];
+    const wrong = last?.state === 'failed' || left.length > 0;
+    return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
+      <ErrorLabel message={problem} />
+      {between(true)}
+      {wrong ? <Txt>{last?.note}</Txt> : !error && !parts.problem && <Txt muted>O servidor cuida das suas agendas e dos despertadores, e o celular toca.</Txt>}
+      {busy && <Txt bold size={13}>{busy.label}</Txt>}
+      {last && left.map(action => <Button key={action.label} title={action.label} busy={!!busy} onPress={() => press(last, action)} />)}
+      {/* Out of reach, the way back is the one above. */}
+      {!error && !parts.problem && <Button title="Trazer tudo de volta para o celular" variant="secondary" busy={!!busy}
+        onPress={() => ask(allBackQuestion, () => void runPhaseAction(last?.id ?? 5, bringAllBack))} />}
+    </ScrollView>;
+  }
   return <ScrollView contentContainerStyle={[s.body, { gap: 12 }]}>
     <Txt muted>Uma fase por vez: a próxima só libera depois que os dados da anterior forem conferidos.</Txt>
     {isDev() && <Txt muted>{onlyLife}</Txt>}
     <ErrorLabel message={problem ?? error} />
-    {address && parts && <BetweenTwo address={address} parts={parts} answers={!error} dismiss={id => void dismissRefused([id]).then(readHere, () => undefined)} />}
+    {between(false)}
     {!phases && (error ? <Button title="Tentar de novo" icon="refresh" onPress={() => void refresh()} /> : <ActivityIndicator color={t.accent} />)}
     {phases?.map(phase => {
       const look = looks[phase.state] ?? looks.locked;
