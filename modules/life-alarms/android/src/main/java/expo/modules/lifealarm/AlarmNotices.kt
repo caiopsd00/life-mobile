@@ -49,7 +49,7 @@ internal object AlarmNotices {
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** "+30 min" and "+60 min" on the notification of one alarm, snoozed or not: only it rings later, counted from the time it shows. */
+    /** "+30 min" and "+60 min", or the panel's "+5 min", on the notification of one alarm, snoozed or not: only it rings later, counted from the time it shows. */
     private fun postponeAction(context: Context, job: JSONObject, minutes: Int): PendingIntent {
         val source = job.getString("source")
         val at = job.getLong("at")
@@ -120,8 +120,8 @@ internal object AlarmNotices {
             .setContentIntent(case ?: OpenedAlarm.launch(context, job.getString("source"), tag))
             .apply {
                 // The same order as the alarm's card in the app: first later, then off.
-                for (minutes in listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
-                if (case != null) addAction(Notification.Action.Builder(null, if (list) "Abrir preços" else "Abrir caso", case).build())
+                for (minutes in if (case != null) listOf(PANEL_SNOOZE) else listOf(30, 60)) addAction(Notification.Action.Builder(null, "+$minutes min", postponeAction(context, job, minutes)).build())
+                if (case != null) addAction(Notification.Action.Builder(null, OPEN_PANEL, case).build())
                 else addAction(Notification.Action.Builder(null, if (snoozed && !postponed) "Desativar" else "Dispensar",
                     dismissAction(context, id, at, snoozed)).build())
             }

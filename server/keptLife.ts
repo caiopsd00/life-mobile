@@ -4,6 +4,7 @@ import type { MirrorRangeAnswer } from '../core/protocol/mirrorFormat.ts';
 import type { ActionAnswer, ActionRequest } from '../core/protocol/pageActions.ts';
 import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
 import type { GoogleAccess } from './google.ts';
+import type { BillsCall } from './life/billsAlarm.ts';
 import type { LifeCopy, LifePhase, LifeQuestion } from './life/life.ts';
 import { startWorker, type Worker } from './worker.ts';
 
@@ -51,6 +52,8 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     run: (name: string, { id, args, opening }: ActionRequest) => ask<ActionAnswer>({ run: name, id, args, opening }, ACTION_LIMIT),
     /** The names of the files its messages have. */
     attachments: () => ask<string[]>({ attachments: true }),
+    /** The next time to call him to pay, or none. */
+    bills: (call: BillsCall | null) => ask<void>({ bills: call }),
     /** An account was just authorized to write. */
     connected: () => ask<void>({ accounts: google.connected('write') }),
     /** Goes on writing to Google after the brake. */

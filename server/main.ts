@@ -9,7 +9,7 @@ import { keptLife } from './keptLife.ts';
 import { macCopies } from './mac.ts';
 import { phoneMirror } from './mirror.ts';
 import { openRouterPassage } from './openRouter.ts';
-import { panelPassage } from './panel.ts';
+import { billsCall, panelPassage } from './panel.ts';
 import { releaseStore } from './phases.ts';
 import { googleReading } from './reading.ts';
 import { lifeView } from './viewing.ts';
@@ -39,5 +39,7 @@ setInterval(() => void copies.deliverPending(), 15 * 60_000);
 // Only once the step is released, and only reading: it follows Google as it changes, as the server will have to do later.
 setInterval(() => { if (released() < 5) life.rest(); }, 60_000);
 setInterval(() => void keeps().then(kept => { if (released() >= 2 && !kept) void reading.run(); }, console.error), 10 * 60_000);
+// The panel says when to call him to pay, and the Life rings as with any alarm of his.
+setInterval(() => void keeps().then(async kept => { const call = kept ? await billsCall(panel) : undefined; if (call !== undefined) await life.bills(call); }).catch(console.error), 60_000);
 // What a conversation deleted on the phone had leaves the server too.
 setInterval(() => void keeps().then(async kept => { if (kept) attachments.tidy(new Set(await life.attachments())); }).catch(console.error), 10 * 60_000);
