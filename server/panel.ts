@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { readBytes } from './bytes.ts';
-import { isDay, isTime } from '../core/model/index.ts';
+import { isDay, isTime } from '../core/model/dates.ts';
 import { CopyError } from './copies.ts';
 import type { BillsCall } from './life/billsAlarm.ts';
 
