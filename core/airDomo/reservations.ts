@@ -318,6 +318,8 @@ export function planLeft(plan: AgendaPlan, applied: Set<string>): AgendaPlan {
 export const writableCalendars = (calendars: Calendar[]) => calendars.filter(calendar => calendar.googleSource && calendar.googleWritable);
 
 /** The domo's agenda: the one chosen before or, until then, the only one with "domo" in the name. Never a guess among several. */
+/** Where the phone keeps which agenda he chose for the domo. The name stays as it was first saved, so a choice already made is kept. */
+export const domoKey = 'life.air-domo.owner-calendar.v1';
 export function domoCalendar(calendars: Calendar[], saved: string) {
   const writable = writableCalendars(calendars);
   const named = writable.filter(calendar => searchKey(calendar.name).includes('domo'));

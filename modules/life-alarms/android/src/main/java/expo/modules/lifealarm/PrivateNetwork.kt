@@ -27,7 +27,8 @@ internal fun tellPrivately(url: String, body: String, limit: Long = ANSWER_LIMIT
 private fun <T> reach(url: String, limit: Long, headers: Array<out Pair<String, String>>, talk: (HttpURLConnection) -> T?): T? = runCatching {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = TIMEOUT
-    connection.readTimeout = TIMEOUT
+    // One who asks to wait longer waits for an answer held on purpose.
+    connection.readTimeout = if (limit > ANSWER_LIMIT) limit.toInt() else TIMEOUT
     connection.instanceFollowRedirects = false
     for ((name, value) in headers) connection.setRequestProperty(name, value)
     val answer = FutureTask { talk(connection) }

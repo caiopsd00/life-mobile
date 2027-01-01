@@ -13,7 +13,7 @@ import type { RecurringScope } from '../core/model/recurringEvents';
 import { createLifeServer } from '../server/app';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
-import { type PanelPassage, panelPassage } from '../server/panel';
+import { followArrival, followBookings, type PanelPassage, panelPassage } from '../server/panel';
 import { fakeAndroid } from './support/fakeAndroid';
 import { at, FakeGoogle } from './support/fakeGoogle';
 import { fakePanel } from './support/fakePanel';
@@ -304,6 +304,56 @@ it('o aviso das contas vira um despertador do celular, que some quando não há 
   expect(rings()).toBe(0);
 }, 60_000);
 
+it('o despertador do hóspede vai para a hora aprovada no painel: só o toque daquele dia, também se ele já passou', async () => {
+  const cell = await openPhone();
+  const { freshEntry } = await import('../core/model');
+  const now = DateTime.local();
+  const today = now.toISODate()!;
+  const clock = (id: string, title: string, time: DateTime): Entry => ({ ...freshEntry(id, null, now.minus({ days: 3 }).toISODate()!, 'alarm'), title, frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7],
+    startTime: time.toFormat('HH:mm'), endTime: time.toFormat('HH:mm'), alarmTime: time.toFormat('HH:mm') });
+  const [own, past] = [now.plus({ hours: 2 }), now.minus({ hours: 2 })].map(time => time.startOf('minute'));
+  await cell.storage.saveEntry(clock('chegada', 'Hóspede - Alarme móvel 😱', own));
+  await cell.storage.saveEntry(clock('passou', 'Já tocou', past));
+  await cell.deliver();
+  const at = (hours: number) => +own.plus({ hours });
+  const held = () => android.native.heldRings().map(ring => [ring.source, ring.at, ring.original]);
+  const move = async (title: string, to: number, day = today) => { const problem = await life.moveAlarm({ id: 'x', title, day, at: to }); await cell.deliver(); return problem; };
+
+  expect([await move('Hóspede - Alarme móvel', at(1)), held()]).toEqual([undefined, [['chegada', at(1), +own]]]);
+  // He arrives later still, and the same again changes nothing.
+  await move('hospede, alarme movel', at(2));
+  expect([await move('Hóspede - Alarme móvel', at(2)), held()]).toEqual([undefined, [['chegada', at(2), +own]]]);
+  // The next days ring at their own time.
+  expect((await cell.storage.loadEntryContext('chegada')).entry).toMatchObject({ alarmTime: own.toFormat('HH:mm'), startDay: now.minus({ days: 3 }).toISODate() });
+  const iso = (time: number) => new Date(time).toISOString();
+  expect(android.ahead(at(25)).filter(ring => ring.startsWith('chegada'))).toEqual([`chegada ${iso(at(2))} de ${iso(+own)}`, `chegada ${iso(at(24))}`]);
+
+  // Who arrives after midnight is of the day before: the ring of today stays for who arrives today.
+  await cell.storage.saveEntry(clock('ontem', 'De ontem', own));
+  await cell.deliver();
+  expect(await move('De ontem', at(1), now.minus({ days: 1 }).toISODate()!)).toBeUndefined();
+  expect(android.ahead(at(3)).filter(ring => ring.startsWith('ontem'))).toEqual([`ontem ${iso(+own)}`, `ontem ${iso(at(1))} de ${iso(at(-24))}`]);
+
+  expect([await move('Já tocou', at(1)), held()]).toEqual([undefined, [['chegada', at(2), +own], ['ontem', at(1), at(-24)], ['passou', at(1), +past]]]);
+  expect(await move('Outro nome', at(1))).toMatch(/não achei/);
+  expect(await move('Hóspede - Alarme móvel', +now - 1)).toMatch(/já passou/);
+}, 60_000);
+
+it('o servidor só move o que o painel aprovou, uma vez, e conta a ele como foi', async () => {
+  let alarm: unknown = { id: 'HMBIA:1', title: 'Hóspede', day: '2035-03-05', at: 2_056_734_600_000 };
+  const domo = await fakePanel({ 'GET /api/arrival/alarm': () => ({ body: { alarm } }), 'POST /api/arrival/alarm': () => ({ body: { ok: true } }) });
+  const moved: unknown[] = [];
+  const follow = (problem?: string) => followArrival(domo.address, async call => { moved.push(call); return problem; });
+  await follow();
+  await follow('não achei.');
+  expect([moved, domo.told.map(({ body }) => body)]).toEqual([[alarm, alarm], [{ id: 'HMBIA:1' }, { id: 'HMBIA:1', problem: 'não achei.' }]]);
+  for (alarm of [null, { id: 'x' }, { id: 'x', title: 'y', day: 'amanhã', at: 1 }]) await follow();
+  domo.leave();
+  await follow();
+  expect(moved).toHaveLength(2);
+  await domo.close();
+});
+
 it('a lista de preços do painel aparece entre os despertadores do computador, é adiada no próprio painel, com Desfazer, e o painel fora do ar não tira o resto', async () => {
   const own = DateTime.local().plus({ hours: 3 }).startOf('minute').toMillis();
   const [later, limit] = [own + 3_600_000, own + 48 * 3_600_000];
@@ -373,6 +423,38 @@ it('as reservas do painel entram na agenda pelo computador, uma vez só, também
   expect(await onPage[0].applyBookings(there, again, {}, hands(pc.rules().records), told)).toMatchObject({ how: 'done' });
   expect(names(work).sort()).toEqual([expect.stringContaining('Bloqueio'), expect.stringContaining('Hóspede Fictício (Airbnb)')]);
   expect(domo.told).toEqual(Array(2).fill({ asked: 'POST /api/mapped', body: { run: 7, keys: ['HMTESTE1', 'bloqueio-1'] } }));
+  await domo.close();
+}, 60_000);
+
+it('liberado no painel, o servidor põe a reserva na agenda do domo sem a tela, uma vez, e não mexe em nada quando há o que só ele responde', async () => {
+  const guest = { name: 'Hóspede Fictício', phone: '', paidCents: 50_000, payoutCents: 45_000 };
+  const change = (key: string, checkIn: string, checkOut: string) => ({ action: 'new', kind: 'reservation', key, checkIn, checkOut, title: 'Hóspede Fictício (Airbnb)', guest });
+  let fill: unknown = { id: 'agenda:1', run: 7 };
+  const data = (agenda: unknown[]) => () => ({ body: { stage: 'register', status: 'done', data: { agenda, problems: [] } } });
+  const domo = await fakePanel({ 'GET /api/agenda/alone': () => ({ body: { fill } }), 'POST /api/agenda/alone': () => ({ body: { ok: true } }), 'POST /api/mapped': () => ({ body: { marked: 1 } }),
+    'GET /api/runs/7': data([change('HMTESTE1', '2035-03-05', '2035-03-07')]), 'GET /api/runs/8': data([change('HMTESTE2', '2035-03-20', '2035-03-22'), change('HMTESTE3', '2035-03-12', '2035-03-14')]) });
+  google.put(work, event('Apelido', { start: { date: '2035-03-12' }, end: { date: '2035-03-15' } }));
+  const cell = await openPhone();
+  const bookings = () => names(work).filter(name => name.includes('Hóspede Fictício (Airbnb)'));
+  const follow = async () => { await followBookings(domo.address, life.fillAgenda); return domo.told.at(-1)!.body; };
+  // Nothing goes to an agenda he did not choose.
+  await cell.talk();
+  expect(await follow()).toEqual({ id: 'agenda:1', problem: expect.stringContaining('não sei qual é a agenda do domo') });
+  const { calendars } = await cell.storage.loadOverview();
+  await (await import('../src/airDomo/addressStore')).saveDomoCalendar(calendars.find(({ name }) => name === 'Projeto')!.id);
+  await cell.talk();
+
+  expect(await follow()).toEqual({ id: 'agenda:1' });
+  await until(() => bookings().length === 1);
+  expect(domo.told.find(({ asked }) => asked === 'POST /api/mapped')!.body).toEqual({ run: 7, keys: ['HMTESTE1'] });
+  expect(await follow()).toEqual({ id: 'agenda:1' });
+  expect(bookings()).toHaveLength(1);
+
+  // In the next list, one may be what he wrote by hand for the same days: nothing of it goes in, not even the other one.
+  fill = { id: 'agenda:2', run: 8 };
+  expect(await follow()).toEqual({ id: 'agenda:2', problem: expect.stringContaining('preciso que você confira') });
+  expect(bookings()).toHaveLength(1);
+  for (fill of [null, { id: 'x' }]) await followBookings(domo.address, async () => { throw new Error('não era para pedir'); });
   await domo.close();
 }, 60_000);
 
