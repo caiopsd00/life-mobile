@@ -14,6 +14,9 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import java.util.Date
 
+/** What the notifications of the panel's alarms offer: a short snooze and the panel. */
+internal const val PANEL_SNOOZE = 5
+internal const val OPEN_PANEL = "Abrir painel"
 private const val RING_GROUP = "life.group.ringing"
 
 /** "Academia  +2": the alarms waiting behind the one that rings, in the Life's lime so they stand out. */
@@ -56,7 +59,7 @@ internal fun ringNotification(context: Context, alarm: RingingAlarm, queued: Int
     // Nothing here ends the panel's alarm: its case opens and the alarm snoozes, or it waits longer. Only the panel ends it.
     val case = if (domoAlarm(alarm.job)) OpenedAlarm.launch(context, OpenedAlarm.placeOf(alarm.job), alarm.commandKey, ringing = alarm) else null
     val list = domoList(alarm.job)
-    val actions = if (case != null) listOf("+30 min" to service(SNOOZE, 30), "+60 min" to service(SNOOZE, 60), (if (list) "Abrir preços" else "Abrir caso") to case)
+    val actions = if (case != null) listOf("Soneca $PANEL_SNOOZE min" to service(SNOOZE, PANEL_SNOOZE), OPEN_PANEL to case)
         else listOf("Soneca" to service(SNOOZE), if (waiting > 0) "Soneca All" to service(SNOOZE_QUEUE) else "+30 min" to service(SNOOZE, 30),
         "Desativar" to service(DISMISS))
     // Three buttons leave no room for the length, so the text carries it.

@@ -80,7 +80,7 @@ internal object QuietNotices {
         val tag = tag(job)
         // The panel's alarm is only solved there.
         val case = if (domoAlarm(job)) OpenedAlarm.launch(context, OpenedAlarm.placeOf(job), tag) else null
-        val (label, action) = if (case != null) (if (domoList(job)) "Abrir preços" else "Abrir caso") to case
+        val (label, action) = if (case != null) OPEN_PANEL to case
             else "Dispensar" to PendingIntent.getBroadcast(context, 0, Intent(context, AlarmReceiver::class.java).setAction(QUIET_DISMISS)
                 // PendingIntent ignores extras for equality. Bind each button to a single turn.
                 .setData(Uri.Builder().scheme("life-alarm").authority("quiet").appendPath(source).appendPath(at.toString()).build())

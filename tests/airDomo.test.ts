@@ -24,11 +24,11 @@ const domo: Calendar = { id: 'domo', name: 'Domo Recanto X', color: '#000', mode
 const existing = (change: Partial<Entry>) => ({ ...freshEntry('x', 'domo', '2026-12-21'), startTime: '10:00', endTime: '11:00', ...change });
 
 it('cada item do menu abre a sua parte do painel, e só partes conhecidas trocam o título', () => {
-  expect(panelPage('https://servidor.exemplo.ts.net/', { area: 'finance' })).toBe('https://servidor.exemplo.ts.net/?menu=app#money');
+  expect(panelPage('https://servidor.exemplo.ts.net/', { area: 'personal' })).toBe('https://servidor.exemplo.ts.net/?menu=app#personal');
   expect(calledSpots['air-domo:precos']).toEqual({ area: 'flow', tab: 'prices' });
   expect(panelPage('https://servidor.exemplo.ts.net/', calledSpots['air-domo:precos'])).toBe('https://servidor.exemplo.ts.net/?menu=app#prices');
   expect(samePanel('https://servidor.exemplo.ts.net/', panelPage('https://servidor.exemplo.ts.net/', { area: 'linkedin' }))).toBe(true);
-  expect(['flow', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false]);
+  expect(['flow', 'finance', 'toString', undefined].map(isPanelArea)).toEqual([true, false, false, false]);
   expect(['air-domo', 'air-domo:precos', 'reuniao'].map(isPanelPlace)).toEqual([true, true, false]);
 });
 

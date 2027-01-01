@@ -292,6 +292,18 @@ it('cria, adia, dispensa e desliga despertadores pela página, com Desfazer, e q
   expect(held(again.device.alarms!)).toEqual([[later, own]]);
 }, 60_000);
 
+it('o aviso das contas vira um despertador do celular, que some quando não há o que pagar', async () => {
+  const cell = await openPhone();
+  const time = DateTime.local().plus({ hours: 3 }).startOf('minute');
+  const rings = () => android.ahead(+time + 3_600_000).length;
+  await life.bills({ id: `contas:${time.toISODate()}`, title: 'Contas que vencem hoje', day: time.toISODate()!, time: time.toFormat('HH:mm') });
+  await cell.deliver();
+  expect(rings()).toBe(1);
+  await life.bills(null);
+  await cell.deliver();
+  expect(rings()).toBe(0);
+}, 60_000);
+
 it('a lista de preços do painel aparece entre os despertadores do computador, é adiada no próprio painel, com Desfazer, e o painel fora do ar não tira o resto', async () => {
   const own = DateTime.local().plus({ hours: 3 }).startOf('minute').toMillis();
   const [later, limit] = [own + 3_600_000, own + 48 * 3_600_000];
