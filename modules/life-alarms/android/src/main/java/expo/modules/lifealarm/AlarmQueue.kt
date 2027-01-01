@@ -343,6 +343,9 @@ internal object AlarmQueue {
         return titled(c, state.waiting(mode))
     }
 
+    /** If an alarm has its time by now, and is only waiting for Android to fire it. */
+    @Synchronized fun dueNow(c: Context) = System.currentTimeMillis().let { now -> state(c).nextDue(ALARM, now, AlarmSystem.unlocked(c))?.let { it <= now } == true }
+
     @Synchronized fun activeForScreen(c: Context, key: String): RingingAlarm? =
         state(c).activeForScreen(key, System.currentTimeMillis())?.let { RingingAlarm(titled(c, listOf(it)).single()) }
 

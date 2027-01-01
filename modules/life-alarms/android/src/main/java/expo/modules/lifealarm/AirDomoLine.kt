@@ -91,7 +91,12 @@ class AirDomoLineService : Service() {
                     // Renewed at each question: one that never ends does not keep the phone awake.
                     lock?.acquire(AirDomoLine.HOLD + 30_000L)
                     AirDomoWatch.onLine(this, heard)
-                }, { AirDomoWatch.check(this) }, { Thread.sleep(it) })
+                }, {
+                    AirDomoWatch.check(this).also {
+                        // Android holds an alarm set for now for 5 seconds. With this service in the foreground, it may ring without waiting for it.
+                        if (AlarmQueue.dueNow(this)) main.post { RingStartup.open(this) }
+                    }
+                }, { Thread.sleep(it) })
             }.onFailure { Log.w(LOG_TAG, "A linha com o painel caiu.", it) }
             main.post {
                 AirDomoLine.on = false
