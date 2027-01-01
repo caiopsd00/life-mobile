@@ -23,6 +23,7 @@ import { actionNamed } from './actions.ts';
 import { type BillsCall, type BillsMade, followBills } from './billsAlarm.ts';
 import type { brakedNetwork } from './brake.ts';
 import { copyDatabaseTo, databaseCopies } from './dailyCopy.ts';
+import { type MoveCall, moveAlarm } from './moveAlarm.ts';
 
 /**
  * `line`: the phone's database, once all of it is here; `at`: when it last spoke; `told`: up to which change of this database it has;
@@ -31,7 +32,7 @@ import { copyDatabaseTo, databaseCopies } from './dailyCopy.ts';
 type Kept = { line?: string; at?: number; told?: number; phone?: MirrorPhone; carried?: number[]; check?: MirrorCheck; bills?: BillsMade };
 /** What `keptLife.ts` asks of this process. */
 export type LifeQuestion = { exchange: ExchangeRequest } | { compare: ExchangeRange } | { compared: { line: string; rows: number } } | { askToCompare: true } | { giveBack: string[] } | { copyFor: 'phone' }
-  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string } & ActionRequest | { accounts: string[] } | { release: true } | { attachments: true } | { bills: BillsCall | null };
+  | { read: ViewQuestion } | { state: true } | { mark: true } | { phase: true } | { run: string } & ActionRequest | { accounts: string[] } | { release: true } | { attachments: true } | { bills: BillsCall | null } | { move: MoveCall };
 
 /** A copy of the database in a file of its own, and what the phone keeps outside it. */
 export type LifeCopy = { path: string; phone: MirrorPhone };
@@ -187,6 +188,7 @@ export async function serverLife(folder: string, network: ReturnType<typeof brak
         if (JSON.stringify(bills) !== JSON.stringify(before)) save({ bills });
         return;
       }
+      if ('move' in question) return kept.line && kept.phone && await keepsLife() ? moveAlarm(question.move, kept.phone.alarms, kept.carried) : 'o servidor ainda não cuida do Life.';
       if ('attachments' in question) return (await db.sentAttachments()).map(({ key }) => key);
       if ('run' in question) return run(question.run, question);
       if ('compare' in question) {
