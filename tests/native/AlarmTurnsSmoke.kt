@@ -774,6 +774,19 @@ fun main() {
         check(AirDomoWatch.ask(address, limit = 500L) == null && System.nanoTime() - began < 5_000_000_000L)
     }
     check(AirDomoWatch.parse("""{"items":[],"askAt":null}""") == PanelAnswer(emptyList()) && AirDomoWatch.parse("""{"items":[],"askAt":"logo"}""")?.askAt == null)
+    // In the middle of a chat the phone stays on the line: it follows each news once, tries again what it could not, and hangs up when the chat ends.
+    check(!checkNotNull(AirDomoWatch.parse("""{"items":[]}""")).talking && checkNotNull(AirDomoWatch.parse("""{"items":[],"talking":true}""")).talking)
+    check(AirDomoLine.parse("""{"mark":"m1","talking":true}""") == LineAnswer("m1", true) && listOf("{}", "<html>", """{"error":"x"}""").all { AirDomoLine.parse(it) == null })
+    fun onLine(says: List<LineAnswer?>, reached: List<Boolean> = emptyList()): Triple<List<String>, Int, Int> {
+        val (heard, answers, follows) = Triple(mutableListOf<String>(), says.iterator(), reached.iterator())
+        var (followed, rests) = 0 to 0
+        AirDomoLine.listen({ heard += it; if (answers.hasNext()) answers.next() else null }, { followed++; !follows.hasNext() || follows.next() }, { rests++ })
+        return Triple(heard, followed, rests)
+    }
+    check(onLine(listOf(LineAnswer("a", true), LineAnswer("a", true), LineAnswer("b", true), LineAnswer("b", false))) == Triple(listOf("", "a", "a", "b"), 2, 0))
+    check(onLine(listOf(LineAnswer("a", true), null, LineAnswer("b", true), LineAnswer("b", true), LineAnswer("c", false)), listOf(true, false)) == Triple(listOf("", "a", "a", "a", "b"), 4, 2))
+    // Without the panel for about a minute, it gives the phone its rest back.
+    check(onLine(listOf(LineAnswer("a", true))) == Triple(listOf("") + List(12) { "a" }, 1, 12))
     check(AirDomoWatch.closed(listOf("air-domo:a", "air-domo:z", "air-domo-contact", "life-alarm-queue"), waiting) == listOf("air-domo:z"))
     // The panel can bring the next question forward, but never delay it, nor make the phone ask more than once a minute for it.
     fun next(askAt: Long?, hinted: Long = 0L, beforeReturn: Long = 0L) = AirDomoWatch.nextAsk(day, 5 * minute, askAt, hinted, beforeReturn)

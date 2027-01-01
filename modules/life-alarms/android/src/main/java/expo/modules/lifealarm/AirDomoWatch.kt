@@ -39,8 +39,8 @@ internal data class PriceList(val title: String, val text: String, val own: Long
     }
 }
 
-/** What the panel says: the items that wait for the host, when to ask again, if it knows of one about to, and its next list of prices. */
-internal data class PanelAnswer(val items: List<AttentionItem>, val askAt: Long? = null, val list: PriceList? = null)
+/** What the panel says: the items that wait for the host, when to ask again, if it knows of one about to, and its next list of prices. [talking]: it is in the middle of a chat with a guest. */
+internal data class PanelAnswer(val items: List<AttentionItem>, val askAt: Long? = null, val list: PriceList? = null, val talking: Boolean = false)
 
 /** What to ring for one kind of item: nothing new, or the title of the alarm that speaks for all of them. */
 internal fun domoTitle(items: List<AttentionItem>): String = items.singleOrNull()
@@ -251,25 +251,30 @@ internal object AirDomoWatch {
             val item = items.optJSONObject(index) ?: return@mapNotNull null
             AttentionItem(item.optString("id"), item.optString("name"), item.optString("reason"), item.optString("text"), item.optString("title"),
                 item.optString("sound").takeIf { it in domoKinds } ?: AttentionItem.NOTICE, item.optLong("until").takeIf { it > 0L }).takeIf { it.id.isNotEmpty() }
-        }, answer.optLong("askAt").takeIf { it > 0L }, answer.optJSONObject("list")?.let(PriceList::of))
+        }, answer.optLong("askAt").takeIf { it > 0L }, answer.optJSONObject("list")?.let(PriceList::of), answer.optBoolean("talking"))
     }
 
     /** What the panel at [address] says, or null without its answer within [limit]. `lista`: this phone has an alarm just for the list of prices. */
     fun ask(address: String, limit: Long = ANSWER_LIMIT): PanelAnswer? = askPrivately("$address/api/attention?lista=1", limit)?.let { runCatching { parse(it) }.getOrNull() }
 
-    /** One question at a time, each with its answer followed. Waiting for the one before has a limit too: a broadcast has little time. */
-    fun check(context: Context) {
-        if (asking.tryLock(ANSWER_LIMIT, TimeUnit.MILLISECONDS)) try { follow(context) } finally { asking.unlock() }
+    /** A question on the line ([AirDomoLine]), answered only when there is news, or null without the panel. */
+    fun onLine(context: Context, heard: String): LineAnswer? =
+        prefs(context).getString("address", "").orEmpty().trimEnd('/').takeIf { it.isNotEmpty() }?.let { AirDomoLine.ask(it, heard) }
+
+    /** One question at a time, each with its answer followed, and whether there was one. Waiting for the one before has a limit too: a broadcast has little time. */
+    fun check(context: Context): Boolean {
+        if (!asking.tryLock(ANSWER_LIMIT, TimeUnit.MILLISECONDS)) return false
+        return try { follow(context) } finally { asking.unlock() }
     }
 
-    private fun follow(context: Context) {
-        if (!AlarmSystem.unlocked(context)) return
+    private fun follow(context: Context): Boolean {
+        if (!AlarmSystem.unlocked(context)) return false
         val prefs = prefs(context)
         val address = prefs.getString("address", "").orEmpty().trimEnd('/')
-        if (address.isEmpty()) return
+        if (address.isEmpty()) return false
         val answer = ask(address)
         // Changed while the panel was asked, what it says no longer counts: with no address left, nothing would take it back.
-        if (prefs.getString("address", "").orEmpty().trimEnd('/') != address) return
+        if (prefs.getString("address", "").orEmpty().trimEnd('/') != address) return false
         val returned = unreachable(context)
         val now = System.currentTimeMillis()
         // Never answered before, or on a clock since then put back, the wait counts from this try.
@@ -282,7 +287,9 @@ internal object AirDomoWatch {
         if (hinted) prefs.edit().putLong(HINTED, at).apply()
         armAt(context, at)
         tellContact(context, prefs, lost)
-        val items = answer?.items ?: return
+        val items = answer?.items ?: return false
+        // First, while the exact alarm that brought it here still lets a service start.
+        if (answer.talking) AirDomoLine.open(context)
         removeClosed(context, items)
         // The app shows the list before it rings.
         prefs.edit().putString(LIST, answer.list?.encode()).apply()
@@ -299,6 +306,7 @@ internal object AirDomoWatch {
         prefs.edit().putStringSet("seen", items.map { it.id }.toSet()).apply()
         // Last, so it never delays a guest.
         deliver(prefs, address)
+        return true
     }
 
     /** The notifications ([tags]) of the cases no longer among the open [items]. */
