@@ -13,7 +13,7 @@ import type { RecurringScope } from '../core/model/recurringEvents';
 import { createLifeServer } from '../server/app';
 import type { GoogleAccess } from '../server/google';
 import { keptLife } from '../server/keptLife';
-import { followArrival, type PanelPassage, panelPassage } from '../server/panel';
+import { followArrival, followBookings, type PanelPassage, panelPassage } from '../server/panel';
 import { fakeAndroid } from './support/fakeAndroid';
 import { at, FakeGoogle } from './support/fakeGoogle';
 import { fakePanel } from './support/fakePanel';
@@ -423,6 +423,38 @@ it('as reservas do painel entram na agenda pelo computador, uma vez só, também
   expect(await onPage[0].applyBookings(there, again, {}, hands(pc.rules().records), told)).toMatchObject({ how: 'done' });
   expect(names(work).sort()).toEqual([expect.stringContaining('Bloqueio'), expect.stringContaining('Hóspede Fictício (Airbnb)')]);
   expect(domo.told).toEqual(Array(2).fill({ asked: 'POST /api/mapped', body: { run: 7, keys: ['HMTESTE1', 'bloqueio-1'] } }));
+  await domo.close();
+}, 60_000);
+
+it('liberado no painel, o servidor põe a reserva na agenda do domo sem a tela, uma vez, e não mexe em nada quando há o que só ele responde', async () => {
+  const guest = { name: 'Hóspede Fictício', phone: '', paidCents: 50_000, payoutCents: 45_000 };
+  const change = (key: string, checkIn: string, checkOut: string) => ({ action: 'new', kind: 'reservation', key, checkIn, checkOut, title: 'Hóspede Fictício (Airbnb)', guest });
+  let fill: unknown = { id: 'agenda:1', run: 7 };
+  const data = (agenda: unknown[]) => () => ({ body: { stage: 'register', status: 'done', data: { agenda, problems: [] } } });
+  const domo = await fakePanel({ 'GET /api/agenda/alone': () => ({ body: { fill } }), 'POST /api/agenda/alone': () => ({ body: { ok: true } }), 'POST /api/mapped': () => ({ body: { marked: 1 } }),
+    'GET /api/runs/7': data([change('HMTESTE1', '2035-03-05', '2035-03-07')]), 'GET /api/runs/8': data([change('HMTESTE2', '2035-03-20', '2035-03-22'), change('HMTESTE3', '2035-03-12', '2035-03-14')]) });
+  google.put(work, event('Apelido', { start: { date: '2035-03-12' }, end: { date: '2035-03-15' } }));
+  const cell = await openPhone();
+  const bookings = () => names(work).filter(name => name.includes('Hóspede Fictício (Airbnb)'));
+  const follow = async () => { await followBookings(domo.address, life.fillAgenda); return domo.told.at(-1)!.body; };
+  // Nothing goes to an agenda he did not choose.
+  await cell.talk();
+  expect(await follow()).toEqual({ id: 'agenda:1', problem: expect.stringContaining('não sei qual é a agenda do domo') });
+  const { calendars } = await cell.storage.loadOverview();
+  await (await import('../src/airDomo/addressStore')).saveDomoCalendar(calendars.find(({ name }) => name === 'Projeto')!.id);
+  await cell.talk();
+
+  expect(await follow()).toEqual({ id: 'agenda:1' });
+  await until(() => bookings().length === 1);
+  expect(domo.told.find(({ asked }) => asked === 'POST /api/mapped')!.body).toEqual({ run: 7, keys: ['HMTESTE1'] });
+  expect(await follow()).toEqual({ id: 'agenda:1' });
+  expect(bookings()).toHaveLength(1);
+
+  // In the next list, one may be what he wrote by hand for the same days: nothing of it goes in, not even the other one.
+  fill = { id: 'agenda:2', run: 8 };
+  expect(await follow()).toEqual({ id: 'agenda:2', problem: expect.stringContaining('preciso que você confira') });
+  expect(bookings()).toHaveLength(1);
+  for (fill of [null, { id: 'x' }]) await followBookings(domo.address, async () => { throw new Error('não era para pedir'); });
   await domo.close();
 }, 60_000);
 

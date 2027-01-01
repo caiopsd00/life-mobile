@@ -9,7 +9,7 @@ import { keptLife } from './keptLife.ts';
 import { macCopies } from './mac.ts';
 import { phoneMirror } from './mirror.ts';
 import { openRouterPassage } from './openRouter.ts';
-import { billsCall, followArrival, panelPassage } from './panel.ts';
+import { billsCall, followArrival, followBookings, panelPassage } from './panel.ts';
 import { releaseStore } from './phases.ts';
 import { googleReading } from './reading.ts';
 import { lifeView } from './viewing.ts';
@@ -46,7 +46,7 @@ let following = false;
 setInterval(() => {
   if (following) return;
   following = true;
-  void keeps().then(kept => kept ? followArrival(panel, life.moveAlarm) : undefined).catch(console.error).finally(() => { following = false; });
+  void keeps().then(async kept => { if (kept) { await followArrival(panel, life.moveAlarm); await followBookings(panel, life.fillAgenda); } }).catch(console.error).finally(() => { following = false; });
 }, 3000);
 // What a conversation deleted on the phone had leaves the server too.
 setInterval(() => void keeps().then(async kept => { if (kept) attachments.tidy(new Set(await life.attachments())); }).catch(console.error), 10 * 60_000);

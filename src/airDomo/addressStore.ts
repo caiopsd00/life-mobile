@@ -1,4 +1,5 @@
 import { panelAddressKey, readPanelAddress } from '../../core/airDomo/address';
+import { domoKey } from '../../core/airDomo/reservations';
 import { device } from '../../core/device';
 import { alarms } from '../phone/alarms';
 
@@ -20,9 +21,6 @@ export async function resumeAirDomoWatch() {
   const address = await readPanelAddress();
   if (address) await watch(address);
 }
-
-// The name stays as it was first saved, so a choice already made is kept.
-export const domoKey = 'life.air-domo.owner-calendar.v1';
 
 /** The agenda that receives the reservations, chosen on this phone. */
 export async function readDomoCalendar() {

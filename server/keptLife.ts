@@ -5,6 +5,7 @@ import type { ActionAnswer, ActionRequest } from '../core/protocol/pageActions.t
 import type { ViewAnswer, ViewQuestion, ViewState } from '../core/protocol/viewFormat.ts';
 import type { GoogleAccess } from './google.ts';
 import type { BillsCall } from './life/billsAlarm.ts';
+import type { FillCall } from './life/fillAgenda.ts';
 import type { MoveCall } from './life/moveAlarm.ts';
 import type { LifeCopy, LifePhase, LifeQuestion } from './life/life.ts';
 import { startWorker, type Worker } from './worker.ts';
@@ -57,6 +58,8 @@ export function keptLife(folder: string, google: GoogleAccess, pause = 5000) {
     bills: (call: BillsCall | null) => ask<void>({ bills: call }),
     /** Takes a ring of one of his alarms to another time. Gives why it could not. */
     moveAlarm: (call: MoveCall) => ask<string | undefined>({ move: call }, ACTION_LIMIT),
+    /** Puts a registration of the panel in the agenda of the domo. Gives why it could not. */
+    fillAgenda: (call: FillCall) => ask<string | undefined>({ fill: call }, ACTION_LIMIT),
     /** An account was just authorized to write. */
     connected: () => ask<void>({ accounts: google.connected('write') }),
     /** Goes on writing to Google after the brake. */

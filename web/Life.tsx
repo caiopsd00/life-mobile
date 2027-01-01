@@ -4,7 +4,7 @@ import { BackHandler, Pressable, View } from 'react-native';
 import icon from '../assets/life-icon.png';
 import type { AgendaSource } from '../core/airDomo/panelApi';
 import { Agenda } from '../src/agenda/Agenda';
-import { domoKey } from '../src/airDomo/addressStore';
+import { domoKey } from '../core/airDomo/reservations';
 import { calledSpots, isPanelArea, type PanelArea, panelAreas, type PanelSpot } from '../src/airDomo/areas';
 import { ReservationSync } from '../src/airDomo/ReservationSync';
 import { agendaGridCache } from '../src/agenda/agendaQueries';

@@ -3,6 +3,7 @@ import { readBytes } from './bytes.ts';
 import { isDay, isTime } from '../core/model/dates.ts';
 import { CopyError } from './copies.ts';
 import type { BillsCall } from './life/billsAlarm.ts';
+import type { FillCall } from './life/fillAgenda.ts';
 import type { MoveCall } from './life/moveAlarm.ts';
 
 /** What the page may ask of the Air Domo panel, which is of another address: nothing else of it goes through here. */
@@ -30,12 +31,27 @@ export async function billsCall(address: string): Promise<BillsCall | null | und
   return id && title && day && time && isDay(day) && isTime(time) ? { id, title, day, time } : undefined;
 }
 
-const arrival = (address: string) => new URL('api/arrival/alarm', address);
+/** Asks the panel for something it has waiting here; nothing when it did not say. */
+async function waiting<T>(url: URL, key: string): Promise<Partial<T>> {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(4000) }).catch(() => undefined);
+  return (response?.ok ? await response.json().catch(() => undefined) as Record<string, Partial<T> | null> | undefined : undefined)?.[key] ?? {};
+}
+/** Tells the panel how what it asked went. */
+async function tell(url: URL, id: string, problem: string | undefined) {
+  await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-painel': '1' }, body: JSON.stringify({ id, problem }), redirect: 'error', signal: AbortSignal.timeout(4000) }).catch(() => undefined);
+}
+/** Puts in the agenda what he let the panel put there without his touch, if there is something, and tells the panel how it went. */
+export async function followBookings(address: string, fill: (call: FillCall) => Promise<string | undefined>) {
+  const url = new URL('api/agenda/alone', address);
+  const { id, run } = await waiting<FillCall>(url, 'fill');
+  if (!id || !Number.isInteger(run)) return;
+  await tell(url, id, await fill({ id, run: run!, address }));
+}
+
 /** Takes his alarm for the arrival of a guest to the time he approved on the panel, if there is one waiting, and tells the panel how it went. */
 export async function followArrival(address: string, move: (call: MoveCall) => Promise<string | undefined>) {
-  const response = await fetch(arrival(address), { redirect: 'error', signal: AbortSignal.timeout(4000) }).catch(() => undefined);
-  const { id, title, day, at } = (response?.ok ? await response.json().catch(() => undefined) as { alarm?: Partial<MoveCall> | null } | undefined : undefined)?.alarm ?? {};
+  const url = new URL('api/arrival/alarm', address);
+  const { id, title, day, at } = await waiting<MoveCall>(url, 'alarm');
   if (!id || !title || !day || !isDay(day) || !Number.isInteger(at)) return;
-  const problem = await move({ id, title, day, at: at! });
-  await fetch(arrival(address), { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-painel': '1' }, body: JSON.stringify({ id, problem }), redirect: 'error', signal: AbortSignal.timeout(4000) }).catch(() => undefined);
+  await tell(url, id, await move({ id, title, day, at: at! }));
 }
