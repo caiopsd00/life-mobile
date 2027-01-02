@@ -8,7 +8,8 @@ import { alarms } from '../phone/alarms';
 import {
   alarmCards, alarmDispatchKey, distinctAlarmCards, groupAlarmCards, snoozesBySource, upcomingRingCards, waitingRing, type AlarmCardState, type Snooze,
 } from '../../core/alarms/alarmList';
-import { type PanelAlarm, type PanelPlace, whyNotMove, withPanelAlarms } from '../../core/alarms/panelAlarms';
+import { isUrgent, type PanelAlarm, type PanelPlace, whyNotMove, withPanelAlarms } from '../../core/alarms/panelAlarms';
+import { askRoutineAlarms, panelRings } from '../../core/alarms/routineAlarms';
 import { seriesAlarms } from '../../core/alarms/alarmSeries';
 import { dismissedCards, type Dismissal } from '../../core/alarms/dismissals';
 import { BulkAlarmEdit } from './AlarmBulkEdit';
@@ -94,7 +95,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   }, []);
   const [dismissals, setDismissals] = useState(readDismissals);
   const readPanel = useCallback((): PanelAlarm[] => {
-    try { return alarms?.panelAlarms?.() ?? []; } catch { return []; }
+    try { return panelRings(); } catch { return []; }
   }, []);
   const [panel, setPanel] = useState(readPanel);
   const tick = useCallback(() => {
@@ -115,6 +116,14 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     return () => { clearInterval(timer); listener.remove(); focus.remove(); };
   }, [tick]);
   useEffect(() => tick(), [entries, queueRevision, tick]);
+  // The messages of the day are only known by the panel. Without it, the rest of the list goes on as it is.
+  useEffect(() => {
+    const ask = () => { if (AppState.currentState !== 'background') void askRoutineAlarms().then(changed => { if (changed) tick(); }, () => undefined); };
+    ask();
+    const timer = setInterval(ask, 60_000);
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') ask(); });
+    return () => { clearInterval(timer); listener.remove(); };
+  }, [tick]);
   const run = async (source: string, job: () => Promise<void>, failure: string) => {
     if (operation.current) return;
     operation.current = true;
@@ -149,7 +158,8 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
   const cards = useMemo(() => {
     if (everyAlarm) return allCards;
     const shown = new Set(entries.map(entry => entry.id));
-    return allCards.filter(card => card.panel || shown.has(card.entry.id));
+    // The messages of the day, one for each day of each stay, are only in "Só próximos".
+    return allCards.filter(card => card.panel ? !card.panel.routine : shown.has(card.entry.id));
   }, [everyAlarm, allCards, entries]);
   // One card per alarm: a repeated event's occurrences kept apart join their series.
   const listed = useMemo(() => distinctAlarmCards(cards), [cards]);
@@ -342,7 +352,7 @@ export function AlarmList({ entries, allEntries, calendars, tab, changeTab, open
     {bulk === 'edit' && <BulkAlarmEdit cards={chosenAlarms} days={everyDay(chosenAlarms)} close={() => setBulk(undefined)}
       save={change => runBulk(() => actions.edit(chosenAlarms, change), 'Não foi possível alterar os despertadores.')} />}
     {toMove && <MoveAlarmDialog title={toMove.title} source={toMove.source} at={(toMove.snoozedUntil ?? toMove.nextAt)!}
-      waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} urgent={!!toMove.panel} whyNot={(to, now) => whyNotMove(toMove, to, now)} apply={actions.move}
+      waiting={toMove.snoozedUntil !== undefined} postponedFrom={toMove.postponedFrom} urgent={isUrgent(toMove)} routine={toMove.panel?.routine} whyNot={(to, now) => whyNotMove(toMove, to, now)} apply={actions.move}
       undo={() => actions.undoMove(toMove.source, toMove.snoozedUntil!, toMove.postponedFrom!).finally(tick)} close={() => setToMove(undefined)} />}
   </>;
 }

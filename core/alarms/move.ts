@@ -3,7 +3,7 @@ import { waitingRing, type AlarmCardState } from './alarmList';
 import { relativeDay } from './alarmLabels';
 
 /** One ring that goes from `at` to `to`. `waiting`: it was already snoozed or moved, not at the alarm's own time. */
-export type RingMove = { source: string; at: number; to: number; waiting: boolean };
+export type RingMove = { source: string; at: number; to: number; waiting: boolean; /** Of a message of the day: when the panel makes it ready. Without it, as it is. */ due?: number };
 
 /** "10:00", or "amanhã às 01:00" when it falls on another day. */
 export function ringLabel(at: number, now: DateTime) {

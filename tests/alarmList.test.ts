@@ -412,6 +412,19 @@ it('os despertadores do painel aparecem com os outros, tocam na ordem e mudam de
   expect(whyNotMoveAll([message, prices], at(8, 9), clock)).toMatch(/^Preços do domo: para tocar antes, /);
 });
 
+it('a mensagem do dia do painel entra na ordem, diz quando fica pronta, não é urgente e só muda dentro do dia dela', () => {
+  const at = (day: number, hour: number) => +DateTime.fromObject({ year: 2027, month: 1, day, hour }, { zone });
+  const clock = DateTime.fromMillis(at(7, 8)).setZone(zone);
+  const check: PanelAlarm = { source: 'domo:rotina:HMBIA R3 2027-01-07', title: 'Check diário · Bia', at: at(7, 11), original: at(7, 11), waiting: false, limit: at(7, 23), routine: { due: at(7, 11), from: at(7, 0) } };
+  const own = alarmCards([alarm('remedio', { startDay: '2027-01-07', endDay: '2027-01-07', startTime: '12:00' })], clock);
+  const cards = withPanelAlarms(own, [check, { ...check, source: `${check.source}b`, at: at(7, 13) }], clock);
+  expect(upcomingRingCards(cards, 10, clock).map(card => [card.time, card.title, firstRing(card)])).toEqual([['11:00', check.title, at(7, 11)], ['12:00', 'remedio', at(7, 12)], ['11:00', check.title, at(7, 13)]]);
+  const [card] = cards;
+  expect(card.panel).toMatchObject({ kind: 'aprovar', place: 'air-domo', note: 'Mensagem pronta às 11:00. Só sai com o seu toque.' });
+  expect([at(6, 23), at(7, 9), at(7, 23), at(8, 9)].map(to => whyNotMove(card, to, clock)?.slice(0, 22))).toEqual(['A mensagem é desse dia', undefined, undefined, 'A mensagem é desse dia']);
+  expect(urgentMoves(cards, ringMoves(cards, at(7, 14)))).toEqual([]);
+});
+
 it('o guardado pelo Não perturbe continua ligado, também o do compromisso único que passou, e fala do toque dele', () => {
   const quiet: QuietNow = { standalone: true, agendas: true, except: [], domo: [], until: +DateTime.fromISO('2027-01-08T08:00', { zone }), kept: [] };
   const daily = alarm('diario', { startTime: '22:00', frequency: 'weekly', weekdays: [1, 2, 3, 4, 5, 6, 7] });

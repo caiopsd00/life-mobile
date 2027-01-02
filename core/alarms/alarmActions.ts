@@ -13,7 +13,8 @@ import { changedAlarms, dismissNextRing, onItsRing, setAlarmActive, willRing, wi
 import type { AlarmCardState, Snooze } from './alarmList';
 import { type AlarmRef, seriesAlarms, sourceOf } from './alarmSeries';
 import type { RingMove } from './move';
-import { ofPanel, panelKind } from './panelAlarms';
+import { ofPanel, ofRoutine, panelKind } from './panelAlarms';
+import { messageDue, moveRing } from './routineAlarms';
 import { activationNotice, changedNotice, type QuietScope, silentLabel } from './quiet';
 
 /** `leave`: the notice went away without its "Desfazer", or with it, which then has already begun. */
@@ -208,10 +209,10 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
   };
 
   /** The notice of rings that now wait for `at`. `stayed`: the chosen ones that could not change. */
-  const changedTo = async (verb: 'deslocado' | 'reativado', at: number, sources: string[], stayed: number, back: () => Promise<boolean>) => {
+  const changedTo = async (verb: 'deslocado' | 'reativado', at: number, sources: string[], stayed: number, back: () => Promise<boolean>, what = `${verb[0].toUpperCase()}${verb.slice(1)}`) => {
     queueChanged();
     const count = sources.length;
-    const text = `${count === 1 && !stayed ? `${verb[0].toUpperCase()}${verb.slice(1)}` : plural(count, `despertador ${verb}`, `despertadores ${verb}s`)} para ${ringTime(at)}${await silentAt(sources, at)}`;
+    const text = `${count === 1 && !stayed ? what : plural(count, `despertador ${verb}`, `despertadores ${verb}s`)} para ${ringTime(at)}${await silentAt(sources, at)}`;
     notify({ text: stayed ? `${text} · ${plural(stayed, 'não pôde mudar', 'não puderam mudar')}` : text, undo: async () => {
       const undone = await back();
       queueChanged();
@@ -248,20 +249,21 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     },
     /** Takes the rings to another time, earlier or later, all to the same one. */
     async move(moves: RingMove[]) {
-      const moved: RingMove[] = [];
+      const moved: (RingMove & { was?: number })[] = [];
       for (const move of moves) {
-        try { if (await device.alarms?.moveAlarm(move.source, move.at, move.to)) moved.push(move); } catch { /* Counted with the ones that stayed. */ }
+        const was = messageDue(move.source);
+        try { if (await moveRing(move.source, move.at, move.to, move.due)) moved.push({ ...move, was }); } catch { /* Counted with the ones that stayed. */ }
       }
       if (!moved.length) throw new Error('Nenhum despertador deslocado.');
       await changedTo('deslocado', moved[0].to, moved.map(({ source }) => source), moves.length - moved.length, async () => {
         let undone = true;
-        for (const { source, at, to } of moved) {
+        for (const { source, at, to, was } of moved) {
           // Only this ring goes back, to the time it had: a moved one returns to its own time and stops waiting, while other
           // snoozes or moved rings of the same alarm stay. Once that time passed it keeps the new one, never lost.
-          if (!(at > Date.now() && await device.alarms?.moveAlarm(source, to, at))) undone = false;
+          if (!(at > Date.now() && await moveRing(source, to, at, was))) undone = false;
         }
         return undone;
-      });
+      }, moved.length === 1 && ofRoutine(moved[0].source) ? messageDue(moved[0].source) === moved[0].to ? 'Despertador e mensagem foram' : 'Só o despertador foi' : undefined);
     },
     /** Rings once more, today at `at`, alarms whose time already passed today. Nothing changes in the agenda. */
     async ringAgain(passed: AlarmRef[], at: number) {
@@ -284,10 +286,11 @@ export function alarmActions({ write, calendars, notify, queueChanged }: {
     },
     /** Takes one moved ring, waiting at `at`, back to the alarm's own time `own`; other waiting rings of the alarm stay. */
     async undoMove(source: string, at: number, own: number) {
-      if (!await device.alarms?.moveAlarm(source, at, own)) throw new Error('O horário normal já passou.');
+      const was = messageDue(source);
+      if (!await moveRing(source, at, own, ofRoutine(source) ? own : undefined)) throw new Error('O horário normal já passou.');
       queueChanged();
       notify({ text: `Voltou para ${ringTime(own)}${await silentAt([source], own)}`, undo: async () => {
-        const undone = await device.alarms?.moveAlarm(source, own, at);
+        const undone = await moveRing(source, own, at, was);
         queueChanged();
         if (!undone) throw new Error('O horário deslocado já passou.');
       } });

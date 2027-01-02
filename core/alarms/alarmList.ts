@@ -39,7 +39,7 @@ export type AlarmCardState = {
   /** "Retomar sábado" while a longer pause holds the alarm. */
   pauseLabel?: string;
   /** An alarm of the Air Domo panel: where it opens, what it is about and, for one that can be put off here, the latest it can go to. */
-  panel?: { kind: PanelKind; place: PanelPlace; note: string; limit?: number };
+  panel?: { kind: PanelKind; place: PanelPlace; note: string; limit?: number; /** A message of the day still to come, as in `PanelAlarm`. */ routine?: { due: number; from: number } };
 };
 
 /** By the clock, whether on or off. */

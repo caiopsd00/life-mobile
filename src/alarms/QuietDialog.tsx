@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { readPanelAddress } from '../../core/airDomo/address';
 import { domoCalendar } from '../../core/airDomo/reservations';
 import { alarmCards, alarmDispatchKey, distinctAlarmCards, snoozesBySource } from '../../core/alarms/alarmList';
+import { panelRings } from '../../core/alarms/routineAlarms';
 import { ofPanel, panelPlace, type PanelPlace, withPanelAlarms } from '../../core/alarms/panelAlarms';
 import type { KeptRing } from '../../core/alarms/phoneAlarms';
 import {
@@ -100,7 +101,7 @@ function Choices({ quiet, calendars, entries, sendPlan, actions, openPanel, clos
     try {
       const dispensed = new Set((alarms?.dispensed() ?? []).map(({ source, at }) => alarmDispatchKey(source, at)));
       const current = DateTime.local();
-      return distinctAlarmCards(withPanelAlarms(alarmCards(entries, current, snoozesBySource(alarms?.snoozes() ?? []), dispensed), alarms?.panelAlarms?.() ?? [], current));
+      return distinctAlarmCards(withPanelAlarms(alarmCards(entries, current, snoozesBySource(alarms?.snoozes() ?? []), dispensed), panelRings(), current));
     } catch { return; }
   }, [entries, now, quiet]);
   const nothing = nothingMarked(next);

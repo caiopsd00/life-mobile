@@ -57,3 +57,12 @@ export const readPriceList = async (address: string) => (await ask<{ list: Price
 export async function putOffPriceList(address: string, until: number | null) {
   await post<{ ok: boolean }>(address, 'api/prices/later', { until });
 }
+
+/**
+ * A message of the day of the panel that will still call him. `own`: its hour. `due`: when it is made ready. `at`: when it calls
+ * him. `from` and `limit`: where it can go.
+ */
+export type RoutineAlarm = { id: string; title: string; own: number; due: number; at: number; from: number; limit: number };
+export const readRoutineAlarms = async (address: string) => (await ask<{ alarms: RoutineAlarm[] }>(new URL('api/routine/alarms', address).href, { headers })).alarms;
+/** Takes the alarm of one to another time, and the message too when `due` changes. Gives them all as they are now. */
+export const moveRoutineAlarm = async (address: string, move: Pick<RoutineAlarm, 'id' | 'due' | 'at'>) => (await post<{ alarms: RoutineAlarm[] }>(address, 'api/routine/later', move)).alarms;

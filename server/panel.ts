@@ -7,7 +7,7 @@ import type { FillCall } from './life/fillAgenda.ts';
 import type { MoveCall } from './life/moveAlarm.ts';
 
 /** What the page may ask of the Air Domo panel, which is of another address: nothing else of it goes through here. */
-const passed = [/^GET api\/prices\/alarm$/, /^POST api\/prices\/later$/, /^GET api\/runs\/\d+$/, /^POST api\/mapped$/, /^POST api\/money\/decoration$/];
+const passed = [/^GET api\/routine\/alarms$/, /^POST api\/routine\/later$/, /^GET api\/prices\/alarm$/, /^POST api\/prices\/later$/, /^GET api\/runs\/\d+$/, /^POST api\/mapped$/, /^POST api\/money\/decoration$/];
 
 /** The panel runs on this same computer: the page asks this server, which asks it. `address`: where it is, when there is one. */
 export const panelPassage = (address?: string) => async (path: string, request: IncomingMessage) => {

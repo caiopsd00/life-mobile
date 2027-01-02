@@ -392,6 +392,49 @@ it('a lista de preços do painel aparece entre os despertadores do computador, �
   await domo.close();
 }, 60_000);
 
+it('a mensagem do dia aparece entre os despertadores, e vai para outro horário sozinha ou com a mensagem, com Desfazer', async () => {
+  // Noon of tomorrow, so that no time of the test falls on another day.
+  const own = DateTime.local().plus({ days: 1 }).set({ hour: 12, minute: 0, second: 0, millisecond: 0 }).toMillis();
+  const [early, later] = [own - 3_600_000, own + 3_600_000];
+  const alarm = { id: 'HMBIA R1 dia', title: 'Dia da entrada · Bia', own, due: own, at: own, from: own - 12 * 3_600_000, limit: own + 11 * 3_600_000 };
+  let alarms = [alarm];
+  const domo = await fakePanel({
+    'GET /api/routine/alarms': () => ({ body: { alarms } }),
+    'POST /api/routine/later': ({ due, at }: { due: number; at: number }) => { alarms = [{ ...alarm, due, at }]; return { body: { alarms } }; },
+  });
+  panel = panelPassage(domo.address);
+  await openPhone();
+  const pc = await openPage();
+  const { askRoutineAlarms, panelRings } = await import('../core/alarms/routineAlarms');
+  const source = 'domo:rotina:HMBIA R1 dia';
+  const shown = () => panelRings().map(({ at, original, routine }) => [at, original, routine!.due]);
+  const move = (at: number, to: number, due?: number) => pc.rules().alarms.move([{ source, at, to, waiting: false, due }]);
+  expect([shown(), await askRoutineAlarms(), await askRoutineAlarms(), shown()]).toEqual([[], true, false, [[own, own, own]]]);
+  await move(own, later);
+  expect([shown(), pc.notice()!.text]).toEqual([[[later, own, own]], expect.stringMatching(/^Só o despertador foi para 13:00/)]);
+  await pc.undo();
+  expect(shown()).toEqual([[own, own, own]]);
+  await move(own, later, later);
+  expect([shown(), pc.notice()!.text]).toEqual([[[later, own, later]], expect.stringMatching(/^Despertador e mensagem foram para 13:00/)]);
+  // Only the message is still to go back: each thing returns to where it was. To ring before the message, it goes along.
+  await move(later, early);
+  expect(shown()).toEqual([[early, own, early]]);
+  await pc.undo();
+  expect(shown()).toEqual([[later, own, later]]);
+  await pc.rules().alarms.undoMove(source, later, own);
+  expect(shown()).toEqual([[own, own, own]]);
+  await pc.undo();
+  expect(shown()).toEqual([[later, own, later]]);
+  // The guest said another hour meanwhile.
+  alarms = [{ ...alarm, at: early, due: early }];
+  await expect(move(later, own)).rejects.toThrow('Nenhum despertador deslocado');
+  expect(shown()).toEqual([[early, own, early]]);
+  domo.leave();
+  await expect(move(early, own)).rejects.toThrow();
+  expect(shown()).toEqual([[early, own, early]]);
+  await domo.close();
+}, 60_000);
+
 it('as reservas do painel entram na agenda pelo computador, uma vez só, também com o celular aplicando a mesma lista, e o painel fica sabendo', async () => {
   const guest = { name: 'Hóspede Fictício', phone: '', paidCents: 50_000, payoutCents: 45_000 };
   const found = { agenda: [
